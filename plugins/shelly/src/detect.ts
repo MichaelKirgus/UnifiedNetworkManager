@@ -11,7 +11,12 @@
  *                               (fw 1.x: Plus/Pro/Wave — Shelly.*, WiFi.*, Firmware.*).
  *   3. POST /rpc Sys.GetDeviceInfo     ⇒ success ⇒ Gen2+, MODERN namespaces
  *                               (fw 2.x+: Gen3/Gen4 — Sys.*, Wifi.*).
- *   4. nothing answered        → DetectionError with the last failure reason.
+ *   4. GET /shelly (step 1)    → 200 with `gen` ≥ 2 and no usable /rpc result ⇒
+ *                               Gen2+ identified from /shelly alone, namespace
+ *                               inferred from the firmware major version. Covers
+ *                               devices that serve /shelly but not POST /rpc
+ *                               (e.g. Shelly Wall Display closes the RPC socket).
+ *   5. nothing answered        → DetectionError with the last failure reason.
  *
  * What answered is remembered per device+address in a TtlCache for 15 minutes,
  * so the probe chain runs at most once per inventory window — steady-state
@@ -52,6 +57,27 @@ export function detectKey(address: string, username?: string): string {
 
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+/** Non-empty string or undefined — for optional /shelly fields. */
+function strOrUndef(v: unknown): string | undefined {
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+/** Version core from a Shelly `fw_id` like "20260803-150127/2.7.4-b7b6bc07" → "2.7.4". */
+function firmwareVersionFromId(fwId: string | undefined): string | undefined {
+  if (!fwId) return undefined;
+  const seg = fwId.split('/').pop() ?? '';
+  const core = seg.split('-')[0];
+  return core && core.includes('.') ? core : seg || undefined;
+}
+
+/** Gen2+ namespace family from the firmware major version: fw 1.x → classic
+ *  (Shelly.*, WiFi.*), fw 2.x+ → modern (Sys.*, Wifi.*). */
+function inferNamespace(fwId: unknown, ver: unknown): 'classic' | 'modern' {
+  const raw = strOrUndef(ver) ?? firmwareVersionFromId(strOrUndef(fwId));
+  const major = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(major) && major >= 2 ? 'modern' : 'classic';
 }
 
 /**
@@ -115,15 +141,38 @@ export async function detectDevice(
     return profile;
   }
 
-  // 4. Nothing answered — surface the most informative failure we saw.
-  // A Gen2 device with local login enabled answers /shelly with 404 and both
-  // RPC probes with a transport-level 401 — surface the auth rejection instead
-  // of the misleading "device answered HTTP 404" from the first probe.
+  // 4. Gen2+ fallback — /shelly is the auth-free identification endpoint of EVERY
+  //    Gen2+ device (it returns `gen`, `model`, `fw_id`/`ver`) and answers even when
+  //    POST /rpc does not (e.g. Shelly Wall Display closes the RPC socket, so both
+  //    probes above return no result). Identify from it and infer the namespace
+  //    family from the firmware major version.
+  if (shelly.ok && typeof shellyData?.gen === 'number' && (shellyData.gen as number) >= 2) {
+    const profile: DeviceProfile = {
+      gen: 2,
+      ns: inferNamespace(shellyData.fw_id, shellyData.ver),
+      model: strOrUndef(shellyData.model) ?? strOrUndef(shellyData.id),
+      name: strOrUndef(shellyData.name),
+      mac: strOrUndef(shellyData.mac),
+      fw: strOrUndef(shellyData.ver) ?? firmwareVersionFromId(strOrUndef(shellyData.fw_id)),
+    };
+    profiles.set(key, profile);
+    return profile;
+  }
+
+  // 5. Nothing answered — surface the most informative failure we saw. A Gen2 device
+  //    with local login enabled answers /shelly with 404 and both RPC probes with a
+  //    transport-level 401 — surface the auth rejection instead of the misleading
+  //    "device answered HTTP 404" from the first probe. The per-method errors are only
+  //    set when the device returned a well-formed batch; on a transport-level failure
+  //    (e.g. connection closed with no response) the real reason lives in the top-level
+  //    `.error`, so include those too — that is what previously surfaced as the useless
+  //    "last failure: undefined".
   const rejectedStatus = [shelly, classic, modern].find((r) => r.errorKind === 'auth-rejected')?.status;
   const reason =
     rejectedStatus !== undefined
       ? `authentication rejected by device (HTTP ${rejectedStatus}) — check the bound credentials`
-      : classic.results[0]?.error?.message ?? modern.results[0]?.error?.message ?? shelly.error;
+      : classic.results[0]?.error?.message ?? modern.results[0]?.error?.message
+        ?? classic.error ?? modern.error ?? shelly.error ?? 'no probe produced a response';
   throw new DetectionError(`could not detect Shelly generation (last failure: ${reason})`);
 }
 

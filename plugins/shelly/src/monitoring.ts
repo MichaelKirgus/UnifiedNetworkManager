@@ -11,7 +11,11 @@
  * GetStatus, WiFi/Wifi.GetStatus, Firmware.GetStatus] in a single round-trip,
  * using whichever namespace family detection resolved (classic fw 1.x vs
  * modern fw 2.x+). Per-method RPC errors degrade gracefully (that component's
- * metrics are omitted); only a transport-level failure is critical.
+ * metrics are omitted). A transport-level failure is normally critical, EXCEPT
+ * for devices that serve /shelly but not POST /rpc (e.g. Shelly Wall Display
+ * closes the RPC socket): those fall back to a /shelly-only poll — partial
+ * telemetry, health = warning. An auth rejection always stays critical so a
+ * credential problem is surfaced, not masked by degraded data.
  *
  * Canonical contract: `system.swVersion` (running firmware) and `hostname`
  * are emitted every poll when the device reports them.
@@ -191,7 +195,16 @@ export async function collectGen2(
 ): Promise<CollectResult> {
   const ns = profile.ns ?? 'classic';
   const r = await rpc(opts, gen2PollMethods(ns).map((method) => ({ method })), auth);
-  if (!r.ok) return { metrics: {}, warnings: [], ...failureHealth(r) };
+  if (!r.ok) {
+    // An auth rejection stays a hard critical — surface the credential problem
+    // rather than masking it with degraded data.
+    if (r.errorKind === 'auth-rejected') return { metrics: {}, warnings: [], ...failureHealth(r) };
+    // Transport failure on a device that serves /shelly but not POST /rpc (e.g.
+    // Shelly Wall Display closes the RPC socket): fall back to a /shelly-only poll
+    // so the device stays recognized with partial telemetry instead of going
+    // critical "unreachable" on every poll.
+    return collectGen2FromShelly(opts, profile, auth, r);
+  }
 
   const [devRes, statusRes, wifiRes, fwRes] = r.results;
   const devInfo = (devRes?.result ?? null) as Record<string, unknown> | null;
@@ -239,4 +252,43 @@ export async function collectGen2(
   addPowerMeterMetrics(metrics, status?.powermeter);
 
   return { metrics, health: warnings.length ? 'warning' : 'ok', warnings };
+}
+
+/** /shelly-only fallback poll for Gen2+ devices whose JSON-RPC endpoint is
+ *  unavailable (e.g. Shelly Wall Display closes the RPC socket). Emits the metrics
+ *  /shelly carries and reports a warning — degraded, but the device stays recognized
+ *  instead of going critical "unreachable" on every poll. */
+async function collectGen2FromShelly(
+  opts: ShellyClientOptions,
+  profile: DeviceProfile,
+  auth: ShellyAuth | undefined,
+  rpcFailure: { status: number; error?: string },
+): Promise<CollectResult> {
+  const s = await gen1Get<Record<string, unknown>>(opts, '/shelly', auth);
+  if (!s.ok) return { metrics: {}, warnings: [], ...failureHealth(s) };
+
+  const d = s.data ?? {};
+  const metrics: Record<string, string | number> = {};
+  const warnings: string[] = [
+    `JSON-RPC endpoint unavailable (${rpcFailure.error ?? `HTTP ${rpcFailure.status}`}) — limited telemetry via /shelly`,
+  ];
+
+  if (isStr(d.ver)) metrics['system.swVersion'] = d.ver;
+  else if (isStr(profile.fw)) metrics['system.swVersion'] = profile.fw;
+  if (isStr(profile.name)) metrics['hostname'] = profile.name;
+  if (isStr(d.model)) metrics['shelly.model'] = d.model;
+  else if (isStr(profile.model)) metrics['shelly.model'] = profile.model;
+  if (isStr(d.mac)) metrics['shelly.mac'] = d.mac;
+  else if (isStr(profile.mac)) metrics['shelly.mac'] = profile.mac;
+
+  if (isNum(d.uptime)) metrics['shelly.uptimeSeconds'] = d.uptime;
+  if (isNum(d.ram_free)) metrics['shelly.ramFreeBytes'] = d.ram_free;
+  if (isNum(d.ram_size)) metrics['shelly.ramTotalBytes'] = d.ram_size;
+  if (isNum(d.fs_free) && isNum(d.fs_size)) {
+    metrics['shelly.fsFreeBytes'] = d.fs_free;
+    const usedPct = ((d.fs_size - d.fs_free) / d.fs_size) * 100;
+    if (usedPct >= FLASH_FULL_PCT) warnings.push(`flash nearly full (${usedPct.toFixed(1)}% used)`);
+  }
+
+  return { metrics, health: 'warning', warnings };
 }

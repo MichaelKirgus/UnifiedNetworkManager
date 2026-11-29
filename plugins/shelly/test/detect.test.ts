@@ -136,6 +136,59 @@ describe('detectDevice — Gen2+ modern namespaces (fw 2.x+)', () => {
   });
 });
 
+describe('detectDevice — Gen2+ via /shelly fallback (device serves /shelly but not usable /rpc)', () => {
+  // Exact GET /shelly payload captured from a real Shelly Wall Display
+  // (SAWD-2A1XX10EU1, gen 2, fw 2.7.4) that answers /shelly with 200 but closes
+  // the POST /rpc socket — the device family behind "last failure: undefined".
+  const WALL_DISPLAY_SHELLY = {
+    id: 'ShellyWallDisplay-00A90B53E67B',
+    mac: '00A90B53E67B',
+    model: 'SAWD-2A1XX10EU1',
+    gen: 2,
+    fw_id: '20260803-150127/2.7.4-b7b6bc07',
+    ver: '2.7.4',
+    app: 'WallDisplay',
+    auth_en: false,
+  };
+
+  it('recognizes a Gen2+ device from /shelly alone and infers the modern namespace from fw 2.x', async () => {
+    const dev = await startMockDevice(
+      { body: WALL_DISPLAY_SHELLY },
+      () => ({ body: {} }), // POST /rpc yields no usable JSON-RPC batch
+    );
+    try {
+      const p = await detectDevice(optsFor(dev.port), undefined, 'test-wall-display');
+      expect(p.gen).toBe(2);
+      expect(p.ns).toBe('modern'); // fw 2.7.4 → major 2 → modern (Sys.*)
+      expect(p.model).toBe('SAWD-2A1XX10EU1');
+      expect(p.mac).toBe('00A90B53E67B');
+      expect(p.fw).toBe('2.7.4');
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('reports a real failure reason (not "undefined") when /shelly answers but is not Shelly and /rpc yields no result', async () => {
+    const dev = await startMockDevice(
+      { body: {} }, // /shelly 200 but no type/gen → no probe recognizes it
+      () => ({ body: {} }), // /rpc 200 non-array → top-level malformed error, no per-method result
+    );
+    try {
+      let msg = '';
+      try {
+        await detectDevice(optsFor(dev.port), undefined, 'test-reason');
+      } catch (e) {
+        msg = e instanceof Error ? e.message : String(e);
+      }
+      expect(msg).toMatch(/could not detect Shelly generation/);
+      expect(msg).not.toContain('last failure: undefined');
+      expect(msg).toContain('malformed JSON-RPC response');
+    } finally {
+      await dev.close();
+    }
+  });
+});
+
 describe('detectDevice — failures and caching', () => {
   it('surfaces an auth rejection from a transport-level 401 (Gen2 with local login enabled)', async () => {
     const dev = await startMockDevice(

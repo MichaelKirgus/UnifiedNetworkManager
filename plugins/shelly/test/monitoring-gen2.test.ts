@@ -224,3 +224,53 @@ describe('collectGen2 — degradation and health', () => {
     }
   });
 });
+
+describe('collectGen2 — /shelly fallback when POST /rpc is unavailable', () => {
+  // A real Shelly Wall Display answers GET /shelly with 200 but closes the
+  // POST /rpc socket (empty reply). collectGen2 must fall back to a /shelly-only
+  // poll: partial telemetry + warning, NOT critical "unreachable".
+  const WALL_DISPLAY_SHELLY = {
+    id: 'ShellyWallDisplay-00A90B53E67B',
+    mac: '00A90B53E67B',
+    model: 'SAWD-2A1XX10EU1',
+    gen: 2,
+    fw_id: '20260803-150127/2.7.4-b7b6bc07',
+    ver: '2.7.4',
+    app: 'WallDisplay',
+    auth_en: false,
+    uptime: 6074734,
+    ram_size: 134217728,
+    ram_free: 80828816,
+    fs_size: 5450461184,
+    fs_free: 4711178240,
+  };
+
+  it('falls back to a /shelly-only poll (warning + partial metrics) when the RPC socket is closed', async () => {
+    const server = http.createServer((req, res) => {
+      if (req.url === '/shelly') {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(WALL_DISPLAY_SHELLY));
+        return;
+      }
+      // POST /rpc → empty reply: destroy the socket, like the real device.
+      req.socket.destroy();
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const r = await collectGen2(optsFor(port), MODERN_PROFILE);
+      expect(r.health).toBe('warning'); // degraded, not critical
+      expect(r.error).toBeUndefined();
+      expect(r.metrics['system.swVersion']).toBe('2.7.4');
+      expect(r.metrics['shelly.model']).toBe('SAWD-2A1XX10EU1');
+      expect(r.metrics['shelly.mac']).toBe('00A90B53E67B');
+      expect(r.metrics['shelly.uptimeSeconds']).toBe(6074734);
+      expect(r.metrics['shelly.ramFreeBytes']).toBe(80828816);
+      expect(r.metrics['shelly.ramTotalBytes']).toBe(134217728);
+      expect(r.warnings.some((w) => /JSON-RPC endpoint unavailable/.test(w))).toBe(true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+});
