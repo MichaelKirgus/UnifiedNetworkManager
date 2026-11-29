@@ -932,6 +932,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'How many log lines the rule scanner may evaluate per minute. On a busy fleet the worker catches up over subsequent beats instead of spiking — raise this if you want faster catch-up after downtime.',
   },
+  {
+    key: 'logRuleFeedMaxGithubFiles',
+    label: 'Log-rule feed max files (GitHub)',
+    type: 'integer',
+    category: 'Security',
+    unit: 'files',
+    min: 1,
+    max: 10_000,
+    default: 500,
+    envVar: 'UNM_LOG_RULE_FEED_MAX_GITHUB_FILES',
+    help:
+      'Hard cap on how many YAML files a single GitHub-repo log-rule feed may fetch per sync. A folder above this aborts the whole sync (nothing is imported) — raise it to import large rule repositories, or narrow the feed path prefix instead. The per-file download is additionally bounded by a 2 MiB size limit.',
+  },
 
   // Certificate monitoring (Certificates page).
   {

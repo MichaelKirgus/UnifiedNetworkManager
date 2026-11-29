@@ -30,8 +30,13 @@ import { importAllSigmaRules } from './sigma';
 const MAX_YAML_BYTES = 2 * 1024 * 1024; // 2 MiB
 /** Per-feed fetch timeout (URL feeds) / per-file raw fetch (GitHub). */
 const FETCH_TIMEOUT_MS = 30_000;
-/** Hard cap on how many files one GitHub-repo sync will fetch. */
-const MAX_GITHUB_FILES = 500;
+/**
+ * Fallback for the adjustable "Log-rule feed max files (GitHub)" setting
+ * (systemSettings key `logRuleFeedMaxGithubFiles`) — used only if that value is
+ * unreadable. The operative cap always comes from global settings, so an
+ * operator can raise it for large rule repositories without a code change.
+ */
+const DEFAULT_MAX_GITHUB_FILES = 500;
 
 export type FeedKind = 'yaml-url' | 'github-repo';
 
@@ -202,7 +207,7 @@ async function resolveDefaultBranch(client: FeedFetchClient, owner: string, repo
 }
 
 /** Lists .yml/.yaml blob paths under pathPrefix via the trees API (capped). */
-async function listGithubSigmaFiles(client: FeedFetchClient, owner: string, repo: string, branch: string, pathPrefix?: string): Promise<string[]> {
+async function listGithubSigmaFiles(client: FeedFetchClient, owner: string, repo: string, branch: string, pathPrefix: string | undefined, maxFiles: number): Promise<string[]> {
   const prefix = (pathPrefix ?? '').replace(/^\/+|\/+$/g, '');
   const body = await client.text(`https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { ...GITHUB_API_HEADERS, ...githubAuthHeaders() });
   let data: { tree?: Array<{ path: string; type: string }>; truncated?: boolean };
@@ -216,20 +221,20 @@ async function listGithubSigmaFiles(client: FeedFetchClient, owner: string, repo
     .filter((t) => !prefix || t.path.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))
     .map((t) => t.path)
     .sort();
-  if (files.length > MAX_GITHUB_FILES) {
-    throw new Error(`${files.length} YAML files under "${prefix || '(repo root)'}" exceed the ${MAX_GITHUB_FILES}-file sync cap — narrow the path prefix`);
+  if (files.length > maxFiles) {
+    throw new Error(`${files.length} YAML files under "${prefix || '(repo root)'}" exceed the ${maxFiles}-file sync cap — narrow the path prefix or raise "Log-rule feed max files (GitHub)" in Settings`);
   }
   return files;
 }
 
 /** Fetches every document of a feed as raw YAML text (one entry per source file). */
-async function fetchFeedDocuments(client: FeedFetchClient, feed: LogRuleFeedRow): Promise<string[]> {
+async function fetchFeedDocuments(client: FeedFetchClient, feed: LogRuleFeedRow, maxGithubFiles: number): Promise<string[]> {
   if (feed.kind === 'github-repo') {
     const ref = normalizeGithubRepo(feed.url);
     if (!ref) throw new Error(`"${feed.url}" is not a recognizable GitHub repo reference`);
     const branch = await resolveDefaultBranch(client, ref.owner, ref.repo);
     const prefix = feed.pathPrefix ?? ref.pathPrefix;
-    const files = await listGithubSigmaFiles(client, ref.owner, ref.repo, branch, prefix);
+    const files = await listGithubSigmaFiles(client, ref.owner, ref.repo, branch, prefix, maxGithubFiles);
     const docs: string[] = [];
     for (const f of files) {
       docs.push(await client.text(`https://raw.githubusercontent.com/${ref.owner}/${ref.repo}/${branch}/${f}`));
@@ -271,7 +276,9 @@ export async function syncLogRuleFeed(feedId: string): Promise<FeedSyncResult> {
     // All egress goes through the web-fetch plugin — the API container itself
     // never opens outbound connections (enterprise proxy environments).
     const client = await createFeedFetchClient();
-    const rawDocs = await fetchFeedDocuments(client, feed);
+    const values = await getEffectiveValues();
+    const maxGithubFiles = Math.max(1, Number(values.logRuleFeedMaxGithubFiles) || DEFAULT_MAX_GITHUB_FILES);
+    const rawDocs = await fetchFeedDocuments(client, feed, maxGithubFiles);
     const outcomes = rawDocs.flatMap((d) => importAllSigmaRules(d));
     const skipped: FeedSyncResult['skipped'] = [];
     for (const o of outcomes) {
