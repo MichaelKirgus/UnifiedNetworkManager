@@ -55,12 +55,22 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+// Cache strategy: only content-hashed bundles under assets/ are safe to cache forever —
+// their filenames change on every build, so a cached copy can never go stale. Fixed-name
+// files at the root (index.html, manifest.json, favicon, …) must revalidate, or the
+// browser pins an old copy for max-age: e.g. a stale buildTag in manifest.json would
+// survive across releases and show an outdated UI version in the nav even though the
+// running image is current.
+function cacheControlFor(filePath) {
+  const rel = path.relative(DIST, filePath);
+  return rel.startsWith('assets' + path.sep) ? 'public, max-age=31536000, immutable' : 'no-cache';
+}
+
 function sendFile(res, filePath) {
   const ext = path.extname(filePath).toLowerCase();
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
-    // Static assets are immutable per build (hashed names); index.html is not.
-    'Cache-Control': filePath.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
+    'Cache-Control': cacheControlFor(filePath),
   });
   fs.createReadStream(filePath).pipe(res);
 }
@@ -127,14 +137,16 @@ function formatRawHeaders(rawHeaders) {
 function proxyUpgrade(req, socket) {
   const headers = { ...req.headers, host: target.host };
   delete headers['x-forwarded-for'];
-  const upstream = http.request({
-    protocol: target.protocol,
-    hostname: target.hostname,
-    port: target.port || (target.protocol === 'https:' ? 443 : 80),
-    path: req.url,
-    method: req.method,
-    headers,
-  });
+  const upstream = http.request(
+    {
+      protocol: target.protocol,
+      hostname: target.hostname,
+      port: target.port || (target.protocol === 'https:' ? 443 : 80),
+      path: req.url,
+      method: req.method,
+      headers,
+    }
+  );
   // The API can answer a handshake with a plain HTTP error (e.g. 401 unauthenticated)
   // instead of upgrading — relay that so the client's WebSocket errors out promptly.
   upstream.on('response', (upRes) => {
@@ -143,8 +155,8 @@ function proxyUpgrade(req, socket) {
     upRes.on('end', () => {
       socket.write(
         `HTTP/1.1 ${upRes.statusCode || 502}\r\n` +
-          formatRawHeaders(upRes.rawHeaders) +
-          '\r\n\r\n' +
+        formatRawHeaders(upRes.rawHeaders) +
+        '\r\n\r\n' +
         Buffer.concat(body).toString('binary')
       );
       socket.end();
@@ -153,8 +165,8 @@ function proxyUpgrade(req, socket) {
   upstream.on('upgrade', (upRes, upSocket) => {
     socket.write(
       `HTTP/1.1 101 Switching Protocols\r\n` +
-        formatRawHeaders(upRes.rawHeaders) +
-        '\r\n\r\n'
+      formatRawHeaders(upRes.rawHeaders) +
+      '\r\n\r\n'
     );
     upSocket.pipe(socket);
     socket.pipe(upSocket);
@@ -166,15 +178,22 @@ function proxyUpgrade(req, socket) {
   req.pipe(upstream);
 }
 
-const server = http.createServer((req, res) => {
-  if (req.url.startsWith('/v1/') || req.url === '/v1') return proxyRequest(req, res);
-  serveStatic(req, res);
-});
-server.on('upgrade', (req, socket) => {
-  if (req.url.startsWith('/v1/')) return proxyUpgrade(req, socket);
-  socket.destroy(); // no other WebSocket routes exist
-});
+function createServer() {
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/v1/') || req.url === '/v1') return proxyRequest(req, res);
+    serveStatic(req, res);
+  });
+  server.on('upgrade', (req, socket) => {
+    if (req.url.startsWith('/v1/')) return proxyUpgrade(req, socket);
+    socket.destroy(); // no other WebSocket routes exist
+  });
+  return server;
+}
 
-server.listen(PORT, () => {
-  console.log(`[webapp] serving ${DIST} on :${PORT}, proxying /v1/* → ${API_TARGET}`);
-});
+if (require.main === module) {
+  createServer().listen(PORT, () => {
+    console.error(`[webapp] serving ${DIST} on :${PORT}, proxying /v1/* → ${API_TARGET}`);
+  });
+}
+
+module.exports = { createServer, cacheControlFor };
