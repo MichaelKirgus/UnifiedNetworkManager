@@ -118,10 +118,11 @@ describe('getShellyUpdateRows — Gen2+ (batched Firmware.GetStatus)', () => {
   it('emits an available row when Firmware.GetStatus reports has_update', async () => {
     const dev = await startMockDevice((req, res, body) => {
       expect(req.url).toBe('/rpc');
-      const batch = JSON.parse(body) as Array<{ method: string }>;
-      expect(batch.map((b) => b.method)).toEqual(['Firmware.GetStatus']); // single-method batch
+      const parsed = JSON.parse(body);
+      const calls = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{ method: string }>;
+      expect(calls.map((b) => b.method)).toEqual(['Firmware.GetStatus']); // one single-object request
       res.statusCode = 200;
-      res.end(JSON.stringify([{ jsonrpc: '2.0', id: 1, result: { has_update: true, new_version: '1.5.0', old_version: '1.4.1' } }]));
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { has_update: true, new_version: '1.5.0', old_version: '1.4.1' } }));
     });
     try {
       const rows = await getShellyUpdateRows(optsFor(dev.port), GEN2_PROFILE);
@@ -150,13 +151,50 @@ describe('getShellyUpdateRows — Gen2+ (batched Firmware.GetStatus)', () => {
     }
   });
 
-  it('throws when the method itself errors (omit, never wipe)', async () => {
-    const dev = await startMockDevice((_req, res) => {
-      res.statusCode = 200;
-      res.end(JSON.stringify([{ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Method not found' } }]));
+  it('falls back to /shelly.available_updates when Firmware.GetStatus is unavailable (SWD)', async () => {
+    const dev = await startMockDevice((req, res) => {
+      if (req.url === '/rpc') {
+        // SWD has no Firmware component → the method errors.
+        res.statusCode = 200;
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -114, message: 'No such component' } }));
+        return;
+      }
+      if (req.url === '/shelly') {
+        // /shelly carries the update state instead.
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ver: '2.7.4', available_updates: { stable: { version: '2.8.0' } } }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
     });
     try {
-      await expect(getShellyUpdateRows(optsFor(dev.port), GEN2_PROFILE)).rejects.toThrow(/Firmware.GetStatus failed/);
+      const rows = await getShellyUpdateRows(optsFor(dev.port), GEN2_PROFILE);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        currentVersion: '2.7.4',
+        latestVersion: '2.8.0',
+        available: true,
+        rebootRequired: true,
+        applyActionId: FIRMWARE_UPDATE_ACTION_ID,
+      });
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('still throws (omit, never wipe) when Firmware.GetStatus errors AND /shelly is unreachable', async () => {
+    const dev = await startMockDevice((req, res) => {
+      if (req.url === '/rpc') {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -114, message: 'No such component' } }));
+        return;
+      }
+      // /shelly → socket closed (no REST fallback), like the real SWD on POST.
+      req.socket.destroy();
+    });
+    try {
+      await expect(getShellyUpdateRows(optsFor(dev.port), GEN2_PROFILE)).rejects.toThrow(/unreachable/);
     } finally {
       await dev.close();
     }

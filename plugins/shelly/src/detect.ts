@@ -119,7 +119,7 @@ export async function detectDevice(
       model: typeof classicData.id === 'string' ? classicData.id : undefined,
       name: typeof classicData.name === 'string' ? classicData.name : undefined,
       mac: typeof classicData.mac === 'string' ? classicData.mac : undefined,
-      fw: typeof classicData.fw_version === 'string' ? classicData.fw_version : undefined,
+      fw: strOrUndef(classicData.fw_version) ?? strOrUndef(classicData.ver) ?? firmwareVersionFromId(strOrUndef(classicData.fw_id)),
     };
     profiles.set(key, profile);
     return profile;
@@ -135,7 +135,7 @@ export async function detectDevice(
       model: typeof modernData.id === 'string' ? modernData.id : undefined,
       name: typeof modernData.name === 'string' ? modernData.name : undefined,
       mac: typeof modernData.mac === 'string' ? modernData.mac : undefined,
-      fw: typeof modernData.fw_version === 'string' ? modernData.fw_version : undefined,
+      fw: strOrUndef(modernData.fw_version) ?? strOrUndef(modernData.ver) ?? firmwareVersionFromId(strOrUndef(modernData.fw_id)),
     };
     profiles.set(key, profile);
     return profile;

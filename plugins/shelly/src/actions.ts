@@ -90,29 +90,39 @@ const firmwareUpdateAction: ActionDescriptor<ShellyActionContext> = {
   },
 };
 
-/** Reboots the device (needed to verify update recovery; trivial otherwise). */
+/** Reboots the device. Gen2+ supports a SOFT restart (Sys.RestartApplication —
+ *  restarts only the app, ~5 s) vs a FULL reboot (Shelly.Reboot/Sys.Reboot).
+ *  Gen1 has no soft path and always does a full POST /reboot. */
 const rebootAction: ActionDescriptor<ShellyActionContext> = {
   id: 'shelly.reboot',
   label: 'Reboot device',
-  description: "Reboots the Shelly (Gen1: POST /reboot; Gen2+: Shelly.Reboot / Sys.Reboot). The device is unreachable for ~30–60 s afterwards.",
+  description:
+    "Restarts the Shelly (Gen1: POST /reboot; Gen2+ full: Shelly.Reboot/Sys.Reboot; Gen2+ soft: Sys.RestartApplication). The device is unreachable for ~30–60 s after a full reboot; a soft restart recovers in ~5 s.",
   module: 'System',
   riskLevel: 'write' as const,
   deviceCount: 1 as const,
   timeoutMs: 30_000,
   retryOnDispatchFailure: false,
-  inputSchema: {},
-  async execute(ctx: ShellyActionContext): Promise<ActionResult> {
+  inputSchema: {
+    soft: { type: 'boolean', required: false, description: 'Soft restart (application only) on Gen2+ devices. Defaults to a full reboot; ignored on Gen1.' },
+  },
+  async execute(ctx: ShellyActionContext, input: Record<string, unknown>): Promise<ActionResult> {
     if (ctx.profile.gen === 1) {
       const r = await gen1Post(ctx.client, '/reboot', ctx.auth);
       if (!r.ok) return { success: false, details: { error: `Device rejected the reboot (${r.error ?? `HTTP ${r.status}`})` } };
-    } else {
-      const method = ctx.profile.ns === 'modern' ? 'Sys.Reboot' : 'Shelly.Reboot';
-      const r = await rpc(ctx.client, [{ method }], ctx.auth);
-      if (!r.ok) return { success: false, details: { error: `Device rejected the reboot (${r.error ?? `HTTP ${r.status}`})` } };
-      const res = r.results[0];
-      if (!res?.ok) return { success: false, details: { error: `${method} failed: ${res?.error?.message ?? 'unknown error'}` } };
+      return { success: true, applied: true, details: { note: 'Reboot started (Gen1 full reboot) — the device will be back within a minute.' } };
     }
-    return { success: true, applied: true, details: { note: 'Reboot started — the device will be back within a minute.' } };
+    const soft = input.soft === true;
+    const method = soft ? 'Sys.RestartApplication' : ctx.profile.ns === 'modern' ? 'Sys.Reboot' : 'Shelly.Reboot';
+    const r = await rpc(ctx.client, [{ method }], ctx.auth);
+    if (!r.ok) return { success: false, details: { error: `Device rejected the reboot (${r.error ?? `HTTP ${r.status}`})` } };
+    const res = r.results[0];
+    if (!res?.ok) return { success: false, details: { error: `${method} failed: ${res?.error?.message ?? 'unknown error'}` } };
+    return {
+      success: true,
+      applied: true,
+      details: { note: soft ? 'Soft restart started — the application will be back in ~5 s.' : 'Reboot started — the device will be back within a minute.' },
+    };
   },
 };
 

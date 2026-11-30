@@ -141,17 +141,19 @@ describe('gen1Get (Gen1 REST)', () => {
   });
 });
 
-describe('rpc (Gen2+ JSON-RPC batch)', () => {
-  it('sends all methods in ONE request array and maps responses by id (order-independent)', async () => {
+describe('rpc (Gen2+ JSON-RPC — one single-object request per method)', () => {
+  it('sends one single-object request per method (in parallel) and maps each response by id', async () => {
     const dev = await startMockDevice((req) => {
       expect(req.method).toBe('POST');
       expect(req.url).toBe('/rpc');
-      // answer OUT OF ORDER to prove id-based matching
-      return { body: [
-        { jsonrpc: '2.0', id: 3, result: { channel: 6 } },
-        { jsonrpc: '2.0', id: 1, result: { id: 'SWN-1PM', fw_version: '1.4.1' } },
-        { jsonrpc: '2.0', id: 2, result: { sys: { uptime: 999 } } },
-      ] };
+      // Each request carries ONE method; answer it with a single-object response.
+      const call = req.body as { id: number; method: string };
+      const byMethod: Record<string, unknown> = {
+        'Shelly.GetDeviceInfo': { id: 'SWN-1PM', fw_version: '1.4.1' },
+        'Shelly.GetStatus': { sys: { uptime: 999 } },
+        'WiFi.GetStatus': { channel: 6 },
+      };
+      return { body: { jsonrpc: '2.0', id: call.id, result: byMethod[call.method] ?? {} } };
     });
     try {
       const r = await rpc(optsFor(dev.port), [
@@ -161,14 +163,18 @@ describe('rpc (Gen2+ JSON-RPC batch)', () => {
       ]);
 
       expect(r.ok).toBe(true);
-      expect(dev.requests).toHaveLength(1); // exactly one round-trip
-      const sent = dev.requests[0].body as Array<Record<string, unknown>>;
-      expect(sent).toHaveLength(3);
-      expect(sent.map((m) => m.method)).toEqual(['Shelly.GetDeviceInfo', 'Shelly.GetStatus', 'WiFi.GetStatus']);
-      expect(sent.map((m) => m.id)).toEqual([1, 2, 3]);
-      expect(sent.every((m) => m.jsonrpc === '2.0')).toBe(true);
+      // one request per method — each a single object, never an array
+      expect(dev.requests).toHaveLength(3);
+      for (const q of dev.requests) {
+        const b = q.body as Record<string, unknown>;
+        expect(Array.isArray(b)).toBe(false);
+        expect(b.jsonrpc).toBe('2.0');
+        expect(typeof b.id).toBe('number');
+      }
+      const sentMethods = dev.requests.map((q) => (q.body as { method: string }).method).sort();
+      expect(sentMethods).toEqual(['Shelly.GetDeviceInfo', 'Shelly.GetStatus', 'WiFi.GetStatus'].sort());
 
-      // results come back in CALL order despite the shuffled response
+      // results come back in CALL order despite parallel round-trips
       expect(r.results[0].ok).toBe(true);
       expect((r.results[0].result as { id: string }).id).toBe('SWN-1PM');
       expect((r.results[1].result as { sys: { uptime: number } }).sys.uptime).toBe(999);
@@ -178,17 +184,20 @@ describe('rpc (Gen2+ JSON-RPC batch)', () => {
     }
   });
 
-  it('surfaces per-method RPC errors without failing the whole batch', async () => {
-    const dev = await startMockDevice(() => ({ body: [
-      { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Method not found' } },
-      { jsonrpc: '2.0', id: 2, result: { ok: true } },
-    ] }));
+  it('surfaces a per-method RPC error without failing the other calls', async () => {
+    const dev = await startMockDevice((req) => {
+      const call = req.body as { id: number; method: string };
+      if (call.method === 'Shelly.GetDeviceInfo') {
+        return { body: { jsonrpc: '2.0', id: call.id, error: { code: -32601, message: 'Method not found' } } };
+      }
+      return { body: { jsonrpc: '2.0', id: call.id, result: { ok: true } } };
+    });
     try {
       const r = await rpc(optsFor(dev.port), [
         { method: 'Shelly.GetDeviceInfo' },
         { method: 'Sys.GetStatus' },
       ]);
-      expect(r.ok).toBe(true); // transport succeeded
+      expect(r.ok).toBe(true); // at least one call reached the device
       expect(r.results[0].ok).toBe(false);
       expect(r.results[0].error?.code).toBe(-32601);
       expect(r.results[1].ok).toBe(true);
@@ -197,13 +206,13 @@ describe('rpc (Gen2+ JSON-RPC batch)', () => {
     }
   });
 
-  it('maps a non-array RPC body to a transport failure (malformed)', async () => {
-    const dev = await startMockDevice(() => ({ body: { jsonrpc: '2.0', id: 1, result: {} } }));
+  it('treats a non-object RPC body as a per-method malformed failure', async () => {
+    const dev = await startMockDevice(() => ({ raw: 'this is not json-rpc' }));
     try {
       const r = await rpc(optsFor(dev.port), [{ method: 'Shelly.GetDeviceInfo' }]);
-      expect(r.ok).toBe(false);
-      expect(r.error).toMatch(/malformed/i);
-      expect(r.results).toEqual([]);
+      expect(r.ok).toBe(true); // transport reached the device (HTTP 200)
+      expect(r.results[0].ok).toBe(false);
+      expect(r.results[0].error?.message).toMatch(/malformed/i);
     } finally {
       await dev.close();
     }

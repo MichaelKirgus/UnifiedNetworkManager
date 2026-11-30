@@ -26,7 +26,9 @@ function startMockDevice(): Promise<MockDevice> {
       if (rawBody) {
         try {
           const parsed = JSON.parse(rawBody);
-          body = Array.isArray(parsed) ? { __batch: parsed } : parsed;
+          // Normalise to __batch for BOTH array and single-object bodies — the
+          // client now sends one single-object request per method.
+          body = { __batch: Array.isArray(parsed) ? parsed : [parsed] };
         } catch { /* non-JSON */ }
       }
       state.hits.push({ method: req.method ?? '', url: req.url ?? '', body });
@@ -87,9 +89,11 @@ describe('shellyActions — registry shape', () => {
     expect(isValidInput(schema, {})).toBe(true); // stage optional — defaults to stable
   });
 
-  it('reboot takes no input', () => {
+  it('reboot accepts an optional soft flag (defaults to full reboot)', () => {
     const schema = shellyActions.getAction('shelly.reboot')!.inputSchema;
-    expect(schema).toEqual({});
+    expect(isValidInput(schema, {})).toBe(true); // no input — full reboot
+    expect(isValidInput(schema, { soft: true })).toBe(true);
+    expect(validateInput(schema, { soft: 'yes' })).toHaveLength(1); // must be boolean
   });
 
   it('setRelay requires a boolean on; relayId is optional and bounded', () => {
@@ -184,7 +188,8 @@ describe('shelly.firmware.update — Gen2+ (JSON-RPC)', () => {
       let rawBody = '';
       req.on('data', (c) => (rawBody += c));
       req.on('end', () => {
-        const batch = JSON.parse(rawBody) as Array<{ id: number }>;
+        const parsed = JSON.parse(rawBody);
+        const batch = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{ id: number }>;
         res.statusCode = 200;
         res.end(JSON.stringify(batch.map((m) => ({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'Invalid params' } }))));
       });
@@ -295,7 +300,8 @@ describe('shelly.setRelay — per generation', () => {
       let rawBody = '';
       req.on('data', (c) => (rawBody += c));
       req.on('end', () => {
-        const batch = JSON.parse(rawBody) as Array<{ id: number }>;
+        const parsed = JSON.parse(rawBody);
+        const batch = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{ id: number }>;
         res.statusCode = 200;
         res.end(JSON.stringify(batch.map((m) => ({ jsonrpc: '2.0', id: m.id, error: { code: -32602, message: 'Invalid params' } }))));
       });

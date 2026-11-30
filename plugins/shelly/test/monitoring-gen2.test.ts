@@ -34,7 +34,7 @@ function startMockDevice(respond: RpcResponse): Promise<MockDevice> {
       } catch {
         body = undefined;
       }
-      const methods = (Array.isArray(body) ? body : []) as Array<{ id: number; method: string }>;
+      const methods = (Array.isArray(body) ? body : [body]) as Array<{ id: number; method: string }>;
       state.rpcBatches.push(methods);
       res.statusCode = 200;
       res.end(JSON.stringify(respond(methods)));
@@ -113,9 +113,10 @@ describe('collectGen2 — classic happy path', () => {
     try {
       const r = await collectGen2(optsFor(dev.port), CLASSIC_PROFILE);
 
-      // exactly one HTTP request, carrying all four methods in one array
-      expect(dev.rpcBatches).toHaveLength(1);
-      expect(dev.rpcBatches[0].map((m) => m.method)).toEqual(gen2PollMethods('classic'));
+      // one single-object request PER method, fired in parallel
+      const sent = dev.rpcBatches.flat().map((m) => m.method);
+      expect(sent.length).toBe(gen2PollMethods('classic').length);
+      expect([...sent].sort()).toEqual([...gen2PollMethods('classic')].sort());
 
       expect(r.health).toBe('ok');
       const m = r.metrics;
@@ -147,7 +148,7 @@ describe('collectGen2 — modern family', () => {
     const dev = await startMockDevice(fullBatch);
     try {
       const r = await collectGen2(optsFor(dev.port), MODERN_PROFILE);
-      expect(dev.rpcBatches[0].map((m) => m.method)).toEqual(gen2PollMethods('modern'));
+      expect([...dev.rpcBatches.flat().map((m) => m.method)].sort()).toEqual([...gen2PollMethods('modern')].sort());
       expect(r.health).toBe('ok');
       expect(r.metrics['system.swVersion']).toBe('1.4.1');
       expect(r.metrics['shelly.wifiRssiDbm']).toBe(-70);

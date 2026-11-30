@@ -41,7 +41,7 @@ function startMockDevice(
         state.shellyHits += 1;
         out = shellyRoute;
       } else if (req.url === '/rpc' && req.method === 'POST') {
-        const calls = body as Array<{ id: number; method: string }>;
+        const calls = (Array.isArray(body) ? body : [body]) as Array<{ id: number; method: string }>;
         state.rpcCalls.push(calls);
         out = rpcRoute(calls);
       } else {

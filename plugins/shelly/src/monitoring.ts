@@ -218,6 +218,7 @@ export async function collectGen2(
   // Canonical — running firmware version every poll.
   if (isStr(fw?.old_version)) metrics['system.swVersion'] = fw.old_version;
   else if (isStr(devInfo?.fw_version)) metrics['system.swVersion'] = devInfo.fw_version;
+  else if (isStr(devInfo?.ver)) metrics['system.swVersion'] = devInfo.ver;
   else if (isStr(profile.fw)) metrics['system.swVersion'] = profile.fw;
 
   if (isStr(devInfo?.name)) metrics['hostname'] = devInfo.name;
@@ -227,8 +228,17 @@ export async function collectGen2(
   if (isStr(devInfo?.mac)) metrics['shelly.mac'] = devInfo.mac;
   else if (isStr(profile.mac)) metrics['shelly.mac'] = profile.mac;
 
-  const sys = (status?.sys ?? null) as Record<string, unknown> | null;
-  if (sys && isNum(sys.uptime)) metrics['shelly.uptimeSeconds'] = sys.uptime;
+  // Gen2+ status is normally { sys: {...} }; the Wall Display's modern
+  // Sys.GetStatus is FLAT (uptime/ram at top level), so when there is no
+  // nested `sys`, treat the whole status object as the sys container.
+  const nestedSys = (status?.sys ?? null) as Record<string, unknown> | null;
+  const sys =
+    nestedSys && typeof nestedSys === 'object'
+      ? nestedSys
+      : status && typeof status === 'object'
+        ? (status as Record<string, unknown>)
+        : null;
+  if (isNum(sys?.uptime)) metrics['shelly.uptimeSeconds'] = sys.uptime;
   if (sys && isNum(sys.temperature_c) && sys.temperature_c >= OVERTEMP_C) {
     warnings.push(`overtemperature (${sys.temperature_c} °C)`);
   }

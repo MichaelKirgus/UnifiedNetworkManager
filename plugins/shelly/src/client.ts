@@ -5,9 +5,10 @@
  *   - Gen1 (ESP8266, fw 3.x–4.x): legacy REST — GET /shelly, GET /status,
  *     GET /settings/sta, GET /ota[?update=true], POST /reboot.
  *   - Gen2+ (Plus/Pro/Wave/Gen3/Gen4, fw 1.x & 2.x+): JSON-RPC 2.0 over a
- *     single POST /rpc endpoint. The device accepts request ARRAYS (batches),
- *     so one round-trip can collect everything — the plugin polls with exactly
- *     one batched request per device per poll.
+ *     single POST /rpc endpoint. We send ONE single-object request per method,
+ *     in parallel: some devices (notably the Shelly Wall Display, fw 2.x) close
+ *     the socket on multi-request ARRAY bodies ("socket hang up"), which drops
+ *     every metric — the canonical single-object form works on all of them.
  *
  * This module is transport-only: it resolves the base URL (shared SDK resolver,
  * explicit scheme in the address wins), sends requests with a hard timeout cap
@@ -184,60 +185,79 @@ export interface RpcMethodResult {
   error?: { code: number; message: string };
 }
 
-/** Outcome of one POST /rpc round-trip (always sent as a batch). */
+/** Outcome of a set of POST /rpc calls — one single-object request per method,
+ *  fired in parallel. */
 export interface ShellyRpcResponse {
-  /** true when the transport succeeded AND the body was well-formed RPC. */
+  /** true when at least one call reached the device and answered well-formed. */
   ok: boolean;
   status: number;
-  /** Per-method results in CALL ORDER (matched by request id). */
+  /** Per-method results in CALL ORDER. */
   results: RpcMethodResult[];
   setCookies: string[];
   errorKind?: ShellyErrorKind;
   error?: string;
 }
 
+/** Discriminated outcome of one per-method POST /rpc call. */
+type RpcSettled =
+  | { kind: 'transport'; status: number; errorKind?: ShellyErrorKind; error?: string }
+  | { kind: 'malformed'; status: number }
+  | { kind: 'ok'; item: Record<string, unknown>; setCookies: string[] };
+
 /**
- * Executes `methods` in ONE POST /rpc round-trip. The device echoes the
- * request ids back, so responses are matched by id — order-independent.
+ * Executes `methods` against POST /rpc — ONE single-object request per method,
+ * fired in PARALLEL (the canonical JSON-RPC 2.0 form). Results come back in
+ * CALL ORDER. A transport failure on EVERY method is reported as a top-level
+ * unreachable/auth-rejected; a failure on some methods degrades only those
+ * metrics while the rest still populate.
+ *
+ * Why not one batched array? Some Gen2+ devices — notably the Shelly Wall
+ * Display (fw 2.x) — close the socket on multi-request ARRAY bodies ("empty
+ * reply" / "socket hang up"), so a single batched poll drops every metric and
+ * the firmware check fails. They DO accept the standard single-object form, as
+ * do all other Gen2+ devices (arrays are an optional extension). Firing one
+ * object per method in parallel keeps wall-clock latency ≈ one round-trip.
  */
 export async function rpc(
   opts: ShellyClientOptions,
   methods: RpcMethodCall[],
   auth?: ShellyAuth,
 ): Promise<ShellyRpcResponse> {
-  const body = methods.map((m, i) => ({
-    jsonrpc: '2.0',
-    id: i + 1,
-    method: m.method,
-    params: m.params ?? {},
-  }));
+  if (methods.length === 0) return { ok: true, status: 200, results: [], setCookies: [] };
 
-  const r = await doRequest<unknown>(opts, 'post', '/rpc', body, auth);
+  const settled = await Promise.all(
+    methods.map(async (m, i): Promise<RpcSettled> => {
+      const body = { jsonrpc: '2.0', id: i + 1, method: m.method, params: m.params ?? {} };
+      const r = await doRequest<unknown>(opts, 'post', '/rpc', body, auth);
+      if (r.errorKind) return { kind: 'transport', status: r.status, errorKind: r.errorKind, error: r.error };
+      if (!r.ok) return { kind: 'malformed', status: r.status };
+      // A single-object request is answered with a single object — or, on devices
+      // that echo the batch shape, a one-element array. Either carries result|error.
+      const item = Array.isArray(r.data) ? r.data[0] : r.data;
+      if (!item || typeof item !== 'object') return { kind: 'malformed', status: r.status };
+      // A valid JSON-RPC 2.0 response carries exactly one of result|error.
+      if (!('result' in item) && !('error' in item)) return { kind: 'malformed', status: r.status };
+      return { kind: 'ok', item: item as Record<string, unknown>, setCookies: r.setCookies };
+    }),
+  );
 
-  if (r.errorKind) {
-    return { ok: false, status: r.status, results: [], setCookies: r.setCookies, errorKind: r.errorKind, error: r.error };
-  }
-  if (!r.ok || !Array.isArray(r.data)) {
-    return {
-      ok: false,
-      status: r.status,
-      results: [],
-      setCookies: r.setCookies,
-      error: Array.isArray(r.data) ? undefined : r.error ?? 'malformed JSON-RPC response (expected an array)',
-    };
-  }
-
-  const byId = new Map<number, { id?: unknown; result?: unknown; error?: { code: number; message: string } }>();
-  for (const item of r.data as Array<Record<string, unknown>>) {
-    if (item && typeof item.id === 'number') byId.set(item.id as number, item);
+  const transports = settled.filter((c) => c.kind === 'transport');
+  if (transports.length === settled.length) {
+    const first = transports[0];
+    return { ok: false, status: first.status, results: [], setCookies: [], errorKind: first.errorKind, error: first.error };
   }
 
-  const results: RpcMethodResult[] = methods.map((_, i) => {
-    const item = byId.get(i + 1);
-    if (!item) return { ok: false, error: { code: -32603, message: 'no response for method' } };
-    if (item.error) return { ok: false, error: item.error };
-    return { ok: true, result: item.result };
+  const results: RpcMethodResult[] = settled.map((c): RpcMethodResult => {
+    if (c.kind === 'transport') return { ok: false, error: { code: -32000, message: c.error ?? 'no response for method' } };
+    if (c.kind === 'malformed') return { ok: false, error: { code: -32603, message: 'malformed JSON-RPC response (expected a result or error object)' } };
+    const err = c.item.error;
+    if (err && typeof err === 'object') {
+      const e = err as { code?: number; message?: string };
+      return { ok: false, error: { code: typeof e.code === 'number' ? e.code : -32603, message: e.message ?? 'RPC error' } };
+    }
+    return { ok: true, result: c.item.result };
   });
 
-  return { ok: true, status: r.status, results, setCookies: r.setCookies };
+  const setCookies = settled.flatMap((c) => (c.kind === 'ok' ? c.setCookies : []));
+  return { ok: true, status: 200, results, setCookies };
 }
