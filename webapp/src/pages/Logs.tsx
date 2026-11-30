@@ -149,6 +149,21 @@ export default function Logs() {
         ),
     },
     {
+      header: 'Sender',
+      key: 'senderIp',
+      width: 150,
+      sortable: false,
+      exportValue: (row) => row.senderIp ?? '',
+      render: (row) =>
+        row.source === 'device' && row.senderIp ? (
+          <span className="font-mono text-xs" title="Network origin of the syslog packet (socket remote address)">
+            {row.senderIp}
+          </span>
+        ) : (
+          <span className="text-xs text-faint">—</span>
+        ),
+    },
+    {
       header: 'Appname',
       key: 'appname',
       width: 180,

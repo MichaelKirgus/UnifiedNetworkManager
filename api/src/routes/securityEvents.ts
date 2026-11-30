@@ -59,7 +59,8 @@ router.get('/security-events', requireAuth, requirePermission('security:read'), 
         like(schema.securityEvents.appname, pat),
         like(schema.securityEvents.facility, pat),
         like(schema.securityEvents.srcIp, pat),
-        like(schema.securityEvents.dstIp, pat)
+        like(schema.securityEvents.dstIp, pat),
+        like(schema.securityEvents.senderIp, pat)
       );
     }
 
@@ -125,6 +126,7 @@ router.get('/security-events', requireAuth, requirePermission('security:read'), 
         facility: r.facility,
         hostname: r.hostname,
         appname: r.appname,
+        senderIp: r.senderIp,
         srcIp: r.srcIp,
         dstIp: r.dstIp,
         message: r.message,

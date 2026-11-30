@@ -262,7 +262,7 @@ router.get(
         if (q.deviceId) deviceClauses.push(`"deviceId" = ${ph(q.deviceId)}`);
         if (pat) {
           deviceClauses.push(
-            `("message" ILIKE ${ph(pat)} OR "hostname" ILIKE ${ph(pat)} OR "appname" ILIKE ${ph(pat)} OR "facility" ILIKE ${ph(pat)} OR "srcIp" ILIKE ${ph(pat)} OR "dstIp" ILIKE ${ph(pat)})`
+            `("message" ILIKE ${ph(pat)} OR "hostname" ILIKE ${ph(pat)} OR "appname" ILIKE ${ph(pat)} OR "facility" ILIKE ${ph(pat)} OR "srcIp" ILIKE ${ph(pat)} OR "dstIp" ILIKE ${ph(pat)} OR "senderIp" ILIKE ${ph(pat)})`
           );
         }
         if (allowed !== null) deviceClauses.push(`"deviceId" IN ${inList([...allowed])}`);
@@ -275,12 +275,12 @@ router.get(
       const sides: string[] = [];
       if (wantPlugin) {
         sides.push(
-          `SELECT 'plugin'::text AS source, id, level, message, context, "pluginId", "deviceId", NULL::text AS appname, NULL::text AS hostname, "emittedAt" AS sort_key FROM plugin_logs${pluginClauses.length ? ` WHERE ${pluginClauses.join(' AND ')}` : ''}`
+          `SELECT 'plugin'::text AS source, id, level, message, context, "pluginId", "deviceId", NULL::text AS appname, NULL::text AS hostname, NULL::text AS "senderIp", "emittedAt" AS sort_key FROM plugin_logs${pluginClauses.length ? ` WHERE ${pluginClauses.join(' AND ')}` : ''}`
         );
       }
       if (wantDevice) {
         sides.push(
-          `SELECT 'device'::text AS source, id, level, message, NULL::text AS context, "pluginId", "deviceId", appname, hostname, to_char(to_timestamp("tsMs" / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sort_key FROM security_events${deviceClauses.length ? ` WHERE ${deviceClauses.join(' AND ')}` : ''}`
+          `SELECT 'device'::text AS source, id, level, message, NULL::text AS context, "pluginId", "deviceId", appname, hostname, "senderIp", to_char(to_timestamp("tsMs" / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sort_key FROM security_events${deviceClauses.length ? ` WHERE ${deviceClauses.join(' AND ')}` : ''}`
         );
       }
 
@@ -305,6 +305,7 @@ router.get(
         deviceId: string | null;
         appname: string | null;
         hostname: string | null;
+        senderIp: string | null;
         sort_key: string;
       }>;
       const total = Number(countRes.rows[0]?.n ?? 0);
@@ -333,6 +334,7 @@ router.get(
           deviceName: r.deviceId ? (deviceNameById.get(r.deviceId) ?? null) : null,
           appname: r.appname ?? null,
           hostname: r.hostname ?? null,
+          senderIp: r.senderIp ?? null,
         })),
         total,
         ...envelopePage(pg, total),

@@ -56,6 +56,7 @@ import { startTelemetryRetentionWorker } from './workers/telemetryRetention';
 import { startFirewallEventRetentionWorker } from './workers/firewallEventRetention';
 import { startDnsQueryRetentionWorker } from './workers/dnsQueryRetention';
 import { startSecurityEventRetentionWorker } from './workers/securityEventRetention';
+import { initDeviceIndex } from './deviceIndex';
 import { startHostStateRetentionWorker } from './workers/hostStateRetention';
 import { startPluginDiscovery } from './plugins/discovery';
 import { startPlanExecutorWorker } from './workers/planExecutor';
@@ -419,6 +420,11 @@ async function main(): Promise<void> {
     } else {
       console.log('[api] UNM_TLS not set — skipping API self-enrollment (plain HTTP only)');
     }
+
+    // In-memory device index for syslog sender-IP attribution (deviceIndex.ts).
+    // Runs on EVERY replica — any of them can serve POST /plugin/security-events —
+    // and refreshes itself every 60s; the first build is fire-and-forget.
+    initDeviceIndex();
 
     void runAsLeader(LEADER_KEYS.telemetry, 'telemetry', () => startTelemetryWorker()).then((stop) => workerStops.push(stop));
     void runAsLeader(LEADER_KEYS.planExecutor, 'planExecutor', () => startPlanExecutorWorker()).then((stop) => workerStops.push(stop));

@@ -1922,6 +1922,8 @@ export interface UnifiedLogEntry {
   appname?: string | null;
   /** Device rows only — originating hostname (management address). */
   hostname?: string | null;
+  /** Device rows only — network origin of the syslog packet (socket remote address); set by the collector. */
+  senderIp?: string | null;
   /** Plugin rows only — structured details ({endpoint, httpStatus, ...}). */
   context?: Record<string, unknown> | null;
 }

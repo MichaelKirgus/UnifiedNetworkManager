@@ -4,6 +4,8 @@ import { db } from '../db';
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import * as schema from '../db/schema';
+import { resolveDeviceByAddress, resolveDeviceByName } from '../deviceIndex';
+import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
  * Internal, plugin-facing routes.
@@ -864,13 +866,19 @@ export function internalRouter() {
   // the plugin). Append-only log: rows are inserted with on-conflict-ignore
   // keyed on vendorEventId (the plugin's stable hash of host+ts+message), so a
   // re-sent batch after a lost ack is harmless. Growth is bounded by the
-  // security-event retention worker (securityEventRetentionDays). The API
-  // resolves each row's deviceId from its originating hostname — hosts table
-  // first (hostname or IP match, newest lastSeenAt wins), then devices
-  // (name/managementAddress) — so the plugin stays device-agnostic. Plugins
-  // that already know their own device scope (e.g. generic-ssh file-tail) may
-  // send a top-level `deviceId` instead; it is used as the fallback for rows
-  // whose hostname does not resolve (a per-row `deviceId` still wins).
+  // security-event retention worker (securityEventRetentionDays).
+  //
+  // Device attribution — per row, in precedence order:
+  //   1. per-row `deviceId` (the plugin knows its own device scope),
+  //   2. top-level `body.deviceId` (the sender's explicit scope),
+  //   3. the packet's SENDER ADDRESS (`senderIp`) via the in-memory device
+  //      index — registered devices first (primary managementAddress +
+  //      secondary IPs), then discovered hosts,
+  //   4. the syslog hostname via the same index.
+  // Steps 3+4 are governed by the `syslogSenderIpAttribution` system setting
+  // (auto | hostname | off). Every lookup hits an in-memory map refreshed on a
+  // 60s timer (deviceIndex.ts) — NO database queries on this path, so ingest
+  // throughput is independent of how huge the known-hosts table gets.
   const MAX_SECURITY_EVENTS_PER_REQUEST = 5_000;
   router.post('/plugin/security-events', pluginAuth, async (req: Request, res: Response) => {
     const body = req.body ?? {};
@@ -890,9 +898,14 @@ export function internalRouter() {
       }
 
       // Optional top-level device scope (mirrors /plugin/firewall-events): the
-      // sender already knows which device the rows belong to, so hostname
-      // resolution is only a fallback for rows it cannot attribute itself.
+      // sender already knows which device the rows belong to, so address/
+      // hostname resolution is only a fallback for rows it cannot attribute.
       const topDeviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+
+      // Attribution mode for this batch (short-TTL cached read — no DB round trip).
+      const attributionRaw = await getEffectiveSettingValue('syslogSenderIpAttribution');
+      const attribution =
+        attributionRaw === 'hostname' || attributionRaw === 'off' ? attributionRaw : 'auto';
 
       let accepted = 0;
       const batch = events.slice(0, MAX_SECURITY_EVENTS_PER_REQUEST);
@@ -915,38 +928,6 @@ export function internalRouter() {
         return LEVELS.includes(l) ? l : 'info';
       };
 
-      // Hostname → deviceId resolution for the whole batch (two small queries).
-      const hostnames = new Set<string>();
-      for (const e of batch) {
-        if (!e || typeof e !== 'object') continue;
-        const h = str(e.hostname, 255);
-        if (h) hostnames.add(h);
-      }
-      const deviceByHost = new Map<string, string>();
-      if (hostnames.size > 0) {
-        const names = [...hostnames];
-        // Inventory hosts first — hostname OR IP match; newest sighting wins.
-        const hostRows = await db.query.hosts.findMany({
-          where: or(inArray(schema.hosts.hostname, names), inArray(schema.hosts.ip, names)),
-          orderBy: [desc(schema.hosts.lastSeenAt)],
-        });
-        for (const h of hostRows) {
-          if (h.hostname && !deviceByHost.has(h.hostname)) deviceByHost.set(h.hostname, h.deviceId);
-          if (!deviceByHost.has(h.ip)) deviceByHost.set(h.ip, h.deviceId);
-        }
-        // Fallback: the devices table itself (name or management address).
-        const unresolved = names.filter((n) => !deviceByHost.has(n));
-        if (unresolved.length > 0) {
-          const devRows = await db.query.devices.findMany({
-            where: or(inArray(schema.devices.name, unresolved), inArray(schema.devices.managementAddress, unresolved)),
-          });
-          for (const d of devRows) {
-            if (!deviceByHost.has(d.name)) deviceByHost.set(d.name, d.id);
-            if (!deviceByHost.has(d.managementAddress)) deviceByHost.set(d.managementAddress, d.id);
-          }
-        }
-      }
-
       const rows = [];
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
@@ -956,23 +937,29 @@ export function internalRouter() {
         if (!vendorEventId || !message || !Number.isFinite(tsMsRaw)) continue; // unusable row — skip
 
         const hostname = str(e.hostname, 255) ?? '';
+        const senderIp = str(e.senderIp, 64);
         // Precedence: per-row deviceId > sender's top-level scope (explicit —
         // the plugin was handed this device id by the API at poll time) >
-        // hostname inference. Legacy senders omit body.deviceId → unchanged.
-        const rowDeviceId =
-          str(e.deviceId, 128) ??
-          (topDeviceId || (hostname ? deviceByHost.get(hostname) : undefined)) ??
-          null;
+        // packet sender address (auto mode) > hostname inference. Legacy
+        // senders omit body.deviceId/senderIp → behavior unchanged.
+        let rowDeviceId = str(e.deviceId, 128) ?? (topDeviceId || undefined);
+        if (!rowDeviceId && attribution !== 'hostname' && senderIp) {
+          rowDeviceId = resolveDeviceByAddress(senderIp) ?? undefined;
+        }
+        if (!rowDeviceId && attribution !== 'off') {
+          rowDeviceId = hostname ? (resolveDeviceByName(hostname) ?? undefined) : undefined;
+        }
         rows.push({
           id: uuidv4(),
           pluginId,
-          deviceId: rowDeviceId,
+          deviceId: rowDeviceId ?? null,
           tsMs: Math.trunc(tsMsRaw),
           level: levelOf(e.level),
           severity: str(e.severity, 32)?.toLowerCase() ?? null,
           facility: str(e.facility, 64)?.toLowerCase() ?? null,
           hostname: hostname || null,
           appname: str(e.appname, 128) ?? null,
+          senderIp,
           srcIp: str(e.srcIp, 64) ?? null,
           dstIp: str(e.dstIp, 64) ?? null,
           message,

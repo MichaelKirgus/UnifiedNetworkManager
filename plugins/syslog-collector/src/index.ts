@@ -6,9 +6,11 @@
  * routers, switches), parses each line (RFC 5424 or BSD — sniffed per line),
  * maps the syslog severity onto UNM's four log levels, extracts src/dst IPs from
  * well-known vendor message shapes and pushes normalized batches to the UNM
- * API's internal POST /plugin/security-events endpoint. The API resolves each
- * row's deviceId from its hostname (hosts table first, then devices) — this
- * plugin stays device-agnostic.
+ * API's internal POST /plugin/security-events endpoint. Each row carries the
+ * packet's sender address (`senderIp`, socket remote address); the API
+ * attributes rows to devices from it (registered device primary/secondary IPs
+ * first, then discovered hosts) with hostname as the fallback — this plugin
+ * stays device-agnostic.
  *
  * Backpressure model: the UDP/TCP receive path NEVER blocks on the API. Parsed
  * rows go into a bounded in-memory queue; overflow drops the OLDEST rows
@@ -134,6 +136,8 @@ interface SecurityEventRow {
   appname: string | null;
   srcIp: string | null;
   dstIp: string | null;
+  /** Network origin of the packet (socket remote address) — the API uses it to attribute rows to devices. */
+  senderIp: string | null;
   message: string;
   /** Stable dedup key — sha1(hostname|tsMs|message); the API ignores re-sends. */
   vendorEventId: string;
@@ -164,8 +168,16 @@ function enqueue(row: SecurityEventRow): void {
   }
 }
 
+/** Normalize a socket address for storage/lookup (strip IPv4-mapped `::ffff:` prefix). */
+function normalizeSenderAddr(a: string | undefined): string | null {
+  if (!a) return null;
+  const t = a.trim();
+  if (t.startsWith('::ffff:')) return t.slice(7); // dual-stack TCP may report IPv4 as ::ffff:x.x.x.x
+  return t === '' ? null : t;
+}
+
 /** Parse one received line and enqueue the normalized row. */
-function handleLine(line: string): void {
+function handleLine(line: string, senderIp: string | null = null): void {
   const parsed = parseSyslogLine(line);
   if (!parsed) {
     stats.parseErrorsTotal += 1;
@@ -189,6 +201,7 @@ function handleLine(line: string): void {
     appname: parsed.appname || null,
     srcIp: ips?.srcIp ?? null,
     dstIp: ips?.dstIp ?? null,
+    senderIp,
     message: parsed.message,
     vendorEventId: crypto.createHash('sha1').update(`${parsed.hostname}|${parsed.tsMs}|${parsed.message}`).digest('hex'),
   });
@@ -201,13 +214,16 @@ function startUdpSocket(): void {
   // Large receive buffer — syslog bursts are the norm, not the exception.
   try { sock.setRecvBufferSize(8 * 1024 * 1024); } catch { /* best effort */ }
 
-  sock.on('message', (msg) => {
+  sock.on('message', (msg, rinfo) => {
+    // rinfo.address = network origin of this datagram — used by the API for
+    // device attribution (senderIp), independent of the syslog hostname.
+    const senderIp = normalizeSenderAddr(rinfo.address);
     const text = msg.toString('utf8');
     // A datagram normally carries one line, but multi-line payloads happen.
     for (const line of text.split('\n')) {
       if (line.trim() === '') continue;
       stats.messagesReceivedTotal += 1;
-      handleLine(line);
+      handleLine(line, senderIp);
     }
   });
   sock.on('error', (err) => {
@@ -224,6 +240,9 @@ function startUdpSocket(): void {
 
 function startTcpServer(): void {
   const srv = net.createServer((socket: net.Socket) => {
+    // Network origin for every line on this connection — used by the API for
+    // device attribution (senderIp), independent of the syslog hostname.
+    const senderIp = normalizeSenderAddr(socket.remoteAddress);
     let buf = '';
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
@@ -240,7 +259,7 @@ function startTcpServer(): void {
         buf = buf.slice(idx + 1);
         if (line.trim() === '') continue;
         stats.messagesReceivedTotal += 1;
-        handleLine(line);
+        handleLine(line, senderIp);
       }
     });
     socket.on('error', () => { /* client disconnects are normal — don't crash */ });

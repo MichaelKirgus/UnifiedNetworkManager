@@ -772,6 +772,11 @@ export const securityEvents = pgTable(
     facility: text('facility'),
     hostname: text('hostname'),
     appname: text('appname'),
+    // Network-layer origin of the syslog packet (socket remote address, set by
+    // the collector) — distinct from srcIp/dstIp, which are IPs PARSED FROM THE
+    // MESSAGE CONTENT (e.g. a firewall log's own src/dst fields). NULL for
+    // senders that don't report it (legacy plugins, file-tail sources).
+    senderIp: text('senderIp'),
     srcIp: text('srcIp'),
     dstIp: text('dstIp'),
     // Full parsed message text — what the log trigger's regex matches.

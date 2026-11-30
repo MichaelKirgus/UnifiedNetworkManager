@@ -1782,10 +1782,12 @@ export async function initDb(): Promise<void> {
   // log: `level` is the syslog severity normalized to UNM levels so the
   // automation log trigger's level filter works uniformly across all three
   // sources; `severity`/`facility` keep the raw RFC5424 names for display.
-  // deviceId is resolved at ingest from the originating hostname (hosts table,
-  // then devices name/managementAddress) — NULL when unresolvable. Dedupe key
-  // = vendorEventId (plugin-computed stable hash of host+ts+message), so a
-  // re-sent batch after a lost ack is harmless. Swept after
+  // deviceId is resolved at ingest from an in-memory index (deviceIndex.ts):
+  // per-row/top-level deviceId, then the packet sender address (registered
+  // device primary/secondary IPs, then discovered hosts), then hostname —
+  // NULL when unresolvable. `senderIp` stores the packet's network origin.
+  // Dedupe key = vendorEventId (plugin-computed stable hash of host+ts+message),
+  // so a re-sent batch after a lost ack is harmless. Swept after
   // securityEventRetentionDays (workers/securityEventRetention.ts).
   await pool.query(`
     CREATE TABLE IF NOT EXISTS security_events (
@@ -1798,11 +1800,14 @@ export async function initDb(): Promise<void> {
       facility TEXT,
       hostname TEXT,
       appname TEXT,
+      "senderIp" TEXT,
       "srcIp" TEXT,
       "dstIp" TEXT,
       message TEXT NOT NULL,
       "vendorEventId" TEXT NOT NULL
     )`);
+  // Defensive migration for existing installs (pre-senderIp schema).
+  await pool.query(`ALTER TABLE security_events ADD COLUMN IF NOT EXISTS "senderIp" TEXT`);
   await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_security_events_vendor
       ON security_events ("pluginId", "vendorEventId")`);

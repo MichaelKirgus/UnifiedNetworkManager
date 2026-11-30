@@ -305,6 +305,17 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'How many days of ingested syslog security events are kept before the hourly retention sweep deletes them. Devices forward their logs to the syslog-collector plugin (UDP/TCP 514); raise this if you want a longer audit trail for automation log triggers and future threat-intel matching.',
   },
   {
+    key: 'syslogSenderIpAttribution',
+    label: 'Syslog device attribution mode',
+    type: 'string',
+    category: 'Security',
+    default: 'auto',
+    envVar: 'SYSLOG_SENDER_IP_ATTRIBUTION',
+    pattern: '^(auto|hostname|off)$',
+    help:
+      'How ingested syslog events are attributed to a device. "auto" (default): the packet\'s sender address is matched against registered devices first (primary managementAddress + secondary IPs), then discovered hosts, with hostname as the fallback for unknown senders. "hostname": legacy mode — only the syslog hostname field is used. "off": no automatic attribution at all; only explicit device ids sent by the plugin are stored. Resolution uses an in-memory index refreshed every 60s, so it stays fast even on networks with thousands of known hosts.',
+  },
+  {
     key: 'hostStateRetentionDays',
     label: 'Host state snapshot retention',
     type: 'integer',
