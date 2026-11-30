@@ -77,7 +77,7 @@ function fullBatch(methods: Array<{ id: number; method: string }>): RpcItem[] {
           jsonrpc: '2.0',
           id: m.id,
           result: {
-            sys: { uptime: 98765 },
+            sys: { uptime: 98765, ram_free: 1000000, ram_size: 2000000, fs_free: 5000000, fs_size: 8000000 },
             relay: [{ id: 0, ison: true }],
             powermeter: [{ id: 0, voltage: 230.1, current: 0.54, power: 123.4, energy: { total: 5.6 } }],
           },
@@ -137,6 +137,11 @@ describe('collectGen2 — classic happy path', () => {
       expect(m['shelly.relay0On']).toBe(1);
       expect(m['shelly.powerW']).toBe(123.4);
       expect(m['shelly.energyWh']).toBe(5600); // 5.6 kWh → Wh
+      // RAM + Flash usage gauges (the Metrics-column headline metrics)
+      expect(m['shelly.ramFreeBytes']).toBe(1000000);
+      expect(m['shelly.ramUsedPct']).toBe(50); // (2000000-1000000)/2000000
+      expect(m['shelly.fsFreeBytes']).toBe(5000000);
+      expect(m['shelly.fsUsedPct']).toBe(37.5); // (8000000-5000000)/8000000
     } finally {
       await dev.close();
     }
@@ -269,6 +274,9 @@ describe('collectGen2 — /shelly fallback when POST /rpc is unavailable', () =>
       expect(r.metrics['shelly.uptimeSeconds']).toBe(6074734);
       expect(r.metrics['shelly.ramFreeBytes']).toBe(80828816);
       expect(r.metrics['shelly.ramTotalBytes']).toBe(134217728);
+      expect(r.metrics['shelly.ramUsedPct']).toBe(39.8); // (134217728-80828816)/134217728
+      expect(r.metrics['shelly.fsFreeBytes']).toBe(4711178240);
+      expect(r.metrics['shelly.fsUsedPct']).toBe(13.6); // (5450461184-4711178240)/5450461184
       expect(r.warnings.some((w) => /JSON-RPC endpoint unavailable/.test(w))).toBe(true);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));

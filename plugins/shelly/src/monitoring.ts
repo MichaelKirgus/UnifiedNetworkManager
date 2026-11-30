@@ -47,6 +47,12 @@ function isStr(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
 }
 
+/** Used percentage from a (free, total) pair — rounded to 1 decimal. Undefined when either value is missing or total <= 0. */
+function usedPct(free: number | undefined, total: number | undefined): number | undefined {
+  if (!isNum(free) || !isNum(total) || total <= 0) return undefined;
+  return Math.round(((total - free) / total) * 1000) / 10;
+}
+
 /** Health for a transport-level failure — unreachable vs auth-rejected. */
 export function failureHealth(r: { ok: boolean; status: number; errorKind?: ShellyErrorKind; error?: string }): Pick<CollectResult, 'health' | 'error'> {
   if (r.errorKind === 'auth-rejected') {
@@ -152,6 +158,8 @@ export async function collectGen1(
   if (isNum(s.ram_free) && isNum(s.ram_total)) {
     metrics['shelly.ramFreeBytes'] = s.ram_free;
     metrics['shelly.ramTotalBytes'] = s.ram_total;
+    const ramPct = usedPct(s.ram_free, s.ram_total);
+    if (ramPct !== undefined) metrics['shelly.ramUsedPct'] = ramPct;
     // The device ships its own low-RAM threshold — use it when present.
     const threshold = isNum(s.ram_lwm) ? s.ram_lwm : 4096;
     if (s.ram_free <= threshold) warnings.push(`RAM low (${s.ram_free} B free, threshold ${threshold} B)`);
@@ -159,8 +167,9 @@ export async function collectGen1(
 
   if (isNum(s.fs_free) && isNum(s.fs_size)) {
     metrics['shelly.fsFreeBytes'] = s.fs_free;
-    const usedPct = ((s.fs_size - s.fs_free) / s.fs_size) * 100;
-    if (usedPct >= FLASH_FULL_PCT) warnings.push(`flash nearly full (${usedPct.toFixed(1)}% used)`);
+    const fsUsed = usedPct(s.fs_free, s.fs_size);
+    if (fsUsed !== undefined) metrics['shelly.fsUsedPct'] = fsUsed;
+    if ((fsUsed ?? 0) >= FLASH_FULL_PCT) warnings.push(`flash nearly full (${(fsUsed ?? 0).toFixed(1)}% used)`);
   }
 
   addWifiMetrics(metrics, s.wifi_sta ?? null, warnings);
@@ -245,8 +254,22 @@ export async function collectGen2(
 
   // RAM when the firmware reports it (not all generations do). Field names
   // per the official Gen2+ Sys.GetStatus docs: ram_free / ram_size (bytes).
-  if (sys && isNum(sys.ram_free)) metrics['shelly.ramFreeBytes'] = sys.ram_free;
-  if (sys && isNum(sys.ram_size)) metrics['shelly.ramTotalBytes'] = sys.ram_size;
+  if (sys) {
+    const rf = isNum(sys.ram_free) ? sys.ram_free : undefined;
+    const rs = isNum(sys.ram_size) ? sys.ram_size : undefined;
+    if (rf !== undefined) metrics['shelly.ramFreeBytes'] = rf;
+    if (rs !== undefined) metrics['shelly.ramTotalBytes'] = rs;
+    const ramPct = usedPct(rf, rs);
+    if (ramPct !== undefined) metrics['shelly.ramUsedPct'] = ramPct;
+
+    // Flash — modern Sys.GetStatus reports fs_free / fs_size flat; classic nests
+    // them under sys. The shape-tolerant `sys` above covers both layouts.
+    const ff = isNum(sys.fs_free) ? sys.fs_free : undefined;
+    const fsz = isNum(sys.fs_size) ? sys.fs_size : undefined;
+    if (ff !== undefined) metrics['shelly.fsFreeBytes'] = ff;
+    const flashPct = usedPct(ff, fsz);
+    if (flashPct !== undefined) metrics['shelly.fsUsedPct'] = flashPct;
+  }
 
   // WLAN — first-class: RSSI gauge + SSID/channel/BSSID/station IP.
   addWifiMetrics(metrics, wifi ?? null, warnings);
@@ -292,12 +315,17 @@ async function collectGen2FromShelly(
   else if (isStr(profile.mac)) metrics['shelly.mac'] = profile.mac;
 
   if (isNum(d.uptime)) metrics['shelly.uptimeSeconds'] = d.uptime;
-  if (isNum(d.ram_free)) metrics['shelly.ramFreeBytes'] = d.ram_free;
-  if (isNum(d.ram_size)) metrics['shelly.ramTotalBytes'] = d.ram_size;
+  const rf = isNum(d.ram_free) ? d.ram_free : undefined;
+  const rs = isNum(d.ram_size) ? d.ram_size : undefined;
+  if (rf !== undefined) metrics['shelly.ramFreeBytes'] = rf;
+  if (rs !== undefined) metrics['shelly.ramTotalBytes'] = rs;
+  const ramPct = usedPct(rf, rs);
+  if (ramPct !== undefined) metrics['shelly.ramUsedPct'] = ramPct;
   if (isNum(d.fs_free) && isNum(d.fs_size)) {
     metrics['shelly.fsFreeBytes'] = d.fs_free;
-    const usedPct = ((d.fs_size - d.fs_free) / d.fs_size) * 100;
-    if (usedPct >= FLASH_FULL_PCT) warnings.push(`flash nearly full (${usedPct.toFixed(1)}% used)`);
+    const fsUsed = usedPct(d.fs_free, d.fs_size);
+    if (fsUsed !== undefined) metrics['shelly.fsUsedPct'] = fsUsed;
+    if ((fsUsed ?? 0) >= FLASH_FULL_PCT) warnings.push(`flash nearly full (${(fsUsed ?? 0).toFixed(1)}% used)`);
   }
 
   return { metrics, health: 'warning', warnings };

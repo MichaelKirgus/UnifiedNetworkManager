@@ -80,6 +80,9 @@ describe('collectGen1 — happy path', () => {
       expect(m['shelly.ramFreeBytes']).toBe(125472);
       expect(m['shelly.ramTotalBytes']).toBe(191800);
       expect(m['shelly.fsFreeBytes']).toBe(823196);
+      // RAM + Flash usage gauges (the Metrics-column headline metrics)
+      expect(m['shelly.ramUsedPct']).toBe(34.6); // (191800-125472)/191800
+      expect(m['shelly.fsUsedPct']).toBe(22.9); // (1067904-823196)/1067904
       // WLAN — first-class metrics
       expect(m['shelly.wifiRssiDbm']).toBe(-73);
       expect(m['shelly.wifiSsid']).toBe('Home');

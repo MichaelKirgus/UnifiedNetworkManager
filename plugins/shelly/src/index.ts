@@ -115,8 +115,13 @@ const METRIC_DESCRIPTORS: MetricDescriptor[] = [
   { key: 'shelly.ramFreeBytes', label: 'RAM free', unit: 'bytes', format: 'bytes', type: 'number', visualization: 'gauge', group: 'System', color: '#22c55e' },
   { key: 'shelly.ramTotalBytes', label: 'RAM total', unit: 'bytes', format: 'bytes', type: 'number', visualization: 'text', group: 'System' },
   { key: 'shelly.fsFreeBytes', label: 'Flash free', unit: 'bytes', format: 'bytes', type: 'number', visualization: 'gauge', group: 'System', color: '#ef4444' },
+  // Headline gauges for the device overview table's Metrics column — used
+  // percentage on a 0–100 scale (a free-bytes value has no meaningful ceiling,
+  // so it can't drive a gauge bar). summary:true surfaces them inline.
+  { key: 'shelly.ramUsedPct', label: 'RAM usage', unit: '%', type: 'number', visualization: 'gauge', group: 'System', min: 0, max: 100, color: '#22c55e', summary: true },
+  { key: 'shelly.fsUsedPct', label: 'Flash usage', unit: '%', type: 'number', visualization: 'gauge', group: 'System', min: 0, max: 100, color: '#ef4444', summary: true },
   // WLAN — first-class metrics (the plan's headline monitoring feature).
-  { key: 'shelly.wifiRssiDbm', label: 'WiFi RSSI', unit: 'dBm', type: 'number', visualization: 'gauge', group: 'WiFi', min: -100, max: 0, color: '#8b5cf6' },
+  { key: 'shelly.wifiRssiDbm', label: 'WiFi RSSI', unit: 'dBm', type: 'number', visualization: 'gauge', group: 'WiFi', min: -100, max: 0, color: '#8b5cf6', summary: true },
   { key: 'shelly.wifiSsid', label: 'WiFi SSID', type: 'string', visualization: 'text', group: 'WiFi' },
   { key: 'shelly.wifiChannel', label: 'WiFi channel', type: 'number', visualization: 'text', group: 'WiFi' },
   { key: 'shelly.wifiBssid', label: 'AP MAC (BSSID)', type: 'string', visualization: 'text', group: 'WiFi' },

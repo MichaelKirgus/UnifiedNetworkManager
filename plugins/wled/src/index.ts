@@ -112,7 +112,7 @@ const METRIC_DESCRIPTORS: MetricDescriptor[] = [
   { key: 'wled.ledCount', label: 'LED count', type: 'number', visualization: 'text', group: 'LEDs' },
   { key: 'wled.ledPowerMa', label: 'LED power (mA)', unit: 'mA', type: 'number', visualization: 'plot', group: 'LEDs', color: '#f59e0b' },
   { key: 'wled.uptimeSeconds', label: 'Uptime', unit: 's', format: 'duration', type: 'number', visualization: 'text', group: 'System' },
-  { key: 'wled.wifiRssiDbm', label: 'WiFi RSSI', unit: 'dBm', type: 'number', visualization: 'gauge', group: 'WiFi', min: -100, max: 0, color: '#8b5cf6' },
+  { key: 'wled.wifiRssiDbm', label: 'WiFi RSSI', unit: 'dBm', type: 'number', visualization: 'gauge', group: 'WiFi', min: -100, max: 0, color: '#8b5cf6', summary: true },
   { key: 'wled.wifiSignalPercent', label: 'WiFi signal (%)', unit: '%', type: 'number', visualization: 'plot', group: 'WiFi', min: 0, max: 100, color: '#a78bfa' },
   { key: 'wled.wifiChannel', label: 'WiFi channel', type: 'number', visualization: 'text', group: 'WiFi' },
   { key: 'wled.wifiBssid', label: 'AP MAC (BSSID)', type: 'string', visualization: 'text', group: 'WiFi' },
