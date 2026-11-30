@@ -478,8 +478,8 @@ router.get('/networks/suggestions', requireAuth, requirePermission('networks:rea
 });
 
 // GET /hosts - All discovered hosts across devices (ARP/NDP neighbors + DHCP leases).
-// Query params: deviceId, siteId, source ('arp'|'ndp'|'dhcp'|'wlan'), q (search on
-// ip/mac/hostname), and page/pageSize/all/sort/dir for paged mode. The merge into
+// Query params: deviceId, siteId, source ('arp'|'ndp'|'dhcp'|'wlan'|'mac'|'self'|'vm'),
+// q (search on ip/mac/hostname), and page/pageSize/all/sort/dir for paged mode. The merge into
 // one row per MAC happens in JS, so sort + slice are applied to the MERGED list;
 // `q` is matched at the raw-row level pre-merge (a hit on ANY of a host's rows
 // keeps the whole merged host). Legacy callers (no page/pageSize/all) keep the
@@ -488,9 +488,11 @@ router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (req, r
   try {
     const { deviceId, siteId, source } = req.query as Record<string, string | undefined>;
 
-    // 'self' = the appliance's own interfaces (plugins emit them with their hostname).
-    if (source && !['arp', 'ndp', 'dhcp', 'wlan', 'self'].includes(source)) {
-      res.status(400).json({ error: '"source" must be one of: arp, ndp, dhcp, wlan, self' });
+    // 'self' = the appliance's own interfaces (plugins emit them with their hostname);
+    // 'mac' = switch MAC-table rows (IP-less); 'vm' = TrueNAS VM NICs. Every value a
+    // plugin can emit is filterable — the Hosts page offers this as a column filter.
+    if (source && !['arp', 'ndp', 'dhcp', 'wlan', 'mac', 'self', 'vm'].includes(source)) {
+      res.status(400).json({ error: '"source" must be one of: arp, ndp, dhcp, wlan, mac, self, vm' });
       return;
     }
 

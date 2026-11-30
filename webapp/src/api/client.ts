@@ -374,6 +374,11 @@ export interface HostDeviceMember {
   interfaces: string[];
 }
 
+/** Discovery sources a plugin can emit for a host row (GET /hosts `source`).
+ * 'self' = the appliance's own interfaces; 'mac' = switch MAC-table rows
+ * (IP-less); 'vm' = TrueNAS VM NICs. */
+export type HostSource = 'arp' | 'ndp' | 'dhcp' | 'wlan' | 'mac' | 'self' | 'vm';
+
 /** One physical host from the cross-device inventory view.
  * Rows with the same MAC are merged into a single row ACROSS devices and
  * plugins — e.g. a WLAN client on an AP that also appears in the router's ARP
@@ -383,8 +388,8 @@ export interface HostRow {
   mac: string;
   /** All known addresses of this host, IPv4 first. */
   ips: string[];
-  /** Discovery sources that reported this MAC anywhere on the network (e.g. arp + wlan; 'self' = the appliance's own interfaces). */
-  sources: ('arp' | 'ndp' | 'dhcp' | 'wlan' | 'self')[];
+  /** Discovery sources that reported this MAC anywhere on the network (e.g. arp + wlan). */
+  sources: HostSource[];
   hostname?: string | null;
   manufacturer?: string | null;
   /** Lease expiry (when a DHCP lease is known for this MAC). */
@@ -4660,7 +4665,8 @@ export const api = {
   hosts: (params?: {
     deviceId?: string;
     siteId?: string;
-    source?: 'arp' | 'ndp' | 'dhcp' | 'wlan';
+    /** Discovery source — every value a plugin can emit (see GET /hosts). */
+    source?: HostSource;
     q?: string;
     page?: number;
     pageSize?: number;

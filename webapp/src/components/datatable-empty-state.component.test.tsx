@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { ReactElement } from 'react';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { DataTable, type DataTableColumn } from './DataTable';
 
@@ -133,5 +133,76 @@ describe('DataTable empty-state behavior', () => {
     // Fetch strip visible + the narrowing state, not the compact empty card.
     expect(await screen.findByRole('status')).toBeInTheDocument();
     expect(await screen.findByText(/No rows match the current search\/filters/)).toBeInTheDocument();
+  });
+});
+
+describe('DataTable per-column Filter button', () => {
+  // A server-paginated table whose Source column is marked serverFilter —
+  // the shape of the Hosts page after wiring onFiltersChange.
+  const filterableColumns: DataTableColumn<Row>[] = [
+    { header: 'Name', key: 'name' },
+    { header: 'Source', key: 'source', serverFilter: true },
+  ];
+  const rows: Row[] = [{ id: '1', name: 'router.local' }];
+
+  it('server mode WITHOUT onFiltersChange shows NO Filter button (it would be a dead control)', () => {
+    render(
+      renderTable(
+        <DataTable
+          columns={filterableColumns}
+          rows={rows}
+          rowKey={rowKey}
+          storageKey="dt-filter-none"
+          serverPagination={{ ...serverPagination }}
+        />
+      )
+    );
+
+    expect(screen.queryByRole('button', { name: 'Filter' })).not.toBeInTheDocument();
+  });
+
+  it('server mode WITH onFiltersChange + a serverFilter column shows the Filter button and opens a server filter row', async () => {
+    const onFiltersChange = vi.fn();
+    render(
+      renderTable(
+        <DataTable
+          columns={filterableColumns}
+          rows={rows}
+          rowKey={rowKey}
+          storageKey="dt-filter-server"
+          serverPagination={{ ...serverPagination, filters: {}, onFiltersChange }}
+        />
+      )
+    );
+
+    const filterButton = screen.getByRole('button', { name: 'Filter' });
+    fireEvent.click(filterButton);
+
+    // Only the serverFilter-marked column gets an input; it is labelled as a
+    // SERVER-side filter so users know it hits the API, not just this page.
+    expect(await screen.findByLabelText('Filter by Source (applied on the server)')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Filter by Name (applied on the server)')).not.toBeInTheDocument();
+
+    // Typing commits COLUMN KEY → text after the debounce (Hosts maps
+    // `sources` to the API's `source` param).
+    fireEvent.change(screen.getByLabelText('Filter by Source (applied on the server)'), {
+      target: { value: 'dhcp' },
+    });
+    await waitFor(() => expect(onFiltersChange).toHaveBeenCalledWith({ source: 'dhcp' }));
+  });
+
+  it('client mode always shows the Filter button (Devices/Networks behavior)', () => {
+    render(
+      renderTable(
+        <DataTable
+          columns={filterableColumns}
+          rows={rows}
+          rowKey={rowKey}
+          storageKey="dt-filter-client"
+        />
+      )
+    );
+
+    expect(screen.getByRole('button', { name: 'Filter' })).toBeInTheDocument();
   });
 });

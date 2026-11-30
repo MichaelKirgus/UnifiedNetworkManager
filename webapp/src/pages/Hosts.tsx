@@ -7,7 +7,7 @@ import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { IpGroupChips } from '../components/IpGroups';
 import { formatBytes } from '../components/formatMetric';
-import { api, HostRow } from '../api/client';
+import { api, HostRow, HostSource } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 
@@ -73,6 +73,10 @@ export default function Hosts() {
         all: p.pageSize === ALL_PAGES || undefined,
         sort: k === 'mac' || k === 'hostname' || k === 'lastSeenAt' ? k : undefined,
         dir: p.sort?.dir,
+        // Column filter (COLUMN KEY → text): the Source column maps to the API's
+        // `source` param. Trim + lowercase so "Dhcp" behaves like "dhcp"; an
+        // unknown value surfaces the API's 400 message in the page's error line.
+        source: p.filters?.sources ? (p.filters.sources.trim().toLowerCase() as HostSource) : undefined,
       });
       // Paged mode always returns the envelope; guard for safety.
       return Array.isArray(res) ? { rows: res, total: res.length } : { rows: res.rows, total: res.total };
@@ -186,6 +190,9 @@ export default function Hosts() {
       header: 'Source',
       key: 'sources',
       width: 120,
+      // Server-side column filter → the API's `source` param (single value;
+      // e.g. "dhcp"). This is what makes the Filter button appear on this page.
+      serverFilter: true,
       exportValue: (row) => row.sources.join(' '),
       render: (row) => <SourceBadges sources={row.sources} />,
       sortable: false,
@@ -321,6 +328,10 @@ export default function Hosts() {
           // pageSizeOptions omitted → global `tablePageSizeOptions` setting + built-in "All".
           sort: table.sort,
           onSortChange: table.setSort,
+          // Per-column filters (Source column) — applied server-side; the Filter
+          // button appears because a visible column is marked serverFilter.
+          filters: table.filters,
+          onFiltersChange: table.setFilters,
         }}
         autoRefresh={{ intervalMs: 30_000, queries: [table] }}
         emptyMessage="No hosts discovered yet — assign a plugin (e.g. OPNsense) to a device and wait for the next poll."
