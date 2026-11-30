@@ -1,6 +1,7 @@
 import { ReactNode, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
+import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { api, PostgresTableStat, SystemEvent, WorkerRuntime } from '../api/client';
 import { formatMs } from '../components/formatMetric';
@@ -55,6 +56,11 @@ function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: st
  * leadership/error events, a read-only Postgres snapshot (version,
  * connections, table sizes), and the admin-tunable HA settings (poll cadence
  * + concurrency — live effect on the next beat, no restart).
+ *
+ * Laid out as four tabs (Flows pattern): Workers (leadership table +
+ * dispatcher stats + rDNS), Events (leadership/beat trail), Settings (the
+ * tuning form) and Postgres. All tabs share the same queries — switching
+ * never re-fetches.
  */
 export default function Workers() {
   const { formatTime } = useTimeFormat();
@@ -99,6 +105,11 @@ export default function Workers() {
 
   const status = statusQuery.data;
   const canWrite = can('system:write');
+
+  // Page tabs (Flows pattern) — the long scroll split into live engine view,
+  // event trail, tuning form and database health. All tabs share the same
+  // status/settings queries, so switching never re-fetches.
+  const [tab, setTab] = useState<'workers' | 'events' | 'settings' | 'postgres'>('workers');
 
   const workerColumns: DataTableColumn<WorkerRuntime>[] = [
     {
@@ -260,8 +271,21 @@ export default function Workers() {
         )
       }
     >
+      <PageTabs
+        tabs={[
+          { id: 'workers', label: 'Workers', icon: <Activity className="h-3.5 w-3.5" />, count: status?.workers.length ?? null },
+          { id: 'events', label: 'Events', icon: <Cpu className="h-3.5 w-3.5" />, count: status ? status.events.length : null },
+          { id: 'settings', label: 'Settings', icon: <Gauge className="h-3.5 w-3.5" /> },
+          { id: 'postgres', label: 'Postgres', icon: <Database className="h-3.5 w-3.5" />, count: pg?.tables.length ?? null },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
       <div className="space-y-4">
 
+        {/* Workers tab — live engine view: leadership table, dispatcher stats, rDNS. */}
+        {tab === 'workers' && (<>
         {/* Workers table */}
         <section className="rounded-md border border-border bg-card shadow-sm">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
@@ -335,8 +359,10 @@ export default function Workers() {
             </div>
           </section>
         )}
+        </>)}
 
-        {/* HA & worker settings */}
+        {/* Settings tab — HA & worker tuning form. */}
+        {tab === 'settings' && (
         <section className="rounded-md border border-border bg-card shadow-sm">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
             <Gauge className="h-4 w-4 text-muted-foreground" />
@@ -432,9 +458,10 @@ export default function Workers() {
             </div>
           )}
         </section>
+        )}
 
-        {/* Postgres */}
-        {pg && (
+        {/* Postgres tab — database health + table sizes. */}
+        {tab === 'postgres' && (pg ? (
           <section className="rounded-md border border-border bg-card shadow-sm">
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
               <Database className="h-4 w-4 text-muted-foreground" />
@@ -475,9 +502,16 @@ export default function Workers() {
               }}
             />
           </section>
-        )}
+        ) : (
+          <div className="rounded-md border border-border bg-card shadow-sm">
+            <div className="px-4 py-6 text-center text-sm text-faint">
+              {statusQuery.isLoading ? 'Loading Postgres stats…' : 'No Postgres stats reported by this API instance.'}
+            </div>
+          </div>
+        ))}
 
-        {/* Recent events */}
+        {/* Events tab — leadership transitions + beat errors. */}
+        {tab === 'events' && (
         <section className="rounded-md border border-border bg-card shadow-sm">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
             <Cpu className="h-4 w-4 text-muted-foreground" />
@@ -500,6 +534,7 @@ export default function Workers() {
             <div className="px-4 py-6 text-center text-sm text-faint">No events recorded yet</div>
           )}
         </section>
+        )}
       </div>
     </Layout>
   );
