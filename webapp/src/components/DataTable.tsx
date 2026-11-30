@@ -677,7 +677,12 @@ export function DataTable<T>({
     });
   };
 
-  if (!rows || rows.length === 0) {
+  // Truly empty dataset → compact empty state. But when an ACTIVE search or
+  // filter is what emptied the view, keep the FULL card (toolbar with the
+  // search box, header row) and let the body below render the "no rows match"
+  // state with a Clear button — otherwise the whole dataview vanishes and the
+  // user can neither see nor clear the very search that hid it.
+  if ((!rows || rows.length === 0) && !hasActiveNarrowing) {
     return <div className="rounded-md border border-border bg-card p-6 text-center text-sm text-muted-foreground">{emptyMessage}</div>;
   }
 

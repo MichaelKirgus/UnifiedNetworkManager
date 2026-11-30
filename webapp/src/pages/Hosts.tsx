@@ -2,6 +2,7 @@ import { useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
+import { LoadingBar } from '../components/LoadingBar';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { IpGroupChips } from '../components/IpGroups';
@@ -287,10 +288,21 @@ export default function Hosts() {
   return (
     <Layout title="Hosts">
 
+      {/* Initial-load indicator (Flows pattern) — shown until the first page
+          lands; refetches never re-trigger it. Gating the table below on
+          `table.data` also keeps the "no hosts yet" empty card from flashing
+          during that first fetch. */}
+      {!table.data && !table.isError && (
+        <div className="mb-3 shrink-0">
+          <LoadingBar label="Loading hosts…" />
+        </div>
+      )}
+
       {table.isError && (
         <p className="text-sm text-danger-fg">Failed to load hosts: {table.error?.message}</p>
       )}
 
+      {table.data && (
       <DataTable
         columns={columns}
         rows={table.data?.rows ?? []}
@@ -313,6 +325,7 @@ export default function Hosts() {
         autoRefresh={{ intervalMs: 30_000, queries: [table] }}
         emptyMessage="No hosts discovered yet — assign a plugin (e.g. OPNsense) to a device and wait for the next poll."
       />
+      )}
     </Layout>
   );
 }
