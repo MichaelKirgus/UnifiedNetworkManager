@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "ts-node-dev --respawn src/index.ts",
     "build": "tsc",
-    "start": "node dist/src/index.js"
+    "start": "node dist/src/index.js",
+    "test": "node --import tsx --test test/"
   },
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",

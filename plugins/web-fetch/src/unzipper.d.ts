@@ -1,6 +1,6 @@
 /**
  * Minimal type surface for `unzipper` (no @types package is published that
- * matches the API we use). Only what extractMember() touches.
+ * matches the API we use). Only what src/extract.ts touches.
  */
 declare module 'unzipper' {
   export interface ZipFileEntry {

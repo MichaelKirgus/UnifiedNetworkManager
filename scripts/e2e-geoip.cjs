@@ -9,9 +9,11 @@
  *   5. POST /geoip/refresh with each fixture in turn and assert:
  *        - MMDB direct      → active file + top-talkers US/AU enrichment
  *        - dp-ip CSV        → old file pruned (repo count stays 1), DE row appears
- *        - LITE zip         → extracted member becomes the active .csv, range lookup works
- *        - tar.gz archive   → extracted .mmdb is served again
- *        - via proxy (:9198)→ same MMDB through the forward-proxy path
+ *        - LITE zip         → raw zip stored, engine extracts the member at load, range lookup works
+ *        - tar.gz archive   → raw tar.gz stored, engine extracts the MMDB member at load
+ *        - CIDR feed .csv.gz→ ipinfo-lite-style network column, quoted cells, name+code
+ *        - Country CSV bundle (zip) → Blocks ↔ Locations joined by geoname id
+ *        - via proxy (:9198)→ same bundle through the forward-proxy path (deduped)
  *        - 404 URL          → refresh fails (502), previous good file kept serving
  * Usage: node scripts/e2e-geoip.cjs
  */
@@ -234,7 +236,6 @@ async function main() {
   checkCycleOk(st, 'MMDB');
   check('active file set', Boolean(st.activeFileId), `${st.activeFileName} (${st.activeFileSizeBytes} B)`);
   check('file name derived from URL', /geoip-sample\.mmdb-\d{4}-\d{2}-\d{2}$/.test(st.activeFileName ?? ''), st.activeFileName ?? '');
-  const mmdbFileId = st.activeFileId;
 
   let t = await talkerRow('8.8.8.8');
   check('MMDB lookup 8.8.8.8 → US', t?.countryCode === 'US' && t?.countryName === 'United States' && t?.city === 'Mountain View', JSON.stringify({ cc: t?.countryCode, cn: t?.countryName, city: t?.city }));
@@ -264,7 +265,7 @@ async function main() {
   check('refresh returned 200', r.status === 200, JSON.stringify(r.data?.error ?? ''));
   st = await status();
   checkCycleOk(st, 'ZIP');
-  check('zip member extracted + active', /geoip-geoip-lite-ipv4\.csv-\d{4}-\d{2}-\d{2}$/.test(st.activeFileName ?? ''), st.activeFileName ?? '');
+  check('raw zip stored (engine extracts the member at load)', /geoip-lite\.zip-\d{4}-\d{2}-\d{2}$/.test(st.activeFileName ?? ''), st.activeFileName ?? '');
   const zipCount = (await pool.query(`SELECT count(*)::int AS n FROM repo_files WHERE category = 'geoip'`)).rows[0].n;
   check('CSV file pruned after zip fetch', zipCount === 1, `count=${zipCount}`);
 
@@ -280,22 +281,51 @@ async function main() {
   check('refresh returned 200', r.status === 200, JSON.stringify(r.data?.error ?? ''));
   st = await status();
   checkCycleOk(st, 'TAR.GZ');
-  check('tar member extracted + active', /geoip-GeoLite2-City\.mmdb-\d{4}-\d{2}-\d{2}$/.test(st.activeFileName ?? ''), st.activeFileName ?? '');
+  check('raw tar.gz stored (engine extracts the MMDB member at load)', /geoip-archive\.tar\.gz-\d{4}-\d{2}-\d{2}$/.test(st.activeFileName ?? ''), st.activeFileName ?? '');
 
   t = await talkerRow('8.8.8.8');
   check('extracted MMDB lookup 8.8.8.8 → US (with name)', t?.countryCode === 'US' && t?.countryName === 'United States', JSON.stringify({ cc: t?.countryCode, cn: t?.countryName }));
 
-  // ── 10. same download THROUGH the forward proxy ───────────────────────────
-  console.log('\n[10] refresh #5 — via forward proxy…');
+  // ── 10. CIDR feed — ipinfo lite.csv style, single-file gzip ───────────────
+  console.log('\n[10] refresh #5 — CIDR feed (.csv.gz)…');
+  await setSetting('geoipCustomUrl', `${HOST_BASE}/cidr.csv.gz`);
+  r = await refresh();
+  check('refresh returned 200', r.status === 200, JSON.stringify(r.data?.error ?? ''));
+  st = await status();
+  checkCycleOk(st, 'CIDR');
+  check('active file is the stored .csv.gz (raw bytes kept)', /geoip-cidr\.csv\.gz-\d{4}-\d{2}-\d{2}$/.test(st.activeFileName ?? ''), st.activeFileName ?? '');
+
+  t = await talkerRow('8.8.8.8');
+  check('CIDR lookup 8.8.8.8 → US/United States', t?.countryCode === 'US' && t?.countryName === 'United States', JSON.stringify({ cc: t?.countryCode, cn: t?.countryName }));
+  t = await talkerRow('1.1.1.1');
+  check('CIDR lookup 1.1.1.1 → AU/Australia (1.0.0.0/8)', t?.countryCode === 'AU' && t?.countryName === 'Australia', JSON.stringify({ cc: t?.countryCode, cn: t?.countryName }));
+
+  // ── 11. MaxMind GeoLite2-Country CSV bundle (multi-member zip) ────────────
+  console.log('\n[11] refresh #6 — MaxMind Country CSV bundle…');
+  await setSetting('geoipCustomUrl', `${HOST_BASE}/country-bundle.zip`);
+  r = await refresh();
+  check('refresh returned 200', r.status === 200, JSON.stringify(r.data?.error ?? ''));
+  st = await status();
+  checkCycleOk(st, 'BUNDLE');
+  check('active file is the stored bundle zip', /geoip-country-bundle\.zip-\d{4}-\d{2}-\d{2}$/.test(st.activeFileName ?? ''), st.activeFileName ?? '');
+  const bundleFileId = st.activeFileId;
+
+  t = await talkerRow('8.8.8.8');
+  check('bundle lookup 8.8.8.8 → US/United States (geoname join)', t?.countryCode === 'US' && t?.countryName === 'United States', JSON.stringify({ cc: t?.countryCode, cn: t?.countryName }));
+  t = await talkerRow('93.184.216.34');
+  check('bundle lookup 93.184.216.34 → DE/Germany (geoname join)', t?.countryCode === 'DE' && t?.countryName === 'Germany', JSON.stringify({ cc: t?.countryCode, cn: t?.countryName }));
+
+  // ── 12. same download THROUGH the forward proxy ───────────────────────────
+  console.log('\n[12] refresh #7 — via forward proxy…');
   await setSetting('webFetchProxyUrl', `http://host.docker.internal:${PROXY_PORT}`);
-  r = await refresh(); // same URL as step 9 → content dedupes to the existing file
+  r = await refresh(); // same URL as step 11 → content dedupes to the existing file
   check('refresh through proxy returned 200', r.status === 200, JSON.stringify(r.data?.error ?? ''));
   st = await status();
   checkCycleOk(st, 'PROXY');
-  check('active file unchanged (deduped content)', st.activeFileId === mmdbFileId || /GeoLite2-City\.mmdb/.test(st.activeFileName ?? ''), `${st.activeFileId} vs ${mmdbFileId}`);
+  check('active file unchanged (deduped content)', st.activeFileId === bundleFileId, `${st.activeFileId} vs ${bundleFileId}`);
 
-  // ── 11. failure path — 404 keeps the last good file serving ───────────────
-  console.log('\n[11] refresh #6 — failing URL…');
+  // ── 13. failure path — 404 keeps the last good file serving ───────────────
+  console.log('\n[13] refresh #8 — failing URL…');
   await setSetting('geoipCustomUrl', `${HOST_BASE}/does-not-exist`);
   r = await refresh();
   check('failing refresh answers (200 — last good file still active)', [200, 502].includes(r.status), `status=${r.status} ${JSON.stringify(r.data?.error ?? '')}`);
@@ -304,8 +334,8 @@ async function main() {
   t = await talkerRow('8.8.8.8');
   check('lookups still work off the last good file', t?.countryCode === 'US', JSON.stringify({ cc: t?.countryCode }));
 
-  // ── 12. stored geo columns + /flows/internet country aggregation ───────────
-  console.log('\n[12] stored dstCountryCode backfill + per-country egress…');
+  // ── 14. stored geo columns + /flows/internet country aggregation ───────────
+  console.log('\n[14] stored dstCountryCode backfill + per-country egress…');
   await setSetting('geoipCustomUrl', `${HOST_BASE}/sample.mmdb`); // MMDB knows US + AU (not DE)
   r = await refresh();
   checkCycleOk((await status()), 'STORED-REFRESH');

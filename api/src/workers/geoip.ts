@@ -174,12 +174,18 @@ export async function geoipCycle(): Promise<void> {
 
     // eslint-disable-next-line no-console
     console.log(`[geoip] fetching ${resolved.url} via ${provider.name}`);
+    // extract:'none' — store the bytes EXACTLY as delivered (plain CSV, MMDB,
+    // .csv.gz or a multi-member archive). The lookup engine (utils/geoIp.ts)
+    // auto-detects and parses every supported format itself, including
+    // gunzipping single-file gzip and joining MaxMind's multi-file Country
+    // bundle; extracting here would only lose information (e.g. which member
+    // a zip came from) and break the raw-bundle feeds.
     const { bytes, result } = await fetchViaWebFetch(provider, {
       url: resolved.url,
       proxyUrl,
       timeoutMs,
       maxBytes,
-      extract: 'auto',
+      extract: 'none',
       headers,
     });
 

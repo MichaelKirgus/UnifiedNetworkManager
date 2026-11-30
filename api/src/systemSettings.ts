@@ -1460,7 +1460,7 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: 'maxmind',
     pattern: '^(maxmind|dpip|ip2location-lite|ipinfo|custom)$',
     help:
-      'Where the GeoIP database comes from. "maxmind" — MaxMind GeoLite2-City (MMDB, needs a free license key in the custom URL); "dpip" — dp-ip.com free CSV; "ip2location-lite" — IP2Location LITE zip (CSV inside); "ipinfo" — ipinfo.io mmdb-lite; "custom" — any direct file/archive URL you provide. The source presets the download URL only when "Custom download URL" is empty.',
+      'Where the GeoIP database comes from. "maxmind" — MaxMind GeoLite2-City (MMDB, needs a free license key in the custom URL) or their GeoLite2-Country CSV bundle; "dpip" — dp-ip.com free CSV (single-IP rows); "ip2location-lite" — IP2Location LITE zip (CSV inside); "ipinfo" — ipinfo.io MMDB or lite.csv.gz CIDR feed; "custom" — any direct file/archive URL you provide. The source presets the download URL only when "Custom download URL" is empty.',
   },
   {
     key: 'geoipCustomUrl',
@@ -1470,7 +1470,7 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: '',
     maxLength: 2048,
     help:
-      'Full HTTPS/HTTP URL of the database file or archive (.mmdb / .csv / .tar.gz / .zip) — wins over the source preset. For MaxMind use their download endpoint with your license key in the query string (https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-City&license_key=…&type=tar.gz&suf=tar.gz). Archives are opened automatically and the first .mmdb/.csv member is stored.',
+      'Full HTTPS/HTTP URL of the database file or archive (.mmdb / .csv / .csv.gz / .tar.gz / .zip) — wins over the source preset. For MaxMind use their download endpoint with your license key in the query string (https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-City&license_key=…&type=tar.gz&suf=tar.gz). Archives are opened automatically: an MMDB member wins, a single CSV parses standalone, and multiple CSVs are treated as a MaxMind Country bundle (Blocks + Locations joined on geoname id). A gzip-compressed single file (.csv.gz — e.g. ipinfo lite.csv) is transparently decompressed before layout detection.',
   },
   {
     key: 'geoipAuthHeader',
@@ -1505,13 +1505,13 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
   },
   {
     key: 'geoipCsvFormat',
-    label: 'CSV format',
+    label: 'CSV layout override',
     type: 'string',
     category: 'GeoIP',
     default: 'auto',
-    pattern: '^(auto|dpip|ip2location-lite)$',
+    pattern: '^(auto|dpip|ip2location-lite|cidr|maxmind-blocks)$',
     help:
-      'Column layout for CSV databases (MMDB sources ignore this). "auto" sniffs the header row — FromIP/ToIP columns → IP2Location LITE, otherwise dp-ip single-IP rows. Set explicitly only if a custom CSV uses one of these layouts.',
+      'Column layout for standalone CSV databases (MMDB sources ignore this). "auto" sniffs the header row and first data row, trying in order: MaxMind GeoLite2-Country Blocks (network + geoname-id columns), IP2Location LITE (FromIP/ToIP), CIDR feeds with a network column (ipinfo lite.csv, OPNsense country feeds — IPv4 and IPv6), then dp-ip single-IP rows. The other values only try that layout FIRST — its required columns are still validated, so a wrong override degrades back to auto-detection instead of mis-parsing. Set explicitly only for custom CSVs the sniffer can\'t identify.',
   },
   {
     key: 'geoipActiveFileId',

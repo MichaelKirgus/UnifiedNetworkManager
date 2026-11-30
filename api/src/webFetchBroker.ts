@@ -138,7 +138,11 @@ export interface WebFetchRequest {
   proxyUrl?: string;
   timeoutMs?: number;
   maxBytes?: number;
-  extract?: 'auto' | 'tar.gz' | 'zip';
+  extract?: 'auto' | 'none' | 'tar.gz' | 'zip';
+  /** Glob/exact archive-member name (matched against full path AND basename). */
+  member?: string;
+  /** Re-pack all matched members into one .tar.gz (multi-member databases). */
+  bundle?: boolean;
   headers?: Record<string, string>;
   /** Origin HTTP method (default GET). POST + `body` for APIs that need a request body. */
   method?: 'GET' | 'POST';
