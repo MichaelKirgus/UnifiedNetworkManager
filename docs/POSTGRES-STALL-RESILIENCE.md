@@ -146,5 +146,13 @@ damage to a failed beat instead of a process death.
   `UNM_WORKER_START_STAGGER_MS`).
 - Kill switches unchanged: `geoipEnabled=false`, `rdnsEnabled=false` in
   `system_settings`.
+- Troubleshooting: every worker row on the Workers & HA page has a
+  **Run now** button (`system:write`) that fires ONE manual beat via
+  `POST /system/workers/:name/trigger` — answers 202 immediately, the
+  beat runs async. A 409 means this replica is not leader for the
+  worker or a beat is already in flight (workers are not re-entrant).
+  Manual beats surface as `manual-trigger` events in the event trail
+  and land their duration/errors on the worker row like scheduled
+  beats — useful to prove a specific worker survives a slow database.
 - Verify in prod after deploy: `GET /healthz`, worker stats endpoint, and
   `pg_stat_activity` showing no statement older than its guard budget.
