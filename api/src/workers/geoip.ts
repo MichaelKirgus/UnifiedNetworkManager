@@ -235,16 +235,16 @@ export async function geoipCycle(): Promise<void> {
   }
 }
 
-/** Max pending ROWS scanned per tier/direction in one backfill pass (index-only, stops at LIMIT). */
+/** Max pending ROWS scanned per tier/direction in one backfill pass (index-only, stops at LIMIT). Default — overridable via setting `geoipBackfillBatchLimit` (v0.19.4; keep in sync with systemSettings.ts). */
 const GEO_BACKFILL_BATCH = 2_000;
 
-/** Max IPs per single UPDATE statement — keeps each write-back a bounded, index-driven job. */
+/** Max IPs per single UPDATE statement — keeps each write-back a bounded, index-driven job. Default — overridable via setting `geoipBackfillChunkSize` (v0.19.4; keep in sync with systemSettings.ts). */
 const GEO_BACKFILL_CHUNK = 100;
 
 /** Default row budget per beat when geoipBackfillMaxRowsPerBeat is unset/invalid. */
 const GEO_BACKFILL_ROW_BUDGET_DEFAULT = 50_000;
 
-/** Hard ceiling for one backfill UPDATE — even a hot IP with years of history cannot pin a backend indefinitely. */
+/** Hard ceiling for one backfill UPDATE — even a hot IP with years of history cannot pin a backend indefinitely. Default — overridable via setting `geoipBackfillStatementTimeoutMs` (v0.19.4; keep in sync with systemSettings.ts). */
 const GEO_BACKFILL_STATEMENT_TIMEOUT_MS = 600_000;
 
 /**
@@ -252,9 +252,16 @@ const GEO_BACKFILL_STATEMENT_TIMEOUT_MS = 600_000;
  * milliseconds; anything slower means lock contention or a missing index, and
  * must fail fast + retry next beat instead of pinning a backend for minutes
  * (the 2026-12 zombie-scan incident — three 12-minute scans sat in
- * pg_stat_activity after their owning process died).
+ * pg_stat_activity after their owning process died). Default — overridable via
+ * setting `geoipBackfillDiscoveryTimeoutMs` (v0.19.4; keep in sync with systemSettings.ts).
  */
 const GEO_BACKFILL_DISCOVERY_TIMEOUT_MS = 60_000;
+
+/** Coerces a settings value to a positive integer, or undefined → the caller falls back to its built-in default. */
+function positiveInt(v: unknown): number | undefined {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
 
 /** Splits resolved (ip, code) pairs into write chunks of at most `size` entries. */
 export function chunkCodes(codes: Array<[string, string]>, size: number): Array<Array<[string, string]>> {
@@ -304,6 +311,12 @@ export async function backfillStoredGeo(): Promise<void> {
 
   const budgetRaw = Number(values.geoipBackfillMaxRowsPerBeat);
   const rowBudget = Number.isFinite(budgetRaw) && budgetRaw >= 0 ? Math.floor(budgetRaw) : GEO_BACKFILL_ROW_BUDGET_DEFAULT;
+  // v0.19.4 — the remaining backfill limits are settings-configurable too
+  // (defaults = the built-in constants above, so a default deployment is unchanged).
+  const discoveryTimeoutMs = positiveInt(values.geoipBackfillDiscoveryTimeoutMs) ?? GEO_BACKFILL_DISCOVERY_TIMEOUT_MS;
+  const statementTimeoutMs = positiveInt(values.geoipBackfillStatementTimeoutMs) ?? GEO_BACKFILL_STATEMENT_TIMEOUT_MS;
+  const batchLimit = positiveInt(values.geoipBackfillBatchLimit) ?? GEO_BACKFILL_BATCH;
+  const chunkSize = positiveInt(values.geoipBackfillChunkSize) ?? GEO_BACKFILL_CHUNK;
   let remaining = rowBudget;
 
   for (const table of ['flow_agg_5m', 'flow_agg_1h'] as const) {
@@ -327,10 +340,10 @@ export async function backfillStoredGeo(): Promise<void> {
         let pendingRows: Array<{ ip: string }>;
         try {
           await client.query('BEGIN');
-          await client.query(`SET LOCAL statement_timeout = ${GEO_BACKFILL_DISCOVERY_TIMEOUT_MS}`);
+          await client.query(`SET LOCAL statement_timeout = ${discoveryTimeoutMs}`);
           const res = await client.query(
             `SELECT "${ipCol}" AS ip FROM ${table} WHERE "${classCol}" = 'internet' AND "${codeCol}" IS NULL LIMIT $1`,
-            [GEO_BACKFILL_BATCH]
+            [batchLimit]
           );
           await client.query('COMMIT');
           pendingRows = res.rows;
@@ -359,12 +372,12 @@ export async function backfillStoredGeo(): Promise<void> {
         // own transaction + statement timeout. Shrink the last chunk to the
         // remaining budget so small budgets stay proportionally gentle.
         let updated = 0;
-        for (const chunk of chunkCodes(codes, Math.max(1, Math.min(GEO_BACKFILL_CHUNK, remaining)))) {
+        for (const chunk of chunkCodes(codes, Math.max(1, Math.min(chunkSize, remaining)))) {
           if (remaining <= 0) break;
           const client = await pool.connect();
           try {
             await client.query('BEGIN');
-            await client.query(`SET LOCAL statement_timeout = ${GEO_BACKFILL_STATEMENT_TIMEOUT_MS}`);
+            await client.query(`SET LOCAL statement_timeout = ${statementTimeoutMs}`);
             const { sql, params } = buildValuesSql(chunk);
             const res = await client.query(
               `UPDATE ${table} t SET "${codeCol}" = v.code

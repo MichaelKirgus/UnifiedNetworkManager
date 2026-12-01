@@ -256,3 +256,64 @@ describe('backfillStoredGeo — discovery scan guards (v0.19.2)', () => {
     expect(select).toMatch(/LIMIT \$1$/);
   });
 });
+
+describe('backfillStoredGeo — configurable limits (v0.19.4)', () => {
+  it('honors custom discovery/statement timeouts from settings', async () => {
+    getValues.mockResolvedValue({
+      ...BASE_VALUES,
+      geoipBackfillMaxRowsPerBeat: 1_000_000,
+      geoipBackfillDiscoveryTimeoutMs: 45_000,
+      geoipBackfillStatementTimeoutMs: 300_000,
+    });
+    primePendingSelect(5);
+    const { client, calls } = makeClient({ rowCount: 5 });
+    poolConnect.mockResolvedValue(client);
+
+    await backfillStoredGeo();
+
+    expect(calls).toContain('SET LOCAL statement_timeout = 45000'); // discovery scan
+    expect(calls).toContain('SET LOCAL statement_timeout = 300000'); // UPDATE chunks
+    expect(calls).not.toContain('SET LOCAL statement_timeout = 60000');
+    expect(calls).not.toContain('SET LOCAL statement_timeout = 600000');
+  });
+
+  it('honors custom discovery batch + chunk size from settings', async () => {
+    getValues.mockResolvedValue({
+      ...BASE_VALUES,
+      geoipBackfillMaxRowsPerBeat: 1_000_000,
+      geoipBackfillBatchLimit: 500,
+      geoipBackfillChunkSize: 25,
+    });
+    primePendingSelect(60); // first pass only; discovery LIMIT is the batch limit
+    const { client, calls } = makeClient({ rowCount: 100 });
+    poolConnect.mockResolvedValue(client);
+
+    await backfillStoredGeo();
+
+    const updates = calls.filter((s) => /^UPDATE /i.test(s));
+    // 60 pending IPs → chunks of 25: 25/25/10
+    expect(updates.map((s) => (s.match(/::inet/g) ?? []).length)).toEqual([25, 25, 10]);
+  });
+
+  it('falls back to the built-in defaults when the new settings are absent or invalid', async () => {
+    getValues.mockResolvedValue({
+      ...BASE_VALUES,
+      geoipBackfillMaxRowsPerBeat: 1_000_000,
+      geoipBackfillDiscoveryTimeoutMs: 'garbage' as unknown as number,
+      geoipBackfillStatementTimeoutMs: -5 as unknown as number,
+      geoipBackfillBatchLimit: 0 as unknown as number,
+      geoipBackfillChunkSize: undefined,
+    });
+    primePendingSelect(120);
+    const { client, calls } = makeClient({ rowCount: 100 });
+    poolConnect.mockResolvedValue(client);
+
+    await backfillStoredGeo();
+
+    expect(calls).toContain('SET LOCAL statement_timeout = 60000'); // default discovery timeout
+    expect(calls).toContain('SET LOCAL statement_timeout = 600000'); // default write timeout
+    const updates = calls.filter((s) => /^UPDATE /i.test(s));
+    // default chunk size 100 → 120 pending IPs → 100/20
+    expect(updates.map((s) => (s.match(/::inet/g) ?? []).length)).toEqual([100, 20]);
+  });
+});
