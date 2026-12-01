@@ -7,14 +7,18 @@
  */
 
 // uuid v14 ships an ESM node entry that jest cannot require — importing this
-// module pulls in ../db for the pool; these tests never touch it.
+// module pulls in ../db for the pool; mocked here so the write-serialization
+// tests below can drive it (the real batch pipeline is covered by dev E2E).
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
+jest.mock('../db', () => ({ pool: { query: jest.fn() } }));
 
+import { pool } from '../db';
 import {
   arpaName,
   buildPtrQuery,
   decodeDnsName,
   encodeQname,
+  enqueueStoreResults,
   noteServerSuccess,
   parsePtrAnswer,
   parseRdnsConfig,
@@ -255,5 +259,56 @@ describe('resolveIpOnce — doh mode', () => {
     const cfg = parseRdnsConfig({ rdnsEnabled: true, rdnsMode: 'doh' });
     await expect(resolveIpOnce('not-an-ip', cfg)).resolves.toBeNull();
     expect(called).toBe(false);
+  });
+});
+
+// ── cache write serialization (v0.19.2 crash-loop fix) ───────────────────────────
+// storeResults() runs one big ON CONFLICT upsert per call; two overlapping
+// upserts into reverse_dns_cache can deadlock in Postgres (40P01), and on Node 20
+// an unhandled rejection from a fire-and-forget `void storeResults()` kills the
+// process. enqueueStoreResults() serializes ALL writes through one promise chain
+// and swallows failures, so neither can happen again.
+
+describe('enqueueStoreResults — serialized cache writes', () => {
+  const poolQuery = pool.query as jest.Mock;
+
+  beforeEach(() => {
+    poolQuery.mockReset(); // fresh call counts per test (shared module-level mock)
+  });
+
+  it('never runs two stores concurrently (in-process deadlock guard)', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    poolQuery.mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 25));
+      inFlight -= 1;
+      return { rowCount: 1 };
+    });
+
+    enqueueStoreResults([{ ip: '192.0.2.1', hostname: 'a.example' }, { ip: '192.0.2.2', hostname: null }]);
+    // overlapping key — exactly the shape that deadlocked in prod on 2026-12-01
+    enqueueStoreResults([{ ip: '192.0.2.2', hostname: 'b.example' }, { ip: '192.0.2.3', hostname: null }]);
+
+    await new Promise((r) => setTimeout(r, 100));
+    expect(poolQuery).toHaveBeenCalledTimes(2);
+    expect(maxInFlight).toBe(1); // second batch waited for the first — no interleaved upserts
+  });
+
+  it('survives a deadlocked write: logs, keeps the chain alive, never rejects', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    poolQuery
+      .mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code: '40P01' }))
+      .mockResolvedValueOnce({ rowCount: 1 });
+
+    enqueueStoreResults([{ ip: '192.0.2.1', hostname: 'a.example' }]);
+    await new Promise((r) => setTimeout(r, 20)); // let the first store fail + be caught
+    enqueueStoreResults([{ ip: '192.0.2.2', hostname: null }]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(poolQuery).toHaveBeenCalledTimes(2); // chain kept working after the failure
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

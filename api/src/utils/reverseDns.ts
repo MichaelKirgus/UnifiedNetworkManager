@@ -433,6 +433,36 @@ async function storeResults(results: Array<{ ip: string; hostname: string | null
 }
 
 /**
+ * Serializes ALL cache writes process-wide behind a single promise chain.
+ *
+ * Why: the rollup enrichment (workers/flows.ts), the backfill beat
+ * (workers/reverseDns.ts) and on-demand route lookups can resolve OVERLAPPING
+ * IP sets concurrently. Two interleaved INSERT…ON CONFLICT batches touching the
+ * same keys deadlock in Postgres (40P01 — each transaction holds its new rows'
+ * index locks while waiting for the other's uncommitted duplicate). The chain
+ * guarantees at most one store is in flight, so in-process deadlocks are
+ * impossible.
+ *
+ * Failures are logged and swallowed BY DESIGN: a lost batch only means those
+ * IPs get re-resolved on a later beat (the cache stays consistent either way),
+ * and — critically, because callers fire-and-forget — a rejection here must
+ * NEVER surface as an unhandled promise rejection. On Node 20 the default
+ * `unhandledRejection` mode is "throw": one deadlocked cache write took down
+ * the whole API process (2026-12 prod incident, security system).
+ */
+let storeChain: Promise<unknown> = Promise.resolve();
+
+export function enqueueStoreResults(results: Array<{ ip: string; hostname: string | null }>): void {
+  if (results.length === 0) return;
+  storeChain = storeChain
+    .then(() => storeResults(results))
+    .catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn(`[reverse-dns] cache write failed (${results.length} row(s)):`, (err as Error).message);
+    });
+}
+
+/**
  * Resolves a batch of IPs to hostnames with the full pipeline: settings gate →
  * persistent cache (fresh positives/negatives reused) → bounded live lookups →
  * store results. Returns ip → hostname|null for every VALID input IP; invalid
@@ -502,7 +532,7 @@ export async function resolveHostnames(ips: string[], budget?: number): Promise<
         }
       }),
     );
-    void storeResults([...fresh.entries()].map(([ip, hostname]) => ({ ip, hostname })));
+    enqueueStoreResults([...fresh.entries()].map(([ip, hostname]) => ({ ip, hostname })));
     for (const [ip, hostname] of fresh) result.set(ip, hostname);
   }
 

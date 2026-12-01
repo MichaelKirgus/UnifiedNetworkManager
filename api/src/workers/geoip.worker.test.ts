@@ -41,23 +41,30 @@ function makeClient(updateOutcome: { rowCount?: number } | Error): {
       if (updateOutcome instanceof Error) throw updateOutcome;
       return updateOutcome;
     }
+    if (/^SELECT /i.test(sql)) {
+      const next = pendingSelects.shift() ?? [];
+      if (next instanceof Error) throw next;
+      return { rows: next };
+    }
     return {}; // BEGIN / SET LOCAL statement_timeout / COMMIT / ROLLBACK
   });
   const release = jest.fn();
   return { client: { query, release }, calls };
 }
 
-/** n distinct pending IPs for the FIRST discovery SELECT only (later passes empty). */
+/** Discovery SELECT results queued per pass (shifted in order; empty after). */
+let pendingSelects: Array<Array<{ ip: string }> | Error> = [];
+
+/** n pending IPs for the FIRST discovery pass only (later passes empty). */
 function primePendingSelect(n: number): void {
-  poolQuery
-    .mockImplementationOnce(() => Promise.resolve({ rows: Array.from({ length: n }, (_, i) => ({ ip: `10.9.${Math.floor(i / 256)}.${i % 256}` })) }))
-    .mockImplementation(() => Promise.resolve({ rows: [] }));
+  pendingSelects = [Array.from({ length: n }, (_, i) => ({ ip: `10.9.${Math.floor(i / 256)}.${i % 256}` }))];
 }
 
 const BASE_VALUES = { geoipEnabled: true, geoipActiveFileId: 'file-1' };
 
 beforeEach(() => {
   jest.resetAllMocks();
+  pendingSelects = [];
   getValues.mockResolvedValue({ ...BASE_VALUES });
   lookup.mockResolvedValue({ countryCode: 'US', countryName: 'United States' });
 });
@@ -99,10 +106,12 @@ describe('backfillStoredGeo — no-op gates', () => {
 
   it('does nothing when there is no pending work', async () => {
     primePendingSelect(0);
+    const { client } = makeClient({ rowCount: 1 });
+    poolConnect.mockResolvedValue(client);
     await backfillStoredGeo();
     // all four tier/direction passes run their (empty) discovery SELECTs — index-only, cheap
-    expect(poolQuery).toHaveBeenCalledTimes(4);
-    expect(poolConnect).not.toHaveBeenCalled();
+    expect(poolConnect).toHaveBeenCalledTimes(4);
+    expect(poolQuery).not.toHaveBeenCalled();
   });
 });
 
@@ -119,13 +128,14 @@ describe('backfillStoredGeo — chunking + row budget', () => {
     expect(updates).toHaveLength(3);
     // each VALUES pair emits exactly one ::inet cast (on the ip param)
     expect(updates.map((s) => (s.match(/::inet/g) ?? []).length)).toEqual([100, 100, 50]);
-    // every chunk: BEGIN → SET LOCAL statement_timeout → UPDATE → COMMIT
+    // every chunk: BEGIN → SET LOCAL statement_timeout → UPDATE → COMMIT;
+    // discovery adds its own txn with the shorter scan timeout
     for (const s of calls) {
-      if (/^UPDATE /i.test(s)) continue;
-      expect(['BEGIN', 'COMMIT', 'SET LOCAL statement_timeout = 600000']).toContain(s);
+      if (/^UPDATE /i.test(s) || /^SELECT /i.test(s)) continue;
+      expect(['BEGIN', 'COMMIT', 'SET LOCAL statement_timeout = 600000', 'SET LOCAL statement_timeout = 60000']).toContain(s);
     }
-    expect(calls.filter((s) => s === 'BEGIN').length).toBe(3);
-    expect(client.release).toHaveBeenCalledTimes(3);
+    expect(calls.filter((s) => s === 'BEGIN').length).toBe(7); // 4 discovery + 3 chunks
+    expect(client.release).toHaveBeenCalledTimes(7);
   });
 
   it('stops issuing chunks once the row budget is exhausted', async () => {
@@ -141,7 +151,7 @@ describe('backfillStoredGeo — chunking + row budget', () => {
     const updates = calls.filter((s) => /^UPDATE /i.test(s));
     expect(updates).toHaveLength(3);
     expect(updates.map((s) => (s.match(/::inet/g) ?? []).length)).toEqual([100, 100, 100]);
-    expect(client.release).toHaveBeenCalledTimes(3);
+    expect(client.release).toHaveBeenCalledTimes(4); // discovery + 3 chunks
   });
 
   it('shrinks chunks to the remaining budget for small budgets', async () => {
@@ -176,7 +186,7 @@ describe('backfillStoredGeo — chunking + row budget', () => {
     await backfillStoredGeo();
 
     // Default budget 50k → full 100-IP chunk runs (10 IPs × 5 rows each, far under).
-    expect(poolConnect).toHaveBeenCalledTimes(1);
+    expect(poolConnect).toHaveBeenCalledTimes(5); // 4 discovery + one chunk
   });
 });
 
@@ -190,7 +200,59 @@ describe('backfillStoredGeo — failure hygiene', () => {
     await expect(backfillStoredGeo()).resolves.toBeUndefined();
 
     expect(calls).toContain('ROLLBACK');
-    expect(calls).not.toContain('COMMIT');
-    expect(client.release).toHaveBeenCalledTimes(1);
+    // only the four discovery txns committed; the failed UPDATE txn rolled back
+    expect(calls.filter((s) => s === 'COMMIT').length).toBe(4);
+    expect(client.release).toHaveBeenCalledTimes(5); // 4 discovery + failed chunk
+  });
+
+  it('rolls back + releases when the discovery scan itself times out (no zombie backend)', async () => {
+    pendingSelects = [new Error('canceling statement due to statement timeout')];
+    const { client, calls } = makeClient({ rowCount: 5 });
+    poolConnect.mockResolvedValue(client);
+
+    await expect(backfillStoredGeo()).resolves.toBeUndefined(); // beat must not throw
+
+    expect(calls).toContain('ROLLBACK');
+    // every one of the four discovery clients was released — none left pinned in postgres
+    expect(client.release).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('backfillStoredGeo — discovery scan guards (v0.19.2)', () => {
+  it('bounds the discovery scan with its own (shorter) statement timeout', async () => {
+    primePendingSelect(5);
+    const { client, calls } = makeClient({ rowCount: 5 });
+    poolConnect.mockResolvedValue(client);
+
+    await backfillStoredGeo();
+
+    expect(calls).toContain('SET LOCAL statement_timeout = 60000'); // discovery scan
+    expect(calls).toContain('SET LOCAL statement_timeout = 600000'); // UPDATE chunks
+  });
+
+  it('dedupes repeated IPs from the plain (non-DISTINCT) discovery scan', async () => {
+    pendingSelects = [[{ ip: '10.9.0.1' }, { ip: '10.9.0.1' }, { ip: '10.9.0.2' }]];
+    const { client, calls } = makeClient({ rowCount: 5 });
+    poolConnect.mockResolvedValue(client);
+
+    await backfillStoredGeo();
+
+    const updates = calls.filter((s) => /^UPDATE /i.test(s));
+    expect(updates).toHaveLength(1); // only the first pass has rows
+    // the 3 scan rows collapse to 2 distinct IPs in the UPDATE
+    expect((updates[0].match(/::inet/g) ?? []).length).toBe(2);
+  });
+
+  it('uses a plain LIMIT scan (no DISTINCT — the v0.19.x zombie-scan cause)', async () => {
+    primePendingSelect(3);
+    const { client, calls } = makeClient({ rowCount: 3 });
+    poolConnect.mockResolvedValue(client);
+
+    await backfillStoredGeo();
+
+    const select = calls.find((s) => /^SELECT /i.test(s));
+    expect(select).toBeDefined();
+    expect(select).not.toMatch(/DISTINCT/);
+    expect(select).toMatch(/LIMIT \$1$/);
   });
 });

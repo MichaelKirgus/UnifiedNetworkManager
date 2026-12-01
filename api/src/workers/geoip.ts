@@ -235,7 +235,7 @@ export async function geoipCycle(): Promise<void> {
   }
 }
 
-/** Max distinct external IPs to resolve per tier/direction in one backfill pass. */
+/** Max pending ROWS scanned per tier/direction in one backfill pass (index-only, stops at LIMIT). */
 const GEO_BACKFILL_BATCH = 2_000;
 
 /** Max IPs per single UPDATE statement — keeps each write-back a bounded, index-driven job. */
@@ -246,6 +246,15 @@ const GEO_BACKFILL_ROW_BUDGET_DEFAULT = 50_000;
 
 /** Hard ceiling for one backfill UPDATE — even a hot IP with years of history cannot pin a backend indefinitely. */
 const GEO_BACKFILL_STATEMENT_TIMEOUT_MS = 600_000;
+
+/**
+ * Hard ceiling for the pending-IP discovery scan. An index-only LIMIT scan is
+ * milliseconds; anything slower means lock contention or a missing index, and
+ * must fail fast + retry next beat instead of pinning a backend for minutes
+ * (the 2026-12 zombie-scan incident — three 12-minute scans sat in
+ * pg_stat_activity after their owning process died).
+ */
+const GEO_BACKFILL_DISCOVERY_TIMEOUT_MS = 60_000;
 
 /** Splits resolved (ip, code) pairs into write chunks of at most `size` entries. */
 export function chunkCodes(codes: Array<[string, string]>, size: number): Array<Array<[string, string]>> {
@@ -304,18 +313,42 @@ export async function backfillStoredGeo(): Promise<void> {
       const classCol = `${dir}Class`;
       const codeCol = `${dir}CountryCode`;
       try {
-        // Distinct external IPs still missing a country — served by the partial
-        // index idx_flow_agg_*_${dir}_geo_pending (index-only, no seq scan).
-        const pending = await pool.query(
-          `SELECT DISTINCT "${ipCol}" AS ip FROM ${table} WHERE "${classCol}" = 'internet' AND "${codeCol}" IS NULL LIMIT $1`,
-          [GEO_BACKFILL_BATCH]
-        );
-        if (!pending.rows.length) continue;
+        // External IPs still missing a country — served by the partial index
+        // idx_flow_agg_*_${dir}_geo_pending. Deliberately NO DISTINCT (v0.19.x
+        // had it): with LIMIT, DISTINCT forces Postgres to materialize EVERY
+        // matching row before it can return the first batch — minutes on large
+        // fleets, and the direct cause of the 2026-12 zombie-scan incident. A
+        // plain column select is an index-only scan that stops at LIMIT; the
+        // duplicates it can return are deduped below (cached lookup + the
+        // budget-capped UPDATE make repeats free). The statement timeout is
+        // defense in depth: a slow discovery must fail fast and retry next
+        // beat, never pin a backend for minutes.
+        const client = await pool.connect();
+        let pendingRows: Array<{ ip: string }>;
+        try {
+          await client.query('BEGIN');
+          await client.query(`SET LOCAL statement_timeout = ${GEO_BACKFILL_DISCOVERY_TIMEOUT_MS}`);
+          const res = await client.query(
+            `SELECT "${ipCol}" AS ip FROM ${table} WHERE "${classCol}" = 'internet' AND "${codeCol}" IS NULL LIMIT $1`,
+            [GEO_BACKFILL_BATCH]
+          );
+          await client.query('COMMIT');
+          pendingRows = res.rows;
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+        if (!pendingRows.length) continue;
 
-        // Resolve each IP through the cached engine (in-memory, never throws).
+        // Resolve each DISTINCT IP through the cached engine (in-memory, never throws).
         const codes: Array<[string, string]> = [];
-        for (const r of pending.rows) {
+        const seenIps = new Set<string>();
+        for (const r of pendingRows) {
           const ip = String(r.ip);
+          if (seenIps.has(ip)) continue; // plain scan can repeat an IP across rows
+          seenIps.add(ip);
           const geo = await lookupGeoIp(ip);
           if (geo?.countryCode) codes.push([ip, geo.countryCode]);
         }
