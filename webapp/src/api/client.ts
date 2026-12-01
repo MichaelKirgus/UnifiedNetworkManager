@@ -1941,6 +1941,22 @@ export interface UnifiedLogsResponse {
   pageSize: number;
 }
 
+/** Per-source syslog volume statistics (GET /logs/syslog-sources). */
+export interface SyslogSourceStats {
+  deviceId: string | null;
+  senderIp: string | null;
+  hostname: string | null;
+  count: number;
+  lastSeenMs: number;
+}
+
+export interface SyslogSourcesResponse {
+  from: string;
+  to: string;
+  totalMessages: number;
+  sources: SyslogSourceStats[];
+}
+
 // --- Notification center ------------------------------------------------------
 
 export type NotificationSeverity = 'info' | 'warning' | 'critical';
@@ -5348,6 +5364,14 @@ export const api = {
     if (params?.dir) qs.set('dir', params.dir);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<UnifiedLogsResponse>(`/logs/unified${suffix}`);
+  },
+  /** Per-source syslog volume — which IP/device sent how many log messages in [from, to). Default window: last 24h (server-side cap: 31d). */
+  syslogSources: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<SyslogSourcesResponse>(`/logs/syslog-sources${suffix}`);
   },
   // Notification center (bell badge + panel + full page with filters).
   // Paged mode: pass page/pageSize → returns a NotificationPagedResponse envelope instead of a plain array.

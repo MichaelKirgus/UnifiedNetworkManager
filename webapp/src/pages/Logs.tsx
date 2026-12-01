@@ -5,7 +5,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../components/TimeRangeFilter';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
-import { api, UnifiedLogEntry } from '../api/client';
+import { api, UnifiedLogEntry, SyslogSourceStats } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 
 /** Small colored pill for the log level. */
@@ -24,6 +24,20 @@ function LevelBadge({ level }: { level: UnifiedLogEntry['level'] }) {
   );
 }
 
+/** Compact relative age for the syslog-sources table ("3m ago", "2h ago"). */
+function fmtRelative(tsMs: number): string {
+  if (!Number.isFinite(tsMs)) return '—';
+  const diffMs = Date.now() - tsMs;
+  if (diffMs < 0) return new Date(tsMs).toISOString().slice(11, 16);
+  const s = Math.floor(diffMs / 1000);
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ago`;
+  return new Date(tsMs).toISOString().slice(0, 10);
+}
+
 /**
  * Unified log view — ONE time-ordered table over BOTH log sources (GET
  * /logs/unified): plugin operational logs (POST /plugin/logs, kept for
@@ -40,6 +54,8 @@ export default function Logs() {
   // Filter-bar search draft — debounced into the table's committed `q` below.
   const [searchDraft, setSearchDraft] = useState('');
   const [range, setRange] = useState<TimeRangeValue>('24h');
+  // 'entries' = unified log table; 'sources' = per-IP/device syslog volume stats.
+  const [view, setView] = useState<'entries' | 'sources'>('entries');
 
   // Options for the filter selects.
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
@@ -84,6 +100,18 @@ export default function Logs() {
 
   const plugins = useMemo(() => (pluginsQuery.data ?? []).slice().sort((a, b) => a.name.localeCompare(b.name)), [pluginsQuery.data]);
   const devices = useMemo(() => (devicesQuery.data ?? []).slice().sort((a, b) => a.name.localeCompare(b.name)), [devicesQuery.data]);
+
+  const deviceNames = useMemo(() => new Map(devices.map((d) => [d.id, d.name] as const)), [devices]);
+
+  // Per-source syslog volume (GET /logs/syslog-sources), same range as the entries view.
+  const sourcesQuery = useQuery({
+    queryKey: ['syslog-sources', range],
+    queryFn: async () => {
+      const { from, to } = resolveTimeRangeIso(range);
+      return api.syslogSources({ from, to });
+    },
+    enabled: view === 'sources',
+  });
 
   // Rows whose context is currently expanded (by row id).
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -207,9 +235,83 @@ export default function Logs() {
     },
   ];
 
+  // Per-source syslog volume table — client-side (fleet-sized row count), sortable by Messages / Last seen.
+  const sourceColumns: DataTableColumn<SyslogSourceStats>[] = [
+    {
+      header: 'Device',
+      key: 'deviceId',
+      width: 240,
+      sortable: false,
+      exportValue: (row) => deviceNames.get(row.deviceId ?? '') ?? row.hostname ?? '',
+      render: (row) =>
+        row.deviceId ? (
+          <span className="text-sm">{deviceNames.get(row.deviceId) ?? row.deviceId}</span>
+        ) : (
+          <span className="text-xs text-faint">unattributed</span>
+        ),
+    },
+    {
+      header: 'Sender IP',
+      key: 'senderIp',
+      width: 160,
+      sortable: false,
+      exportValue: (row) => row.senderIp ?? '',
+      render: (row) =>
+        row.senderIp ? <span className="font-mono text-xs">{row.senderIp}</span> : <span className="text-xs text-faint">—</span>,
+    },
+    {
+      header: 'Hostname',
+      key: 'hostname',
+      width: 200,
+      sortable: false,
+      exportValue: (row) => row.hostname ?? '',
+      render: (row) =>
+        row.hostname ? <span className="font-mono text-xs">{row.hostname}</span> : <span className="text-xs text-faint">—</span>,
+    },
+    {
+      header: 'Messages',
+      key: 'count',
+      width: 140,
+      sortAccessor: (row) => row.count,
+      exportValue: (row) => row.count,
+      render: (row) => <span className="font-mono text-sm font-medium">{row.count.toLocaleString()}</span>,
+    },
+    {
+      header: 'Last seen',
+      key: 'lastSeenMs',
+      width: 220,
+      sortAccessor: (row) => row.lastSeenMs,
+      exportValue: (row) => new Date(row.lastSeenMs).toISOString(),
+      render: (row) => (
+        <span className="font-mono text-xs">
+          {formatDateTime(new Date(row.lastSeenMs).toISOString())}
+          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs)}</span>
+        </span>
+      ),
+    },
+  ];
+
+  const viewBtn = (active: boolean) =>
+    `rounded-md border px-3 py-1.5 text-sm font-medium ${active ? 'border-info bg-info/10 text-info-fg' : 'border-border bg-card text-secondary hover:bg-muted'}`;
+
   return (
     <Layout title="Logs">
 
+      {/* View switcher: unified entries vs per-source syslog volume */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => setView('entries')} className={viewBtn(view === 'entries')}>
+          Log entries
+        </button>
+        <button type="button" onClick={() => setView('sources')} className={viewBtn(view === 'sources')}>
+          Syslog sources
+        </button>
+        <span className="text-xs text-faint">
+          Per-IP/device syslog volume; silence detection + thresholds configurable in Settings → Security.
+        </span>
+      </div>
+
+      {view === 'entries' ? (
+      <>
       {/* Filter bar */}
       <div className="mb-4 grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-3 shadow-sm sm:grid-cols-3 lg:grid-cols-6">
         <div>
@@ -290,6 +392,34 @@ export default function Logs() {
         autoRefresh={{ intervalMs: 30_000, queries: [table] }}
         emptyMessage="No log entries in this range yet — plugin operational logs and device log lines (syslog, tailed files) both land here."
       />
+      </>
+      ) : (
+      <>
+      {/* Syslog sources: which IP/device sent how many messages */}
+      <div className="mb-4 flex flex-wrap items-end gap-3 rounded-md border border-border bg-card p-3 shadow-sm">
+        <TimeRangeFilter label="Time range" value={range} onChange={setRange} />
+        {sourcesQuery.data && (
+          <p className="text-sm text-secondary">
+            <span className="font-medium text-foreground">{sourcesQuery.data.sources.length}</span> sources ·{' '}
+            <span className="font-medium text-foreground">{sourcesQuery.data.totalMessages.toLocaleString()}</span> messages in range
+          </p>
+        )}
+      </div>
+
+      {sourcesQuery.isError && (
+        <p className="text-sm text-danger-fg">Failed to load syslog sources: {sourcesQuery.error?.message}</p>
+      )}
+      <DataTable
+        columns={sourceColumns}
+        rows={sourcesQuery.data?.sources ?? []}
+        rowKey={(row) => `${row.deviceId ?? ''}|${row.senderIp ?? ''}|${row.hostname ?? ''}`}
+        storageKey="logs-sources"
+        isFetching={sourcesQuery.isFetching}
+        showSearch={false}
+        emptyMessage="No syslog messages in this range yet — device log lines pushed via the syslog collector appear here per IP/device."
+      />
+      </>
+      )}
     </Layout>
   );
 }
