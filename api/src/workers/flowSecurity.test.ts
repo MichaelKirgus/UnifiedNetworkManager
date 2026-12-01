@@ -13,8 +13,14 @@ jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
 // transaction — mock the db module instead of opening real connections.
 jest.mock('../db', () => ({ pool: { connect: jest.fn(), query: jest.fn() } }));
 
+// v0.19.4 — the seen-set timeout is settings-driven; mock it so tests are
+// deterministic (the real module would fall back to env defaults via a failed
+// DB read against the mocked db).
+jest.mock('../systemSettings', () => ({ getEffectiveValues: jest.fn() }));
+
 import { beaconVerdict, egressVerdict, getFlowSecurityStats, resetFlowSecurityBaseline } from './flowSecurity';
 import { pool } from '../db';
+import { getEffectiveValues } from '../systemSettings';
 
 const mockPool = pool as unknown as { connect: jest.Mock; query: jest.Mock };
 
@@ -148,6 +154,8 @@ describe('ensureSeenSet (via resetFlowSecurityBaseline) — v0.19.3 guards', () 
   beforeEach(() => {
     mockPool.connect.mockReset();
     mockPool.query.mockReset();
+    // Default: the built-in seen-set timeout (no stored override).
+    (getEffectiveValues as jest.Mock).mockResolvedValue({ flowSecuritySeenSetTimeoutMs: 120_000 });
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -195,5 +203,29 @@ describe('ensureSeenSet (via resetFlowSecurityBaseline) — v0.19.3 guards', () 
     const res = await resetFlowSecurityBaseline();
 
     expect(res).toEqual({ reloaded: false, size: 0 });
+  });
+
+  it('honors a custom seen-set timeout from settings (v0.19.4)', async () => {
+    (getEffectiveValues as jest.Mock).mockResolvedValue({ flowSecuritySeenSetTimeoutMs: 45_000 });
+    const { client, query, release } = makeSeenSetClient();
+    mockPool.connect.mockResolvedValue(client);
+
+    const res = await resetFlowSecurityBaseline();
+
+    expect(res).toEqual({ reloaded: true, size: 2 });
+    expect(query.mock.calls.map((c) => String(c[0]))).toContain('SET LOCAL statement_timeout = 45000');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the built-in default when the setting is missing or invalid (v0.19.4)', async () => {
+    for (const bad of [{}, { flowSecuritySeenSetTimeoutMs: 'garbage' }, { flowSecuritySeenSetTimeoutMs: -5 }]) {
+      (getEffectiveValues as jest.Mock).mockResolvedValue(bad);
+      const { client, query } = makeSeenSetClient();
+      mockPool.connect.mockResolvedValue(client);
+
+      await resetFlowSecurityBaseline();
+
+      expect(query.mock.calls.map((c) => String(c[0]))).toContain('SET LOCAL statement_timeout = 120000');
+    }
   });
 });

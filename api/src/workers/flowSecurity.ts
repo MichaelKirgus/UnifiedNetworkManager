@@ -238,11 +238,19 @@ async function lookupDeviceName(deviceId: string): Promise<string | null> {
  * class that brought the API down in the v0.19.x geoip storm. On timeout the
  * beat is skipped and retried next minute; nothing is written, so a retry is
  * always safe.
+ *
+ * v0.19.4: the timeout itself is configurable via `flowSecuritySeenSetTimeoutMs`
+ * (category 'Flows'); absent/invalid values fall back to the default below.
  */
 const SEEN_SET_TIMEOUT_MS = 120_000;
 
 async function ensureSeenSet(): Promise<boolean> {
   if (seenDstIps) return true;
+  // v0.19.4 — settings-configurable guard; getEffectiveValues() never throws in
+  // production (DB hiccup → env defaults), and a bad value falls back to the built-in default.
+  const values = await getEffectiveValues().catch(() => null);
+  const raw = Number(values?.flowSecuritySeenSetTimeoutMs);
+  const timeoutMs = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : SEEN_SET_TIMEOUT_MS;
   let client: import('pg').PoolClient;
   try {
     client = await pool.connect(); // bounded wait — fails fast when the pool is exhausted
@@ -254,7 +262,7 @@ async function ensureSeenSet(): Promise<boolean> {
   }
   try {
     await client.query('BEGIN');
-    await client.query(`SET LOCAL statement_timeout = ${SEEN_SET_TIMEOUT_MS}`);
+    await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
     // Sequential on purpose: one pg Client is one connection — concurrent
     // queries on it would interleave results.
     const a5m = await client.query(`SELECT DISTINCT "dstIp" FROM flow_agg_5m`);

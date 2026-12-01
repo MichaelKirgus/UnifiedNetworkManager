@@ -593,6 +593,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'Master switch for the flow-based security detectors (new internet destinations, horizontal port scans, sustained-egress anomalies). Findings appear in the Flows page "Security" section and raise notifications; turning this off stops new detections but keeps existing findings visible.',
   },
   {
+    key: 'flowSecuritySeenSetTimeoutMs',
+    label: 'Seen-set baseline load timeout',
+    type: 'integer',
+    category: 'Flows',
+    unit: 'ms',
+    min: 10_000,
+    max: 3_600_000,
+    default: 120_000,
+    envVar: 'UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS',
+    help:
+      'How long the one-time "seen destination" baseline scan (two DISTINCT scans over the flow aggregate tiers) may run before it is killed and retried on the next beat. On very large fleets the materializing DISTINCT scans can take a while — raise this if you see the new-destination detector skipping beats because the baseline load times out. The scan writes nothing, so a retry is always safe.',
+  },
+  {
     key: 'flowSecurityNewDstAlertMinBytes',
     label: 'New destination alert threshold',
     type: 'integer',
