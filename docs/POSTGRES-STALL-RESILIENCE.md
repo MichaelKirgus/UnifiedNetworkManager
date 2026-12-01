@@ -154,5 +154,8 @@ damage to a failed beat instead of a process death.
   Manual beats surface as `manual-trigger` events in the event trail
   and land their duration/errors on the worker row like scheduled
   beats — useful to prove a specific worker survives a slow database.
+  The **Last run** / **Next planned execution** columns show when each
+  worker last beat and its estimated next scheduled beat, so you can
+  tell at a glance whether to wait for the scheduler or fire Run now.
 - Verify in prod after deploy: `GET /healthz`, worker stats endpoint, and
   `pg_stat_activity` showing no statement older than its guard budget.
