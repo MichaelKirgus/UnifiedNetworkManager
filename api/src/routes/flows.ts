@@ -11,6 +11,7 @@ import { getEffectiveValues, getEffectiveSettingValue, invalidateSystemSettingsC
 import { getRepoFile, openRepoFile } from '../fileRepo';
 import { readMapBasemapStatus } from '../workers/mapBasemap';
 import { countryForPoint } from '../utils/countryLookup';
+import { COUNTRY_BY_ISO } from '../data/countries';
 import { mergeNetworkRows } from './networks';
 import type { MergedNetwork } from './networks';
 import { ipInCidr } from '@unm/plugin-sdk';
@@ -133,6 +134,8 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), a
                   MAX("srcHostname") AS hostname,
                   -- Hostname attribution: an inventory name anywhere in the window wins.
                   CASE WHEN BOOL_OR("srcHostnameSource" = 'inventory') THEN 'inventory' ELSE MAX("srcHostnameSource") END AS hostname_source,
+                  -- Stored country (GeoIP for internet; site/local attribution for internal).
+                  MAX("srcCountryCode") AS country_code,
                   -- Multi-exporter dedup: how many distinct exporters observed
                   -- this IP's flows (0/NULL = pre-dedup data or single exporter).
                   GREATEST(MAX(COALESCE("agentCount", 0)), 0)::int AS agent_count
@@ -146,6 +149,8 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), a
                   MAX("dstNetworkName") AS network_name, MAX("dstVlanId") AS vlan_id,
                   MAX("dstHostname") AS hostname,
                   CASE WHEN BOOL_OR("dstHostnameSource" = 'inventory') THEN 'inventory' ELSE MAX("dstHostnameSource") END AS hostname_source,
+                  -- Stored country (GeoIP for internet; site/local attribution for internal).
+                  MAX("dstCountryCode") AS country_code,
                   GREATEST(MAX(COALESCE("agentCount", 0)), 0)::int AS agent_count
            FROM ${table} WHERE bucket >= $1 AND bucket < $2${siteClause}
            GROUP BY "dstIp" ORDER BY est_bytes DESC LIMIT $${params.length + 1}`,
@@ -184,9 +189,13 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), a
         : null,
       networkName: r.network_name !== null && r.network_name !== undefined ? String(r.network_name) : null,
       vlanId: r.vlan_id === null || r.vlan_id === undefined ? null : Number(r.vlan_id),
-      // Filled below for external talkers via the active GeoIP database.
-      countryCode: null,
-      countryName: null,
+      // Stored country (attribution at rollup time: GeoIP for internet; site /
+      // localTrafficCountry for internal). External talkers without a stored value
+      // are still filled below via the active GeoIP database.
+      countryCode: r.country_code !== null && r.country_code !== undefined ? String(r.country_code) : null,
+      countryName: r.country_code !== null && r.country_code !== undefined
+        ? COUNTRY_BY_ISO.get(String(r.country_code))?.name ?? null
+        : null,
       city: null,
     }));
 
@@ -229,9 +238,12 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), a
       const geoByIp = new Map(geos);
       for (const row of allRows) {
         if (!row.internal && !row.deviceId) {
+          // Live lookup wins when it has data; the stored value is the fallback
+          // (e.g. GeoIP disabled or a database miss). Internal rows keep their
+          // stored site/local attribution untouched.
           const g = geoByIp.get(row.ip) ?? null;
-          row.countryCode = g?.countryCode ?? null;
-          row.countryName = g?.countryName ?? null;
+          row.countryCode = g?.countryCode ?? row.countryCode ?? null;
+          row.countryName = g?.countryName ?? row.countryName ?? null;
           row.city = g?.city ?? null;
         }
       }
