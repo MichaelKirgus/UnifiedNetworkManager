@@ -26,7 +26,7 @@ fixed the geoip storm and the deadlock; v0.19.3 closes the systemic gaps below.
 
 | Layer | Mechanism | Effect on a postgres stall |
 |---|---|---|
-| L1 Pool | `connectionTimeoutMillis: 5_000` (`PG_CONNECTION_TIMEOUT_MS`) in `db.ts` | A caller waiting for a pool connection fails after **5 s** with a logged error instead of hanging forever. One stalled backend can no longer drag down every request. |
+| L1 Pool | `connectionTimeoutMillis: 5_000` (setting `dbPoolConnectionTimeoutMs`, env `PG_CONNECTION_TIMEOUT_MS`) in `db.ts` | A caller waiting for a pool connection fails after **5 s** with a logged error instead of hanging forever. One stalled backend can no longer drag down every request. |
 | L2 Queries | Explicit `BEGIN / SET LOCAL statement_timeout / … / COMMIT` transactions on every heavy query (list below) | Any single statement is killed by postgres itself at its budget; the worker logs, rolls back and retries next beat — nothing pins a backend indefinitely. |
 | L3 Process | `utils/crashGuards.ts`: `unhandledRejection` → log + keep serving; `uncaughtException` → log + clean exit(1) for docker restart | A single escaped error (any source, including future bugs) can **never** kill the API process again. |
 | L4 Leadership | Postgres advisory locks (`workers/leader.ts`, `runAsLeader`) — pre-existing | Background workers run on exactly one replica regardless of how many API containers exist; failover 15 s retry / 60 s verify. |
@@ -47,6 +47,40 @@ large-batch statement is the flows 1-hour rollup (≤72 h catch-up in one INSERT
 chunked at 2,500 rows); it runs once per hour on the leader only and is
 bounded by the row count of one day's aggregates — acceptable for now, and it
 can no longer hang the process even if it misbehaves (L1 + L3).
+
+### Tunable guards (v0.19.4)
+
+Every timeout/limit in the table above is a **system setting** — visible in
+Settings UI, changeable at runtime, with env overrides for deployment-level
+defaults. A default install changes nothing: each setting's default *is* the
+previously hard-coded value.
+
+| Setting | Category | Default | Range | Env override |
+|---|---|---|---|---|
+| `dbPoolConnectionTimeoutMs` | Database Resilience | 5 s | 1–60 s | `PG_CONNECTION_TIMEOUT_MS` |
+| `geoipBackfillDiscoveryTimeoutMs` | GeoIP | 60 s | 5–300 s | `GEO_BACKFILL_DISCOVERY_TIMEOUT_MS` |
+| `geoipBackfillStatementTimeoutMs` | GeoIP | 600 s | 10 s–1 h | `GEO_BACKFILL_STATEMENT_TIMEOUT_MS` |
+| `geoipBackfillBatchLimit` | GeoIP | 2,000 rows/beat | 10–50,000 | — |
+| `geoipBackfillChunkSize` | GeoIP | 100 IPs/chunk | 10–5,000 | — |
+| `flowSecuritySeenSetTimeoutMs` | Flows | 120 s | 10 s–60 min | `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS` |
+| `rdnsWriteBackTimeoutMs` | Flows | 300 s | 10 s–60 min | `UNM_RDNS_WRITE_BACK_TIMEOUT_MS` |
+
+Semantics:
+
+- **Invalid values can never disable a guard.** Workers resolve each value
+  per beat and fall back to the built-in constant for missing/non-finite/
+  non-positive input; the settings layer additionally clamps integers to the
+  documented range. A guard is always armed — worst case it's just slow or
+  fast, never absent.
+- **Runtime changes take effect without a restart.** Worker settings are read
+  via `getEffectiveValues()` on every beat (≤5 s cache TTL). The pool
+  connection timeout is applied to the live pg-pool immediately on change
+  (`applyPoolSettings` in `db.ts`, wired in `index.ts`) — pg-pool reads
+  `options.connectionTimeoutMillis` at connect time.
+- **The pool *size* stays env-only** (`DATABASE_POOL_MAX`, default 20). A
+  setting could not work: the pool must exist before settings can be read,
+  and pg-pool's size is fixed at construction — a runtime change would need
+  to re-create the pool, which is worse than it sounds for a security system.
 
 ## 3. Multi-replica analysis (offloading work to N API containers)
 
@@ -96,7 +130,11 @@ damage to a failed beat instead of a process death.
 ## 4. Operations
 
 - Env overrides: `PG_CONNECTION_TIMEOUT_MS` (default 5000),
-  `DATABASE_POOL_MAX` (default 20).
+  `DATABASE_POOL_MAX` (default 20, env-only by design — see §2 "Tunable
+  guards"), plus the per-guard vars in that table for deployment-level
+  defaults (`GEO_BACKFILL_DISCOVERY_TIMEOUT_MS`,
+  `GEO_BACKFILL_STATEMENT_TIMEOUT_MS`,
+  `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS`, `UNM_RDNS_WRITE_BACK_TIMEOUT_MS`).
 - Kill switches unchanged: `geoipEnabled=false`, `rdnsEnabled=false` in
   `system_settings`.
 - Verify in prod after deploy: `GET /healthz`, worker stats endpoint, and
