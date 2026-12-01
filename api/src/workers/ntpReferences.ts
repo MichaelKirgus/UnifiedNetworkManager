@@ -288,7 +288,7 @@ export function startNtpReferencesWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('ntpReferences', () => trackBeat('ntpReferences', beat));
+  registerWorkerTrigger('ntpReferences', () => trackBeat('ntpReferences', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('ntpReferences');

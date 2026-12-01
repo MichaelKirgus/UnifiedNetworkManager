@@ -132,7 +132,7 @@ export function startPluginMetricsWorker(): () => void {
     }
   }, POLL_INTERVAL_MS);
 
-  registerWorkerTrigger('pluginMetrics', () => trackBeat('pluginMetrics', pollAllPlugins));
+  registerWorkerTrigger('pluginMetrics', () => trackBeat('pluginMetrics', pollAllPlugins), POLL_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('pluginMetrics');

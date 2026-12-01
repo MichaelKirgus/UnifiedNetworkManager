@@ -754,7 +754,7 @@ export function startFlowSecurityWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('flowSecurity', () => trackBeat('flowSecurity', beat));
+  registerWorkerTrigger('flowSecurity', () => trackBeat('flowSecurity', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('flowSecurity');

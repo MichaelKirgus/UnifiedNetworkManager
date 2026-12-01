@@ -311,7 +311,7 @@ export function startLogRulesWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('logRules', () => trackBeat('logRules', beat));
+  registerWorkerTrigger('logRules', () => trackBeat('logRules', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('logRules');

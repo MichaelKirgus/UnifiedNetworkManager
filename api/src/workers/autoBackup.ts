@@ -131,7 +131,7 @@ export function startAutoBackupWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('autoBackup', () => trackBeat('autoBackup', beat));
+  registerWorkerTrigger('autoBackup', () => trackBeat('autoBackup', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('autoBackup');

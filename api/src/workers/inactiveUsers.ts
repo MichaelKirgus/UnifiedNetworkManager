@@ -66,7 +66,7 @@ export function startInactiveUsersWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  registerWorkerTrigger('inactiveUsers', () => trackBeat('inactiveUsers', sweepInactiveUsers));
+  registerWorkerTrigger('inactiveUsers', () => trackBeat('inactiveUsers', sweepInactiveUsers), SWEEP_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('inactiveUsers');

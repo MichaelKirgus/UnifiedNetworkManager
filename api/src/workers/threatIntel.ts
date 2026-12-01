@@ -985,7 +985,7 @@ export function startThreatIntelWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('threatIntel', () => trackBeat('threatIntel', beat));
+  registerWorkerTrigger('threatIntel', () => trackBeat('threatIntel', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('threatIntel');

@@ -47,7 +47,7 @@ export function startReplicationSchedulerWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('replication', () => trackBeat('replication', beat));
+  registerWorkerTrigger('replication', () => trackBeat('replication', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('replication');

@@ -506,7 +506,7 @@ export function startCveWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('cve', () => trackBeat('cve', cveBeat));
+  registerWorkerTrigger('cve', () => trackBeat('cve', cveBeat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('cve');

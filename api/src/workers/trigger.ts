@@ -17,7 +17,7 @@
  *    `manual-trigger` events in the Events tab.
  */
 
-import { recordEvent } from './stats';
+import { recordEvent, setWorkerSchedule } from './stats';
 
 /** A beat invocation: resolves when the beat completes, rejects on failure. */
 export type WorkerRunNow = () => Promise<unknown>;
@@ -25,15 +25,22 @@ export type WorkerRunNow = () => Promise<unknown>;
 const triggers = new Map<string, WorkerRunNow>();
 const manualInFlight = new Set<string>();
 
-/** Registers a worker's manual-trigger hook (called from its start function). */
-export function registerWorkerTrigger(name: string, runNow: WorkerRunNow): void {
+/**
+ * Registers a worker's manual-trigger hook (called from its start function).
+ * `periodMs` is the nominal beat period — it seeds the "next planned execution"
+ * estimate on the Workers page. Omit it for workers that schedule dynamically;
+ * those call setWorkerSchedule() with their exact chosen delay instead.
+ */
+export function registerWorkerTrigger(name: string, runNow: WorkerRunNow, periodMs?: number): void {
   triggers.set(name, runNow);
+  setWorkerSchedule(name, periodMs ?? null);
 }
 
 /** Removes the hook (called from the worker's stop closure). */
 export function unregisterWorkerTrigger(name: string): void {
   triggers.delete(name);
   manualInFlight.delete(name);
+  setWorkerSchedule(name, null);
 }
 
 export interface WorkerTriggerState {

@@ -51,7 +51,8 @@ export function startHostStateRetentionWorker(): () => void {
 
   registerWorkerTrigger(
     'hostStateRetention',
-    () => trackBeat('hostStateRetention', sweepExpiredHostStates)
+    () => trackBeat('hostStateRetention', sweepExpiredHostStates),
+    SWEEP_INTERVAL_MS,
   );
 
   return () => {

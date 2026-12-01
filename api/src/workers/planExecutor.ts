@@ -677,7 +677,7 @@ export function startPlanExecutorWorker(): () => void {
     void runCycle();
   }, PROCESS_INTERVAL_MS);
 
-  registerWorkerTrigger('planExecutor', () => runCycle());
+  registerWorkerTrigger('planExecutor', () => runCycle(), PROCESS_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('planExecutor');

@@ -187,7 +187,7 @@ export function startReverseDnsWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('reverseDns', () => trackBeat('reverseDns', reverseDnsBeat));
+  registerWorkerTrigger('reverseDns', () => trackBeat('reverseDns', reverseDnsBeat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('reverseDns');

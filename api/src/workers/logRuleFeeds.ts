@@ -63,7 +63,7 @@ export function startLogRuleFeedsWorker(): () => void {
     console.error('[log-rule-feeds] initial run failed:', err);
   });
 
-  registerWorkerTrigger('logRuleFeeds', () => trackBeat('logRuleFeeds', beat));
+  registerWorkerTrigger('logRuleFeeds', () => trackBeat('logRuleFeeds', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('logRuleFeeds');

@@ -23,6 +23,10 @@ export interface WorkerRuntime {
   lastBeatDurationMs: number | null;
   beatErrors: number;
   lastError: string | null;
+  /** Nominal beat period in milliseconds (null when unknown / not scheduled). */
+  periodMs: number | null;
+  /** Estimated next scheduled execution (ISO), or null when unscheduled. */
+  nextBeatAt: string | null;
 }
 
 export interface TelemetryCycleStats {
@@ -106,6 +110,8 @@ export function initWorker(name: string, leaderKey: number): void {
       lastBeatDurationMs: null,
       beatErrors: 0,
       lastError: null,
+      periodMs: null,
+      nextBeatAt: null,
     });
   }
 }
@@ -129,19 +135,41 @@ export async function trackBeat<T>(name: string, fn: () => Promise<T>): Promise<
   if (!rt) return fn();
   rt.lastBeatStartedAt = new Date().toISOString();
   const started = Date.now();
+  // Re-estimate the next run from beat completion. For setInterval-based
+  // workers the true tick is anchored to timer creation, so the estimate can
+  // drift by at most one beat duration — fine for display purposes.
+  const rescheduleNext = (): void => {
+    if (rt.periodMs != null) rt.nextBeatAt = new Date(Date.now() + rt.periodMs).toISOString();
+  };
   try {
     const result = await fn();
     rt.beatsCompleted += 1;
     rt.lastBeatFinishedAt = new Date().toISOString();
     rt.lastBeatDurationMs = Date.now() - started;
+    rescheduleNext();
     return result;
   } catch (err) {
     rt.beatErrors += 1;
     const message = (err as Error)?.message ?? String(err);
     rt.lastError = message;
     recordEvent('beat-error', `worker "${name}" beat failed: ${message}`, name);
+    rescheduleNext();
     throw err;
   }
+}
+
+/**
+ * Records a worker's nominal beat period and (re)computes its next-run
+ * estimate shown on the Workers page ("Next planned execution"). Called from
+ * trigger registration with the interval's period, and by self-rescheduling
+ * workers with their exact chosen delay. Pass `null` to clear (worker stopped
+ * / standby). No-op for a worker that has not been initialized yet.
+ */
+export function setWorkerSchedule(name: string, periodMs: number | null): void {
+  const rt = runtimes.get(name);
+  if (!rt) return;
+  rt.periodMs = periodMs;
+  rt.nextBeatAt = periodMs == null ? null : new Date(Date.now() + periodMs).toISOString();
 }
 
 /** Records a telemetry poll cycle's outcome (called by workers/telemetry.ts). */

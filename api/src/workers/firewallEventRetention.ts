@@ -56,7 +56,8 @@ export function startFirewallEventRetentionWorker(): () => void {
 
   registerWorkerTrigger(
     'firewallEventRetention',
-    () => trackBeat('firewallEventRetention', sweepExpiredFirewallEvents)
+    () => trackBeat('firewallEventRetention', sweepExpiredFirewallEvents),
+    SWEEP_INTERVAL_MS,
   );
 
   return () => {

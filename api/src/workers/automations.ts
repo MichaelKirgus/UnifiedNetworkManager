@@ -1457,7 +1457,7 @@ export function startAutomationEvaluatorWorker(): () => void {
     void runTick();
   }, TICK_INTERVAL_MS);
 
-  registerWorkerTrigger('automationEvaluator', () => runTick());
+  registerWorkerTrigger('automationEvaluator', () => runTick(), TICK_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('automationEvaluator');

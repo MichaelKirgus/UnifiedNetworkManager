@@ -3336,7 +3336,7 @@ export function startTelemetryWorker(): () => void {
     // fires one extra cycle and re-arms the self-rescheduling chain.
     void tick();
     return Promise.resolve();
-  });
+  }, DISPATCH_TICK_MS);
 
   return () => {
     stopped = true;

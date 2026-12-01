@@ -458,7 +458,7 @@ export function startGeoIpWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('geoip', () => runBeat());
+  registerWorkerTrigger('geoip', () => runBeat(), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('geoip');

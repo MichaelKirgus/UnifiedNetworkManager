@@ -47,7 +47,7 @@ export function startFileRepoRetentionWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  registerWorkerTrigger('fileRepoRetention', () => trackBeat('fileRepoRetention', sweep));
+  registerWorkerTrigger('fileRepoRetention', () => trackBeat('fileRepoRetention', sweepFileRepoRetention), SWEEP_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('fileRepoRetention');

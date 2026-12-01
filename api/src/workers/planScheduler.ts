@@ -188,7 +188,7 @@ export function startPlanSchedulerWorker(): () => void {
     void runTick();
   }, TICK_INTERVAL_MS);
 
-  registerWorkerTrigger('planScheduler', () => runTick());
+  registerWorkerTrigger('planScheduler', () => runTick(), TICK_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('planScheduler');

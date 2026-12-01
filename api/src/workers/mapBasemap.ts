@@ -419,7 +419,7 @@ export function startMapBasemapWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('mapBasemap', () => trackBeat('mapBasemap', beat));
+  registerWorkerTrigger('mapBasemap', () => trackBeat('mapBasemap', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('mapBasemap');

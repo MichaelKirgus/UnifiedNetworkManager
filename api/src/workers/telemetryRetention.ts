@@ -55,7 +55,7 @@ export function startTelemetryRetentionWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  registerWorkerTrigger('telemetryRetention', () => trackBeat('telemetryRetention', sweepExpiredTelemetry));
+  registerWorkerTrigger('telemetryRetention', () => trackBeat('telemetryRetention', sweepExpiredTelemetry), SWEEP_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('telemetryRetention');

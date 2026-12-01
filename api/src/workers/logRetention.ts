@@ -49,7 +49,7 @@ export function startLogRetentionWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  registerWorkerTrigger('retention', () => trackBeat('retention', sweepExpiredLogs));
+  registerWorkerTrigger('retention', () => trackBeat('retention', sweepExpiredLogs), SWEEP_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('retention');

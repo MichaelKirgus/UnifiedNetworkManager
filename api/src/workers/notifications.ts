@@ -85,7 +85,7 @@ export function startNotificationsWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  registerWorkerTrigger('notifications', () => trackBeat('notifications', beat));
+  registerWorkerTrigger('notifications', () => trackBeat('notifications', beat), SWEEP_INTERVAL_MS);
 
   return () => {
     stopped = true;

@@ -508,7 +508,7 @@ export function startRadiusMonitorWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('radiusMonitor', () => trackBeat('radiusMonitor', beat));
+  registerWorkerTrigger('radiusMonitor', () => trackBeat('radiusMonitor', beat), BEAT_MS);
 
   return () => {
     stopped = true;

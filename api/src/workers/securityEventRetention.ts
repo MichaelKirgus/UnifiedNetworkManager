@@ -50,7 +50,8 @@ export function startSecurityEventRetentionWorker(): () => void {
 
   registerWorkerTrigger(
     'securityEventRetention',
-    () => trackBeat('securityEventRetention', sweepExpiredSecurityEvents)
+    () => trackBeat('securityEventRetention', sweepExpiredSecurityEvents),
+    SWEEP_INTERVAL_MS,
   );
 
   return () => {

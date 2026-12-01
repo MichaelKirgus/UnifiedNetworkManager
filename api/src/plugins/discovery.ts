@@ -15,6 +15,7 @@ import type {
 import { CredentialSlotDescriptor, normalizeCredentialSlots } from '../types/credentialSlots';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
+import { setWorkerSchedule, trackBeat } from '../workers/stats';
 import { normalizeAutomationTemplates } from '../automations/templates';
 import type { AutomationTemplate } from '../automations/templates';
 
@@ -690,18 +691,24 @@ export function startPluginDiscovery(options: DiscoveryOptions = {}): () => void
       .then((v) => Number(v) || fallbackIntervalMs)
       .catch(() => fallbackIntervalMs)
       .then((ms) => {
+        setWorkerSchedule('discovery', ms); // exact next run for the Workers page
         pollTimer = setTimeout(async () => {
-          await runPass();
+          await trackBeat('discovery', runPass).catch((err) => {
+            // eslint-disable-next-line no-console
+            console.warn('[discovery] pass failed:', (err as Error).message);
+          });
           scheduleNext();
         }, ms);
       });
   };
-  void (async () => {
-    await runPass(); // initial pass
-  })();
+  void trackBeat('discovery', runPass) // initial pass
+    .catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn('[discovery] initial pass failed:', (err as Error).message);
+    });
   scheduleNext();
 
-  registerWorkerTrigger('discovery', () => runPass());
+  registerWorkerTrigger('discovery', () => trackBeat('discovery', runPass));
 
   return () => {
     stopped = true;

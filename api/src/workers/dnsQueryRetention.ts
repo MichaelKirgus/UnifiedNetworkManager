@@ -48,7 +48,7 @@ export function startDnsQueryRetentionWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  registerWorkerTrigger('dnsQueryRetention', () => trackBeat('dnsQueryRetention', sweepExpiredDnsQueries));
+  registerWorkerTrigger('dnsQueryRetention', () => trackBeat('dnsQueryRetention', sweepExpiredDnsQueries), SWEEP_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('dnsQueryRetention');

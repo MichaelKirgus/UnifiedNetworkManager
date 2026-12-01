@@ -6,15 +6,17 @@ import {
   unregisterWorkerTrigger,
 } from './trigger';
 
-jest.mock('./stats', () => ({ recordEvent: jest.fn() }));
+jest.mock('./stats', () => ({ recordEvent: jest.fn(), setWorkerSchedule: jest.fn() }));
 
-import { recordEvent } from './stats';
+import { recordEvent, setWorkerSchedule } from './stats';
 
 const events = recordEvent as jest.Mock;
+const schedule = setWorkerSchedule as jest.Mock;
 
 describe('worker manual-trigger registry (Workers & HA "Run now")', () => {
   afterEach(() => {
     events.mockReset();
+    schedule.mockReset();
     // The registry is module-global — drop every hook the tests installed.
     for (const name of ['w1', 'w2', 'slow', 'boom']) unregisterWorkerTrigger(name);
   });
@@ -28,6 +30,18 @@ describe('worker manual-trigger registry (Workers & HA "Run now")', () => {
     expect(getWorkerTriggerState('w1').registered).toBe(true);
     unregisterWorkerTrigger('w1');
     expect(getWorkerTriggerState('w1')).toEqual({ registered: false, inFlight: false });
+  });
+
+  it('seeds the next-run estimate from the registered period', () => {
+    registerWorkerTrigger('w1', async () => {}, 30_000);
+    expect(schedule).toHaveBeenCalledWith('w1', 30_000);
+  });
+
+  it('clears the schedule when no period is given and on unregister', () => {
+    registerWorkerTrigger('w2', async () => {});
+    expect(schedule).toHaveBeenLastCalledWith('w2', null);
+    unregisterWorkerTrigger('w2');
+    expect(schedule).toHaveBeenLastCalledWith('w2', null);
   });
 
   it('rejects with 409 for a worker that is not running here', async () => {

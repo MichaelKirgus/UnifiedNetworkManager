@@ -456,7 +456,7 @@ export function startDnsSecurityWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('dnsSecurity', () => trackBeat('dnsSecurity', beat));
+  registerWorkerTrigger('dnsSecurity', () => trackBeat('dnsSecurity', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('dnsSecurity');

@@ -55,7 +55,7 @@ export function startUpdateCheckWorker(): () => void {
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('stackUpdates', () => trackBeat('stackUpdates', beat));
+  registerWorkerTrigger('stackUpdates', () => trackBeat('stackUpdates', beat), BEAT_MS);
 
   return () => {
     unregisterWorkerTrigger('stackUpdates');
