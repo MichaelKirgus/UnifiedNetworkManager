@@ -24,3 +24,20 @@ The full catalog — all ~58 permissions, the API route → permission map, inli
 > - a **reverse proxy with additional authentication** in front (TLS termination + auth, e.g. an SSO/OAuth proxy or mutual TLS), ideally combined with source-IP allow-listing. See [REVERSE-PROXY.md](REVERSE-PROXY.md) for examples and the required `UNM_TRUST_PROXY` / client-IP env vars.
 >
 > Security has layers: even if every best practice above is applied, each layer only matters while the others hold. A single vulnerability — in UNM, its dependencies, or a misconfigured proxy — becomes fatal when the admin plane sits directly on the internet. Treat "reachable from anywhere" as an incident, not a convenience.
+
+## Syslog source monitoring — volume stats + silence detection
+
+Device log lines pushed via the syslog collector (UDP/TCP 514) land in the same `security_events` store as security events and are retained for `securityEventRetentionDays` (default 7). On top of that, UNM tracks **who is sending logs at all** — a silent device can mean a broken forwarder, a network partition, or an attacker disabling logging.
+
+- **Per-source volume stats** — `GET /logs/syslog-sources` aggregates the store by attribution tuple (device, sender IP, hostname) over a parametric window (default last 24 h, capped at 31 days). The webapp exposes it as the **"Syslog sources"** view on the Logs page: Device / Sender IP / Hostname / Messages / Last seen.
+- **Silence detection** — a leader-only worker (`syslogSilence`, 5-minute beat) compares each expected sender against its baseline and raises a deduplicated notification when a sender exceeds the silence threshold; the notification auto-resolves as soon as the sender resumes. All heuristics are configurable in Settings → Security (env overrides in parentheses):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `syslogSilenceDetectionEnabled` (`SYSLOG_SILENCE_DETECTION_ENABLED`) | `true` | Master switch for the worker. |
+| `syslogSilenceBaselineHours` (`SYSLOG_SILENCE_BASELINE_HOURS`) | `24` | Window used to decide which senders are "expected" (1–168 h, clamped to retention). |
+| `syslogSilenceMinVolume` (`SYSLOG_SILENCE_MIN_VOLUME`) | `10` | Minimum messages inside the baseline window for a sender to count as expected. |
+| `syslogSilenceThresholdMinutes` (`SYSLOG_SILENCE_THRESHOLD_MINUTES`) | `60` | How long an expected sender may stay quiet before a notification is raised. |
+| `syslogSilenceSeverity` (`SYSLOG_SILENCE_SEVERITY`) | `warning` | Severity of silence notifications (`info`/`warning`/`critical`). |
+
+Notifications carry a stable dedupe key per source, so an ongoing silence increments the existing notification instead of spamming; recovery (any new log line) resolves it automatically.
