@@ -6,6 +6,7 @@ import { api, PluginProviderOption, RetentionPolicy, SettingView } from '../api/
 import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { ChevronDown, ChevronRight, RotateCcw, Save, Settings2, X } from 'lucide-react';
+import { COUNTRIES, countryName } from '../utils/countries';
 
 /** Compact duration for seconds values ("1 h" / "30 min"). */
 function fmtSeconds(s: number): string {
@@ -238,6 +239,20 @@ function SettingEditor({
           className="w-48 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
         >
           {opts.map((o) => (<option key={o} value={o}>{o}</option>))}
+        </select>
+      ) : setting.key === 'localTrafficCountry' ? (
+        <select
+          value={draft}
+          disabled={saving || invalid}
+          onChange={(e) => setDraft(e.target.value)}
+          className="w-64 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+        >
+          <option value="">(none — leave unattributed)</option>
+          {COUNTRIES.map((c) => (
+            <option key={c.code} value={c.code}>
+              {countryName(c.code)} ({c.code})
+            </option>
+          ))}
         </select>
       ) : (
         <input
