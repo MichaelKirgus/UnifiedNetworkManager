@@ -64,7 +64,20 @@ function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: st
  * never re-fetches.
  */
 export default function Workers() {
-  const { formatTime } = useTimeFormat();
+  const { formatTime, formatDateTime } = useTimeFormat();
+
+  // "Next planned execution": relative while still in the future ("in 2m"),
+  // absolute timestamp once the estimate has slipped into the past.
+  const fmtRelative = (iso: string | null | undefined) => {
+    if (!iso) return '—';
+    const diff = new Date(iso).getTime() - Date.now();
+    if (diff < 0) return formatDateTime(iso);
+    const s = Math.floor(diff / 1000);
+    if (s < 60) return `in ${s}s`;
+    if (s < 3600) return `in ${Math.floor(s / 60)}m`;
+    if (s < 86400) return `in ${Math.floor(s / 3600)}h`;
+    return formatDateTime(iso);
+  };
   const queryClient = useQueryClient();
 
   // Status auto-refreshes every 10 s so leadership changes + beat stats stay current.
@@ -191,6 +204,20 @@ export default function Workers() {
       filterable: false,
       render: (row) =>
         row.lastError ? <span className="block truncate text-xs text-danger-fg" title={row.lastError}>{row.lastError}</span> : <span className="text-faint">—</span>,
+    },
+    {
+      header: 'Last run',
+      key: 'lastBeatFinishedAt',
+      width: 170,
+      filterable: false,
+      render: (row) => (row.lastBeatFinishedAt ? formatDateTime(row.lastBeatFinishedAt) : <span className="text-faint">—</span>),
+    },
+    {
+      header: 'Next planned execution',
+      key: 'nextBeatAt',
+      width: 170,
+      filterable: false,
+      render: (row) => fmtRelative(row.nextBeatAt),
     },
     {
       // Manual re-trigger (troubleshooting): fire one beat of a running worker now.

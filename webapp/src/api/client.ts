@@ -2139,6 +2139,10 @@ export interface WorkerRuntime {
   lastBeatDurationMs?: number | null;
   beatErrors: number;
   lastError?: string | null;
+  /** Nominal beat period in ms, or null when the worker schedules dynamically. */
+  periodMs?: number | null;
+  /** Estimated next scheduled execution (ISO), or null when unscheduled. */
+  nextBeatAt?: string | null;
   /** Manual re-trigger availability (Workers page "Run now" button). */
   manualTrigger?: { registered: boolean; inFlight: boolean };
 }
