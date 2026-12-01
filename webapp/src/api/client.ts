@@ -2139,6 +2139,8 @@ export interface WorkerRuntime {
   lastBeatDurationMs?: number | null;
   beatErrors: number;
   lastError?: string | null;
+  /** Manual re-trigger availability (Workers page "Run now" button). */
+  manualTrigger?: { registered: boolean; inFlight: boolean };
 }
 
 /** Telemetry poll-cycle counters (cycle guard + durations). */
@@ -2177,7 +2179,7 @@ export interface RdnsStats {
 export interface SystemEvent {
   id: number;
   at: string;
-  type: 'leadership-acquired' | 'leadership-lost' | 'worker-started' | 'beat-error';
+  type: 'leadership-acquired' | 'leadership-lost' | 'worker-started' | 'beat-error' | 'manual-trigger';
   worker?: string | null;
   message: string;
 }
@@ -5740,6 +5742,9 @@ export const api = {
     apiFetch<VerifyResponse>('/auth/revalidate/webauthn/verify', { method: 'POST', body: JSON.stringify(body) }),
   // System/HA observability + runtime tuning (Workers page).
   systemStatus: () => apiFetch<SystemStatus>('/system/status'),
+  /** Fire ONE manual beat of a running worker (troubleshooting). Answers 202 immediately — the beat runs async. */
+  runWorker: (name: string) =>
+    apiFetch<{ status: 'started'; worker: string }>(`/system/workers/${encodeURIComponent(name)}/trigger`, { method: 'POST', body: '{}' }),
   systemSettings: () => apiFetch<SystemSettingsResponse>('/system/settings'),
   saveSystemSettings: (body: SystemSettings) =>
     apiFetch<SystemSettingsResponse>('/system/settings', { method: 'PUT', body: JSON.stringify(body) }),

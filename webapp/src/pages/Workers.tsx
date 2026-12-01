@@ -7,7 +7,7 @@ import { api, PostgresTableStat, SystemEvent, WorkerRuntime } from '../api/clien
 import { formatMs } from '../components/formatMetric';
 import { useTimeFormat } from '../utils/time';
 import { can } from '../auth/permissions';
-import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Save, ServerCog, TimerReset } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset } from 'lucide-react';
 
 /** Window duration in compact form (ms → "15 min" / "2 h" / "90 s"). */
 function fmtWindow(ms?: number | null): string {
@@ -35,6 +35,7 @@ const EVENT_STYLES: Record<SystemEvent['type'], string> = {
   'leadership-lost': 'bg-warning text-warning-fg',
   'worker-started': 'bg-info text-info-fg',
   'beat-error': 'bg-danger text-danger-fg',
+  'manual-trigger': 'bg-primary/20 text-foreground',
 };
 
 /** Small stat card used in the telemetry + Postgres sections. */
@@ -105,6 +106,19 @@ export default function Workers() {
 
   const status = statusQuery.data;
   const canWrite = can('system:write');
+
+  // Manual re-trigger ("Run now"): fires ONE beat of a worker for
+  // troubleshooting. The API answers 202 immediately — the beat itself runs
+  // async, so refresh shortly to pick up the "running…" state on the row.
+  const [triggerError, setTriggerError] = useState<{ name: string; message: string } | null>(null);
+  const triggerMutation = useMutation({
+    mutationFn: api.runWorker,
+    onSuccess: () => {
+      setTriggerError(null);
+      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['systemStatus'] }), 1_500);
+    },
+    onError: (err: Error, name) => setTriggerError({ name, message: err.message }),
+  });
 
   // Page tabs (Flows pattern) — the long scroll split into live engine view,
   // event trail, tuning form and database health. All tabs share the same
@@ -177,6 +191,38 @@ export default function Workers() {
       filterable: false,
       render: (row) =>
         row.lastError ? <span className="block truncate text-xs text-danger-fg" title={row.lastError}>{row.lastError}</span> : <span className="text-faint">—</span>,
+    },
+    {
+      // Manual re-trigger (troubleshooting): fire one beat of a running worker now.
+      header: 'Run',
+      key: 'manualTrigger',
+      width: 120,
+      filterable: false,
+      render: (row) => {
+        if (!canWrite) return <span className="text-faint">—</span>;
+        const busy = Boolean(row.manualTrigger?.inFlight) || (triggerMutation.isPending && triggerMutation.variables === row.name);
+        return (
+          <div>
+            <button
+              type="button"
+              onClick={() => triggerMutation.mutate(row.name)}
+              disabled={busy}
+              title={`Fire one manual beat of "${row.name}" now (troubleshooting)`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-muted disabled:opacity-50"
+            >
+              {busy ? (
+                <span className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
+              ) : (
+                <Play className="h-3 w-3" />
+              )}
+              {busy ? 'running…' : 'Run now'}
+            </button>
+            {triggerError?.name === row.name && (
+              <div className="mt-1 text-[11px] text-danger-fg">{triggerError.message}</div>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
