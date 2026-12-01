@@ -9,6 +9,17 @@ The Flows feature ingests flow telemetry from the `flow-collector` plugin, rolls
 - **Classification** — settings-driven (`utils/ipClassification.ts`): exact inventory hit → special non-routable → inventoried network CIDR → external range list → internal range list → other public = internet. Settings: `flowInternalRanges` (default RFC1918), `flowExternalRanges`.
 - **Routes** — `/v1/flows/top-talkers|internet|pairs|timeseries`, `/v1/flow-collectors`, `/v1/flows/security` (+ `/baseline/reset`). Permission `flows:read`; the baseline reset is `system:write`.
 
+## Country attribution
+
+Every flow row stores its endpoints' country (`srcCountryCode` / `dstCountryCode`) **at rollup time** — no per-query GeoIP lookups on read:
+
+- **Internet endpoints** — resolved via the active GeoIP database (Settings → GeoIP); a backfill worker fills rows that predate a working database.
+- **Internal endpoints** — attributed from inventory, never GeoIP: a device assigned to a site whose page has a country set takes that site's country; everything else (devices without a site, discovered hosts) takes the `localTrafficCountry` setting. Empty = unattributed.
+
+`localTrafficCountry` (Settings → GeoIP, default empty): ISO-3166-1 alpha-2 code stored for INTERNAL endpoints when no site country applies. A site's country always takes precedence; internet traffic always uses GeoIP.
+
+Rows written before this attribution existed are filled by `backfillInternalCountries()` in the flows worker (every 60 s, batches of up to 200 pending rows per table/direction, only NULLs — stored values are never rewritten, so later site/settings changes don't rewrite history). Pending work is discovered through partial indexes (`idx_flow_agg_{5m,1h}_{src,dst}_internal_country_pending`) that shrink to zero as backfill completes. The top-talkers route serves the stored value and only falls back to a live GeoIP lookup for external talkers without one.
+
 ## Security detectors
 
 All findings share `flow_security_findings`: one row per distinct condition while active (upserted on re-observation), auto-resolved 24 h after last observation, pruned by `flowSecurityFindingsRetentionDays`. A finding raises ONE notification when first detected and can drive automation rules via the `securityFinding` trigger.
