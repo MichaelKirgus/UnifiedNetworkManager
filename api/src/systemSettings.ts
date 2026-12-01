@@ -1489,6 +1489,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'How long the API waits for a free Postgres pool connection before failing fast with an error instead of hanging. pg\'s own default is "wait forever" — that is exactly how a stalled database took the whole API down in the v0.19.x incident. Raise it only if your database legitimately needs longer under load; lower it to fail even faster. Applied live to new connections, no restart needed.',
   },
+  {
+    key: 'workerStartStaggerMs',
+    label: 'Worker start stagger window',
+    type: 'integer',
+    category: 'Database Resilience',
+    unit: 'ms',
+    min: 0,
+    max: 600_000,
+    default: 30_000,
+    envVar: 'UNM_WORKER_START_STAGGER_MS',
+    help:
+      'At boot (and after a leadership failover) every background worker fires its first beat immediately — ~27 first beats hit the database in the same seconds. Each worker now waits a random delay within this window before starting, so starts roll out evenly instead of bursting (same idea as the telemetry poll stagger). Default 30 s ≈ one worker start per second. Set 0 to restore the legacy simultaneous start.',
+  },
 
   // GeoIP enrichment (Flows page "Location" column) — the geoip worker pulls a
   // database file through the web-fetch plugin into the central file repository

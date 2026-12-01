@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { pool } from '../db';
 import { initWorker, setLeaderState } from './stats';
+import { initialStartDelay } from './startStagger';
 
 /**
  * Leader election for background workers, built on Postgres advisory locks.
@@ -186,6 +187,9 @@ export async function runAsLeader(
     console.log(`[leader] "${name}" acquired leadership (key ${key})`);
     setLeaderState(name, true);
     try {
+      // v0.19.5: rolling start — spread first beats across the stagger window
+      // (workerStartStaggerMs) instead of bursting at t=0 on boot/failover.
+      await initialStartDelay();
       stopWork = await startWork();
     } catch (err) {
       // eslint-disable-next-line no-console
