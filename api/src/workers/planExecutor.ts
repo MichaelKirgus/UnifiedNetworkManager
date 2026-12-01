@@ -6,6 +6,7 @@ import { planQueue } from '../queue';
 import { getSecretFresh } from '../secretsProvider';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { settingsHeaders } from '../pluginSettings';
 import { emitNotification } from '../notifications';
 import { parseExtraCredentials } from '../types/credentialSlots';
@@ -659,7 +660,7 @@ export function startPlanExecutorWorker(): () => void {
   });
 
   let chain: Promise<void> = Promise.resolve();
-  const timer = setInterval(() => {
+  const runCycle = (): Promise<void> => {
     const messages = planQueue.drain();
     for (const message of messages) {
       chain = chain
@@ -669,7 +670,17 @@ export function startPlanExecutorWorker(): () => void {
           console.error(`[planExecutor] failed processing plan ${message.data.planId}:`, err);
         });
     }
+    return chain;
+  };
+
+  const timer = setInterval(() => {
+    void runCycle();
   }, PROCESS_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('planExecutor', () => runCycle());
+
+  return () => {
+    unregisterWorkerTrigger('planExecutor');
+    clearInterval(timer);
+  };
 }

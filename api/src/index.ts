@@ -449,35 +449,17 @@ async function main(): Promise<void> {
       const stopLogs = startLogRetentionWorker();
       return () => stopLogs();
     }).then((stop) => workerStops.push(stop));
-    void runAsLeader(LEADER_KEYS.telemetryRetention, 'telemetryRetention', () => {
-      const timer = startTelemetryRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.telemetryRetention, 'telemetryRetention', () => startTelemetryRetentionWorker()).then((stop) => workerStops.push(stop));
     // Firewall event-log retention (append-only log pushed via /plugin/firewall-events).
-    void runAsLeader(LEADER_KEYS.firewallEventRetention, 'firewallEventRetention', () => {
-      const timer = startFirewallEventRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.firewallEventRetention, 'firewallEventRetention', () => startFirewallEventRetentionWorker()).then((stop) => workerStops.push(stop));
     // Syslog security-event retention (append-only log pushed via /plugin/security-events).
-    void runAsLeader(LEADER_KEYS.securityEventRetention, 'securityEventRetention', () => {
-      const timer = startSecurityEventRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.securityEventRetention, 'securityEventRetention', () => startSecurityEventRetentionWorker()).then((stop) => workerStops.push(stop));
     // DNS query-event retention (append-only log pushed via /plugin/dns-queries).
-    void runAsLeader(LEADER_KEYS.dnsQueryRetention, 'dnsQueryRetention', () => {
-      const timer = startDnsQueryRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.dnsQueryRetention, 'dnsQueryRetention', () => startDnsQueryRetentionWorker()).then((stop) => workerStops.push(stop));
     // Per-host state snapshot retention (append-only log pushed via /plugin/host-states).
-    void runAsLeader(LEADER_KEYS.hostStateRetention, 'hostStateRetention', () => {
-      const timer = startHostStateRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.hostStateRetention, 'hostStateRetention', () => startHostStateRetentionWorker()).then((stop) => workerStops.push(stop));
     // File-repo retention: policy-driven sweep of repo files (no-policy files are kept forever).
-    void runAsLeader(LEADER_KEYS.fileRepoRetention, 'fileRepoRetention', () => {
-      const timer = startFileRepoRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.fileRepoRetention, 'fileRepoRetention', () => startFileRepoRetentionWorker()).then((stop) => workerStops.push(stop));
     void runAsLeader(LEADER_KEYS.pluginMetrics, 'pluginMetrics', () => startPluginMetricsWorker()).then((stop) => workerStops.push(stop));
     // Public NTP reference polling (Time page "Time base" card — fleet time-base check).
     void runAsLeader(LEADER_KEYS.ntpReferences, 'ntpReferences', () => startNtpReferencesWorker()).then((stop) => workerStops.push(stop));

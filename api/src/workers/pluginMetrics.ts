@@ -5,6 +5,7 @@ import { pluginAxios } from '../utils/pluginHttp';
 import { registerLeaf, pruneStale } from '../ca/registry';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * Plugin self-metrics poller.
@@ -131,5 +132,10 @@ export function startPluginMetricsWorker(): () => void {
     }
   }, POLL_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('pluginMetrics', () => trackBeat('pluginMetrics', pollAllPlugins));
+
+  return () => {
+    unregisterWorkerTrigger('pluginMetrics');
+    clearInterval(timer);
+  };
 }

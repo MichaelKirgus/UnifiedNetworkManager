@@ -3,6 +3,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -28,7 +29,7 @@ async function sweepExpiredDnsQueries(): Promise<void> {
  * Starts the DNS query-event retention sweep. Must be called only after the API
  * has bound its port (same rule as every other worker — see index.ts app.listen).
  */
-export function startDnsQueryRetentionWorker(): NodeJS.Timeout {
+export function startDnsQueryRetentionWorker(): () => void {
   initWorker('dnsQueryRetention', LEADER_KEYS.dnsQueryRetention);
   // eslint-disable-next-line no-console
   console.log('[dns-query-retention] worker started (retention read live from Settings)');
@@ -40,10 +41,17 @@ export function startDnsQueryRetentionWorker(): NodeJS.Timeout {
     console.error('[dns-query-retention] initial sweep failed:', err);
   });
 
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void trackBeat('dnsQueryRetention', sweepExpiredDnsQueries).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[dns-query-retention] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
+
+  registerWorkerTrigger('dnsQueryRetention', () => trackBeat('dnsQueryRetention', sweepExpiredDnsQueries));
+
+  return () => {
+    unregisterWorkerTrigger('dnsQueryRetention');
+    clearInterval(timer);
+  };
 }

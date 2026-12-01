@@ -14,6 +14,7 @@ import type {
 } from '../types/deviceSupport';
 import { CredentialSlotDescriptor, normalizeCredentialSlots } from '../types/credentialSlots';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
 import { normalizeAutomationTemplates } from '../automations/templates';
 import type { AutomationTemplate } from '../automations/templates';
 
@@ -672,6 +673,11 @@ export function startPluginDiscovery(options: DiscoveryOptions = {}): () => void
     console.warn('[discovery] mDNS browsing unavailable, using polling only:', (err as Error).message);
   }
 
+  const runPass = async (): Promise<void> => {
+    const endpoints = await collectEndpoints();
+    if (endpoints.length > 0) await pollEndpoints(endpoints);
+  };
+
   // HTTP polling. The interval is re-read from Settings on every cycle
   // (self-rescheduling timer), so changing the discovery poll interval takes
   // effect without a restart. The endpoint set is RE-COLLECTED every cycle:
@@ -685,20 +691,21 @@ export function startPluginDiscovery(options: DiscoveryOptions = {}): () => void
       .catch(() => fallbackIntervalMs)
       .then((ms) => {
         pollTimer = setTimeout(async () => {
-          const endpoints = await collectEndpoints();
-          if (endpoints.length > 0) await pollEndpoints(endpoints);
+          await runPass();
           scheduleNext();
         }, ms);
       });
   };
   void (async () => {
-    const endpoints = await collectEndpoints(); // initial pass
-    if (endpoints.length > 0) await pollEndpoints(endpoints);
+    await runPass(); // initial pass
   })();
   scheduleNext();
 
+  registerWorkerTrigger('discovery', () => runPass());
+
   return () => {
     stopped = true;
+    unregisterWorkerTrigger('discovery');
     if (browser) browser.stop();
     if (bonjour) bonjour.destroy();
     if (pollTimer) clearTimeout(pollTimer);

@@ -5,6 +5,7 @@ import * as schema from '../db/schema';
 import { enqueuePlanExecution } from './planExecutor';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { emitNotification } from '../notifications';
 
 const TICK_INTERVAL_MS = 15_000; // how often the leader scans for due plans
@@ -175,12 +176,22 @@ export function startPlanSchedulerWorker(): () => void {
   });
 
   let chain: Promise<void> = Promise.resolve();
-  const timer = setInterval(() => {
+  const runTick = (): Promise<void> => {
     chain = chain.then(() => trackBeat('planScheduler', () => tick())).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[planScheduler] tick failed:', err);
     });
+    return chain;
+  };
+
+  const timer = setInterval(() => {
+    void runTick();
   }, TICK_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('planScheduler', () => runTick());
+
+  return () => {
+    unregisterWorkerTrigger('planScheduler');
+    clearInterval(timer);
+  };
 }

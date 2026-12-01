@@ -2,6 +2,7 @@ import { getEffectiveSettingValue } from '../systemSettings';
 import { syncStackUpdateNotification } from '../stackUpdates';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * Stack self-update checker — proactively tells the admin when a newer UNM
@@ -54,5 +55,10 @@ export function startUpdateCheckWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('stackUpdates', () => trackBeat('stackUpdates', beat));
+
+  return () => {
+    unregisterWorkerTrigger('stackUpdates');
+    clearInterval(timer);
+  };
 }

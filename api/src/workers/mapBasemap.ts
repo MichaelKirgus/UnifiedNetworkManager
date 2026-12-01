@@ -7,6 +7,7 @@ import { COUNTRIES, type CountryEntry } from '../data/countries';
 import { simplifyGeometry, countGeometryPoints } from '../utils/geoSimplify';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * Map basemap worker (leader-gated, key 9025) — keeps the world-map boundary
@@ -418,5 +419,10 @@ export function startMapBasemapWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('mapBasemap', () => trackBeat('mapBasemap', beat));
+
+  return () => {
+    unregisterWorkerTrigger('mapBasemap');
+    clearInterval(timer);
+  };
 }

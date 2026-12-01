@@ -3,6 +3,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -48,5 +49,10 @@ export function startLogRetentionWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('retention', () => trackBeat('retention', sweepExpiredLogs));
+
+  return () => {
+    unregisterWorkerTrigger('retention');
+    clearInterval(timer);
+  };
 }

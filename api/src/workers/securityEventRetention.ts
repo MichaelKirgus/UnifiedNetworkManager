@@ -3,6 +3,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -28,7 +29,7 @@ async function sweepExpiredSecurityEvents(): Promise<void> {
  * Starts the security-event retention sweep. Must be called only after the API
  * has bound its port (same rule as every other worker — see index.ts app.listen).
  */
-export function startSecurityEventRetentionWorker(): NodeJS.Timeout {
+export function startSecurityEventRetentionWorker(): () => void {
   initWorker('securityEventRetention', LEADER_KEYS.securityEventRetention);
   // eslint-disable-next-line no-console
   console.log('[security-event-retention] worker started (retention read live from Settings)');
@@ -40,10 +41,20 @@ export function startSecurityEventRetentionWorker(): NodeJS.Timeout {
     console.error('[security-event-retention] initial sweep failed:', err);
   });
 
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void trackBeat('securityEventRetention', sweepExpiredSecurityEvents).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[security-event-retention] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
+
+  registerWorkerTrigger(
+    'securityEventRetention',
+    () => trackBeat('securityEventRetention', sweepExpiredSecurityEvents)
+  );
+
+  return () => {
+    unregisterWorkerTrigger('securityEventRetention');
+    clearInterval(timer);
+  };
 }

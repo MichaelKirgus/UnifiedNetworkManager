@@ -1,5 +1,6 @@
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { sweepFileRepoRetention } from '../fileRepoRetention';
 
 /**
@@ -27,7 +28,7 @@ async function sweep(): Promise<void> {
  * Starts the file-repo retention sweep. Must be called only after the API has
  * bound its port (same rule as every other worker — see index.ts app.listen).
  */
-export function startFileRepoRetentionWorker(): NodeJS.Timeout {
+export function startFileRepoRetentionWorker(): () => void {
   initWorker('fileRepoRetention', LEADER_KEYS.fileRepoRetention);
   // eslint-disable-next-line no-console
   console.log('[file-repo-retention] worker started (policies read live from the database)');
@@ -39,10 +40,17 @@ export function startFileRepoRetentionWorker(): NodeJS.Timeout {
     console.error('[file-repo-retention] initial sweep failed:', err);
   });
 
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void trackBeat('fileRepoRetention', sweep).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[file-repo-retention] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
+
+  registerWorkerTrigger('fileRepoRetention', () => trackBeat('fileRepoRetention', sweep));
+
+  return () => {
+    unregisterWorkerTrigger('fileRepoRetention');
+    clearInterval(timer);
+  };
 }

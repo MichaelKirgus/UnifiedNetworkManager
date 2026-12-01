@@ -3,6 +3,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -29,7 +30,7 @@ async function sweepExpiredHostStates(): Promise<void> {
  * Starts the host-state retention sweep. Must be called only after the API has
  * bound its port (same rule as every other worker — see index.ts app.listen).
  */
-export function startHostStateRetentionWorker(): NodeJS.Timeout {
+export function startHostStateRetentionWorker(): () => void {
   initWorker('hostStateRetention', LEADER_KEYS.hostStateRetention);
   // eslint-disable-next-line no-console
   console.log('[host-state-retention] worker started (retention read live from Settings)');
@@ -41,10 +42,20 @@ export function startHostStateRetentionWorker(): NodeJS.Timeout {
     console.error('[host-state-retention] initial sweep failed:', err);
   });
 
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void trackBeat('hostStateRetention', sweepExpiredHostStates).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[host-state-retention] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
+
+  registerWorkerTrigger(
+    'hostStateRetention',
+    () => trackBeat('hostStateRetention', sweepExpiredHostStates)
+  );
+
+  return () => {
+    unregisterWorkerTrigger('hostStateRetention');
+    clearInterval(timer);
+  };
 }

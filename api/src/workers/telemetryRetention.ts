@@ -3,6 +3,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -35,7 +36,7 @@ async function sweepExpiredTelemetry(): Promise<void> {
  * Starts the telemetry retention sweep. Must be called only after the API has
  * bound its port (same rule as every other worker — see index.ts app.listen).
  */
-export function startTelemetryRetentionWorker(): NodeJS.Timeout {
+export function startTelemetryRetentionWorker(): () => void {
   initWorker('telemetryRetention', LEADER_KEYS.telemetryRetention);
   // eslint-disable-next-line no-console
   console.log('[telemetry-retention] worker started (retention read live from Settings)');
@@ -47,10 +48,17 @@ export function startTelemetryRetentionWorker(): NodeJS.Timeout {
     console.error('[telemetry-retention] initial sweep failed:', err);
   });
 
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void trackBeat('telemetryRetention', sweepExpiredTelemetry).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[telemetry-retention] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
+
+  registerWorkerTrigger('telemetryRetention', () => trackBeat('telemetryRetention', sweepExpiredTelemetry));
+
+  return () => {
+    unregisterWorkerTrigger('telemetryRetention');
+    clearInterval(timer);
+  };
 }

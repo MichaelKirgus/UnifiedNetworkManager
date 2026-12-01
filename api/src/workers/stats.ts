@@ -47,7 +47,9 @@ export type SystemEventType =
   | 'leadership-acquired'
   | 'leadership-lost'
   | 'worker-started'
-  | 'beat-error';
+  | 'beat-error'
+  /** A beat fired manually from the Workers & HA page (Workers → "Run now"). */
+  | 'manual-trigger';
 
 export interface SystemEvent {
   id: number;

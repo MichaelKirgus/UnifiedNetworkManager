@@ -60,6 +60,7 @@ import { addRepoFile, deleteRepoFile, sanitizeTags } from '../fileRepo';
 import { resolveWebFetchProvider, fetchViaWebFetch } from '../webFetchBroker';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { upsertFinding, type FindingInput } from './flowSecurity';
 // All IP parsing/math lives in the shared SDK module — never re-implement it here.
 import { ipToWords, ipv4FromInt, ipv6FromWords, splitCidr, stripZoneId, wordsContain } from '@unm/plugin-sdk';
@@ -984,5 +985,10 @@ export function startThreatIntelWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('threatIntel', () => trackBeat('threatIntel', beat));
+
+  return () => {
+    unregisterWorkerTrigger('threatIntel');
+    clearInterval(timer);
+  };
 }

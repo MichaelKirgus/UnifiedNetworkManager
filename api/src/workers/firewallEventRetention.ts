@@ -3,6 +3,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -34,7 +35,7 @@ async function sweepExpiredFirewallEvents(): Promise<void> {
  * Starts the firewall-event retention sweep. Must be called only after the API
  * has bound its port (same rule as every other worker — see index.ts app.listen).
  */
-export function startFirewallEventRetentionWorker(): NodeJS.Timeout {
+export function startFirewallEventRetentionWorker(): () => void {
   initWorker('firewallEventRetention', LEADER_KEYS.firewallEventRetention);
   // eslint-disable-next-line no-console
   console.log('[firewall-event-retention] worker started (retention read live from Settings)');
@@ -46,10 +47,20 @@ export function startFirewallEventRetentionWorker(): NodeJS.Timeout {
     console.error('[firewall-event-retention] initial sweep failed:', err);
   });
 
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void trackBeat('firewallEventRetention', sweepExpiredFirewallEvents).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[firewall-event-retention] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
+
+  registerWorkerTrigger(
+    'firewallEventRetention',
+    () => trackBeat('firewallEventRetention', sweepExpiredFirewallEvents)
+  );
+
+  return () => {
+    unregisterWorkerTrigger('firewallEventRetention');
+    clearInterval(timer);
+  };
 }

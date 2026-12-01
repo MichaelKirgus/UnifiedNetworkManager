@@ -7,6 +7,7 @@ import { PROBE_USERNAME, probeRadius } from '../radius/probe';
 import { RADIUS_CONFIG_PATH } from '../radius/radiusConfig';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * RADIUS self-monitoring worker (leader-gated).
@@ -477,35 +478,41 @@ export function startRadiusMonitorWorker(): () => void {
   console.log('[radius-monitor] worker started (probe + auth-fail audit + slave monitoring every 60s, leader-gated)');
 
   let stopped = false;
+
+  const beat = async (): Promise<void> => {
+    // No-op while RADIUS is off — the sidecar isn't running and there is no
+    // rendered probe client to speak of.
+    const enabled = String(await getEffectiveSettingValue('radiusEnabled')) !== 'false';
+    if (!enabled) return;
+
+    await runProbe();
+    try {
+      await scanAuthLog();
+    } catch (err) {
+      // A DB hiccup in the audit job must not kill the probe cadence.
+      console.error('[radius-monitor] auth-log scan failed:', err);
+    }
+    try {
+      await pollSlaveTargets();
+    } catch (err) {
+      // Slave monitoring is best-effort — it must never kill the probe cadence.
+      console.error('[radius-monitor] slave polling failed:', err);
+    }
+  };
+
   const timer = setInterval(() => {
     if (stopped) return;
-    void trackBeat('radiusMonitor', async () => {
-      // No-op while RADIUS is off — the sidecar isn't running and there is no
-      // rendered probe client to speak of.
-      const enabled = String(await getEffectiveSettingValue('radiusEnabled')) !== 'false';
-      if (!enabled) return;
-
-      await runProbe();
-      try {
-        await scanAuthLog();
-      } catch (err) {
-        // A DB hiccup in the audit job must not kill the probe cadence.
-        console.error('[radius-monitor] auth-log scan failed:', err);
-      }
-      try {
-        await pollSlaveTargets();
-      } catch (err) {
-        // Slave monitoring is best-effort — it must never kill the probe cadence.
-        console.error('[radius-monitor] slave polling failed:', err);
-      }
-    }).catch((err) => {
+    void trackBeat('radiusMonitor', beat).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[radius-monitor] cycle failed:', err);
     });
   }, BEAT_MS);
 
+  registerWorkerTrigger('radiusMonitor', () => trackBeat('radiusMonitor', beat));
+
   return () => {
     stopped = true;
+    unregisterWorkerTrigger('radiusMonitor');
     clearInterval(timer);
   };
 }

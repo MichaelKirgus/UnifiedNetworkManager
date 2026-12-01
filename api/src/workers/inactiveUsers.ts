@@ -3,6 +3,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getGlobalPolicy, isInactiveDisabled } from '../auth/credentialPolicy';
 
 /**
@@ -65,5 +66,10 @@ export function startInactiveUsersWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('inactiveUsers', () => trackBeat('inactiveUsers', sweepInactiveUsers));
+
+  return () => {
+    unregisterWorkerTrigger('inactiveUsers');
+    clearInterval(timer);
+  };
 }

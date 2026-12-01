@@ -1,4 +1,5 @@
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { LEADER_KEYS } from './leader';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { autoResolveStaleCertificateNotifications, autoResolveStaleDeviceNotifications, closeStaleRecoveryNotes, pruneOldDeliveries, pruneOldNotifications } from '../notifications';
@@ -30,59 +31,65 @@ export function startNotificationsWorker(): () => void {
   );
 
   let stopped = false;
+
+  const beat = async (): Promise<void> => {
+    // 1. Auto-resolve recovered device-state conditions.
+    const resolved = await autoResolveStaleDeviceNotifications();
+    if (resolved > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[notifications] auto-resolved ${resolved} stale device notification(s)`);
+    }
+
+    // 2. Auto-resolve certificate expiry/invalidity conditions that cleared
+    //    (renewed cert now valid + past the warn window, or endpoint removed).
+    const warnDays = Number(await getEffectiveSettingValue('certExpiryWarnDays')) || 30;
+    const resolvedCerts = await autoResolveStaleCertificateNotifications(warnDays);
+    if (resolvedCerts > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[notifications] auto-resolved ${resolvedCerts} stale certificate notification(s)`);
+    }
+
+    // 3. Close stale one-shot recovery notes ("<name> is back online") — they
+    // carry no dedupe key, so a flapping device used to accumulate thousands
+    // of open copies; anything older than a day has served its purpose.
+    const noteCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const closedNotes = await closeStaleRecoveryNotes(noteCutoff);
+    if (closedNotes > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[notifications] closed ${closedNotes} stale recovery note(s)`);
+    }
+
+    // 4. Retention sweep for terminal rows.
+    const retentionDays = Number(await getEffectiveSettingValue('notificationRetentionDays')) || 30;
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const pruned = await pruneOldNotifications(cutoff);
+    if (pruned > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[notifications] pruned ${pruned} terminal notification(s)`);
+    }
+
+    // 5. Delivery audit retention — keep the last two weeks of send attempts.
+    const deliveryCutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    const prunedDeliveries = await pruneOldDeliveries(deliveryCutoff);
+    if (prunedDeliveries > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[notifications] pruned ${prunedDeliveries} old delivery record(s)`);
+    }
+  };
+
   const timer = setInterval(() => {
     if (stopped) return;
-    void trackBeat('notifications', async () => {
-      // 1. Auto-resolve recovered device-state conditions.
-      const resolved = await autoResolveStaleDeviceNotifications();
-      if (resolved > 0) {
-        // eslint-disable-next-line no-console
-        console.log(`[notifications] auto-resolved ${resolved} stale device notification(s)`);
-      }
-
-      // 2. Auto-resolve certificate expiry/invalidity conditions that cleared
-      //    (renewed cert now valid + past the warn window, or endpoint removed).
-      const warnDays = Number(await getEffectiveSettingValue('certExpiryWarnDays')) || 30;
-      const resolvedCerts = await autoResolveStaleCertificateNotifications(warnDays);
-      if (resolvedCerts > 0) {
-        // eslint-disable-next-line no-console
-        console.log(`[notifications] auto-resolved ${resolvedCerts} stale certificate notification(s)`);
-      }
-
-      // 3. Close stale one-shot recovery notes ("<name> is back online") — they
-      // carry no dedupe key, so a flapping device used to accumulate thousands
-      // of open copies; anything older than a day has served its purpose.
-      const noteCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const closedNotes = await closeStaleRecoveryNotes(noteCutoff);
-      if (closedNotes > 0) {
-        // eslint-disable-next-line no-console
-        console.log(`[notifications] closed ${closedNotes} stale recovery note(s)`);
-      }
-
-      // 4. Retention sweep for terminal rows.
-      const retentionDays = Number(await getEffectiveSettingValue('notificationRetentionDays')) || 30;
-      const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
-      const pruned = await pruneOldNotifications(cutoff);
-      if (pruned > 0) {
-        // eslint-disable-next-line no-console
-        console.log(`[notifications] pruned ${pruned} terminal notification(s)`);
-      }
-
-      // 5. Delivery audit retention — keep the last two weeks of send attempts.
-      const deliveryCutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
-      const prunedDeliveries = await pruneOldDeliveries(deliveryCutoff);
-      if (prunedDeliveries > 0) {
-        // eslint-disable-next-line no-console
-        console.log(`[notifications] pruned ${prunedDeliveries} old delivery record(s)`);
-      }
-    }).catch((err) => {
+    void trackBeat('notifications', beat).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[notifications] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
 
+  registerWorkerTrigger('notifications', () => trackBeat('notifications', beat));
+
   return () => {
     stopped = true;
+    unregisterWorkerTrigger('notifications');
     clearInterval(timer);
   };
 }

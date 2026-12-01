@@ -6,6 +6,7 @@ import { emitNotification, resolveNotificationsByDedupeKeys } from '../notificat
 import { lookupGeoIp, resetGeoIpCache } from '../utils/geoIp';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * GeoIP database worker — keeps the central file repository's active GeoIP
@@ -437,21 +438,30 @@ export function startGeoIpWorker(): () => void {
   // land while a beat is still running are skipped; pending work is re-discovered
   // via the partial index on the next tick, so nothing is lost.
   let beatInFlight = false;
-  const runBeat = (): void => {
-    if (beatInFlight) return;
+  const runBeat = (): Promise<unknown> => {
+    if (beatInFlight) return Promise.resolve(); // a beat is already running — don't stack
     beatInFlight = true;
-    void trackBeat('geoip', beat)
-      .catch((err) => {
-        // eslint-disable-next-line no-console
-        console.error('[geoip] beat failed:', err);
-      })
-      .finally(() => {
-        beatInFlight = false;
-      });
+    return trackBeat('geoip', beat).finally(() => {
+      beatInFlight = false;
+    });
   };
 
-  runBeat(); // initial cycle (fetch due on first start — lastCycleAt = 0)
-  const timer = setInterval(runBeat, BEAT_MS);
+  void runBeat().catch((err) => {
+    // eslint-disable-next-line no-console
+    console.error('[geoip] beat failed:', err);
+  }); // initial cycle (fetch due on first start — lastCycleAt = 0)
 
-  return () => clearInterval(timer);
+  const timer = setInterval(() => {
+    void runBeat().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error('[geoip] beat failed:', err);
+    });
+  }, BEAT_MS);
+
+  registerWorkerTrigger('geoip', () => runBeat());
+
+  return () => {
+    unregisterWorkerTrigger('geoip');
+    clearInterval(timer);
+  };
 }

@@ -6,6 +6,7 @@ import { emitNotification, resolveNotificationsByDedupeKeys } from '../notificat
 import { queryNtp } from '@unm/plugin-sdk';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * Public NTP reference poller — the fleet's time-base check (Time page "Time
@@ -287,5 +288,10 @@ export function startNtpReferencesWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('ntpReferences', () => trackBeat('ntpReferences', beat));
+
+  return () => {
+    unregisterWorkerTrigger('ntpReferences');
+    clearInterval(timer);
+  };
 }

@@ -9,6 +9,7 @@
 import { pool } from '../db';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { isFeedSyncing, recordFeedSyncError, syncLogRuleFeed } from '../logRules/feeds';
 
 const BEAT_MS = 60_000;
@@ -62,5 +63,10 @@ export function startLogRuleFeedsWorker(): () => void {
     console.error('[log-rule-feeds] initial run failed:', err);
   });
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('logRuleFeeds', () => trackBeat('logRuleFeeds', beat));
+
+  return () => {
+    unregisterWorkerTrigger('logRuleFeeds');
+    clearInterval(timer);
+  };
 }

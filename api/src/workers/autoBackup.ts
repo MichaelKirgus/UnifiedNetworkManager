@@ -16,6 +16,7 @@ import { randomUUID } from 'crypto';
 import { and, gte, like } from 'drizzle-orm';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { db } from '../db';
 import * as schema from '../db/schema';
 import { getEffectiveSettingValue } from '../systemSettings';
@@ -130,5 +131,10 @@ export function startAutoBackupWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('autoBackup', () => trackBeat('autoBackup', beat));
+
+  return () => {
+    unregisterWorkerTrigger('autoBackup');
+    clearInterval(timer);
+  };
 }

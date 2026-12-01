@@ -10,6 +10,7 @@
 
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { findDueTargets, runTargetSync } from '../replication';
 
 const BEAT_MS = 30_000; // scheduler granularity — per-target cadence comes from intervalMinutes
@@ -46,5 +47,10 @@ export function startReplicationSchedulerWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('replication', () => trackBeat('replication', beat));
+
+  return () => {
+    unregisterWorkerTrigger('replication');
+    clearInterval(timer);
+  };
 }

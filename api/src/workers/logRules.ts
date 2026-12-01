@@ -18,6 +18,7 @@ import { pool } from '../db';
 import { emitNotification } from '../notifications';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { upsertFinding } from './flowSecurity';
 import { BUILTIN_LOG_RULES } from '../logRules/builtin';
@@ -310,5 +311,10 @@ export function startLogRulesWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('logRules', () => trackBeat('logRules', beat));
+
+  return () => {
+    unregisterWorkerTrigger('logRules');
+    clearInterval(timer);
+  };
 }

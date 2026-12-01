@@ -17,6 +17,7 @@ import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { emitNotification } from '../notifications';
 import { evaluateFlowCondition, evaluateMetricCondition, evaluateSchedules, hashLogLine, parseJsonField, pendingWindowState, scopeMatchesDevice, splitLogLines, updatePendingStateKey, updateRowMatches } from '../automations/engine';
@@ -1444,12 +1445,22 @@ export function startAutomationEvaluatorWorker(): () => void {
   console.log(`[automations] evaluator started, scanning every ${TICK_INTERVAL_MS / 1000}s`);
 
   let chain: Promise<void> = Promise.resolve();
-  const timer = setInterval(() => {
+  const runTick = (): Promise<void> => {
     chain = chain.then(() => trackBeat('automationEvaluator', () => tick())).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[automations] tick failed:', err);
     });
+    return chain;
+  };
+
+  const timer = setInterval(() => {
+    void runTick();
   }, TICK_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('automationEvaluator', () => runTick());
+
+  return () => {
+    unregisterWorkerTrigger('automationEvaluator');
+    clearInterval(timer);
+  };
 }

@@ -26,6 +26,7 @@ import { getEffectiveValues } from '../systemSettings';
 import { emitNotification, resolveNotification, resolveNotificationsByDedupeKeys } from '../notifications';
 import { LEADER_KEYS } from '../workers/leader';
 import { initWorker, trackBeat } from '../workers/stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
 import type { AdvisoryRow, PackageQuery } from './types';
 import { dedupeAdvisoriesByPk } from './types';
 import { matchesVersion } from './match';
@@ -505,5 +506,10 @@ export function startCveWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('cve', () => trackBeat('cve', cveBeat));
+
+  return () => {
+    unregisterWorkerTrigger('cve');
+    clearInterval(timer);
+  };
 }

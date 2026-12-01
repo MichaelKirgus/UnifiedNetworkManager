@@ -28,6 +28,7 @@ import {
   telemetryStats,
   trackBeat,
 } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 // --- Window-based staggered scheduling --------------------------------------
 // Instead of polling every device on a fixed beat (a synchronized burst that
@@ -3330,8 +3331,16 @@ export function startTelemetryWorker(): () => void {
   // First tick shortly after start (the roster refresh happens inside it).
   timer = setTimeout(() => void tick(), 500);
 
+  registerWorkerTrigger('telemetry', () => {
+    // tick() is already guarded (dispatcherRunning) — a manual trigger just
+    // fires one extra cycle and re-arms the self-rescheduling chain.
+    void tick();
+    return Promise.resolve();
+  });
+
   return () => {
     stopped = true;
+    unregisterWorkerTrigger('telemetry');
     if (timer) clearTimeout(timer);
   };
 }

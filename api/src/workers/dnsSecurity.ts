@@ -47,6 +47,7 @@ import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { upsertFinding, type FindingInput } from './flowSecurity';
 import { resolveClientHostnames } from './threatIntel';
 
@@ -455,5 +456,10 @@ export function startDnsSecurityWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('dnsSecurity', () => trackBeat('dnsSecurity', beat));
+
+  return () => {
+    unregisterWorkerTrigger('dnsSecurity');
+    clearInterval(timer);
+  };
 }

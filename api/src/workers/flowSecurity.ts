@@ -46,6 +46,7 @@ import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 const BEAT_MS = 60_000;
 const BUCKET_MS = 300_000; // flow_agg_5m bucket size
@@ -753,5 +754,10 @@ export function startFlowSecurityWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('flowSecurity', () => trackBeat('flowSecurity', beat));
+
+  return () => {
+    unregisterWorkerTrigger('flowSecurity');
+    clearInterval(timer);
+  };
 }

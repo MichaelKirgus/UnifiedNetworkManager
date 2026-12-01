@@ -26,6 +26,7 @@ import { getEffectiveValues } from '../systemSettings';
 import { parseRdnsConfig, pruneRdnsCache, resolveHostnames } from '../utils/reverseDns';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 const BEAT_MS = 60_000; // fixed beat — the per-beat work is budget-capped in settings
 /** 'all'-scope window bound (no partial index covers internal rows). */
@@ -186,5 +187,10 @@ export function startReverseDnsWorker(): () => void {
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('reverseDns', () => trackBeat('reverseDns', reverseDnsBeat));
+
+  return () => {
+    unregisterWorkerTrigger('reverseDns');
+    clearInterval(timer);
+  };
 }
