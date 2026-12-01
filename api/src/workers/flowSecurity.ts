@@ -231,14 +231,34 @@ async function lookupDeviceName(deviceId: string): Promise<string | null> {
  * Called once (lazily on the first beat). Failures keep `null` — the next beat
  * retries, and a missing seen-set simply means detector 1 skips that window
  * rather than flagging everything as new.
+ *
+ * v0.19.3: both full-table DISTINCT scans run inside ONE explicit transaction
+ * with a statement timeout. Unbounded, they can pin a backend for minutes on
+ * large fleets (DISTINCT materializes before the first row) — exactly the bug
+ * class that brought the API down in the v0.19.x geoip storm. On timeout the
+ * beat is skipped and retried next minute; nothing is written, so a retry is
+ * always safe.
  */
+const SEEN_SET_TIMEOUT_MS = 120_000;
+
 async function ensureSeenSet(): Promise<boolean> {
   if (seenDstIps) return true;
+  let client: import('pg').PoolClient;
   try {
-    const [a5m, a1h] = await Promise.all([
-      pool.query(`SELECT DISTINCT "dstIp" FROM flow_agg_5m`),
-      pool.query(`SELECT DISTINCT "dstIp" FROM flow_agg_1h`),
-    ]);
+    client = await pool.connect(); // bounded wait — fails fast when the pool is exhausted
+  } catch (err) {
+    lastError = `seen-set load failed: ${(err as Error).message}`;
+    // eslint-disable-next-line no-console
+    console.error('[flow-security] seen-set load failed:', err);
+    return false;
+  }
+  try {
+    await client.query('BEGIN');
+    await client.query(`SET LOCAL statement_timeout = ${SEEN_SET_TIMEOUT_MS}`);
+    // Sequential on purpose: one pg Client is one connection — concurrent
+    // queries on it would interleave results.
+    const a5m = await client.query(`SELECT DISTINCT "dstIp" FROM flow_agg_5m`);
+    const a1h = await client.query(`SELECT DISTINCT "dstIp" FROM flow_agg_1h`);
     const set = new Set<string>();
     // Quoted DDL column names keep their case in pg result rows (r.dstIp, not r.dstip).
     for (const r of a5m.rows) set.add(String(r.dstIp));
@@ -246,12 +266,16 @@ async function ensureSeenSet(): Promise<boolean> {
     seenDstIps = set;
     // eslint-disable-next-line no-console
     console.log(`[flow-security] seen-destination baseline loaded (${set.size} distinct dst IPs)`);
+    await client.query('COMMIT');
     return true;
   } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already unusable */ }
     lastError = `seen-set load failed: ${(err as Error).message}`;
     // eslint-disable-next-line no-console
     console.error('[flow-security] seen-set load failed:', err);
     return false;
+  } finally {
+    client.release();
   }
 }
 

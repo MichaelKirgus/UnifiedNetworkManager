@@ -9,7 +9,14 @@
 // needs it for row ids, which these tests never assert on.
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
 
-import { beaconVerdict, egressVerdict } from './flowSecurity';
+// The seen-set baseline tests below drive pool.connect() through an explicit
+// transaction — mock the db module instead of opening real connections.
+jest.mock('../db', () => ({ pool: { connect: jest.fn(), query: jest.fn() } }));
+
+import { beaconVerdict, egressVerdict, getFlowSecurityStats, resetFlowSecurityBaseline } from './flowSecurity';
+import { pool } from '../db';
+
+const mockPool = pool as unknown as { connect: jest.Mock; query: jest.Mock };
 
 const MB = 1_048_576;
 /** One flow_agg_5m bucket (must match BUCKET_MS in the worker). */
@@ -111,5 +118,82 @@ describe('beaconVerdict', () => {
     // a C2 check-in every 30 s shows up in EVERY 5-min bucket → interval = 1 unit
     const starts = Array.from({ length: 6 }, (_, i) => T0 + i * B);
     expect(beaconVerdict(starts, 6, 25)).toMatchObject({ periodMinutes: 5 });
+  });
+});
+
+// ── Seen-set baseline load (v0.19.3: explicit txn + statement timeout) ──────
+
+/** Mock pg Client answering the seen-set transaction in order. */
+function makeSeenSetClient(overrides?: { failOn?: RegExp; rows5m?: string[]; rows1h?: string[] }) {
+  const release = jest.fn();
+  const query = jest.fn(async (sql: string) => {
+    if (/^BEGIN$/.test(sql)) return {};
+    if (/SET LOCAL statement_timeout/.test(sql)) return {};
+    if (/flow_agg_5m/.test(sql)) {
+      if (overrides?.failOn && overrides.failOn.test(sql)) throw new Error('canceling statement due to statement timeout');
+      return { rows: (overrides?.rows5m ?? ['1.2.3.4']).map((dstIp) => ({ dstIp })) };
+    }
+    if (/flow_agg_1h/.test(sql)) {
+      if (overrides?.failOn && overrides.failOn.test(sql)) throw new Error('canceling statement due to statement timeout');
+      return { rows: (overrides?.rows1h ?? ['5.6.7.8']).map((dstIp) => ({ dstIp })) };
+    }
+    if (/^COMMIT$/.test(sql)) return {};
+    if (/^ROLLBACK$/.test(sql)) return {};
+    throw new Error(`unexpected SQL: ${sql}`);
+  });
+  return { client: { query, release }, query, release };
+}
+
+describe('ensureSeenSet (via resetFlowSecurityBaseline) — v0.19.3 guards', () => {
+  beforeEach(() => {
+    mockPool.connect.mockReset();
+    mockPool.query.mockReset();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    (console.log as jest.Mock).mockRestore();
+    (console.error as jest.Mock).mockRestore();
+    (console.warn as jest.Mock).mockRestore();
+  });
+
+  it('runs both full-table DISTINCT scans inside ONE transaction with a statement timeout', async () => {
+    const { client, query, release } = makeSeenSetClient();
+    mockPool.connect.mockResolvedValue(client);
+
+    const res = await resetFlowSecurityBaseline();
+
+    expect(res).toEqual({ reloaded: true, size: 2 });
+    expect(getFlowSecurityStats().seenDstCount).toBe(2);
+    // Exact statement order — the timeout must be armed BEFORE any scan runs.
+    expect(query.mock.calls.map((c) => String(c[0]))).toEqual([
+      'BEGIN',
+      'SET LOCAL statement_timeout = 120000',
+      `SELECT DISTINCT "dstIp" FROM flow_agg_5m`,
+      `SELECT DISTINCT "dstIp" FROM flow_agg_1h`,
+      'COMMIT',
+    ]);
+    expect(release).toHaveBeenCalledTimes(1); // connection always returned to the pool
+  });
+
+  it('rolls back, releases and reports failure when a scan times out (no crash, no leak)', async () => {
+    const { client, query, release } = makeSeenSetClient({ failOn: /flow_agg_5m/ });
+    mockPool.connect.mockResolvedValue(client);
+
+    const res = await resetFlowSecurityBaseline();
+
+    expect(res).toEqual({ reloaded: false, size: 0 }); // seen-set stays null → next beat retries
+    expect(query.mock.calls.map((c) => String(c[0]))).toContain('ROLLBACK');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports failure (does not throw) when the pool cannot hand out a connection in time', async () => {
+    mockPool.connect.mockRejectedValue(new Error('ConnectionTimeoutError: Pool acquisition timed out'));
+
+    const res = await resetFlowSecurityBaseline();
+
+    expect(res).toEqual({ reloaded: false, size: 0 });
   });
 });

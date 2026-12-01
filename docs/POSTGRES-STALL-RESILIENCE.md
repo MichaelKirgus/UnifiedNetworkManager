@@ -1,0 +1,103 @@
+# Postgres-stall resilience & multi-replica analysis
+
+Status: **implemented in v0.19.3** (code + tests). This document records the
+incident, the audit of every SQL call site, the guarantees now in place, and
+what it would take to run multiple API replicas instead of active/passive.
+
+## 1. Incident background (2026-12-01)
+
+The GeoIP backfill feature (v0.19.0) ran an unguarded full-table scan on every
+30 s beat, then parallel chunked UPDATEs. On the production fleet this caused:
+
+1. **Pool exhaustion** — all 20 pool connections pinned by long queries; every
+   other API request hung waiting for a connection (pool had *no* acquire
+   timeout).
+2. **Deadlock (40P01)** — two overlapping `ON CONFLICT` upserts into
+   `reverse_dns_cache`; the error escaped as an unhandled promise rejection.
+3. **Container death** — Node ≥ 15 treats unhandled rejections as fatal by
+   default, and the process had no `unhandledRejection` handler → the API
+   container restarted while postgres was merely briefly overloaded.
+
+For a security system the requirement is: **a postgres stall must degrade the
+API (fast errors on affected requests), never take it down.** v0.19.1/v0.19.2
+fixed the geoip storm and the deadlock; v0.19.3 closes the systemic gaps below.
+
+## 2. Guarantees after v0.19.3 (defense in depth)
+
+| Layer | Mechanism | Effect on a postgres stall |
+|---|---|---|
+| L1 Pool | `connectionTimeoutMillis: 5_000` (`PG_CONNECTION_TIMEOUT_MS`) in `db.ts` | A caller waiting for a pool connection fails after **5 s** with a logged error instead of hanging forever. One stalled backend can no longer drag down every request. |
+| L2 Queries | Explicit `BEGIN / SET LOCAL statement_timeout / … / COMMIT` transactions on every heavy query (list below) | Any single statement is killed by postgres itself at its budget; the worker logs, rolls back and retries next beat — nothing pins a backend indefinitely. |
+| L3 Process | `utils/crashGuards.ts`: `unhandledRejection` → log + keep serving; `uncaughtException` → log + clean exit(1) for docker restart | A single escaped error (any source, including future bugs) can **never** kill the API process again. |
+| L4 Leadership | Postgres advisory locks (`workers/leader.ts`, `runAsLeader`) — pre-existing | Background workers run on exactly one replica regardless of how many API containers exist; failover 15 s retry / 60 s verify. |
+
+### Heavy-query guard inventory (v0.19.3)
+
+| Query | File | Guard | Timeout |
+|---|---|---|---|
+| GeoIP discovery `SELECT` (was the storm's origin; DISTINCT removed, JS dedup) | `workers/geoip.ts` | txn + `SET LOCAL statement_timeout` | 60 s |
+| GeoIP backfill UPDATE chunks (100 IPs/chunk, ≤50k rows/beat budget) | `workers/geoip.ts` | txn + `SET LOCAL statement_timeout` | 600 s |
+| Flow-security seen-set baseline: two full-table `SELECT DISTINCT dstIp` scans (once per process life, retried on failure) | `workers/flowSecurity.ts` | **new** — one txn + `SET LOCAL statement_timeout` | 120 s |
+| Reverse-DNS history write-back UPDATE (≤5k IPs over ≤7-day window, both directions) | `workers/reverseDns.ts` worker | **new** — per-direction txn + `SET LOCAL statement_timeout`, idempotent (`IS NULL` guard) so retry-after-timeout is safe | 300 s |
+
+All other query sites (census: **608** `(pool|client).query(` call sites in
+`api/src`) are bounded by design — parameterized lookups, `LIMIT`ed scans with
+index-only access paths, or short DML on small tables. The remaining known
+large-batch statement is the flows 1-hour rollup (≤72 h catch-up in one INSERT,
+chunked at 2,500 rows); it runs once per hour on the leader only and is
+bounded by the row count of one day's aggregates — acceptable for now, and it
+can no longer hang the process even if it misbehaves (L1 + L3).
+
+## 3. Multi-replica analysis (offloading work to N API containers)
+
+### What is already safe under N replicas (no code change needed)
+
+- **All background workers** are gated by `runAsLeader(LEADER_KEYS.*)` —
+  advisory-lock election with a pinned pool connection, 15 s retry / 60 s
+  verify. Adding replicas does not double-run any worker; the leader simply
+  moves to another replica on failure (≤ ~75 s gap).
+- **HTTP routes** are stateless Express — safe behind any load balancer.
+- **Writes** go through postgres — no split-brain risk from concurrent
+  replicas (the v0.19.x deadlock was *intra-process* concurrency, now
+  serialized by `enqueueStoreResults`).
+
+### What blocks naive horizontal scaling today
+
+| Gap | Detail | Effort |
+|---|---|---|
+| **Console ticket streams** (`consoleTickets.ts`) | Long-lived bidirectional WebSocket per device console. A replica that accepts the WS must also serve its whole lifetime — needs sticky sessions (LB `ip_hash`/cookie) or a shared fan-out bus. | Medium: LB stickiness is config-only; true statelessness needs Redis pub/sub or similar. |
+| **Per-process in-memory caches** | GeoIP MMDB, systemSettings cache, baselines are per-replica. Correct but duplicated (memory ×N) and briefly inconsistent right after a write until each replica refreshes. | Low: acceptable for read-mostly data; document it. |
+| **`/healthz` is static** (`index.ts`) | Returns 200 without touching postgres — an LB cannot distinguish "API up but DB down" from healthy. With N replicas behind an LB this hides the exact failure mode we just fixed. | Low: make `/healthz` run a bounded `SELECT 1` (5 s) and return 503 on failure; keep a liveness-only endpoint for docker. |
+| **No shared session/queue store** | No Redis today; auth tokens are stateless (JWT), so this only matters if fan-out is added. | Only if needed. |
+
+### Recommendation
+
+**Option A — scale HTTP, keep workers leader-elected (recommended).**
+Run 2+ `api` containers behind the existing reverse proxy with *sticky*
+sessions for the console-ticket WebSocket path; all workers stay advisory-lock
+elected as today. This immediately halves per-replica request load and gives
+you a hot spare: if one replica dies or is restarting, the other keeps serving
+and takes over leadership within ~75 s. Required code: the `/healthz` DB check
+(follow-up patch), no architectural change.
+
+**Option B — full statelessness (later, only if HTTP load demands it).**
+Add a shared fan-out bus (Redis pub/sub) for console streams so any replica can
+serve any WS; move per-process caches behind it or accept staleness. This is
+the standard path but adds an infrastructure dependency to a security system —
+do it only when Option A's capacity is actually insufficient.
+
+**What "offloading work" means in practice:** heavy *background* work (geoip
+backfill, rollups, retention) does not scale by adding API replicas — it runs
+once on the leader by design. To offload it you would split workers into a
+separate container/service with its own pool; that is a larger refactor and is
+not recommended while the L1–L4 guards above already bound every worker's
+damage to a failed beat instead of a process death.
+
+## 4. Operations
+
+- Env overrides: `PG_CONNECTION_TIMEOUT_MS` (default 5000),
+  `DATABASE_POOL_MAX` (default 20).
+- Kill switches unchanged: `geoipEnabled=false`, `rdnsEnabled=false` in
+  `system_settings`.
+- Verify in prod after deploy: `GET /healthz`, worker stats endpoint, and
+  `pg_stat_activity` showing no statement older than its guard budget.

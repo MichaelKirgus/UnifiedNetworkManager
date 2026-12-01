@@ -32,6 +32,14 @@ const BEAT_MS = 60_000; // fixed beat — the per-beat work is budget-capped in 
 const ALL_SCOPE_WINDOW_MS = 7 * 86_400_000;
 /** Cache pruning cadence — far beyond any TTL, so growth stays bounded. */
 const PRUNE_INTERVAL_MS = 3_600_000;
+/**
+ * Statement timeout for the history write-back (v0.19.3). The UPDATE is window-
+ * and budget-bounded, but on large fleets it can still touch a large fraction
+ * of flow_agg_5m — an unbounded run would pin a backend indefinitely. On
+ * timeout the beat fails and retries next minute; the `IS NULL` guard makes
+ * every retry idempotent.
+ */
+const WRITE_BACK_TIMEOUT_MS = 300_000;
 
 let lastPruneAt = 0;
 /** Overlap guard — a slow beat must not pile up unbounded concurrent scans. */
@@ -118,8 +126,20 @@ async function runReverseDnsBeat(): Promise<void> {
   let written = 0;
   for (const d of dirs) {
     const scopeClause = scopeAll ? '' : `AND "${d.classCol}" = 'internet'`;
+    // v0.19.3: explicit transaction + statement timeout — a stalled write-back
+    // must not pin a backend forever (see WRITE_BACK_TIMEOUT_MS).
+    let client: import('pg').PoolClient;
     try {
-      const res = await pool.query(
+      client = await pool.connect(); // bounded wait — fails fast when the pool is exhausted
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(`[reverse-dns] write-back skipped for ${d.ipCol} (pool unavailable):`, (err as Error).message);
+      continue;
+    }
+    try {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL statement_timeout = ${WRITE_BACK_TIMEOUT_MS}`);
+      const res = await client.query(
         `UPDATE flow_agg_5m f SET "${d.hostCol}" = u.hostname, "${d.sourceCol}" = 'reverse-dns'
          FROM (SELECT * FROM unnest($1::text[], $2::text[]) AS u(ip, hostname)) u
          WHERE f."${d.ipCol}" = u.ip::inet AND f."${d.hostCol}" IS NULL ${scopeClause}
@@ -127,9 +147,13 @@ async function runReverseDnsBeat(): Promise<void> {
         [ips, hostnames, backfillFromIso],
       );
       written += Number(res.rowCount ?? 0);
+      await client.query('COMMIT');
     } catch (err) {
+      try { await client.query('ROLLBACK'); } catch { /* connection already unusable */ }
       // eslint-disable-next-line no-console
       console.warn(`[reverse-dns] write-back failed for ${d.ipCol}:`, (err as Error).message);
+    } finally {
+      client.release();
     }
   }
   if (written > 0) {

@@ -15,7 +15,15 @@ const DATABASE_URL = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
 // worker's write wave can queue behind it. Raise via DATABASE_POOL_MAX.
 const POOL_MAX = Math.max(1, Number(process.env.DATABASE_POOL_MAX ?? 20));
 
-export const pool = new Pool({ connectionString: DATABASE_URL, max: POOL_MAX });
+/**
+ * How long a query may wait for a free pool connection before failing (v0.19.3).
+ * Deliberately FINITE: when postgres is stalled — every backend pinned by long
+ * queries — callers now get a fast, logged error instead of hanging forever and
+ * dragging the whole API down with them. Override via PG_CONNECTION_TIMEOUT_MS.
+ */
+export const CONNECTION_TIMEOUT_MS = Number(process.env.PG_CONNECTION_TIMEOUT_MS ?? 5_000);
+
+export const pool = new Pool({ connectionString: DATABASE_URL, max: POOL_MAX, connectionTimeoutMillis: CONNECTION_TIMEOUT_MS });
 export const db = drizzle(pool, { schema });
 
 /**

@@ -89,6 +89,7 @@ import { setPluginTransports } from './utils/pluginHttp';
 import { startApiMtls } from './ca/apiMtls';
 import { apiVersion } from './version';
 import { db } from './db';
+import { installCrashGuards } from './utils/crashGuards';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const API_PREFIX = '/v1';
@@ -176,6 +177,11 @@ const authLimiter = rateLimit({
 });
 
 async function main(): Promise<void> {
+  // LAST LINE OF DEFENSE (v0.19.3): a single unhandled promise rejection must
+  // never kill the process (Node ≥15 default) — e.g. the v0.19.x deadlock
+  // incident took the whole API down from one 40P01 in a fire-and-forget write.
+  installCrashGuards();
+
   // Fresh-install bootstrap: create the core schema if it doesn't exist yet.
   // No-op on every existing deployment (one pg_class query); production images
   // have no host-side `drizzle-kit push` step, so this is what makes a fresh
