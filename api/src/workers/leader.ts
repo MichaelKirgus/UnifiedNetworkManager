@@ -63,6 +63,7 @@ export const LEADER_KEYS = {
   logRules: 9028,
   logRuleFeeds: 9029,
   dnsSecurity: 9030,
+  syslogSilence: 9031,
 } as const;
 
 /**

@@ -56,6 +56,7 @@ import { startTelemetryRetentionWorker } from './workers/telemetryRetention';
 import { startFirewallEventRetentionWorker } from './workers/firewallEventRetention';
 import { startDnsQueryRetentionWorker } from './workers/dnsQueryRetention';
 import { startSecurityEventRetentionWorker } from './workers/securityEventRetention';
+import { startSyslogSilenceWorker } from './workers/syslogSilence';
 import { initDeviceIndex } from './deviceIndex';
 import { startHostStateRetentionWorker } from './workers/hostStateRetention';
 import { startPluginDiscovery } from './plugins/discovery';
@@ -454,6 +455,8 @@ async function main(): Promise<void> {
     void runAsLeader(LEADER_KEYS.firewallEventRetention, 'firewallEventRetention', () => startFirewallEventRetentionWorker()).then((stop) => workerStops.push(stop));
     // Syslog security-event retention (append-only log pushed via /plugin/security-events).
     void runAsLeader(LEADER_KEYS.securityEventRetention, 'securityEventRetention', () => startSecurityEventRetentionWorker()).then((stop) => workerStops.push(stop));
+    // Syslog silence detection — alerts when an expected log sender goes quiet (Settings-tunable heuristics).
+    void runAsLeader(LEADER_KEYS.syslogSilence, 'syslogSilence', () => startSyslogSilenceWorker()).then((stop) => workerStops.push(stop));
     // DNS query-event retention (append-only log pushed via /plugin/dns-queries).
     void runAsLeader(LEADER_KEYS.dnsQueryRetention, 'dnsQueryRetention', () => startDnsQueryRetentionWorker()).then((stop) => workerStops.push(stop));
     // Per-host state snapshot retention (append-only log pushed via /plugin/host-states).

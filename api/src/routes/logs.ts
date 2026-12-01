@@ -354,4 +354,67 @@ function safeParseJson(s: string): unknown {
   }
 }
 
+// ---------------------------------------------------------------------------
+// GET /logs/syslog-sources — per-source syslog volume statistics
+// ---------------------------------------------------------------------------
+// Answers "which IP/device sent how many log messages in the last 24h" (the
+// window is parametric, defaulting to 24h). Aggregates security_events — the
+// storage for device log lines pushed via POST /plugin/security-events — by
+// attribution tuple (deviceId, senderIp, hostname); rows already carry the
+// resolved identity from ingest time. The effective window is bounded by the
+// retention setting (securityEventRetentionDays) and hard-capped at 31 days
+// to keep the GROUP BY cheap on busy fleets.
+
+const SYSLOG_SOURCES_MAX_WINDOW_MS = 31 * 86_400_000;
+
+router.get(
+  '/syslog-sources',
+  requireAuth,
+  requirePermission('security:read'),
+  async (req, res: Response) => {
+    try {
+      const q = req.query as Record<string, string | undefined>;
+      const toMs = q.to ? Date.parse(q.to) : Date.now();
+      const fromMs = q.from ? Date.parse(q.from) : toMs - 86_400_000; // default: last 24h
+      if (!Number.isFinite(toMs) || !Number.isFinite(fromMs)) {
+        res.status(400).json({ error: 'from/to must be ISO-8601 timestamps' });
+        return;
+      }
+      if (fromMs >= toMs) {
+        res.status(400).json({ error: 'from must be earlier than to' });
+        return;
+      }
+      if (toMs - fromMs > SYSLOG_SOURCES_MAX_WINDOW_MS) {
+        res.status(400).json({ error: 'window too large — maximum 31 days' });
+        return;
+      }
+      const result = await pool.query(
+        `SELECT "deviceId", "senderIp", "hostname",
+                COUNT(*)::bigint AS count, MAX("tsMs")::bigint AS lastSeenMs
+         FROM security_events
+         WHERE "tsMs" >= $1 AND "tsMs" < $2
+         GROUP BY "deviceId", "senderIp", "hostname"`,
+        [fromMs, toMs]
+      );
+      const sources = result.rows.map((r) => ({
+        deviceId: r.deviceId ?? null,
+        senderIp: r.senderIp ?? null,
+        hostname: r.hostname ?? null,
+        count: Number(r.count),
+        lastSeenMs: Number(r.lastSeenMs),
+      }));
+      sources.sort((a, b) => b.count - a.count || a.lastSeenMs - b.lastSeenMs);
+      res.json({
+        from: new Date(fromMs).toISOString(),
+        to: new Date(toMs).toISOString(),
+        totalMessages: sources.reduce((sum, s) => sum + s.count, 0),
+        sources,
+      });
+    } catch (err) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+    }
+  }
+);
+
 export default router;
