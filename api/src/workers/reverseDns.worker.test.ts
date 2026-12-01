@@ -92,6 +92,41 @@ describe('reverseDns worker write-back — v0.19.3 guards', () => {
     }
   });
 
+  it('honors a custom write-back timeout from settings (v0.19.4)', async () => {
+    mockGetValues.mockResolvedValue({
+      rdnsEnabled: true, rdnsBatchLimit: 200, rdnsScope: 'external', rdnsBackfillWindowDays: 7,
+      rdnsWriteBackTimeoutMs: 45_000,
+    });
+    mockPool.query
+      .mockResolvedValueOnce({ rows: [{ ip: '9.9.9.9' }] })
+      .mockResolvedValueOnce({ rows: [] });
+    mockResolve.mockResolvedValue([['9.9.9.9', 'host.example']]);
+
+    const clients: Array<{ query: jest.Mock; release: jest.Mock }> = [];
+    mockPool.connect.mockImplementation(async () => {
+      const release = jest.fn();
+      const query = jest.fn(async (sql: string) => {
+        if (/^BEGIN$/.test(sql)) return {};
+        if (/SET LOCAL statement_timeout/.test(sql)) return {};
+        if (/^UPDATE flow_agg_5m/.test(sql)) return { rowCount: 7 };
+        if (/^COMMIT$/.test(sql)) return {};
+        throw new Error(`unexpected SQL: ${sql}`);
+      });
+      clients.push({ query, release });
+      return { query, release };
+    });
+
+    stop = startReverseDnsWorker();
+    await waitFor(() =>
+      clients.length === 2 &&
+      clients.every((c) => c.query.mock.calls.some(([s]) => /^COMMIT$/.test(String(s))))
+    );
+
+    for (const { query } of clients) {
+      expect(query.mock.calls.map((c) => String(c[0]))).toContain('SET LOCAL statement_timeout = 45000');
+    }
+  });
+
   it('rolls back and releases when the UPDATE times out (beat survives, no leak)', async () => {
     mockGetValues.mockResolvedValue({
       rdnsEnabled: true, rdnsBatchLimit: 200, rdnsScope: 'external', rdnsBackfillWindowDays: 7,

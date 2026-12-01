@@ -564,6 +564,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'How far back the history write-back reaches. New flows are enriched live as they land; this only bounds how much OLDER flow_agg_5m history gets hostnames written in by the budgeted backfill beat. Keep it small on large fleets — an unbounded full-history UPDATE across every weekly partition is what made beats take an hour+.',
   },
   {
+    key: 'rdnsWriteBackTimeoutMs',
+    label: 'Reverse-DNS write-back timeout',
+    type: 'integer',
+    category: 'Flows',
+    unit: 'ms',
+    min: 10_000,
+    max: 3_600_000,
+    default: 300_000,
+    envVar: 'UNM_RDNS_WRITE_BACK_TIMEOUT_MS',
+    help:
+      'Hard ceiling for the history write-back UPDATE (hostnames written into flow_agg_5m). The statement is window- and budget-bounded, but on very large fleets it can still touch a lot of rows — if it exceeds this timeout it is killed and retried on a later beat. Retries are always safe because only still-empty rows are updated. Raise it only if you see write-backs being cut off.',
+  },
+  {
     key: 'rdnsTimeoutMs',
     label: 'Reverse-DNS query timeout',
     type: 'integer',

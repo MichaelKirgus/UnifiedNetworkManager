@@ -39,7 +39,7 @@ const PRUNE_INTERVAL_MS = 3_600_000;
  * timeout the beat fails and retries next minute; the `IS NULL` guard makes
  * every retry idempotent.
  */
-const WRITE_BACK_TIMEOUT_MS = 300_000;
+const WRITE_BACK_TIMEOUT_MS = 300_000; // default — overridable via setting `rdnsWriteBackTimeoutMs` (v0.19.4; keep in sync with systemSettings.ts)
 
 let lastPruneAt = 0;
 /** Overlap guard — a slow beat must not pile up unbounded concurrent scans. */
@@ -122,6 +122,9 @@ async function runReverseDnsBeat(): Promise<void> {
   // enabled needs backfilling — and an unbounded UPDATE across every weekly
   // partition is what made beats take an hour+ on large fleets.
   const windowDays = Number(values.rdnsBackfillWindowDays) || 7;
+  // v0.19.4 — write-back timeout is settings-configurable; invalid/missing → built-in default.
+  const wbtRaw = Number(values.rdnsWriteBackTimeoutMs);
+  const writeBackTimeoutMs = Number.isFinite(wbtRaw) && wbtRaw > 0 ? Math.floor(wbtRaw) : WRITE_BACK_TIMEOUT_MS;
   const backfillFromIso = new Date(Date.now() - windowDays * 86_400_000).toISOString();
   let written = 0;
   for (const d of dirs) {
@@ -138,7 +141,7 @@ async function runReverseDnsBeat(): Promise<void> {
     }
     try {
       await client.query('BEGIN');
-      await client.query(`SET LOCAL statement_timeout = ${WRITE_BACK_TIMEOUT_MS}`);
+      await client.query(`SET LOCAL statement_timeout = ${writeBackTimeoutMs}`);
       const res = await client.query(
         `UPDATE flow_agg_5m f SET "${d.hostCol}" = u.hostname, "${d.sourceCol}" = 'reverse-dns'
          FROM (SELECT * FROM unnest($1::text[], $2::text[]) AS u(ip, hostname)) u
