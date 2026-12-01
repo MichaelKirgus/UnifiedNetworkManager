@@ -88,7 +88,7 @@ import { clientIpKeyGenerator, parseTrustProxy } from './utils/clientIp';
 import { setPluginTransports } from './utils/pluginHttp';
 import { startApiMtls } from './ca/apiMtls';
 import { apiVersion } from './version';
-import { db } from './db';
+import { db, applyPoolSettings } from './db';
 import { installCrashGuards } from './utils/crashGuards';
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -188,6 +188,15 @@ async function main(): Promise<void> {
   // database bootable. See src/schemaBootstrap.ts.
   await ensureSchemaBootstrapped();
   await initDb();
+  // v0.19.4: the pool connection timeout is settings-configurable
+  // (`dbPoolConnectionTimeoutMs`). The Pool was constructed with the env/default
+  // value; pg-pool reads options.connectionTimeoutMillis on every connect(), so
+  // applying any stored override here makes it live for every subsequent
+  // connection. A DB hiccup at this point keeps the env/default timeout.
+  try {
+    const poolTimeoutMs = await getEffectiveSettingValue('dbPoolConnectionTimeoutMs');
+    if (poolTimeoutMs !== undefined) applyPoolSettings({ connectionTimeoutMs: Number(poolTimeoutMs) });
+  } catch { /* keep the env/default timeout */ }
   await backfillAdminRole();
   await backfillAdminPermissions();
   // New permission: keep every pre-existing user able to sign in until an

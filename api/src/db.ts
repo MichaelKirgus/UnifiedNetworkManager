@@ -10,18 +10,36 @@ import * as schema from './db/schema';
 const DEFAULT_DATABASE_URL = 'postgresql://' + 'unm' + ':' + 'unm' + '@localhost:5432/unm';
 const DATABASE_URL = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
 
+/** Deployment-level defaults for the pool knobs (env-overridable, see below). */
+export const DEFAULT_POOL_MAX = 20;
+export const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
+
 // Pool size scales with the deployment (see README "Scaling & HA"): the default
-// of 10 is fine for a few dozen devices, but at 100+ devices the telemetry
+// of 20 is fine for a few dozen devices, but at 100+ devices the telemetry
 // worker's write wave can queue behind it. Raise via DATABASE_POOL_MAX.
-const POOL_MAX = Math.max(1, Number(process.env.DATABASE_POOL_MAX ?? 20));
+const POOL_MAX = Math.max(1, Number(process.env.DATABASE_POOL_MAX ?? DEFAULT_POOL_MAX));
 
 /**
  * How long a query may wait for a free pool connection before failing (v0.19.3).
  * Deliberately FINITE: when postgres is stalled — every backend pinned by long
  * queries — callers now get a fast, logged error instead of hanging forever and
- * dragging the whole API down with them. Override via PG_CONNECTION_TIMEOUT_MS.
+ * dragging the whole API down with them. Deployment-level override via
+ * PG_CONNECTION_TIMEOUT_MS; settings-level override `dbPoolConnectionTimeoutMs`
+ * (v0.19.4) is applied to the live pool at boot and on change.
  */
-export const CONNECTION_TIMEOUT_MS = Number(process.env.PG_CONNECTION_TIMEOUT_MS ?? 5_000);
+export const CONNECTION_TIMEOUT_MS = Number(process.env.PG_CONNECTION_TIMEOUT_MS ?? DEFAULT_CONNECTION_TIMEOUT_MS);
+
+/**
+ * Applies the pool connection timeout from settings to the LIVE Pool
+ * (v0.19.4 — `dbPoolConnectionTimeoutMs`). pg-pool reads
+ * `options.connectionTimeoutMillis` on every connect(), so this takes effect
+ * immediately for all subsequent connections — no restart needed. Invalid
+ * values are ignored and the current timeout is kept.
+ */
+export function applyPoolSettings(settings: { connectionTimeoutMs?: number }): void {
+  const ms = Math.floor(Number(settings.connectionTimeoutMs));
+  if (Number.isFinite(ms) && ms >= 1_000) pool.options.connectionTimeoutMillis = ms;
+}
 
 export const pool = new Pool({ connectionString: DATABASE_URL, max: POOL_MAX, connectionTimeoutMillis: CONNECTION_TIMEOUT_MS });
 export const db = drizzle(pool, { schema });

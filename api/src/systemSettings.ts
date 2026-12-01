@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { db, pool } from './db';
+import { db, pool, DEFAULT_CONNECTION_TIMEOUT_MS } from './db';
 import { parseCidrList } from './utils/ipClassification';
 import { parseTablePageSizeOptions } from './utils/pagination';
 
@@ -1438,6 +1438,30 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     envVar: 'WEBFETCH_MAX_BYTES',
     help:
       'Hard ceiling for a single download (default 512 MiB). Responses larger than this are aborted — GeoIP databases are well under 100 MiB, so keep the default unless you fetch something bigger.',
+  },
+
+  // Database resilience (v0.19.x incident hardening) — caps that keep a stalled
+  // or overloaded postgres from pinning pool backends and dragging the API down
+  // with it. Defaults are tuned for a normal deployment; override per site only
+  // when the fleet is very large (longer scans) or the database is fast (shorter).
+  {
+    key: 'dbPoolConnectionTimeoutMs',
+    label: 'Pool connection timeout',
+    type: 'integer',
+    category: 'Database Resilience',
+    unit: 'ms',
+    min: 1_000,
+    max: 60_000,
+    default: DEFAULT_CONNECTION_TIMEOUT_MS,
+    envVar: 'PG_CONNECTION_TIMEOUT_MS',
+    onChange: async () => {
+      // Lazy require — db.ts is imported by this module, so a direct import here would cycle.
+      const { applyPoolSettings } = require('./db') as typeof import('./db');
+      const values = await getEffectiveValues();
+      applyPoolSettings({ connectionTimeoutMs: Number(values.dbPoolConnectionTimeoutMs) });
+    },
+    help:
+      'How long the API waits for a free Postgres pool connection before failing fast with an error instead of hanging. pg\'s own default is "wait forever" — that is exactly how a stalled database took the whole API down in the v0.19.x incident. Raise it only if your database legitimately needs longer under load; lower it to fail even faster. Applied live to new connections, no restart needed.',
   },
 
   // GeoIP enrichment (Flows page "Location" column) — the geoip worker pulls a
