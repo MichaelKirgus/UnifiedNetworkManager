@@ -1,6 +1,7 @@
 import { pool } from '../db';
 import { getEffectiveSettingValue, getEffectiveValues } from '../systemSettings';
 import { lookupGeoIp } from '../utils/geoIp';
+import { resolveInternalCountry } from '../utils/flowCountry';
 import { resolveHostnames } from '../utils/reverseDns';
 import {
   classifyIp,
@@ -132,9 +133,12 @@ interface EnrichmentMap {
    *  device an IP belongs to (e.g. a container on the TrueNAS host), not
    *  just which device. Newest lastSeenAt wins per ip. */
   hostnames: Map<string, string>;
+  /** deviceId → assigned site's ISO-3166 alpha-2 country (only sites that have
+   *  one set). Used to attribute INTERNAL endpoints to their site's country. */
+  siteCountries: Map<string, string>;
 }
 
-let enrichment: EnrichmentMap = { exact: new Map(), cidrs: [], hostnames: new Map() };
+let enrichment: EnrichmentMap = { exact: new Map(), cidrs: [], hostnames: new Map(), siteCountries: new Map() };
 let lastEnrichmentRefresh = 0;
 
 /**
@@ -147,7 +151,7 @@ async function refreshEnrichment(): Promise<void> {
   if (now - lastEnrichmentRefresh < 60_000) return;
 
   try {
-    const [hosts, deviceIps, devices, networks] = await Promise.all([
+    const [hosts, deviceIps, devices, networks, siteRows] = await Promise.all([
       // Hostname + deviceId in one pass — the hostname is what identifies the
       // actual host behind an IP (container/VM name from the docker plugin,
       // DHCP/WLAN lease names from routers).
@@ -161,6 +165,11 @@ async function refreshEnrichment(): Promise<void> {
       ),
       pool.query(
         `SELECT ip, prefix, version, name, "vlanId", "deviceId" FROM networks WHERE ip <> '' AND prefix IS NOT NULL`
+      ),
+      // Site countries for INTERNAL endpoint attribution: device → its site's
+      // country (devices.siteId). Only sites with a country set contribute.
+      pool.query(
+        `SELECT d.id AS "deviceId", s.country FROM devices d JOIN sites s ON s.id = d."siteId" WHERE s.country IS NOT NULL AND s.country <> ''`
       ),
     ]);
 
@@ -193,7 +202,13 @@ async function refreshEnrichment(): Promise<void> {
       });
     }
 
-    enrichment = { exact, cidrs, hostnames };
+    // Device → site country (a device belongs to exactly one site).
+    const siteCountries = new Map<string, string>();
+    for (const r of siteRows.rows) {
+      siteCountries.set(String(r.deviceId), String(r.country));
+    }
+
+    enrichment = { exact, cidrs, hostnames, siteCountries };
     lastEnrichmentRefresh = now;
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -414,6 +429,8 @@ async function rollupTo5m(): Promise<void> {
 
   // Load the configured range lists once per tick (settings are cached).
   const ranges = await loadRangeLists();
+  // Default country for INTERNAL endpoints without a site country (setting).
+  const localDefault = String((await getEffectiveValues()).localTrafficCountry ?? '');
 
   interface RollupRow {
     bucket: string; srcIp: string; dstIp: string; proto: number; bytes: number; packets: number; estBytes: number;
@@ -458,6 +475,15 @@ async function rollupTo5m(): Promise<void> {
       src.cls === 'internet' ? lookupGeoIp(a.srcIp) : Promise.resolve(null),
       dst.cls === 'internet' ? lookupGeoIp(a.dstIp) : Promise.resolve(null),
     ]);
+    // INTERNAL endpoints are not GeoIP-resolvable — attribute them explicitly:
+    // the device's site country first, then the localTrafficCountry default
+    // (devices without a site / discovered hosts). Unknown endpoints stay null.
+    const srcCountry =
+      srcGeo?.countryCode ??
+      (src.cls === 'internal' ? resolveInternalCountry(src.deviceId, enrichment.siteCountries, localDefault) : null);
+    const dstCountry =
+      dstGeo?.countryCode ??
+      (dst.cls === 'internal' ? resolveInternalCountry(dst.deviceId, enrichment.siteCountries, localDefault) : null);
     // estBytes: reported bytes × sampling rate, capped at int8.
     aggRows.push({
       bucket: a.bucket, srcIp: a.srcIp, dstIp: a.dstIp, proto: a.proto, bytes: best!.bytes, packets: best!.packets,
@@ -475,7 +501,7 @@ async function rollupTo5m(): Promise<void> {
       srcHostname: enrichment.hostnames.get(a.srcIp) ?? null, dstHostname: enrichment.hostnames.get(a.dstIp) ?? null,
       srcHostnameSource: enrichment.hostnames.has(a.srcIp) ? 'inventory' : null,
       dstHostnameSource: enrichment.hostnames.has(a.dstIp) ? 'inventory' : null,
-      srcCountryCode: srcGeo?.countryCode ?? null, dstCountryCode: dstGeo?.countryCode ?? null,
+      srcCountryCode: srcCountry, dstCountryCode: dstCountry,
     });
   }
 
@@ -719,6 +745,69 @@ async function ensureFlowPartitions(): Promise<void> {
   partitionLastError = null; // pass completed — clear any earlier failure
 }
 
+// ── Backfill: internal country attribution for pre-feature rows ─────────────
+
+const BACKFILL_INTERNAL_INTERVAL_MS = 60_000;
+// Distinct IPs handled per table/direction per tick — bounds the catch-up work
+// after a long idle (the partial pending indexes make discovery an index-only scan).
+const BACKFILL_BATCH_LIMIT = 200;
+let backfillInFlight = false;
+
+/**
+ * Fills the stored country on INTERNAL aggregate rows that predate site-country
+ * attribution (srcCountryCode/dstCountryCode still NULL). Mirrors the geoip
+ * worker's backfillStoredGeo: pending work is discovered via the partial
+ * "internal country pending" indexes, only NULLs are filled — existing codes are
+ * never rewritten, so later site/settings changes don't rewrite history.
+ */
+async function backfillInternalCountries(): Promise<void> {
+  if (backfillInFlight) return;
+  backfillInFlight = true;
+  try {
+    await refreshEnrichment();
+    const localDefault = String((await getEffectiveValues()).localTrafficCountry ?? '');
+    // Nothing can be attributed yet — no site has a country and no default is
+    // set, so skip the pending scans entirely (the default configuration).
+    if (localDefault === '' && enrichment.siteCountries.size === 0) return;
+
+    const ranges = await loadRangeLists();
+    const targets: Array<{ table: string; ipCol: string; classCol: string; codeCol: string }> = [
+      { table: 'flow_agg_5m', ipCol: 'srcIp', classCol: 'srcClass', codeCol: 'srcCountryCode' },
+      { table: 'flow_agg_5m', ipCol: 'dstIp', classCol: 'dstClass', codeCol: 'dstCountryCode' },
+      { table: 'flow_agg_1h', ipCol: 'srcIp', classCol: 'srcClass', codeCol: 'srcCountryCode' },
+      { table: 'flow_agg_1h', ipCol: 'dstIp', classCol: 'dstClass', codeCol: 'dstCountryCode' },
+    ];
+
+    for (const t of targets) {
+      const res = await pool.query(
+        `SELECT "${t.ipCol}" AS ip FROM ${t.table} WHERE "${t.classCol}" = 'internal' AND "${t.codeCol}" IS NULL LIMIT ${BACKFILL_BATCH_LIMIT}`
+      );
+      // The index returns rows, not distinct IPs — dedupe in memory.
+      const seen = new Set<string>();
+      for (const r of res.rows) {
+        const ip = String(r.ip);
+        if (seen.has(ip)) continue;
+        seen.add(ip);
+        // Attribute only IPs that are STILL internal under the current inventory —
+        // an IP that left the internal ranges is left as-is.
+        const cls = classifyIp(ip, enrichment.exact.get(ip) ?? null, enrichment.cidrs, ranges);
+        if (cls.cls !== 'internal') continue;
+        const country = resolveInternalCountry(cls.deviceId, enrichment.siteCountries, localDefault);
+        if (!country) continue;
+        await pool.query(
+          `UPDATE ${t.table} SET "${t.codeCol}" = $1 WHERE "${t.classCol}" = 'internal' AND "${t.codeCol}" IS NULL AND "${t.ipCol}" = $2`,
+          [country, ip]
+        );
+      }
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn('[flows] internal country backfill failed:', (err as Error).message);
+  } finally {
+    backfillInFlight = false;
+  }
+}
+
 // ── Worker lifecycle ─────────────────────────────────────────────────────────
 
 /**
@@ -762,6 +851,10 @@ export function startFlowsWorker(): () => void {
     });
   }, PARTITION_INTERVAL_MS);
 
+  const backfillTimer = setInterval(() => {
+    void backfillInternalCountries();
+  }, BACKFILL_INTERNAL_INTERVAL_MS);
+
   // First pass: partitions immediately (so the first ingest can land), rollups
   // on their normal cadence.
   void ensureFlowPartitions().catch((err) => {
@@ -775,5 +868,6 @@ export function startFlowsWorker(): () => void {
     clearInterval(rollup5mTimer);
     clearInterval(rollup1hTimer);
     clearInterval(partitionTimer);
+    clearInterval(backfillTimer);
   };
 }

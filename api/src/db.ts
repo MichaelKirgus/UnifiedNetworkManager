@@ -2006,6 +2006,11 @@ await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" I
   // indexes shrink to zero as rows get filled and stay tiny at steady state.
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_geo_pending ON flow_agg_5m ("srcIp") WHERE "srcClass" = 'internet' AND "srcCountryCode" IS NULL`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_geo_pending ON flow_agg_5m ("dstIp") WHERE "dstClass" = 'internet' AND "dstCountryCode" IS NULL`);
+  // Same idea for INTERNAL rows still missing their stored country (site-country /
+  // localTrafficCountry attribution) — backfillInternalCountries() in workers/flows.ts
+  // discovers pending work with an index-only scan; these shrink to zero as it fills.
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_internal_country_pending ON flow_agg_5m ("srcIp") WHERE "srcClass" = 'internal' AND "srcCountryCode" IS NULL`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_internal_country_pending ON flow_agg_5m ("dstIp") WHERE "dstClass" = 'internal' AND "dstCountryCode" IS NULL`);
   // Partial indexes over the STILL-UNNAMED external rows — let the rDNS
   // backfill worker (workers/reverseDns.ts) discover pending PTR work with an
   // index-only scan in 'external' mode (the default). Like the geoip pending
@@ -2059,6 +2064,10 @@ await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" I
   // Pending-geo partial indexes (see the flow_agg_5m comment).
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_geo_pending ON flow_agg_1h ("srcIp") WHERE "srcClass" = 'internet' AND "srcCountryCode" IS NULL`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_geo_pending ON flow_agg_1h ("dstIp") WHERE "dstClass" = 'internet' AND "dstCountryCode" IS NULL`);
+  // Same idea for INTERNAL rows still missing their stored country (site-country /
+  // localTrafficCountry attribution) — see the 5m pair above.
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_internal_country_pending ON flow_agg_1h ("srcIp") WHERE "srcClass" = 'internal' AND "srcCountryCode" IS NULL`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_internal_country_pending ON flow_agg_1h ("dstIp") WHERE "dstClass" = 'internal' AND "dstCountryCode" IS NULL`);
   // Pending-rDNS partial indexes (see the flow_agg_5m comment).
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_rdns_pending ON flow_agg_1h ("srcIp") WHERE "srcClass" = 'internet' AND "srcHostname" IS NULL`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_rdns_pending ON flow_agg_1h ("dstIp") WHERE "dstClass" = 'internet' AND "dstHostname" IS NULL`);

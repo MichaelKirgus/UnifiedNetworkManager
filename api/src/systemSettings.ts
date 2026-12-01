@@ -1584,6 +1584,17 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'Where the GeoIP database comes from. "maxmind" — MaxMind GeoLite2-City (MMDB, needs a free license key in the custom URL) or their GeoLite2-Country CSV bundle; "dpip" — dp-ip.com free CSV (single-IP rows); "ip2location-lite" — IP2Location LITE zip (CSV inside); "ipinfo" — ipinfo.io MMDB or lite.csv.gz CIDR feed; "custom" — any direct file/archive URL you provide. The source presets the download URL only when "Custom download URL" is empty.',
   },
   {
+    key: 'localTrafficCountry',
+    label: 'Default country for local traffic',
+    type: 'string',
+    category: 'GeoIP',
+    default: '',
+    pattern: '^([A-Z]{2}|)$',
+    maxLength: 2,
+    help:
+      'ISO-3166-1 alpha-2 code (e.g. "DE") stored as the country for INTERNAL flow endpoints when no site country applies — traffic from devices without a site, or from discovered hosts. Site-assigned devices whose site has a country always take precedence; internet traffic always uses GeoIP. Empty (default) = leave such traffic unattributed.',
+  },
+  {
     key: 'geoipCustomUrl',
     label: 'Custom download URL',
     type: 'string',
