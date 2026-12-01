@@ -30,6 +30,7 @@ fixed the geoip storm and the deadlock; v0.19.3 closes the systemic gaps below.
 | L2 Queries | Explicit `BEGIN / SET LOCAL statement_timeout / … / COMMIT` transactions on every heavy query (list below) | Any single statement is killed by postgres itself at its budget; the worker logs, rolls back and retries next beat — nothing pins a backend indefinitely. |
 | L3 Process | `utils/crashGuards.ts`: `unhandledRejection` → log + keep serving; `uncaughtException` → log + clean exit(1) for docker restart | A single escaped error (any source, including future bugs) can **never** kill the API process again. |
 | L4 Leadership | Postgres advisory locks (`workers/leader.ts`, `runAsLeader`) — pre-existing | Background workers run on exactly one replica regardless of how many API containers exist; failover 15 s retry / 60 s verify. |
+| L5 Boot burst | Rolling start (v0.19.5): each leader worker waits a random delay within `workerStartStaggerMs` (default 30 s) before its first beat (`workers/startStagger.ts`, wired into `runAsLeader`) | The ~27 first beats at boot (and after any failover) roll out over the window — one start per second on average — instead of all hitting postgres in the same few seconds. |
 
 ### Heavy-query guard inventory (v0.19.3)
 
@@ -58,6 +59,7 @@ previously hard-coded value.
 | Setting | Category | Default | Range | Env override |
 |---|---|---|---|---|
 | `dbPoolConnectionTimeoutMs` | Database Resilience | 5 s | 1–60 s | `PG_CONNECTION_TIMEOUT_MS` |
+| `workerStartStaggerMs` | Database Resilience | 30 s | 0 (off)–10 min | `UNM_WORKER_START_STAGGER_MS` |
 | `geoipBackfillDiscoveryTimeoutMs` | GeoIP | 60 s | 5–300 s | `GEO_BACKFILL_DISCOVERY_TIMEOUT_MS` |
 | `geoipBackfillStatementTimeoutMs` | GeoIP | 600 s | 10 s–1 h | `GEO_BACKFILL_STATEMENT_TIMEOUT_MS` |
 | `geoipBackfillBatchLimit` | GeoIP | 2,000 rows/beat | 10–50,000 | — |
@@ -77,6 +79,12 @@ Semantics:
   connection timeout is applied to the live pg-pool immediately on change
   (`applyPoolSettings` in `db.ts`, wired in `index.ts`) — pg-pool reads
   `options.connectionTimeoutMillis` at connect time.
+- **The start stagger resolves at each leadership acquisition** (boot and
+  failover), not per beat: it only delays the *first* beat of a worker's life,
+  so steady-state pacing is untouched. Unlike the statement guards, an
+  explicit `0` is a valid value here — it disables the stagger and restores
+  the legacy simultaneous start; missing/invalid values still fall back to
+  the built-in default (30 s).
 - **The pool *size* stays env-only** (`DATABASE_POOL_MAX`, default 20). A
   setting could not work: the pool must exist before settings can be read,
   and pg-pool's size is fixed at construction — a runtime change would need
@@ -134,7 +142,8 @@ damage to a failed beat instead of a process death.
   guards"), plus the per-guard vars in that table for deployment-level
   defaults (`GEO_BACKFILL_DISCOVERY_TIMEOUT_MS`,
   `GEO_BACKFILL_STATEMENT_TIMEOUT_MS`,
-  `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS`, `UNM_RDNS_WRITE_BACK_TIMEOUT_MS`).
+  `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS`, `UNM_RDNS_WRITE_BACK_TIMEOUT_MS`,
+  `UNM_WORKER_START_STAGGER_MS`).
 - Kill switches unchanged: `geoipEnabled=false`, `rdnsEnabled=false` in
   `system_settings`.
 - Verify in prod after deploy: `GET /healthz`, worker stats endpoint, and
