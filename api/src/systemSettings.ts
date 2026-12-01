@@ -1504,6 +1504,18 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'When a new database file is stored successfully, delete the previous GeoIP file(s) from the central file repository (up to the last 5). Disable to keep history — useful when several consumers might still reference an older snapshot.',
   },
   {
+    key: 'geoipBackfillMaxRowsPerBeat',
+    label: 'History backfill row budget',
+    type: 'integer',
+    category: 'GeoIP',
+    unit: 'rows',
+    min: 0,
+    max: 1_000_000,
+    default: 50_000,
+    help:
+      'Row budget for the stored-geo backfill per 30-second beat — how many flow aggregate rows may have their country code filled in across all passes. The backfill drains pre-existing history once a database becomes active (newly-rolled flows are enriched at roll time regardless); with a large backlog it keeps working at this pace until caught up, then idles. Lower the value to reduce database load further, or set 0 to pause the historical drain entirely.',
+  },
+  {
     key: 'geoipCsvFormat',
     label: 'CSV layout override',
     type: 'string',
