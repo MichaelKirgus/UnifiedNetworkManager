@@ -61,6 +61,86 @@ export type Plugin = typeof schema.plugins.$inferSelect;
 export type Telemetry = typeof schema.telemetry.$inferSelect;
 export type Secret = typeof schema.secrets.$inferSelect;
 
+/** Progress-tick interval for long bootstrap statements (cosmetic log cadence only). */
+const BOOTSTRAP_PROGRESS_TICK_MS = 30_000;
+
+/** Short human-readable label for one bootstrap statement, used in the [db] bootstrap logs. */
+export function summarizeBootstrapSql(sql: string): string {
+  const s = sql.replace(/\s+/g, ' ').trim();
+  const patterns: RegExp[] = [
+    /^CREATE\s+UNIQUE\s+INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:"[^"]+"|[\w.]+)/i,
+    /^CREATE\s+INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:"[^"]+"|[\w.]+)/i,
+    /^CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:"[^"]+"|[\w.]+)/i,
+    /^ALTER\s+TABLE\s+(?:"[^"]+"|[\w.]+)\s+(?:ADD\s+COLUMN(?:\s+IF\s+NOT\s+EXISTS)?|DROP\s+COLUMN(?:\s+IF\s+EXISTS)?)\s+(?:"[^"]+"|[\w.]+)/i,
+    /^ALTER\s+TABLE\s+(?:"[^"]+"|[\w.]+)/i,
+    /^(?:DROP\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+EXISTS)?|TRUNCATE(?:\s+TABLE)?|INSERT\s+INTO|DELETE\s+FROM)\s+(?:"[^"]+"|[\w.]+)?/i,
+    /^UPDATE\s+(?:"[^"]+"|[\w.]+)/i,
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (m) return m[0];
+  }
+  if (/^DO\b/i.test(s)) return 'DO block';
+  return s.slice(0, 60) + (s.length > 60 ? '…' : '');
+}
+
+/**
+ * Wraps pool.query so every statement executed during initDb() is visible in the container
+ * logs: a start line, a completion line with duration, a "still running" tick for statements
+ * longer than BOOTSTRAP_PROGRESS_TICK_MS (e.g. CREATE INDEX on a large table), and a final
+ * summary listing the slowest ones. This turns "container printed nothing for 10 minutes" into
+ * "last log line says which migration/index is being built right now".
+ *
+ * Returns a restore function that reinstates the original query method — the wrapper must not
+ * outlive bootstrap, it would log every runtime query. Only valid while initDb() runs: the API
+ * is not serving traffic yet, so no unrelated queries interleave the log stream.
+ */
+export function instrumentBootstrapPool(p: Pool): () => void {
+  const original = p.query;
+  const raw = original.bind(p);
+  let statements = 0;
+  let failedStatements = 0;
+  const timings: Array<{ label: string; ms: number }> = [];
+  const startedAt = Date.now();
+
+  (p as { query: unknown }).query = ((text: string, values?: unknown[]) => {
+    statements += 1;
+    const label = summarizeBootstrapSql(text);
+    const stmtStart = Date.now();
+    console.log(`[db] bootstrap ▸ ${label}`);
+    const tick = setInterval(() => {
+      console.log(`[db] bootstrap … ${label} still running (${Math.round((Date.now() - stmtStart) / 1000)}s)`);
+    }, BOOTSTRAP_PROGRESS_TICK_MS);
+    tick.unref();
+    return raw(text, values).then(
+      (result: unknown) => {
+        const ms = Date.now() - stmtStart;
+        timings.push({ label, ms });
+        console.log(`[db] bootstrap ✓ ${label} (${ms}ms)`);
+        return result;
+      },
+      (err: Error) => {
+        failedStatements += 1;
+        console.error(`[db] bootstrap ✗ ${label} FAILED after ${Date.now() - stmtStart}ms — ${err.message}`);
+        throw err;
+      }
+    ).finally(() => clearInterval(tick));
+  }) as typeof p.query;
+
+  return () => {
+    (p as { query: unknown }).query = original;
+    const totalMs = Date.now() - startedAt;
+    const slowest = [...timings].sort((a, b) => b.ms - a.ms).slice(0, 5)
+      .filter((t) => t.ms >= 1000)
+      .map((t) => `${t.label} (${(t.ms / 1000).toFixed(1)}s)`);
+    console.log(
+      `[db] bootstrap complete: ${statements} statement(s) in ${(totalMs / 1000).toFixed(1)}s` +
+        (failedStatements > 0 ? `, ${failedStatements} FAILED` : '') +
+        (slowest.length > 0 ? ` — slowest: ${slowest.join(', ')}` : '')
+    );
+  };
+}
+
 /**
  * Database bootstrap hook.
  *
@@ -70,6 +150,16 @@ export type Secret = typeof schema.secrets.$inferSelect;
  * here so the API is always able to resolve usernames (e.g. for secrets).
  */
 export async function initDb(): Promise<void> {
+  console.log('[db] bootstrap: starting database initialization');
+  const restore = instrumentBootstrapPool(pool);
+  try {
+    await initDbSteps();
+  } finally {
+    restore();
+  }
+}
+
+async function initDbSteps(): Promise<void> {
   // Defensive migration: ensure the telemetry.metricDescriptors column exists.
   // (drizzle-kit push handles this on setup, but this covers hot-reload / dev.)
   await pool.query(

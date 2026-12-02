@@ -144,12 +144,12 @@ export async function ensureSchemaBootstrapped(): Promise<void> {
     // non-fatal by design; see src/schemaSync.ts for the mechanics and safety properties.
     try {
       const summary = await withAdvisoryLock(() => applyAdditiveSchema(pool));
-      if (summary.createdTables.length === 0 && summary.addedColumns.length === 0) {
+      if (summary.createdTables.length === 0 && summary.addedColumns.length === 0 && summary.ensuredIndexes === 0) {
         console.log('[api] schema up to date.');
       } else {
         console.log(
           `[api] schema sync applied: ${summary.createdTables.length} table(s) [${summary.createdTables.join(', ')}], ` +
-            `${summary.addedColumns.length} column(s), ${summary.ensuredIndexes} index(es) ensured, ` +
+            `${summary.addedColumns.length} column(s), ${summary.ensuredIndexes} index(es) created, ` +
             `${summary.appliedForeignKeys} foreign key(s).`
         );
       }

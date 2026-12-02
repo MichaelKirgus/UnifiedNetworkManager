@@ -4,7 +4,7 @@
  * The live database path is covered by dev/prod E2E (drop tables → restart api → auto-heal).
  */
 
-import { buildAddColumn, buildIdempotentIndex, extractColumnDefs, parseMigrationSql } from './schemaSync';
+import { applyAdditiveSchema, buildAddColumn, buildIdempotentIndex, extractColumnDefs, parseMigrationSql } from './schemaSync';
 
 const SAMPLE_SQL = [
   'CREATE TABLE "notification_rules" (',
@@ -131,5 +131,74 @@ describe('buildIdempotentIndex', () => {
       ddl: 'CREATE UNIQUE INDEX "uq_x" ON "t" USING btree ("a","b");',
     });
     expect(sql).toBe('CREATE UNIQUE INDEX IF NOT EXISTS "uq_x" ON "t" USING btree ("a","b");');
+  });
+});
+
+describe('applyAdditiveSchema (index visibility + catalog pre-check)', () => {
+  const DDL = [
+    'CREATE TABLE "existing" ("id" uuid PRIMARY KEY);',
+    '--> statement-breakpoint',
+    'CREATE INDEX "idx_existing" ON "existing" ("id");',
+    '--> statement-breakpoint',
+    'CREATE INDEX "idx_new" ON "existing" ("id");',
+  ].join('\n');
+
+  interface FakePoolOpts { tables?: string[]; indexes?: string[]; columns?: Record<string, string[]>; failIndex?: string }
+
+  function makeFakePool(opts: FakePoolOpts) {
+    const executed: string[] = [];
+    const pool = {
+      query: jest.fn(async (sql: string, values?: unknown[]) => {
+        if (/relkind IN \('r', 'p'\)/.test(sql)) return { rows: (opts.tables ?? []).map((relname) => ({ relname })) };
+        if (/relkind = 'i'/.test(sql)) return { rows: (opts.indexes ?? []).map((relname) => ({ relname })) };
+        if (/information_schema\.columns/.test(sql)) {
+          const table = String(values?.[0]);
+          return { rows: (opts.columns?.[table] ?? []).map((column_name) => ({ column_name })) };
+        }
+        if (/FROM pg_constraint/.test(sql)) return { rows: [] }; // no FK constraints present
+        executed.push(sql); // DDL statements (CREATE TABLE / CREATE INDEX / ALTER TABLE)
+        if (opts.failIndex && sql.includes(`"${opts.failIndex}"`)) throw new Error('simulated index build failure');
+        return { rows: [] };
+      }),
+    };
+    return { pool, executed };
+  }
+
+  let logSpy: jest.SpyInstance;
+  beforeEach(() => { logSpy = jest.spyOn(console, 'log').mockImplementation(() => {}); });
+  afterEach(() => { logSpy.mockRestore(); });
+
+  it('builds only missing indexes and logs start + done for each', async () => {
+    const { pool, executed } = makeFakePool({ tables: ['existing'], indexes: ['idx_existing'], columns: { existing: ['id'] } });
+    const summary = await applyAdditiveSchema(pool as never, DDL);
+
+    const indexDdls = executed.filter((sql) => sql.startsWith('CREATE INDEX'));
+    expect(indexDdls).toHaveLength(1); // idx_existing skipped via catalog pre-check
+    expect(indexDdls[0]).toContain('"idx_new"');
+    expect(summary.ensuredIndexes).toBe(1);
+
+    const lines = logSpy.mock.calls.map((c) => String(c[0]));
+    expect(lines).toContain('[api] schema sync: creating index "idx_new" on "existing"…');
+    expect(lines.some((l) => l.includes('creating index "idx_new" on "existing" — done in'))).toBe(true);
+    // pre-existing index must NOT produce a progress line
+    expect(lines.some((l) => l.includes('idx_existing'))).toBe(false);
+  });
+
+  it('steady state: all indexes present → zero DDL executed, no progress lines', async () => {
+    const { pool, executed } = makeFakePool({ tables: ['existing'], indexes: ['idx_existing', 'idx_new'], columns: { existing: ['id'] } });
+    const summary = await applyAdditiveSchema(pool as never, DDL);
+
+    expect(executed).toHaveLength(0);
+    expect(summary.ensuredIndexes).toBe(0);
+    expect(logSpy.mock.calls.map((c) => String(c[0]))).not.toContainEqual(expect.stringContaining('creating index'));
+  });
+
+  it('failed index build is collected in errors, not fatal', async () => {
+    const { pool } = makeFakePool({ tables: ['existing'], indexes: [], columns: { existing: ['id'] }, failIndex: 'idx_new' });
+    const summary = await applyAdditiveSchema(pool as never, DDL);
+
+    expect(summary.ensuredIndexes).toBe(1); // idx_existing built fine
+    expect(summary.errors).toHaveLength(1);
+    expect(summary.errors[0]).toContain('CREATE INDEX idx_new failed');
   });
 });

@@ -19,7 +19,8 @@
  *
  *   1. tables declared in src/db/schema.ts that do not exist yet → CREATE TABLE (verbatim)
  *   2. columns of existing tables that are missing            → ALTER TABLE … ADD COLUMN IF NOT EXISTS
- *   3. indexes                                                → CREATE [UNIQUE] INDEX IF NOT EXISTS
+ *   3. indexes                                                → CREATE [UNIQUE] INDEX, only when absent (catalog pre-check),
+ *      each with start/done progress logs so long builds are visible in container output
  *   4. foreign keys                                           → applied only when the constraint is absent and both tables exist
  *
  * Safety properties:
@@ -72,12 +73,36 @@ export interface ParsedSchema {
 export interface SyncSummary {
   createdTables: string[];
   addedColumns: Array<{ table: string; column: string }>;
+  /** Indexes NEWLY CREATED in this pass (pre-existing ones are skipped via a catalog check). */
   ensuredIndexes: number;
   appliedForeignKeys: number;
   errors: string[];
 }
 
 const GENERATE_TIMEOUT_MS = 60_000;
+/** Progress-tick interval for long DDL statements (cosmetic log cadence only). */
+const PROGRESS_TICK_MS = 30_000;
+
+/**
+ * Logs start / completion (with duration) around one DDL statement, ticking every
+ * PROGRESS_TICK_MS while it runs — so a multi-minute index build on a big table is
+ * visible in the container logs instead of looking like a hung boot.
+ */
+async function withProgress<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  console.log(`[api] schema sync: ${label}…`);
+  const tick = setInterval(() => {
+    console.log(`[api] schema sync: ${label} — still running (${Math.round((Date.now() - startedAt) / 1000)}s)`);
+  }, PROGRESS_TICK_MS);
+  tick.unref();
+  try {
+    const result = await fn();
+    console.log(`[api] schema sync: ${label} — done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+    return result;
+  } finally {
+    clearInterval(tick);
+  }
+}
 
 /**
  * Runs `drizzle-kit generate` against src/db/schema.ts into a fresh temp dir and returns the
@@ -199,6 +224,15 @@ async function listLiveTables(pool: Pool): Promise<Set<string>> {
   return new Set(res.rows.map((r: { relname: string }) => r.relname));
 }
 
+/** Lists all index names in the public schema (one catalog query — avoids re-running every CREATE INDEX as a no-op). */
+async function listLiveIndexes(pool: Pool): Promise<Set<string>> {
+  const res = await pool.query(
+    `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind = 'i'`
+  );
+  return new Set(res.rows.map((r: { relname: string }) => r.relname));
+}
+
 /** Lists column names of one table (empty set when the table does not exist). */
 async function listLiveColumns(pool: Pool, table: string): Promise<Set<string>> {
   const res = await pool.query(
@@ -219,12 +253,14 @@ async function constraintExists(pool: Pool, name: string): Promise<boolean> {
  * Never throws for individual statement failures — they are collected in summary.errors so a
  * single broken object can never wedge API startup. Throws only when the DDL cannot be generated
  * at all or the database is unreachable (the caller treats both as non-fatal warnings).
+ *
+ * `ddl` may be passed in (tests); by default it is rendered from src/db/schema.ts via drizzle-kit.
  */
-export async function applyAdditiveSchema(pool: Pool): Promise<SyncSummary> {
+export async function applyAdditiveSchema(pool: Pool, ddl?: string): Promise<SyncSummary> {
   const summary: SyncSummary = { createdTables: [], addedColumns: [], ensuredIndexes: 0, appliedForeignKeys: 0, errors: [] };
 
-  const ddl = await generateSchemaDdl(path.join(process.cwd(), 'node_modules', '.bin', 'drizzle-kit'));
-  const schema = parseMigrationSql(ddl);
+  const schemaDdl = ddl ?? (await generateSchemaDdl(path.join(process.cwd(), 'node_modules', '.bin', 'drizzle-kit')));
+  const schema = parseMigrationSql(schemaDdl);
   if (schema.tables.length === 0) throw new Error('generated DDL contains no tables — refusing to sync');
 
   const liveTables = await listLiveTables(pool);
@@ -233,10 +269,9 @@ export async function applyAdditiveSchema(pool: Pool): Promise<SyncSummary> {
   for (const table of schema.tables) {
     if (liveTables.has(table.name)) continue;
     try {
-      await pool.query(table.ddl);
+      await withProgress(`creating missing table "${table.name}"`, () => pool.query(table.ddl));
       liveTables.add(table.name);
       summary.createdTables.push(table.name);
-      console.log(`[api] schema sync: created missing table "${table.name}"`);
     } catch (err) {
       const msg = `CREATE TABLE ${table.name} failed: ${(err as Error).message}`;
       summary.errors.push(msg);
@@ -259,9 +294,9 @@ export async function applyAdditiveSchema(pool: Pool): Promise<SyncSummary> {
       if (!colName || liveColumns.has(colName)) continue;
       const { sql, primaryKeyStripped } = buildAddColumn(table.name, columnDef);
       try {
-        await pool.query(sql);
+        await withProgress(`adding missing column "${table.name}.${colName}"`, () => pool.query(sql));
         summary.addedColumns.push({ table: table.name, column: colName });
-        console.log(`[api] schema sync: added missing column "${table.name}.${colName}"${primaryKeyStripped ? ' (stripped PRIMARY KEY marker — existing table)' : ''}`);
+        if (primaryKeyStripped) console.log(`[api] schema sync: column "${table.name}.${colName}" was created without its PRIMARY KEY marker (existing table)`);
       } catch (err) {
         const msg = `ADD COLUMN ${table.name}.${colName} failed: ${(err as Error).message}`;
         summary.errors.push(msg);
@@ -270,11 +305,14 @@ export async function applyAdditiveSchema(pool: Pool): Promise<SyncSummary> {
     }
   }
 
-  // 3. Indexes → idempotent CREATE for every table that now exists.
+  // 3. Indexes → build ONLY what is missing (one catalog query decides), each with visible
+  // progress — a new index on a large table can take minutes and must not look like a hung boot.
+  const liveIndexes = await listLiveIndexes(pool);
   for (const index of schema.indexes) {
     if (!liveTables.has(index.table)) continue;
+    if (liveIndexes.has(index.name)) continue; // already present — nothing to build
     try {
-      await pool.query(buildIdempotentIndex(index));
+      await withProgress(`creating index "${index.name}" on "${index.table}"`, () => pool.query(buildIdempotentIndex(index)));
       summary.ensuredIndexes += 1;
     } catch (err) {
       const msg = `CREATE INDEX ${index.name} failed: ${(err as Error).message}`;
@@ -288,9 +326,8 @@ export async function applyAdditiveSchema(pool: Pool): Promise<SyncSummary> {
     if (!liveTables.has(fk.table)) continue;
     try {
       if (await constraintExists(pool, fk.constraintName)) continue;
-      await pool.query(fk.ddl);
+      await withProgress(`applying missing foreign key "${fk.constraintName}"`, () => pool.query(fk.ddl));
       summary.appliedForeignKeys += 1;
-      console.log(`[api] schema sync: applied missing foreign key "${fk.constraintName}"`);
     } catch (err) {
       const msg = `ADD CONSTRAINT ${fk.constraintName} failed: ${(err as Error).message}`;
       summary.errors.push(msg);
