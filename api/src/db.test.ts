@@ -113,6 +113,53 @@ describe('instrumentBootstrapPool', () => {
     expect(lines.some((l) => l.startsWith('[db] bootstrap ✓ CREATE INDEX "a" ('))).toBe(true);
   });
 
+  it('handles drizzle prepared-statement form (QueryConfig object, not string) without crashing', async () => {
+    // v0.19.6 boot crash: drizzle's NodePgPreparedQuery calls pool.query with an
+    // object ({ name, text }) — the wrapper must label from .text and pass the
+    // args through untouched instead of calling sql.replace on it.
+    const original = jest.fn(async (cfg: { name: string; text: string }, values?: unknown[]) => ({ rows: [{ id: 1 }] }));
+    const fake = { query: original };
+    const restore = instrumentBootstrapPool(fake as never);
+
+    const cfg = { name: 's0', text: 'select "id", "username" from "users" where "username" = $1 limit $2' };
+    const res = await (fake.query as (c: unknown, v?: unknown[]) => Promise<unknown>)(cfg, ['admin', 1]);
+
+    expect(res).toEqual({ rows: [{ id: 1 }] });
+    expect(original).toHaveBeenCalledTimes(1);
+    expect(original.mock.calls[0][0]).toBe(cfg); // object passed through unchanged
+    expect(original.mock.calls[0][1]).toEqual(['admin', 1]);
+    const lines = logSpy.mock.calls.map((c) => String(c[0]));
+    // Falls through to the 60-char slice + ellipsis (no DDL pattern matches a select).
+    expect(
+      lines.some(
+        (l) => l.startsWith('[db] bootstrap ▸ ') && l.includes('select "id", "username" from "users"') && l.endsWith('…')
+      )
+    ).toBe(true);
+    restore();
+  });
+
+  it('passes pg callback-form calls through without promise handling', (done) => {
+    const original = jest.fn((text: string, values?: unknown[], cb?: (err: Error | null, res?: { rows: number[] }) => void) => {
+      if (typeof cb === 'function') process.nextTick(() => cb(null, { rows: [42] }));
+      return undefined;
+    });
+    const fake = { query: original };
+    const restore = instrumentBootstrapPool(fake as never);
+
+    const out: Array<Error | null> = [];
+    (fake.query as (t: string, v?: unknown[], cb?: (e: Error | null, r?: { rows: number[] }) => void) => unknown)(
+      'SELECT 42',
+      [],
+      (err: Error | null, res?: { rows: number[] }) => {
+        out.push(err);
+        expect(res?.rows).toEqual([42]);
+        restore();
+        done();
+      }
+    );
+    expect(original).toHaveBeenCalledTimes(1);
+  });
+
   it('restores the exact original query method and stops logging', async () => {
     const original = jest.fn(async () => ({ rows: [] }));
     const fake = { query: original };

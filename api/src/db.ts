@@ -64,6 +64,20 @@ export type Secret = typeof schema.secrets.$inferSelect;
 /** Progress-tick interval for long bootstrap statements (cosmetic log cadence only). */
 const BOOTSTRAP_PROGRESS_TICK_MS = 30_000;
 
+/**
+ * pg's query() takes either a plain SQL string or a QueryConfig object
+ * ({ name, text, values, ... }) — drizzle-orm's prepared-statement path uses
+ * the object form. Extract printable SQL for log labels instead of assuming
+ * strings (v0.19.6 boot crash: sql.replace is not a function).
+ */
+function sqlTextOf(arg: unknown): string {
+  if (typeof arg === 'string') return arg;
+  if (arg !== null && typeof arg === 'object' && typeof (arg as { text?: unknown }).text === 'string') {
+    return (arg as { text: string }).text;
+  }
+  return '<prepared statement>';
+}
+
 /** Short human-readable label for one bootstrap statement, used in the [db] bootstrap logs. */
 export function summarizeBootstrapSql(sql: string): string {
   const s = sql.replace(/\s+/g, ' ').trim();
@@ -103,16 +117,27 @@ export function instrumentBootstrapPool(p: Pool): () => void {
   const timings: Array<{ label: string; ms: number }> = [];
   const startedAt = Date.now();
 
-  (p as { query: unknown }).query = ((text: string, values?: unknown[]) => {
+  (p as { query: unknown }).query = ((...args: Array<unknown>) => {
     statements += 1;
-    const label = summarizeBootstrapSql(text);
+    const label = summarizeBootstrapSql(sqlTextOf(args[0]));
     const stmtStart = Date.now();
     console.log(`[db] bootstrap ▸ ${label}`);
     const tick = setInterval(() => {
       console.log(`[db] bootstrap … ${label} still running (${Math.round((Date.now() - stmtStart) / 1000)}s)`);
     }, BOOTSTRAP_PROGRESS_TICK_MS);
     tick.unref();
-    return raw(text, values).then(
+    // pg's callback form: pass through untouched, clear the tick when it settles.
+    // (Promise form — what drizzle and initDbSteps use — is handled below.)
+    const cbIdx = args.findIndex((a) => typeof a === 'function');
+    if (cbIdx !== -1) {
+      const origCb = args[cbIdx] as (...c: unknown[]) => void;
+      args[cbIdx] = ((...c: unknown[]) => {
+        clearInterval(tick);
+        return origCb(...c);
+      }) as typeof origCb;
+      return raw(...(args as [string, unknown[] | undefined]));
+    }
+    return (raw(...(args as [string, unknown[] | undefined])) as Promise<unknown>).then(
       (result: unknown) => {
         const ms = Date.now() - stmtStart;
         timings.push({ label, ms });
