@@ -20,7 +20,11 @@
  *
  * What answered is remembered per device+address in a TtlCache for 15 minutes,
  * so the probe chain runs at most once per inventory window — steady-state
- * polling never re-probes.
+ * polling never re-probes. FAILED detections are negative-cached briefly too
+ * (DETECT_FAIL_TTL_MS), so an unreachable device doesn't pay the full
+ * multi-timeout probe-chain cost on every poll; combined with the API's
+ * failure backoff this bounds a dead device to a handful of cheap liveness
+ * probes per hour instead of one full chain per metrics window forever.
  */
 
 import { TtlCache } from '@unm/plugin-sdk';
@@ -49,6 +53,13 @@ export class DetectionError extends Error {}
 export const DETECT_TTL_MS = 15 * 60_000;
 
 const profiles = new TtlCache<DeviceProfile>({ isFresh: (v) => Boolean(v) });
+
+/** Failed detections are cached too, but only briefly — long enough to skip the
+ *  probe chain on the next poll or two, short enough that a recovering device
+ *  is re-probed within minutes. The stored value is the DetectionError message. */
+export const DETECT_FAIL_TTL_MS = 2 * 60_000;
+
+const failures = new TtlCache<string>({ isFresh: (v) => typeof v === 'string' && v.length > 0 });
 
 /** Cache key — stable per assignment address + bound user. */
 export function detectKey(address: string, username?: string): string {
@@ -93,6 +104,12 @@ export async function detectDevice(
 
   const cached = profiles.get(key, DETECT_TTL_MS);
   if (cached) return cached;
+
+  // Negative cache hit — this address failed recently and the TTL hasn't
+  // expired: re-throw the remembered error WITHOUT paying for another full
+  // probe chain (3× multi-second timeouts on an unreachable device).
+  const cachedFail = failures.get(key, DETECT_FAIL_TTL_MS);
+  if (cachedFail !== undefined) throw new DetectionError(cachedFail);
 
   // 1. Gen1 probe — GET /shelly is the auth-free fingerprint of an ESP8266 device.
   const shelly = await gen1Get<Record<string, unknown>>(opts, '/shelly', auth);
@@ -173,10 +190,15 @@ export async function detectDevice(
       ? `authentication rejected by device (HTTP ${rejectedStatus}) — check the bound credentials`
       : classic.results[0]?.error?.message ?? modern.results[0]?.error?.message
         ?? classic.error ?? modern.error ?? shelly.error ?? 'no probe produced a response';
-  throw new DetectionError(`could not detect Shelly generation (last failure: ${reason})`);
+  const message = `could not detect Shelly generation (last failure: ${reason})`;
+  // Negative-cache the outcome so the next poll within DETECT_FAIL_TTL_MS skips
+  // straight to this error instead of re-running every probe.
+  failures.set(key, message);
+  throw new DetectionError(message);
 }
 
-/** Test hook — drop the detection cache. */
+/** Test hook — drop the detection cache (successes and negative entries). */
 export function clearDetectCache(): void {
   profiles.clear();
+  failures.clear();
 }

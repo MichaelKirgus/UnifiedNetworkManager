@@ -4,7 +4,7 @@
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { detectDevice, DetectionError, clearDetectCache } from '../src/detect';
+import { detectDevice, DetectionError, clearDetectCache, DETECT_FAIL_TTL_MS } from '../src/detect';
 import type { ShellyClientOptions } from '../src/client';
 
 interface RouteOut {
@@ -235,7 +235,7 @@ describe('detectDevice — failures and caching', () => {
     }
   });
 
-  it('does not cache failures — the next call re-probes', async () => {
+  it('negative-caches failures — a second call within the failure TTL makes zero device requests', async () => {
     const dev = await startMockDevice(
       { status: 404, body: {} },
       (calls) => ({
@@ -245,9 +245,32 @@ describe('detectDevice — failures and caching', () => {
     try {
       await expect(detectDevice(optsFor(dev.port), undefined, 'test-nocache')).rejects.toThrow(DetectionError);
       const hitsAfterFirst = dev.shellyHits + dev.rpcCalls.length;
+      // Within DETECT_FAIL_TTL_MS the remembered error is re-thrown without re-probing —
+      // this is what stops an unreachable device from paying 3× timeout per poll.
       await expect(detectDevice(optsFor(dev.port), undefined, 'test-nocache')).rejects.toThrow(DetectionError);
-      expect(dev.shellyHits + dev.rpcCalls.length).toBeGreaterThan(hitsAfterFirst); // re-probed
+      expect(dev.shellyHits + dev.rpcCalls.length).toBe(hitsAfterFirst); // no new requests
     } finally {
+      await dev.close();
+    }
+  });
+
+  it('re-probes once the negative TTL has expired (a recovering device is detected again)', async () => {
+    const dev = await startMockDevice(
+      { status: 404, body: {} },
+      (calls) => ({
+        body: calls.map((c) => ({ jsonrpc: '2.0', id: c.id, error: { code: -32601, message: 'Method not found' } })),
+      }),
+    );
+    const nowSpy = jest.spyOn(Date, 'now');
+    try {
+      await expect(detectDevice(optsFor(dev.port), undefined, 'test-fail-expire')).rejects.toThrow(DetectionError);
+      const hitsAfterFirst = dev.shellyHits + dev.rpcCalls.length;
+      // Advance past the negative TTL → the entry is stale and the full chain re-runs.
+      nowSpy.mockReturnValue(Date.now() + DETECT_FAIL_TTL_MS + 1_000);
+      await expect(detectDevice(optsFor(dev.port), undefined, 'test-fail-expire')).rejects.toThrow(DetectionError);
+      expect(dev.shellyHits + dev.rpcCalls.length).toBeGreaterThan(hitsAfterFirst); // re-probed after expiry
+    } finally {
+      nowSpy.mockRestore();
       await dev.close();
     }
   });
