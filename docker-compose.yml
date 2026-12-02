@@ -31,6 +31,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-unm}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    # TrueNAS app.update (containers.update) recreates all app containers with a
+    # hard stop; without an explicit grace period postgres only gets Docker's
+    # default 10s. A busy shutdown (checkpoint + WAL flush) can exceed that,
+    # ending in SIGKILL and a crash-recovery WAL replay on next boot.
+    stop_grace_period: "60s"
     healthcheck:
       test:
         - CMD-SHELL
