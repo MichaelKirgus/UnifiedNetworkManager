@@ -2259,6 +2259,8 @@ export interface SystemSettings {
   telemetryMaxConcurrency?: number;
   /** Random spread applied to each rescheduled deadline, percent of the window (0–90). */
   telemetryJitterPercent?: number;
+  /** Unreachable-poll backoff cap in ms; delay doubles per consecutive failure up to this cap. 0 = disabled. */
+  telemetryFailureBackoffCapMs?: number;
 }
 
 export interface SystemSettingsResponse extends SystemSettings {

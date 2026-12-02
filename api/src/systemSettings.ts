@@ -250,6 +250,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'Random spread (±%) applied to each rescheduled poll deadline so devices do not re-align into synchronized bursts.',
   },
+  {
+    key: 'telemetryFailureBackoffCapMs',
+    label: 'Unreachable poll backoff cap',
+    type: 'integer',
+    category: 'Telemetry',
+    unit: 'ms',
+    min: 0,
+    max: 3_600_000,
+    default: 10 * 60_000,
+    envVar: 'TELEMETRY_FAILURE_BACKOFF_CAP_MS',
+    help:
+      'How long to wait before re-polling a device that just failed. Each consecutive unreachable poll doubles the delay up to this cap (e.g. 30 s → 1 min → 2 min → …), so dead devices stop hammering plugins and the database; one successful poll resets to the normal window. Set 0 to disable backoff (legacy constant-rate polling).',
+  },
 
   // Data retention.
   {
@@ -1846,6 +1859,8 @@ export interface SystemSettings {
   telemetryMaxConcurrency: number;
   /** Random spread applied to each rescheduled deadline, percent of the window (0–90). */
   telemetryJitterPercent: number;
+  /** Unreachable-poll backoff cap in ms; delay doubles per consecutive failure up to this cap. 0 = disabled (env: TELEMETRY_FAILURE_BACKOFF_CAP_MS). */
+  telemetryFailureBackoffCapMs: number;
 }
 
 const TELEMETRY_KEYS = [
@@ -1853,6 +1868,7 @@ const TELEMETRY_KEYS = [
   'telemetryInventoryWindowMs',
   'telemetryMaxConcurrency',
   'telemetryJitterPercent',
+  'telemetryFailureBackoffCapMs',
 ] as const;
 
 /** Projects the full effective-values map onto the narrow telemetry shape. */
@@ -1862,6 +1878,7 @@ function projectTelemetry(values: Record<string, SettingValue>): SystemSettings 
     telemetryInventoryWindowMs: Number(values.telemetryInventoryWindowMs),
     telemetryMaxConcurrency: Number(values.telemetryMaxConcurrency),
     telemetryJitterPercent: Number(values.telemetryJitterPercent),
+    telemetryFailureBackoffCapMs: Number(values.telemetryFailureBackoffCapMs),
   };
 }
 

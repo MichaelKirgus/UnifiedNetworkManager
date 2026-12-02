@@ -28,6 +28,7 @@ import {
   telemetryStats,
   trackBeat,
 } from './stats';
+import { computeFailureBackoffDelay, normalizeFailureBackoffCap } from './telemetryBackoff';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 // --- Window-based staggered scheduling --------------------------------------
@@ -2952,6 +2953,8 @@ interface TargetState {
   everEmittedInventory: boolean;
   /** Consecutive inventory-due polls that came back without inventory keys. */
   inventoryMissStreak: number;
+  /** Consecutive unreachable poll outcomes — drives the failure backoff delay. */
+  unreachableStreak: number;
 }
 
 const targetStates = new Map<string, TargetState>();
@@ -3096,6 +3099,7 @@ async function refreshRoster(settings: SystemSettings): Promise<void> {
         inventoryWindowMs: windows.inventoryWindowMs,
         everEmittedInventory: false,
         inventoryMissStreak: 0,
+        unreachableStreak: 0,
       });
     } else {
       // Existing — refresh the target (endpoint/credentials may have changed)
@@ -3158,7 +3162,25 @@ async function dispatchPoll(state: TargetState, settings: SystemSettings): Promi
     // device isn't double-polled back-to-back. Jitter decorrelates phases over
     // time so targets never re-synchronize.
     const jitter = 1 + (Math.random() * 2 - 1) * (settings.telemetryJitterPercent / 100);
-    state.metricsNextDueAt = Date.now() + Math.max(5_000, state.metricsWindowMs * jitter);
+    const baseDelay = Math.max(5_000, state.metricsWindowMs * jitter);
+    if (outcome.reachable) {
+      // Recovery resets the backoff — next poll at the normal window rate.
+      state.unreachableStreak = 0;
+      state.metricsNextDueAt = Date.now() + baseDelay;
+    } else {
+      // Failure backoff: each consecutive unreachable doubles the delay up to
+      // the configured cap, so a dead device costs a few liveness polls per
+      // hour instead of one full probe chain per metrics window forever (the
+      // old behavior let a partitioned subnet saturate plugins + Postgres).
+      // Cap 0 = disabled → legacy constant-rate reschedule.
+      state.unreachableStreak += 1;
+      const capMs = normalizeFailureBackoffCap(settings.telemetryFailureBackoffCapMs);
+      const delay =
+        capMs > 0
+          ? Math.max(baseDelay, computeFailureBackoffDelay(state.metricsWindowMs, state.unreachableStreak, capMs))
+          : baseDelay;
+      state.metricsNextDueAt = Date.now() + delay;
+    }
 
     // Inventory deadline: advance only when the plugin actually delivered
     // inventory this poll — a transient collection failure retries on the next
