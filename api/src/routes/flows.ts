@@ -977,6 +977,103 @@ router.get('/flow-collectors', requireAuth, requirePermission('flows:read'), asy
 });
 
 /**
+ * GET /v1/flows/collectors/sources — per-exporter source statistics.
+ *
+ * Answers "which IPs send flow data to which collector, how much, and when did
+ * they last speak". Queries flow_micro directly (NOT the agg tiers) because
+ * the aggregate tables intentionally drop collector identity — per-exporter
+ * dedup merges rows across collectors, so only the raw tier can attribute a
+ * tuple to a specific (collectorId, agentIp) pair. The window is therefore
+ * clamped to the raw tier's retention (flowMicroRetentionDays). Rows without
+ * an exporter identity (older collector versions) are excluded — they cannot
+ * be attributed to a source. Est. bytes expand each row by its sample rate.
+ */
+router.get(
+  '/flows/collectors/sources',
+  requireAuth,
+  requirePermission('flows:read'),
+  cachedFlowsRoute('collectors-sources', async (req: Request, res: Response) => {
+    try {
+      const q = req.query as Record<string, unknown>;
+      const now = Date.now();
+      let toMs = parseTimeParam(q.to) ?? now;
+      let fromMs = parseTimeParam(q.from) ?? toMs - 86_400_000; // default: last 24h
+      if (fromMs >= toMs) fromMs = toMs - 86_400_000;
+
+      // Clamp to the raw tier's retention — older rows are gone.
+      const retentionDays = Math.max(1, Number(await getEffectiveSettingValue('flowMicroRetentionDays')) || 7);
+      const maxWindowMs = retentionDays * 86_400_000;
+      if (toMs - fromMs > maxWindowMs) fromMs = toMs - maxWindowMs;
+
+      const result = await pool.query(
+        `SELECT "collectorId", "agentIp", COUNT(*)::bigint AS tuples,
+                COALESCE(SUM(bytes * GREATEST("sampleRate", 1)), 0)::bigint AS estBytes,
+                (EXTRACT(EPOCH FROM MAX("ts")) * 1000)::bigint AS lastSeenMs
+         FROM flow_micro
+         WHERE "ts" >= to_timestamp($1 / 1000.0) AND "ts" < to_timestamp($2 / 1000.0)
+           AND COALESCE("agentIp", '') <> ''
+         GROUP BY "collectorId", "agentIp"`,
+        [fromMs, toMs]
+      );
+
+      const sources = result.rows.map((r) => ({
+        collectorId: String(r.collectorId),
+        agentIp: String(r.agentIp),
+        tuples: Number(r.tuples),
+        estBytes: Number(r.estBytes),
+        lastSeenMs: Number(r.lastSeenMs),
+      }));
+      sources.sort((a, b) => b.estBytes - a.estBytes || b.tuples - a.tuples);
+
+      // Collector display names (one batched query).
+      const collectorIds = [...new Set(sources.map((s) => s.collectorId))];
+      const collectorNames = new Map<string, string>();
+      if (collectorIds.length > 0) {
+        const cRes = await pool.query(`SELECT id, name FROM plugins WHERE id = ANY($1::text[])`, [collectorIds]);
+        for (const r of cRes.rows) collectorNames.set(String(r.id), String(r.name));
+      }
+
+      // Best-effort device attribution: match the exporter IP against registered
+      // devices (primary managementAddress + secondary IPs).
+      const agentIps = [...new Set(sources.map((s) => s.agentIp))];
+      const ipToDevice = new Map<string, { deviceId: string; name: string }>();
+      if (agentIps.length > 0) {
+        const dRes = await pool.query(
+          `SELECT address, d.id AS "deviceId", d.name FROM (
+             SELECT "managementAddress" AS address, id FROM devices WHERE "managementAddress" IS NOT NULL
+             UNION ALL
+             SELECT address, "deviceId" FROM device_ips
+           ) all_ips
+           JOIN devices d ON d.id = all_ips."deviceId"
+           WHERE all_ips.address = ANY($1::text[])`,
+          [agentIps]
+        );
+        for (const r of dRes.rows) {
+          const ip = String(r.address);
+          if (!ipToDevice.has(ip)) ipToDevice.set(ip, { deviceId: String(r.deviceId), name: String(r.name) });
+        }
+      }
+
+      res.status(200).json({
+        fromMs,
+        toMs,
+        totalTuples: sources.reduce((sum, s) => sum + s.tuples, 0),
+        totalEstBytes: sources.reduce((sum, s) => sum + s.estBytes, 0),
+        sources: sources.map((s) => ({
+          ...s,
+          collectorName: collectorNames.get(s.collectorId) ?? null,
+          deviceId: ipToDevice.get(s.agentIp)?.deviceId ?? null,
+          deviceName: ipToDevice.get(s.agentIp)?.name ?? null,
+        })),
+      });
+    } catch (error) {
+      console.error('Error querying flow collector sources:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  })
+);
+
+/**
  * GET /v1/flows/security — security findings from the flow tiers + DNS logs.
  *
  * Rows written by workers/flowSecurity.ts (new-destination, port-scan,

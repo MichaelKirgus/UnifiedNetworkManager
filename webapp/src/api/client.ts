@@ -1706,6 +1706,27 @@ export interface FlowCollectorsResponse {
   collectors: FlowCollectorStats[];
 }
 
+/** Per-exporter source statistics (GET /flows/collectors/sources). */
+export interface FlowCollectorSource {
+  collectorId: string;
+  collectorName: string | null;
+  /** The exporter device's own IP (agentIp) — who sends the flow data. */
+  agentIp: string;
+  deviceId: string | null;
+  deviceName: string | null;
+  tuples: number;
+  estBytes: number;
+  lastSeenMs: number;
+}
+
+export interface FlowCollectorSourcesResponse {
+  fromMs: number;
+  toMs: number;
+  totalTuples: number;
+  totalEstBytes: number;
+  sources: FlowCollectorSource[];
+}
+
 /** One security finding from the flow tiers (GET /flows/security). */
 export interface FlowSecurityFinding {
   id: string;
@@ -5253,6 +5274,14 @@ export const api = {
     return apiFetch<FlowsInventoryResponse>(`/flows/inventory${suffix}`);
   },
   flowCollectors: () => apiFetch<FlowCollectorsResponse>('/flow-collectors'),
+  /** Per-exporter source stats — which IPs send flow data to which collector, and when they last spoke (window clamped to the raw tier retention). */
+  flowCollectorSources: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<FlowCollectorSourcesResponse>(`/flows/collectors/sources${suffix}`);
+  },
   /** Security findings from the flow tiers (new destinations, port scans, egress baseline breaches). */
   flowsSecurity: (params?: { limit?: number; kind?: FlowSecurityFindingKind; status?: 'open' | 'resolved' | 'all' }) => {
     const qs = new URLSearchParams();

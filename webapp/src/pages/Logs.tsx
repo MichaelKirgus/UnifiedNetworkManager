@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { FileText, RadioTower } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { PageTabs } from '../components/PageTabs';
 import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../components/TimeRangeFilter';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { api, UnifiedLogEntry, SyslogSourceStats } from '../api/client';
@@ -291,24 +293,29 @@ export default function Logs() {
     },
   ];
 
-  const viewBtn = (active: boolean) =>
-    `rounded-md border px-3 py-1.5 text-sm font-medium ${active ? 'border-info bg-info/10 text-info-fg' : 'border-border bg-card text-secondary hover:bg-muted'}`;
-
   return (
     <Layout title="Logs">
 
-      {/* View switcher: unified entries vs per-source syslog volume */}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => setView('entries')} className={viewBtn(view === 'entries')}>
-          Log entries
-        </button>
-        <button type="button" onClick={() => setView('sources')} className={viewBtn(view === 'sources')}>
-          Syslog sources
-        </button>
-        <span className="text-xs text-faint">
-          Per-IP/device syslog volume; silence detection + thresholds configurable in Settings → Security.
-        </span>
-      </div>
+      {/* View switcher: unified entries vs per-source syslog volume — shared PageTabs design (same as Flows). */}
+      <PageTabs
+        tabs={[
+          { id: 'entries', label: 'Log entries', icon: <FileText className="h-3.5 w-3.5" />, loading: table.isFetching },
+          {
+            id: 'sources',
+            label: 'Syslog sources',
+            icon: <RadioTower className="h-3.5 w-3.5" />,
+            count: sourcesQuery.data?.sources.length ?? null,
+            loading: sourcesQuery.isFetching,
+          },
+        ]}
+        value={view}
+        onChange={setView}
+        actions={
+          <span className="text-xs text-faint">
+            Per-IP/device syslog volume; silence detection + thresholds configurable in Settings → Security.
+          </span>
+        }
+      />
 
       {view === 'entries' ? (
       <>

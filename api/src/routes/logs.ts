@@ -375,7 +375,7 @@ function safeParseJson(s: string): unknown {
 const SYSLOG_SOURCES_MAX_WINDOW_MS = 31 * 86_400_000;
 
 router.get(
-  '/syslog-sources',
+  '/logs/syslog-sources',
   requireAuth,
   requirePermission('security:read'),
   async (req, res: Response) => {

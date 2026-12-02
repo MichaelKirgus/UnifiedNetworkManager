@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon } from 'lucide-react';
+import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -10,7 +10,7 @@ import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../co
 import { formatBytes, formatNumber } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
-import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind } from '../api/client';
+import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
 const PORT_NAMES: Record<number, string> = {
@@ -61,6 +61,20 @@ function ClassPill({ internal }: { internal: boolean }) {
 
 function orDash(v?: string | null): string {
   return v && v.trim() !== '' ? v : '—';
+}
+
+/** Compact relative age for the flow-sources table ("3m ago", "2h ago"). */
+function fmtRelative(tsMs: number): string {
+  if (!Number.isFinite(tsMs)) return '—';
+  const diffMs = Date.now() - tsMs;
+  if (diffMs < 0) return new Date(tsMs).toISOString().slice(11, 16);
+  const s = Math.floor(diffMs / 1000);
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ago`;
+  return new Date(tsMs).toISOString().slice(0, 10);
 }
 
 /** Human labels for the flow security finding kinds. */
@@ -193,6 +207,14 @@ export default function Flows() {
     queryFn: () => api.flowCollectors(),
     refetchInterval: 30_000,
   });
+  // Per-exporter source stats — which IPs send flow data to which collector and
+  // when they last spoke. Window-scoped like the other tabs (the server clamps
+  // it to the raw tier's retention, since only flow_micro keeps collectorId).
+  const sourcesQuery = useQuery({
+    queryKey: ['flows', 'collector-sources', range],
+    queryFn: () => api.flowCollectorSources(windowIso),
+    refetchInterval: 60_000,
+  });
   // Security findings — new internet destinations, port scans and egress
   // baseline breaches written by the flowSecurity worker (not time-ranged).
   const securityQuery = useQuery({
@@ -213,7 +235,7 @@ export default function Flows() {
   const internetTabLoading = initialLoad([internetQuery]);
   const networksTabLoading = initialLoad([networksQuery]);
   const securityTabLoading = initialLoad([securityQuery]);
-  const collectorsTabLoading = initialLoad([collectorsQuery]);
+  const collectorsTabLoading = initialLoad([collectorsQuery, sourcesQuery]);
 
   const talkerColumns: DataTableColumn<FlowTalker>[] = [
     {
@@ -561,6 +583,64 @@ export default function Flows() {
     },
   ];
 
+  // Flow sources — which exporter IPs send flow data to each collector (raw tier, window-scoped).
+  const sourceColumns: DataTableColumn<FlowCollectorSource>[] = [
+    {
+      header: 'Exporter',
+      key: 'agentIp',
+      width: 240,
+      sortable: false,
+      exportValue: (row) => row.deviceName ? `${row.agentIp} (${row.deviceName})` : row.agentIp,
+      render: (row) => (
+        <div className="flex flex-col">
+          <span className="font-mono text-xs">{row.agentIp}</span>
+          {row.deviceName ? (
+            <span className="text-xs text-secondary">{row.deviceName}</span>
+          ) : (
+            <span className="text-xs text-faint">unattributed</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Collector',
+      key: 'collectorId',
+      width: 200,
+      sortable: false,
+      exportValue: (row) => row.collectorName ?? row.collectorId,
+      render: (row) => <span className="text-sm" title={row.collectorId}>{orDash(row.collectorName)}</span>,
+    },
+    {
+      header: 'Tuples',
+      key: 'tuples',
+      width: 120,
+      sortAccessor: (row) => row.tuples,
+      exportValue: (row) => row.tuples,
+      render: (row) => <span className="font-mono text-xs">{formatNumber(row.tuples)}</span>,
+    },
+    {
+      header: 'Est. bytes',
+      key: 'estBytes',
+      width: 130,
+      sortAccessor: (row) => row.estBytes,
+      exportValue: (row) => row.estBytes,
+      render: (row) => <span className="font-mono text-xs">{formatBytes(row.estBytes)}</span>,
+    },
+    {
+      header: 'Last seen',
+      key: 'lastSeenMs',
+      width: 220,
+      sortAccessor: (row) => row.lastSeenMs,
+      exportValue: (row) => new Date(row.lastSeenMs).toISOString(),
+      render: (row) => (
+        <span className="font-mono text-xs">
+          {formatDateTime(new Date(row.lastSeenMs).toISOString())}
+          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs)}</span>
+        </span>
+      ),
+    },
+  ];
+
   return (
     <Layout title="Flows">
       {/* Filter bar — time-range preset + site filter. */}
@@ -601,7 +681,7 @@ export default function Flows() {
           { id: 'map', label: 'Map', icon: <MapIcon className="h-3.5 w-3.5" />, loading: mapLoading },
           { id: 'networks', label: 'Networks', icon: <Network className="h-3.5 w-3.5" />, count: networksQuery.data?.networks.length ?? null, loading: networksTabLoading },
           { id: 'security', label: 'Security', icon: <ShieldAlert className="h-3.5 w-3.5" />, count: securityQuery.data ? securityQuery.data.findings.length : null, loading: securityTabLoading },
-          { id: 'collectors', label: 'Collectors', icon: <Server className="h-3.5 w-3.5" />, loading: collectorsTabLoading },
+          { id: 'collectors', label: 'Collectors & sources', icon: <Server className="h-3.5 w-3.5" />, count: sourcesQuery.data?.sources.length ?? null, loading: collectorsTabLoading },
         ]}
         value={tab}
         onChange={setTab}
@@ -856,6 +936,31 @@ export default function Flows() {
             {formatNumber(ingest.droppedTotal)} · inserted {formatNumber(ingest.insertedTotal)}
             {ingest.lastError && <span className="text-danger-fg"> · last error: {ingest.lastError}</span>}
           </p>
+        )}
+      </div>
+
+      {/* Flow sources — which exporter IPs send flow data to each collector (raw tier, window-scoped). */}
+      <div className="mt-3 shrink-0 rounded-lg border border-border bg-card px-4 py-2">
+        <p className="flex items-center gap-2 text-xs font-medium text-secondary">
+          <RadioTower size={13} /> Flow sources — who sends flow data
+        </p>
+        {sourcesQuery.isLoading && <p className="mt-1 text-sm text-muted-foreground">Loading…</p>}
+        {sourcesQuery.isError && <p className="mt-1 text-sm text-danger-fg">Failed to load flow sources: {sourcesQuery.error?.message}</p>}
+        {!sourcesQuery.isLoading && !sourcesQuery.isError && sourcesQuery.data && (
+          <>
+            <p className="mt-1 text-xs text-faint">
+              {formatNumber(sourcesQuery.data.sources.length)} exporter(s) · {formatNumber(sourcesQuery.data.totalTuples)} tuples ·{' '}
+              {formatBytes(sourcesQuery.data.totalEstBytes)} in range. Silence detection + thresholds configurable in Settings → Flows.
+            </p>
+            <DataTable
+              columns={sourceColumns}
+              rows={sourcesQuery.data.sources}
+              rowKey={(row) => `${row.collectorId}|${row.agentIp}`}
+              storageKey="flows-collector-sources"
+              searchPlaceholder="Search exporter IPs…"
+              emptyMessage="No flow data with exporter identity in this range yet — collector plugins report the sending device's IP (agentIp) per push."
+            />
+          </>
         )}
       </div>
       </>)}
