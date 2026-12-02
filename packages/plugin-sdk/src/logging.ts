@@ -14,6 +14,12 @@
  *     entry gets exactly ONE retry; after that it is silently dropped.
  *   - Bounded queue: at most MAX_QUEUE entries are kept; overflow drops the
  *     OLDEST entries so a chatty plugin can never grow memory unboundedly.
+ *   - Coalesced repeats: an identical (deviceId, level, message) entry repeated
+ *     within coalesceWindowMs (default 5 min) is counted, not re-shipped. The
+ *     count rides along on the NEXT emission for that key as
+ *     `context.coalescedDuplicates`. This is what stops one unreachable device
+ *     from producing one plugin_logs row per poll forever (the prod error-storm
+ *     mode: ~1900 rows/2.7h from 16 dead Shelly plugs). Pass 0 to disable.
  *   - Toggleable at runtime via setEnabled() — plugins wire this to their
  *     `logToApi` option (default true), which flows through the settings loop,
  *     so it works globally and per-device with zero extra plumbing.
@@ -43,6 +49,8 @@ export interface PluginLoggerOptions {
   apiKey?: string;
   /** Flush cadence in ms (default 2000). */
   flushIntervalMs?: number;
+  /** Coalesce window for identical repeats in ms (default 5 min, 0 = disabled). */
+  coalesceWindowMs?: number;
 }
 
 export interface PluginLogger {
@@ -69,6 +77,20 @@ const MAX_QUEUE = 500; // overflow drops oldest
 const MAX_BATCH = 100; // API caps requests at 100 entries
 const DEFAULT_FLUSH_INTERVAL_MS = 2000;
 const MAX_RETRIES_PER_ENTRY = 1;
+
+/** Identical (deviceId, level, message) repeats within this window are counted
+ *  instead of re-shipped — one dead device must not produce one DB row per poll
+ *  forever. Pass coalesceWindowMs=0 to a logger to disable coalescing. */
+export const DEFAULT_COALESCE_WINDOW_MS = 5 * 60_000;
+/** Bound the coalesce map across a large fleet (evict oldest on overflow). */
+const MAX_COALESCE_KEYS = 4_096;
+
+interface CoalesceState {
+  /** When the last EMITTED entry for this key went out. */
+  lastEmittedAt: number;
+  /** Repeats suppressed since then — folded into the next emission's context. */
+  suppressed: number;
+}
 
 // --- warnOnce — stdout-visible one-shot diagnostics ---------------------------------
 //
@@ -116,6 +138,8 @@ export function createPluginLogger(identity: PluginIdentity, opts: PluginLoggerO
   let enabled = true;
   let flushing = false;
   let warnedDrops = false;
+  const coalesceWindowMs = opts.coalesceWindowMs ?? DEFAULT_COALESCE_WINDOW_MS;
+  const coalesced = new Map<string, CoalesceState>();
 
   // Expose the pending-entries count to the auto-mounted GET /metrics endpoint
   // (self-metrics reads it at request time, so registration order doesn't matter).
@@ -151,12 +175,34 @@ export function createPluginLogger(identity: PluginIdentity, opts: PluginLoggerO
 
   function log(level: LogLevel, message: string, callOpts?: LogCallOptions): void {
     if (!enabled || !apiKey) return;
+    const now = Date.now();
+    // Coalescing key: same device + level + message within the window is a repeat.
+    const key = `${callOpts?.deviceId ?? ''}|${level}|${message}`;
+    const prior = coalesced.get(key);
+    if (prior && coalesceWindowMs > 0 && now - prior.lastEmittedAt < coalesceWindowMs) {
+      // Repeat of a recently shipped entry — count it, don't re-ship. The count
+      // rides along on the NEXT emission for this key as coalescedDuplicates.
+      prior.suppressed += 1;
+      return;
+    }
+    let context = callOpts?.context ?? null;
+    if (prior && prior.suppressed > 0) {
+      const base: Record<string, unknown> = context && typeof context === 'object' ? { ...context } : {};
+      base.coalescedDuplicates = prior.suppressed;
+      context = base;
+    }
+    // Keep the map bounded across a large fleet: evict the oldest-inserted key.
+    if (!prior && coalesced.size >= MAX_COALESCE_KEYS) {
+      const oldest = coalesced.keys().next().value;
+      if (oldest !== undefined) coalesced.delete(oldest);
+    }
+    coalesced.set(key, { lastEmittedAt: now, suppressed: 0 });
     const entry: PluginLogEntry = {
       pluginId: identity.effectiveUuid,
       deviceId: callOpts?.deviceId ?? null,
       level,
       message,
-      context: callOpts?.context ?? null,
+      context,
       timestamp: new Date().toISOString(),
     };
     queue.push({ entry, retries: 0 });
