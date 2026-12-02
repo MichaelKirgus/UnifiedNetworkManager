@@ -1167,6 +1167,8 @@ export const networks = pgTable(
       uqNetworks: uniqueIndex('uq_networks')
         .on(table.deviceId, table.pluginId, table.name, table.ip),
       idxNetworksDevice: index('idx_networks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxNetworksCollectedAt: index('idx_networks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1202,6 +1204,8 @@ export const hosts = pgTable(
       uqHosts: uniqueIndex('uq_hosts')
         .on(table.deviceId, table.pluginId, table.mac, table.ip, table.source),
       idxHostsDevice: index('idx_hosts_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE lastSeenAt < cutoff).
+      idxHostsLastSeenAt: index('idx_hosts_last_seen_at').on(table.lastSeenAt),
       // For the future topology view: "which devices see this MAC / IP".
       idxHostsMac: index('idx_hosts_mac').on(table.mac),
       idxHostsIp: index('idx_hosts_ip').on(table.ip),
@@ -1251,6 +1255,8 @@ export const tunnels = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.type],
       }),
       idxTunnelsDevice: index('idx_tunnels_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxTunnelsCollectedAt: index('idx_tunnels_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1291,6 +1297,8 @@ export const routes = pgTable(
         columns: [table.deviceId, table.pluginId, table.destination, table.protocol],
       }),
       idxRoutesDevice: index('idx_routes_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxRoutesCollectedAt: index('idx_routes_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1331,6 +1339,8 @@ export const deviceDnsEntries = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.ip],
       }),
       idxDnsEntriesDevice: index('idx_device_dns_entries_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDnsEntriesCollectedAt: index('idx_device_dns_entries_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1374,6 +1384,8 @@ export const deviceDhcpNetworks = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.rangeStart],
       }),
       idxDhcpNetworksDevice: index('idx_device_dhcp_networks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDhcpNetworksCollectedAt: index('idx_device_dhcp_networks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1413,6 +1425,8 @@ export const deviceDhcpReservations = pgTable(
         columns: [table.deviceId, table.pluginId, table.mac],
       }),
       idxDhcpReservationsDevice: index('idx_device_dhcp_reservations_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDhcpReservationsCollectedAt: index('idx_device_dhcp_reservations_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1474,6 +1488,8 @@ export const firewallRules = pgTable(
         columns: [table.deviceId, table.pluginId, table.ruleType, table.vendorRuleId],
       }),
       idxFirewallRulesDevice: index('idx_firewall_rules_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxFirewallRulesCollectedAt: index('idx_firewall_rules_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1514,6 +1530,8 @@ export const deviceServices = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.type],
       }),
       idxDeviceServicesDevice: index('idx_device_services_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceServicesCollectedAt: index('idx_device_services_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1550,6 +1568,8 @@ export const mailDomains = pgTable(
         columns: [table.deviceId, table.pluginId, table.domain],
       }),
       idxMailDomainsDevice: index('idx_mail_domains_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxMailDomainsCollectedAt: index('idx_mail_domains_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1582,6 +1602,8 @@ export const mailMailboxes = pgTable(
         columns: [table.deviceId, table.pluginId, table.username],
       }),
       idxMailMailboxesDevice: index('idx_mail_mailboxes_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxMailMailboxesCollectedAt: index('idx_mail_mailboxes_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1617,6 +1639,8 @@ export const mailAliases = pgTable(
         columns: [table.deviceId, table.pluginId, table.address],
       }),
       idxMailAliasesDevice: index('idx_mail_aliases_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxMailAliasesCollectedAt: index('idx_mail_aliases_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1683,6 +1707,8 @@ export const certificates = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxCertificatesDevice: index('idx_certificates_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxCertificatesCollectedAt: index('idx_certificates_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1764,6 +1790,8 @@ export const wifiSsids = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.band],
       }),
       idxWifiSsidsDevice: index('idx_wifi_ssids_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiSsidsCollectedAt: index('idx_wifi_ssids_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1790,6 +1818,8 @@ export const wifiChannels = pgTable(
         columns: [table.deviceId, table.pluginId, table.channel],
       }),
       idxWifiChannelsDevice: index('idx_wifi_channels_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiChannelsCollectedAt: index('idx_wifi_channels_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1819,6 +1849,8 @@ export const wifiRadios = pgTable(
         columns: [table.deviceId, table.pluginId, table.ifc],
       }),
       idxWifiRadiosDevice: index('idx_wifi_radios_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiRadiosCollectedAt: index('idx_wifi_radios_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1846,6 +1878,8 @@ export const wifiNeighbors = pgTable(
         columns: [table.deviceId, table.pluginId, table.bssid],
       }),
       idxWifiNeighborsDevice: index('idx_wifi_neighbors_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiNeighborsCollectedAt: index('idx_wifi_neighbors_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1877,6 +1911,8 @@ export const wifiClients = pgTable(
         columns: [table.deviceId, table.pluginId, table.mac],
       }),
       idxWifiClientsDevice: index('idx_wifi_clients_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE lastSeenAt < cutoff).
+      idxWifiClientsLastSeenAt: index('idx_wifi_clients_last_seen_at').on(table.lastSeenAt),
     };
   }
 );
@@ -1912,6 +1948,8 @@ export const devicePorts = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxDevicePortsDevice: index('idx_device_ports_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDevicePortsCollectedAt: index('idx_device_ports_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1981,6 +2019,8 @@ export const storageFilesystems = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxStorageFilesystemsDevice: index('idx_storage_filesystems_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxStorageFilesystemsCollectedAt: index('idx_storage_filesystems_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2016,6 +2056,8 @@ export const storageDisks = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxStorageDisksDevice: index('idx_storage_disks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxStorageDisksCollectedAt: index('idx_storage_disks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2055,6 +2097,8 @@ export const shares = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.type],
       }),
       idxSharesDevice: index('idx_shares_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxSharesCollectedAt: index('idx_shares_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2086,6 +2130,8 @@ export const shareSessions = pgTable(
   (table) => {
     return {
       idxShareSessionsDevice: index('idx_share_sessions_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxShareSessionsCollectedAt: index('idx_share_sessions_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2129,6 +2175,8 @@ export const containers = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxContainersDevice: index('idx_containers_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxContainersCollectedAt: index('idx_containers_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2167,6 +2215,8 @@ export const dockerImages = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxDockerImagesDevice: index('idx_docker_images_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDockerImagesCollectedAt: index('idx_docker_images_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2221,6 +2271,8 @@ export const gpus = pgTable(
         columns: [table.deviceId, table.pluginId, table.slot],
       }),
       idxGpusDevice: index('idx_gpus_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxGpusCollectedAt: index('idx_gpus_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2261,6 +2313,8 @@ export const vms = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxVmsDevice: index('idx_vms_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxVmsCollectedAt: index('idx_vms_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2310,6 +2364,8 @@ export const deviceUpdates = pgTable(
         columns: [table.deviceId, table.pluginId, table.kind, table.name],
       }),
       idxDeviceUpdatesDevice: index('idx_device_updates_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceUpdatesCollectedAt: index('idx_device_updates_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2343,6 +2399,8 @@ export const deviceSecurityChecks = pgTable(
         columns: [table.deviceId, table.pluginId, table.kind, table.name],
       }),
       idxDeviceSecurityChecksDevice: index('idx_device_security_checks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceSecurityChecksCollectedAt: index('idx_device_security_checks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2726,6 +2784,8 @@ export const notificationDeliveries = pgTable(
     return {
       idxNotificationDeliveriesRule: index('idx_notification_deliveries_rule').on(table.ruleId, table.sentAt),
       idxNotificationDeliveriesChannel: index('idx_notification_deliveries_channel').on(table.channelId, table.sentAt),
+      // Delivery-log prune time axis (DELETE WHERE sentAt < cutoff); the composites can't serve it.
+      idxNotificationDeliveriesSentAt: index('idx_notification_deliveries_sent_at').on(table.sentAt),
     };
   }
 );
@@ -3129,6 +3189,8 @@ export const devicePackages = pgTable(
         columns: [table.deviceId, table.pluginId, table.component, table.componentName, table.name],
       }),
       idxDevicePackagesDevice: index('idx_device_packages_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDevicePackagesCollectedAt: index('idx_device_packages_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -3216,6 +3278,8 @@ export const deviceCves = pgTable(
         columns: [table.deviceId, table.pluginId, table.component, table.componentName, table.ecosystem, table.packageName, table.cveId],
       }),
       idxDeviceCvesDevice: index('idx_device_cves_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceCvesCollectedAt: index('idx_device_cves_collected_at').on(table.collectedAt),
     };
   }
 );

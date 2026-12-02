@@ -1938,6 +1938,27 @@ async function initDbSteps(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_security_events_message_trgm
       ON security_events USING gin (message gin_trgm_ops)`);
+  // The unified Logs page also ILIKEs these six columns (btree cannot serve a
+  // leading-wildcard LIKE). Values are short (hostnames, IPs, app names), so the
+  // per-insert GIN cost stays low; retention caps table size.
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_hostname_trgm
+      ON security_events USING gin (hostname gin_trgm_ops)`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_appname_trgm
+      ON security_events USING gin (appname gin_trgm_ops)`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_facility_trgm
+      ON security_events USING gin (facility gin_trgm_ops)`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_src_ip_trgm
+      ON security_events USING gin ("srcIp" gin_trgm_ops)`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_dst_ip_trgm
+      ON security_events USING gin ("dstIp" gin_trgm_ops)`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_sender_ip_trgm
+      ON security_events USING gin ("senderIp" gin_trgm_ops)`);
 
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
