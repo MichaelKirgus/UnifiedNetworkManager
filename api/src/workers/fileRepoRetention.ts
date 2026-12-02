@@ -2,6 +2,7 @@ import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { sweepFileRepoRetention } from '../fileRepoRetention';
+import { BusyGuard } from './retentionSweep';
 
 /**
  * Retention worker for central file-repo files (see src/fileRepoRetention.ts).
@@ -15,12 +16,18 @@ import { sweepFileRepoRetention } from '../fileRepoRetention';
  */
 
 const SWEEP_INTERVAL_MS = 3_600_000; // hourly — same cadence as log retention
+const sweepGuard = new BusyGuard();
 
 async function sweep(): Promise<void> {
-  const result = await sweepFileRepoRetention();
-  if (result.totalDeleted > 0) {
-    // eslint-disable-next-line no-console
-    console.log(`[file-repo-retention] sweep removed ${result.totalDeleted} file(s)`);
+  if (!sweepGuard.tryStart()) return; // previous sweep still running — skip this tick
+  try {
+    const result = await sweepFileRepoRetention();
+    if (result.totalDeleted > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[file-repo-retention] sweep removed ${result.totalDeleted} file(s)`);
+    }
+  } finally {
+    sweepGuard.end();
   }
 }
 
@@ -47,7 +54,7 @@ export function startFileRepoRetentionWorker(): () => void {
     });
   }, SWEEP_INTERVAL_MS);
 
-  registerWorkerTrigger('fileRepoRetention', () => trackBeat('fileRepoRetention', sweepFileRepoRetention), SWEEP_INTERVAL_MS);
+  registerWorkerTrigger('fileRepoRetention', () => trackBeat('fileRepoRetention', sweep), SWEEP_INTERVAL_MS);
 
   return () => {
     unregisterWorkerTrigger('fileRepoRetention');

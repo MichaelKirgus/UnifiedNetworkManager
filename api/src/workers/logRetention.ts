@@ -1,10 +1,8 @@
-import { lt } from 'drizzle-orm';
-import { db } from '../db';
-import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { BusyGuard, batchedDelete, retentionSweepBatchRows } from './retentionSweep';
 
 /**
  * Retention for plugin log entries (see routes/internal.ts POST /plugin/logs)
@@ -13,17 +11,33 @@ import { getEffectiveSettingValue } from '../systemSettings';
  * cutoff-DELETE pattern as the telemetry worker's stale-inventory sweep.
  * ISO-8601 strings compare correctly lexicographically, so a plain string
  * comparison is safe against the TEXT timestamp columns.
+ *
+ * The sweep is re-entry guarded (a slow first sweep must not stack parallel
+ * copies on top of itself — see retentionSweep.ts) and deletes in batches of
+ * `retentionSweepBatchRows` rows so each statement stays short even when a
+ * huge backlog has to be cleaned up.
  */
 
 const SWEEP_INTERVAL_MS = 3_600_000; // hourly — log volume makes this cheap enough to run often
+const sweepGuard = new BusyGuard();
 
 async function sweepExpiredLogs(): Promise<void> {
-  const retentionDays = Number(await getEffectiveSettingValue('logRetentionDays')) || 7;
-  const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
-  await db.delete(schema.pluginLogs).where(lt(schema.pluginLogs.emittedAt, cutoff));
-  // Self-metrics samples share the retention window (one row per plugin per
-  // 30s — ~2.9k rows/plugin/week at default settings; cheap to keep a week).
-  await db.delete(schema.pluginMetrics).where(lt(schema.pluginMetrics.sampledAt, cutoff));
+  if (!sweepGuard.tryStart()) return; // previous sweep still running — skip this tick
+  try {
+    const retentionDays = Number(await getEffectiveSettingValue('logRetentionDays')) || 7;
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const batchRows = await retentionSweepBatchRows();
+    const logsDeleted = await batchedDelete('plugin_logs', '"emittedAt" < $1', [cutoff], batchRows);
+    // Self-metrics samples share the retention window (one row per plugin per
+    // 30s — ~2.9k rows/plugin/week at default settings; cheap to keep a week).
+    const metricsDeleted = await batchedDelete('plugin_metrics', '"sampledAt" < $1', [cutoff], batchRows);
+    if (logsDeleted + metricsDeleted > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[log-retention] swept ${logsDeleted} log row(s), ${metricsDeleted} metric sample(s)`);
+    }
+  } finally {
+    sweepGuard.end();
+  }
 }
 
 /**

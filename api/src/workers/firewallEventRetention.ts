@@ -1,10 +1,8 @@
-import { and, isNull, lt, or } from 'drizzle-orm';
-import { db } from '../db';
-import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { BusyGuard, batchedDelete, retentionSweepBatchRows } from './retentionSweep';
 
 /**
  * Retention for firewall event-log rows (see routes/internal.ts
@@ -19,16 +17,27 @@ import { getEffectiveSettingValue } from '../systemSettings';
  */
 
 const SWEEP_INTERVAL_MS = 3_600_000; // hourly — same cadence as log retention
+const sweepGuard = new BusyGuard();
 
 async function sweepExpiredFirewallEvents(): Promise<void> {
-  const retentionDays = Number(await getEffectiveSettingValue('firewallEventRetentionDays')) || 7;
-  const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
-  await db.delete(schema.firewallEvents).where(
-    or(
-      lt(schema.firewallEvents.tsMs, cutoffMs),
-      and(isNull(schema.firewallEvents.tsMs), lt(schema.firewallEvents.ts, new Date(cutoffMs).toISOString()))
-    )
-  );
+  if (!sweepGuard.tryStart()) return; // previous sweep still running — skip this tick
+  try {
+    const retentionDays = Number(await getEffectiveSettingValue('firewallEventRetentionDays')) || 7;
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    const batchRows = await retentionSweepBatchRows();
+    const deleted = await batchedDelete(
+      'firewall_events',
+      '"tsMs" < $1 OR ("tsMs" IS NULL AND "ts" < $2)',
+      [cutoffMs, new Date(cutoffMs).toISOString()],
+      batchRows,
+    );
+    if (deleted > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[firewall-event-retention] swept ${deleted} row(s)`);
+    }
+  } finally {
+    sweepGuard.end();
+  }
 }
 
 /**

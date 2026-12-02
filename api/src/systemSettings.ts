@@ -464,6 +464,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'How many days of hourly flow aggregates are kept — the long-term trend tier.',
   },
+  {
+    key: 'retentionSweepBatchRows',
+    label: 'Retention sweep batch size',
+    type: 'integer',
+    category: 'Retention',
+    unit: 'rows',
+    min: 100,
+    max: 100_000,
+    default: 5_000,
+    envVar: 'RETENTION_SWEEP_BATCH_ROWS',
+    help:
+      'How many rows each retention sweep deletes per statement. Sweeps run in a loop of these batches (yielding between them) instead of one unbounded DELETE, so a huge backlog — e.g. after an ingestion flood or long outage — is cleaned up without long lock/vacuum pressure on the database. Lower it if sweeps still take too long on a very large deployment.',
+  },
 
   // Flow IP classification (Flows page). The internal/external range lists
   // replace the hardcoded RFC 1918 assumption so each deployment can define
