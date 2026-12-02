@@ -425,6 +425,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'How ingested syslog events are attributed to a device. "auto" (default): the packet\'s sender address is matched against registered devices first (primary managementAddress + secondary IPs), then discovered hosts, with hostname as the fallback for unknown senders. "hostname": legacy mode — only the syslog hostname field is used. "off": no automatic attribution at all; only explicit device ids sent by the plugin are stored. Resolution uses an in-memory index refreshed every 60s, so it stays fast even on networks with thousands of known hosts.',
   },
   {
+    key: 'securityEventsMaxRowsPerRequest',
+    label: 'Security events: max rows per request',
+    type: 'integer',
+    category: 'Security',
+    unit: 'rows',
+    min: 50,
+    max: 10_000,
+    default: 5_000,
+    envVar: 'UNM_SECURITY_EVENTS_MAX_ROWS_PER_REQUEST',
+    help:
+      'Maximum number of security-event rows accepted per plugin POST /plugin/security-events request; larger payloads are truncated to this cap. Lower it (e.g. 500) on hosts with slow disks so each batch insert stays a short transaction — long inserts hold unique-index locks and can deadlock overlapping retries.',
+  },
+  {
     key: 'syslogSilenceDetectionEnabled',
     label: 'Syslog silence detection',
     type: 'boolean',

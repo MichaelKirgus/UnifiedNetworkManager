@@ -716,8 +716,16 @@ export function matchLogSource(path: string, sources: readonly LogSourceSpec[]):
 // deviceId scope (the API's /plugin/security-events fallback field).
 // ---------------------------------------------------------------------------
 
-/** The API caps security-event batches at 5000 rows per request. */
-const MAX_PUSH_CHUNK = 5_000;
+// Keep chunks small so each server-side batch insert (one transaction, ~10 indexes per row)
+// stays short even on slow disks — shorter lock holds and far less chance of unique-index
+// deadlocks when a retry overlaps an in-flight send. The API-side cap is configurable via the
+// securityEventsMaxRowsPerRequest system setting (default 5000).
+const MAX_PUSH_CHUNK = 500;
+
+// Hosts with a beat that is still pushing (slow disk / big backlog). The throttle window only
+// stamps after a successful push, so without this guard the next /monitoring call could read
+// and re-send the same rows concurrently.
+const fileTailInflight = new Set<string>();
 
 const apiBase = (): string => (process.env.UNM_API_URL ?? 'http://localhost:3000/v1').replace(/\/+$/, '');
 
@@ -734,7 +742,9 @@ async function pushFileTailBatch(pluginId: string, deviceId: string, rows: FileT
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-plugin-api-key': key },
           body,
-          signal: AbortSignal.timeout(5_000),
+          // A <=500-row batch insert can still exceed 5s on slow disks; aborting early made
+          // the client re-send a chunk the server was already inserting -> unique-index deadlock.
+          signal: AbortSignal.timeout(60_000),
         });
         ok = res.ok;
       } catch { /* retry / give up below */ }
@@ -813,6 +823,24 @@ function readFileTailState(stored: unknown): { cursors: Map<string, FileTailCurs
  * to one interval — while keeping busy hosts free of per-poll stat/tail churn.
  */
 export async function collectAndPushFileTailLines(
+  host: string,
+  deviceId: string | null,
+  exec: FileTailExec,
+  state: PluginStateStore,
+  opts: FileTailCollectOptions,
+): Promise<void> {
+  if (!deviceId) return; // no device scope → nothing to attribute rows to
+  const key = `${opts.pluginId}\u0000${host}`;
+  if (fileTailInflight.has(key)) return; // a previous beat for this host is still pushing
+  fileTailInflight.add(key);
+  try {
+    await collectFileTailLinesInner(host, deviceId, exec, state, opts);
+  } finally {
+    fileTailInflight.delete(key);
+  }
+}
+
+async function collectFileTailLinesInner(
   host: string,
   deviceId: string | null,
   exec: FileTailExec,

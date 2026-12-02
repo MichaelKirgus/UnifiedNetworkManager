@@ -879,7 +879,6 @@ export function internalRouter() {
   // (auto | hostname | off). Every lookup hits an in-memory map refreshed on a
   // 60s timer (deviceIndex.ts) — NO database queries on this path, so ingest
   // throughput is independent of how huge the known-hosts table gets.
-  const MAX_SECURITY_EVENTS_PER_REQUEST = 5_000;
   router.post('/plugin/security-events', pluginAuth, async (req: Request, res: Response) => {
     const body = req.body ?? {};
     const pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
@@ -908,12 +907,13 @@ export function internalRouter() {
         attributionRaw === 'hostname' || attributionRaw === 'off' ? attributionRaw : 'auto';
 
       let accepted = 0;
-      const batch = events.slice(0, MAX_SECURITY_EVENTS_PER_REQUEST);
-      if (events.length > MAX_SECURITY_EVENTS_PER_REQUEST) {
+      const maxRows = Number(await getEffectiveSettingValue('securityEventsMaxRowsPerRequest')) || 5_000;
+      const batch = events.slice(0, maxRows);
+      if (events.length > maxRows) {
         // eslint-disable-next-line no-console
         console.warn(
           `[security-events] plugin ${pluginId} sent ${events.length} rows in one request; ` +
-            `dropping the last ${events.length - MAX_SECURITY_EVENTS_PER_REQUEST}`
+            `dropping the last ${events.length - maxRows}`
         );
       }
 
