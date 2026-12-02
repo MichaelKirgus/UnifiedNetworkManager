@@ -5019,6 +5019,43 @@ paths:
         '401':
           description: Authentication required
 
+  /flows/collectors/sources:
+    get:
+      tags: [Flows]
+      summary: Per-exporter source statistics for flow collectors
+      description: >-
+        Answers "which IPs send flow data to which collector, how much, and
+        when did they last speak". Queries `flow_micro` directly (NOT the
+        aggregate tiers) because per-exporter dedup in the agg tables merges
+        rows across collectors — only the raw tier can attribute a tuple to a
+        specific (collectorId, agentIp) pair. The window is clamped to the raw
+        tier's retention (`flowMicroRetentionDays`). Rows without an exporter
+        identity (older collector versions) are excluded. Est. bytes expand
+        each row by its sample rate; sources are sorted by estBytes then
+        tuples descending. Collector display names come from the plugins
+        table; device attribution matches agentIp against registered devices
+        (managementAddress + secondary IPs). Gated on `flows:read`.
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+          description: Window start (ISO-8601). Defaults to 24h before `to`.
+        - name: to
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+          description: Window end (ISO-8601). Defaults to now.
+      responses:
+        '200':
+          description: Per-exporter aggregates for the window
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlowCollectorSourcesResponse'
+        '401':
+          description: Authentication required
+
   /flows/top-talkers:
     get:
       tags: [Flows]
@@ -5748,6 +5785,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ThreatIntelResponse'
+        '401':
+          description: Authentication required
+
+  /threat-intel/source-templates:
+    get:
+      tags: [Security]
+      summary: Built-in threat-intel feed catalog
+      description: >-
+        Static catalog of pre-configured IOC feed templates that the Security
+        page offers as one-click presets for `POST /threat-intel/sources`.
+        Template ids are stable dialog-preset keys — never reuse or rename.
+        Gated on `security:read`.
+      responses:
+        '200':
+          description: Template catalog
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [templates]
+                properties:
+                  templates:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ThreatIntelSourceTemplate'
         '401':
           description: Authentication required
 
@@ -8728,6 +8790,49 @@ paths:
         '403':
           description: Missing logs:read permission
 
+  /logs/syslog-sources:
+    get:
+      tags: [Logs]
+      summary: Per-source syslog volume statistics
+      description: >-
+        Answers "which IP/device sent how many log messages in this window".
+        Aggregates the raw syslog stream (`security_events` rows pushed via
+        `POST /plugin/security-events`) by attribution tuple
+        (deviceId, senderIp, hostname); identities are resolved at ingest time.
+        Window is parametric (ISO-8601 `from`/`to`, default: last 24h), bounded
+        by the retention setting (`securityEventRetentionDays`) and hard-capped
+        at 31 days to keep the GROUP BY cheap on busy fleets. Rows are sorted
+        by message count descending, then last-seen ascending. Gated on
+        `security:read`.
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+          description: Window start (ISO-8601). Defaults to 24h before `to`.
+        - name: to
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+          description: Window end (ISO-8601). Defaults to now.
+      responses:
+        '200':
+          description: Source aggregates for the window
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyslogSourcesResponse'
+        '400':
+          description: Invalid timestamps, from >= to, or window longer than 31 days
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '401':
+          description: Authentication required
+
   /notifications:
     get:
       tags: [Notifications]
@@ -9948,6 +10053,50 @@ paths:
           description: Authentication required
         '403':
           description: Missing system:write permission
+
+  /system/workers/{name}/trigger:
+    post:
+      tags: [System]
+      summary: Fire one manual beat of a running worker
+      description: >-
+        Troubleshooting escape hatch from the Workers & HA page. The beat is
+        async and can be long (e.g. the GeoIP backfill), so this answers 202
+        immediately; progress shows up in the worker row and the Events tab.
+        Failures are recorded as events + on the worker row — they do NOT fail
+        this request. Pre-checks: unknown worker -> 404, worker not running on
+        this instance (no leadership) or a manual trigger already in flight
+        -> 409. Gated on `system:write`.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+          description: Worker runtime name (as reported by GET /system/status)
+      responses:
+        '202':
+          description: Beat started (fire-and-forget)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkerTriggerResult'
+        '401':
+          description: Authentication required
+        '404':
+          description: Unknown worker name
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '409':
+          description: Worker not running on this instance, or a trigger is already in flight
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
 
   /settings:
     get:
@@ -16802,3 +16951,66 @@ components:
           description: "One entry per simulated firing (updateAvailable triggers produce one per currently-available row)."
           type: array
           items: { $ref: '#/components/schemas/SimulatedFiring' }
+
+    SyslogSourceSummary:
+      type: object
+      required: [deviceId, senderIp, hostname, count, lastSeenMs]
+      properties:
+        deviceId: { type: [string, 'null'], description: "Attributed device id; null when the log line could not be attributed" }
+        senderIp: { type: [string, 'null'], description: "IP the syslog datagram arrived from (plugin push source)" }
+        hostname: { type: [string, 'null'], description: "Syslog host tag carried in the message" }
+        count: { type: integer, format: int64, description: "Message count for this tuple in the window" }
+        lastSeenMs: { type: integer, format: int64, description: "Timestamp (ms) of the newest message for this tuple" }
+
+    SyslogSourcesResponse:
+      type: object
+      required: [from, to, totalMessages, sources]
+      properties:
+        from: { type: string, format: date-time, description: "Effective window start (ISO-8601)" }
+        to: { type: string, format: date-time, description: "Effective window end (ISO-8601)" }
+        totalMessages: { type: integer, format: int64, description: "Sum of count across all sources" }
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/SyslogSourceSummary' }
+
+    FlowCollectorSource:
+      type: object
+      required: [collectorId, agentIp, tuples, estBytes, lastSeenMs, collectorName, deviceId, deviceName]
+      properties:
+        collectorId: { type: string, description: "Plugin id of the flow collector that received the data" }
+        agentIp: { type: string, description: "IP of the exporter (source) that sent the flow data" }
+        tuples: { type: integer, format: int64, description: "Raw flow tuple count in the window" }
+        estBytes: { type: integer, format: int64, description: "Estimated bytes (raw bytes expanded by sample rate)" }
+        lastSeenMs: { type: integer, format: int64, description: "Timestamp (ms) of the newest tuple from this source" }
+        collectorName: { type: [string, 'null'], description: "Display name of the collector plugin; null if the plugin row is gone" }
+        deviceId: { type: [string, 'null'], description: "Device attributed to agentIp (managementAddress or secondary IP); null when unattributed" }
+        deviceName: { type: [string, 'null'], description: "Display name of the attributed device; null when unattributed" }
+
+    FlowCollectorSourcesResponse:
+      type: object
+      required: [fromMs, toMs, totalTuples, totalEstBytes, sources]
+      properties:
+        fromMs: { type: integer, format: int64, description: "Effective window start (ms epoch)" }
+        toMs: { type: integer, format: int64, description: "Effective window end (ms epoch)" }
+        totalTuples: { type: integer, format: int64, description: "Sum of tuples across all sources" }
+        totalEstBytes: { type: integer, format: int64, description: "Sum of estBytes across all sources" }
+        sources:
+          type: array
+          items: { $ref: '#/components/schemas/FlowCollectorSource' }
+
+    WorkerTriggerResult:
+      type: object
+      required: [status, worker]
+      properties:
+        status: { type: string, enum: [started], description: "Always 'started' on 202 — the beat runs fire-and-forget" }
+        worker: { type: string, description: "Worker name the beat was fired for" }
+
+    ThreatIntelSourceTemplate:
+      type: object
+      required: [id, name, description, url, format]
+      properties:
+        id: { type: string, description: "Stable dialog-preset key — never reuse or rename" }
+        name: { type: string, description: "Source name pre-filled into the create dialog (unique per install)" }
+        description: { type: string, description: "One-line human description shown on the catalog card" }
+        url: { type: string, description: "Feed URL" }
+        format: { type: string, enum: [ip-list, domain-list], description: "Parser format for the feed" }
