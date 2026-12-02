@@ -35,7 +35,17 @@ services:
     # hard stop; without an explicit grace period postgres only gets Docker's
     # default 10s. A busy shutdown (checkpoint + WAL flush) can exceed that,
     # ending in SIGKILL and a crash-recovery WAL replay on next boot.
-    stop_grace_period: "60s"
+    # Measured on this host: with most of the 8GB shared_buffers dirty, the
+    # shutdown checkpoint alone takes ~9 min to write (~12 MB/s), so even a
+    # 360s grace period is not enough. 900s covers it with margin.
+    stop_grace_period: "900s"
+    # SIGTERM = *smart* shutdown: postgres waits for every client backend to
+    # disconnect before it even starts the shutdown checkpoint - with the API
+    # pool attached (5-minute write-back statements) that wait alone can blow
+    # past the grace period. SIGINT = *fast* shutdown instead: backends are
+    # aborted immediately, then the normal shutdown checkpoint runs (still a
+    # clean stop, no crash recovery).
+    stop_signal: SIGINT
     # Docker default /dev/shm is 64MB; Postgres parallel query workers need ~16MB
     # of DSM each, so under concurrent scan/enrichment load the segment resize
     # fails with ENOSPC ("could not resize shared memory segment ... No space
