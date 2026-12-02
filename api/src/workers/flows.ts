@@ -241,7 +241,24 @@ async function loadRangeLists(): Promise<RangeLists> {
 const DRAIN_INTERVAL_MS = 1_000;
 const INSERT_BATCH_SIZE = 5_000;
 
+let drainInFlight = false;
+
+/**
+ * One drain at a time — when the DB is slow, timer beats are skipped instead
+ * of stacking parallel insert storms against the pool (each beat can carry up
+ * to INSERT_BATCH_SIZE rows).
+ */
 async function drainQueue(): Promise<void> {
+  if (drainInFlight) return;
+  drainInFlight = true;
+  try {
+    await drainQueueOnce();
+  } finally {
+    drainInFlight = false;
+  }
+}
+
+async function drainQueueOnce(): Promise<void> {
   if (queue.length === 0) return;
 
   const rawBatch = queue.splice(0, Math.min(queue.length, INSERT_BATCH_SIZE));
@@ -336,7 +353,26 @@ const ROLLUP_5M_INTERVAL_MS = 5 * 60_000;
 let lastRolled5mBucketMs = Math.floor(Date.now() / 300_000) * 300_000;
 const ROLLUP_MAX_CATCHUP_MS = 24 * 3600_000; // never roll more than a day at once
 
+let rollup5mInFlight = false;
+
+/**
+ * One rollup at a time. A slow tick (rDNS batch, big catch-up) would otherwise
+ * overlap the next timer beat: both read the same cursor and re-roll the same
+ * window. The upserts below are idempotent, so an overlap can no longer
+ * double-count — but it still wastes a full enrichment + aggregate pass, so
+ * skip it.
+ */
 async function rollupTo5m(): Promise<void> {
+  if (rollup5mInFlight) return;
+  rollup5mInFlight = true;
+  try {
+    await rollupTo5mOnce();
+  } finally {
+    rollup5mInFlight = false;
+  }
+}
+
+async function rollupTo5mOnce(): Promise<void> {
   await refreshEnrichment();
 
   const nowBucketMs = Math.floor(Date.now() / 300_000) * 300_000;
@@ -542,22 +578,34 @@ async function rollupTo5m(): Promise<void> {
   // Chunk the INSERT — Postgres caps bind parameters at 65535 (int16) per
   // statement; a busy catch-up window can easily exceed that. 2_500 rows ×
   // 23 params = 57.5k, safely under the limit (same pattern as drainQueue).
+  // Every chunk of ONE rollup runs inside a single transaction: a failure
+  // mid-window rolls back every chunk of this pass, so the next tick's retry
+  // can never re-upsert chunks that already landed and double-count them.
   const ROLLUP_INSERT_CHUNK_ROWS = 2_500;
-  for (let i = 0; i < aggRows.length; i += ROLLUP_INSERT_CHUNK_ROWS) {
-    const chunk = aggRows.slice(i, i + ROLLUP_INSERT_CHUNK_ROWS);
-    const params: unknown[] = [];
-    let p = 1;
-    const values = chunk.map((r) => {
-      params.push(r.bucket, r.srcIp, r.dstIp, r.proto, r.bytes, r.packets, r.estBytes, r.srcPort, r.dstPort, r.agentIp ?? null, Math.max(0, r.agentCount | 0), r.srcDeviceId, r.dstDeviceId, r.srcClass, r.dstClass, r.srcNetworkName, r.dstNetworkName, r.srcVlanId, r.dstVlanId, r.srcHostname, r.dstHostname, r.srcHostnameSource ?? null, r.dstHostnameSource ?? null, r.srcCountryCode ?? null, r.dstCountryCode ?? null);
-      return `($${p++}, $${p++}::inet, $${p++}::inet, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++})`;
-    });
-    await pool.query(
-      `INSERT INTO flow_agg_5m (bucket, "srcIp", "dstIp", proto, bytes, packets, "estBytes", "srcPort", "dstPort", "agentIp", "agentCount", "srcDeviceId", "dstDeviceId", "srcClass", "dstClass", "srcNetworkName", "dstNetworkName", "srcVlanId", "dstVlanId", "srcHostname", "dstHostname", "srcHostnameSource", "dstHostnameSource", "srcCountryCode", "dstCountryCode")
+  const insertClient = await pool.connect();
+  try {
+    await insertClient.query('BEGIN');
+    for (let i = 0; i < aggRows.length; i += ROLLUP_INSERT_CHUNK_ROWS) {
+      const chunk = aggRows.slice(i, i + ROLLUP_INSERT_CHUNK_ROWS);
+      const params: unknown[] = [];
+      let p = 1;
+      const values = chunk.map((r) => {
+        params.push(r.bucket, r.srcIp, r.dstIp, r.proto, r.bytes, r.packets, r.estBytes, r.srcPort, r.dstPort, r.agentIp ?? null, Math.max(0, r.agentCount | 0), r.srcDeviceId, r.dstDeviceId, r.srcClass, r.dstClass, r.srcNetworkName, r.dstNetworkName, r.srcVlanId, r.dstVlanId, r.srcHostname, r.dstHostname, r.srcHostnameSource ?? null, r.dstHostnameSource ?? null, r.srcCountryCode ?? null, r.dstCountryCode ?? null);
+        return `($${p++}, $${p++}::inet, $${p++}::inet, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++})`;
+      });
+      await insertClient.query(
+        `INSERT INTO flow_agg_5m (bucket, "srcIp", "dstIp", proto, bytes, packets, "estBytes", "srcPort", "dstPort", "agentIp", "agentCount", "srcDeviceId", "dstDeviceId", "srcClass", "dstClass", "srcNetworkName", "dstNetworkName", "srcVlanId", "dstVlanId", "srcHostname", "dstHostname", "srcHostnameSource", "dstHostnameSource", "srcCountryCode", "dstCountryCode")
        VALUES ${values.join(', ')}
        ON CONFLICT (bucket, "srcIp", "dstIp", proto) DO UPDATE SET
-         bytes = flow_agg_5m.bytes + EXCLUDED.bytes,
-         packets = flow_agg_5m.packets + EXCLUDED.packets,
-         "estBytes" = flow_agg_5m."estBytes" + EXCLUDED."estBytes",
+         -- Idempotent recompute, not an increment: a rolled bucket is a pure
+         -- function of flow_micro at roll time and the cursor keeps windows
+         -- disjoint, so a conflict means the SAME window was re-rolled.
+         -- Replacing the counters with the fresh totals stays exact; adding
+         -- them would double-count the overlap. (Micro rows that land after
+         -- the cursor passed are not rolled — unchanged from before.)
+         bytes = EXCLUDED.bytes,
+         packets = EXCLUDED.packets,
+         "estBytes" = EXCLUDED."estBytes",
          -- Representative ports: keep the highest seen across ticks.
          "srcPort" = GREATEST(flow_agg_5m."srcPort", EXCLUDED."srcPort"),
          "dstPort" = GREATEST(flow_agg_5m."dstPort", EXCLUDED."dstPort"),
@@ -582,9 +630,21 @@ async function rollupTo5m(): Promise<void> {
          -- Stored GeoIP country: fill gaps, never overwrite known values.
          "srcCountryCode" = COALESCE(EXCLUDED."srcCountryCode", flow_agg_5m."srcCountryCode"),
          "dstCountryCode" = COALESCE(EXCLUDED."dstCountryCode", flow_agg_5m."dstCountryCode")`,
-      params
-    );
+        params
+      );
+    }
+    await insertClient.query('COMMIT');
+  } catch (err) {
+    try {
+      await insertClient.query('ROLLBACK');
+    } catch {
+      // The connection is already gone — release() below still has to run.
+    }
+    throw err;
+  } finally {
+    insertClient.release();
   }
+
 
   lastRolled5mBucketMs = nowBucketMs;
   rollup5mLastError = null; // window settled — clear any earlier failure
@@ -599,7 +659,20 @@ const ROLLUP_1H_INTERVAL_MS = 60 * 60_000;
 let lastRolled1hBucketMs = Math.floor(Date.now() / 3600_000) * 3600_000;
 const ROLLUP_1H_MAX_CATCHUP_MS = 72 * 3600_000; // never roll more than 3 days at once
 
+let rollup1hInFlight = false;
+
+/** Same overlap rationale as the 5-min tier — see rollupTo5m. */
 async function rollupTo1h(): Promise<void> {
+  if (rollup1hInFlight) return;
+  rollup1hInFlight = true;
+  try {
+    await rollupTo1hOnce();
+  } finally {
+    rollup1hInFlight = false;
+  }
+}
+
+async function rollupTo1hOnce(): Promise<void> {
   const nowBucketMs = Math.floor(Date.now() / 3600_000) * 3600_000;
   if (nowBucketMs <= lastRolled1hBucketMs) return; // nothing new yet
 
@@ -634,9 +707,12 @@ async function rollupTo1h(): Promise<void> {
      WHERE bucket >= $1 AND bucket < $2
      GROUP BY 1, 2, 3, 4
      ON CONFLICT (bucket, "srcIp", "dstIp", proto) DO UPDATE SET
-       bytes = flow_agg_1h.bytes + EXCLUDED.bytes,
-       packets = flow_agg_1h.packets + EXCLUDED.packets,
-       "estBytes" = flow_agg_1h."estBytes" + EXCLUDED."estBytes",
+       -- Idempotent recompute (same rationale as the 5-min tier): a conflict
+       -- means this hour window was rolled twice; replacing with the fresh SUM
+       -- over flow_agg_5m stays exact, adding would double-count.
+       bytes = EXCLUDED.bytes,
+       packets = EXCLUDED.packets,
+       "estBytes" = EXCLUDED."estBytes",
        -- Representative ports: keep the highest seen across ticks.
        "srcPort" = GREATEST(flow_agg_1h."srcPort", EXCLUDED."srcPort"),
        "dstPort" = GREATEST(flow_agg_1h."dstPort", EXCLUDED."dstPort"),
@@ -689,7 +765,20 @@ function isoWeekBounds(weekStart: Date): { from: string; to: string } {
   return { from, to };
 }
 
+let partitionInFlight = false;
+
+/** One maintenance pass at a time — the DDL is slow and stacked passes only contend. */
 async function ensureFlowPartitions(): Promise<void> {
+  if (partitionInFlight) return;
+  partitionInFlight = true;
+  try {
+    await ensureFlowPartitionsOnce();
+  } finally {
+    partitionInFlight = false;
+  }
+}
+
+async function ensureFlowPartitionsOnce(): Promise<void> {
   const now = new Date();
   const currentWeek = startOfWeek(now);
 
@@ -871,3 +960,6 @@ export function startFlowsWorker(): () => void {
     clearInterval(backfillTimer);
   };
 }
+
+// drainQueue / rollupTo5m are exported for the busy-flag and transaction tests.
+export { drainQueue, rollupTo5m };
