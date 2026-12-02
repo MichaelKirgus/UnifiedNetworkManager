@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db';
 import * as schema from './db/schema';
@@ -68,6 +68,22 @@ export async function listDeviceAddresses(deviceId: string): Promise<DeviceAddre
     { address: device.managementAddress, isPrimary: true, id: null },
     ...ips.map((ip) => ({ address: ip.address, isPrimary: false, id: ip.id })),
   ];
+}
+
+/** Secondary addresses for many devices in ONE query (GET /devices). */
+export async function listDeviceIpsForMany(deviceIds: string[]): Promise<Map<string, DeviceIp[]>> {
+  const out = new Map<string, DeviceIp[]>();
+  if (deviceIds.length === 0) return out;
+  const rows = await db.query.deviceIps.findMany({
+    where: inArray(schema.deviceIps.deviceId, deviceIds),
+    orderBy: [asc(schema.deviceIps.createdAt)],
+  });
+  for (const row of rows) {
+    const list = out.get(row.deviceId);
+    if (list) list.push(row);
+    else out.set(row.deviceId, [row]);
+  }
+  return out;
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   AssignmentError,
   addAssignment,
   listAssignmentViews,
+  listAssignmentViewsForDevices,
   removeAssignment,
   reorderAssignments,
   setPrimary,
@@ -37,6 +38,7 @@ import {
   IpError,
   addDeviceIp,
   listDeviceAddresses,
+  listDeviceIpsForMany,
   removeDeviceIp,
 } from '../deviceIps';
 import { parseExtraCredentials } from '../types/credentialSlots';
@@ -302,43 +304,38 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
 
   // Attach the plugin assignments + each assignment's latest summary metrics
   // so the overview table can render headline values (CPU, memory, ...) inline.
-  const withPlugins = await Promise.all(
-    result.map(async (device) => {
-      const plugins = await listAssignmentViews(device.id);
-      const perPluginTelemetry = await Promise.all(
-        plugins.map((p) =>
-          db.query.telemetry
-            .findFirst({
-              where: and(eq(schema.telemetry.deviceId, device.id), eq(schema.telemetry.pluginId, p.pluginId)),
-              orderBy: [desc(schema.telemetry.collectedAt)],
-            })
-            .catch(() => undefined)
-        )
-      );
-      const summaryMetrics = perPluginTelemetry.flatMap((t) => summaryMetricsFor(t));
-      let ips: { address: string; isPrimary: boolean }[] = [];
-      try {
-        ips = await listDeviceAddresses(device.id);
-      } catch {
-        /* device exists — treat as no secondaries */
-      }
-      // Firmware/serial come from the latest telemetry, primary plugin first.
-      const primaryPluginId = plugins.find((p) => p.isPrimary)?.pluginId ?? plugins[0]?.pluginId;
-      const orderedTelemetry = [...perPluginTelemetry].sort(
-        (a, b) => Number(b?.pluginId === primaryPluginId) - Number(a?.pluginId === primaryPluginId)
-      );
+  // Batched enrichment (B1): one query each for assignments, plugins, secrets,
+  // latest telemetry (LATERAL join) and secondary IPs — instead of ~6 per
+  // device plus one findFirst per plugin.
+  const [enrichment, ipsByDevice] = await Promise.all([
+    listAssignmentViewsForDevices(result),
+    listDeviceIpsForMany(result.map((d) => d.id)),
+  ]);
 
-      return {
-        ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null),
-        plugins,
-        summaryMetrics,
-        ips,
-        // Canonical contract: every plugin emits system.swVersion on every poll.
-        detectedFirmwareVersion: firstMetricValue(orderedTelemetry, FIRMWARE_METRIC_KEYS),
-        serialNumber: firstMetricValue(orderedTelemetry, SERIAL_METRIC_KEYS),
-      };
-    })
-  );
+  const withPlugins = result.map((device) => {
+    const plugins = enrichment.viewsByDevice.get(device.id) ?? [];
+    const perPluginTelemetry = plugins.map((p) => enrichment.latestTelemetry.get(`${device.id}|${p.pluginId}`));
+    const summaryMetrics = perPluginTelemetry.flatMap((t) => summaryMetricsFor(t));
+    const ips: { address: string; isPrimary: boolean }[] = [
+      { address: device.managementAddress, isPrimary: true },
+      ...(ipsByDevice.get(device.id) ?? []).map((ip) => ({ address: ip.address, isPrimary: false })),
+    ];
+    // Firmware/serial come from the latest telemetry, primary plugin first.
+    const primaryPluginId = plugins.find((p) => p.isPrimary)?.pluginId ?? plugins[0]?.pluginId;
+    const orderedTelemetry = [...perPluginTelemetry].sort(
+      (a, b) => Number(b?.pluginId === primaryPluginId) - Number(a?.pluginId === primaryPluginId)
+    );
+
+    return {
+      ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null),
+      plugins,
+      summaryMetrics,
+      ips,
+      // Canonical contract: every plugin emits system.swVersion on every poll.
+      detectedFirmwareVersion: firstMetricValue(orderedTelemetry, FIRMWARE_METRIC_KEYS),
+      serialNumber: firstMetricValue(orderedTelemetry, SERIAL_METRIC_KEYS),
+    };
+  });
 
   res.status(200).json(withPlugins);
 });
