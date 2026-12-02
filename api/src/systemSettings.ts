@@ -290,6 +290,76 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'How often unchanged device-update inventories are re-written to refresh their collectedAt timestamp. Update transitions (appeared / advanced / disappeared) still fire on the very poll where content changes — only identical polls are skipped. 0 = legacy per-poll rewrite.',
   },
 
+  // Response caching — short-TTL in-process caches for read endpoints so
+  // concurrent viewers of the same query share one database round-trip and
+  // polled pages stop re-running identical heavy queries every beat. All TTLs
+  // are seconds; 0 disables the cache (legacy per-request behavior).
+  {
+    key: 'devicesListCacheTtlSec',
+    label: 'Device list response cache TTL',
+    type: 'integer',
+    category: 'Caching',
+    unit: 'sec',
+    min: 0,
+    max: 3600,
+    default: 5,
+    envVar: 'DEVICES_LIST_CACHE_TTL_SEC',
+    help:
+      'How long identical GET /devices responses (same caller scope + vendor/site filters) are served from the in-process cache. The Devices page polls every 30 s, so this mainly saves repeated identical queries when several viewers or tabs are open; data is at most this old. 0 = query every request.',
+  },
+  {
+    key: 'logsQueryCacheTtlSec',
+    label: 'Unified log query cache TTL',
+    type: 'integer',
+    category: 'Caching',
+    unit: 'sec',
+    min: 0,
+    max: 3600,
+    default: 15,
+    envVar: 'LOGS_QUERY_CACHE_TTL_SEC',
+    help:
+      'How long identical GET /logs/unified queries (same filters, time window and page) are served from the in-process cache. New log lines appear at most this late; concurrent viewers of the same query share one database round-trip. 0 = query every request.',
+  },
+  {
+    key: 'flowsResponseCacheTtlSeconds',
+    label: 'Flows response cache TTL',
+    type: 'integer',
+    category: 'Caching',
+    unit: 'sec',
+    min: 0,
+    max: 86_400,
+    default: 300,
+    envVar: 'FLOWS_RESPONSE_CACHE_TTL_SECONDS',
+    help:
+      'How long GET /flows/* responses (same query params) are served from the in-process cache. Flow data is pre-rolled on a 5-minute cadence, so the default matches the underlying granularity — each open Flows tab re-queries at most once per 5 minutes. 0 = query every request.',
+  },
+  {
+    key: 'automationRulesCacheTtlSec',
+    label: 'Automation rules cache TTL',
+    type: 'integer',
+    category: 'Caching',
+    unit: 'sec',
+    min: 0,
+    max: 3600,
+    default: 10,
+    envVar: 'AUTOMATION_RULES_CACHE_TTL_SEC',
+    help:
+      'How long the automations worker keeps its in-memory copy of the rules table. The engine reads the whole table on every tick and per transition check; with this at 10 s those become cache hits. Rule writes and rule fires (lastFiredAt updates) invalidate immediately, so cooldowns stay correct. 0 = load from the database every time.',
+  },
+  {
+    key: 'notificationCountCacheTtlSec',
+    label: 'Notification count cache TTL',
+    type: 'integer',
+    category: 'Caching',
+    unit: 'sec',
+    min: 0,
+    max: 3600,
+    default: 5,
+    envVar: 'NOTIFICATION_COUNT_CACHE_TTL_SEC',
+    help:
+      'How long the open-notification badge count is cached per user (and visibility-prefs set). The sidebar polls every 30 s; with this at 5 s only the first poll of each window hits the database. New notifications appear in the badge at most this late. 0 = count every request.',
+  },
+
   // Data retention.
   {
     key: 'logRetentionDays',

@@ -1,8 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
 import { and, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { TtlCache } from '@unm/plugin-sdk';
 import { db, pool } from './db';
 import * as schema from './db/schema';
 import { dispatchNotification } from './notificationDispatch';
+import { fnv1a, settingTtlMs } from './responseCache';
 
 /**
  * Notification center — shared service used by the API workers (device status
@@ -303,9 +305,22 @@ export function isVisibleFor(severity: NotificationSeverity, source: Notificatio
   return allowed.includes(severity);
 }
 
-/** Count of OPEN notifications visible to the user (the bell badge). */
+/** Per-user badge counts, short TTL — the sidebar polls every 30 s (B7). */
+const notificationCountCache = new TtlCache<number>({ maxSize: 1024 });
+
+/** Count of OPEN notifications visible to the user (the bell badge).
+ *
+ * B7: the badge previously materialized EVERY open row just to take .length —
+ * now it is one count(*), and the result is cached per user + visibility-prefs
+ * set for notificationCountCacheTtlSec seconds (0 = disabled). */
 export async function countOpenForUser(userId: string): Promise<number> {
   const prefs = await getVisibilityPrefs(userId);
+  const key = `${userId}|${fnv1a(JSON.stringify(prefs))}`;
+  const ttlMs = await settingTtlMs('notificationCountCacheTtlSec');
+  if (ttlMs > 0) {
+    const hit = notificationCountCache.get(key, ttlMs);
+    if (hit !== undefined) return hit;
+  }
   const clauses = [];
   for (const source of NOTIFICATION_SOURCES) {
     const allowed = prefs[source];
@@ -313,11 +328,12 @@ export async function countOpenForUser(userId: string): Promise<number> {
     clauses.push(and(eq(schema.notifications.source, source), inArray(schema.notifications.severity, allowed)));
   }
   if (clauses.length === 0) return 0;
-  const rows = await db.query.notifications.findMany({
-    where: and(eq(schema.notifications.status, 'open'), or(...clauses)),
-    columns: { id: true },
-  });
-  return rows.length;
+  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.notifications).where(
+    and(eq(schema.notifications.status, 'open'), or(...clauses))
+  );
+  const n = Number(row?.n ?? 0);
+  if (ttlMs > 0) notificationCountCache.set(key, n);
+  return n;
 }
 
 export interface ListNotificationsParams {

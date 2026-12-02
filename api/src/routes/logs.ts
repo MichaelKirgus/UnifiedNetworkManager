@@ -4,6 +4,7 @@ import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
+import { cachedResponse, logsQueryCache, paramsKey, scopeKey, settingTtlMs } from '../responseCache';
 import { envelopePage, hasPaginationParams, limitOffset, parsePagination, type ParsedPagination } from '../utils/pagination';
 
 /**
@@ -229,116 +230,122 @@ router.get(
         return;
       }
 
-      // --- Build the two UNION ALL sides (parameterized, per wanted side) -----
-      const params: unknown[] = [];
-      const ph = (v: unknown): string => {
-        params.push(v);
-        return `$${params.length}`;
-      };
-      const inList = (ids: string[]): string => `(${ids.map((id) => ph(id)).join(', ')})`;
+      // Short-TTL response cache (B3): the Logs page re-queries on every poll and
+      // each query runs rows + count over both sources. Identical scope + params
+      // share one result for logsQueryCacheTtlSec seconds (0 = query every request).
+      const cacheKey = [req.user!.sub, scopeKey(allowed), canSecurity ? 'sec' : 'nosec', paramsKey(q)].join('|');
+      const envelope = await cachedResponse(logsQueryCache, await settingTtlMs('logsQueryCacheTtlSec'), cacheKey, async () => {
+        // --- Build the two UNION ALL sides (parameterized, per wanted side) -----
+        const params: unknown[] = [];
+        const ph = (v: unknown): string => {
+          params.push(v);
+          return `$${params.length}`;
+        };
+        const inList = (ids: string[]): string => `(${ids.map((id) => ph(id)).join(', ')})`;
 
-      const search = q.search?.trim() ?? '';
-      const pat = search ? `%${search.replace(/[%_]/g, '')}%` : null;
+        const search = q.search?.trim() ?? '';
+        const pat = search ? `%${search.replace(/[%_]/g, '')}%` : null;
 
-      const pluginClauses: string[] = [];
-      if (wantPlugin) {
-        if (fromIso) pluginClauses.push(`"emittedAt" >= ${ph(fromIso)}`);
-        if (toIso) pluginClauses.push(`"emittedAt" < ${ph(toIso)}`);
-        if (levels.length === 1) pluginClauses.push(`level = ${ph(levels[0])}`);
-        else if (levels.length > 1) pluginClauses.push(`level IN ${inList(levels)}`);
-        if (q.pluginId) pluginClauses.push(`"pluginId" = ${ph(q.pluginId)}`);
-        if (q.deviceId) pluginClauses.push(`"deviceId" = ${ph(q.deviceId)}`);
-        if (pat) pluginClauses.push(`("message" ILIKE ${ph(pat)} OR "context" ILIKE ${ph(pat)})`);
-        if (allowed !== null) pluginClauses.push(`"deviceId" IN ${inList([...allowed])}`);
-      }
+        const pluginClauses: string[] = [];
+        if (wantPlugin) {
+          if (fromIso) pluginClauses.push(`"emittedAt" >= ${ph(fromIso)}`);
+          if (toIso) pluginClauses.push(`"emittedAt" < ${ph(toIso)}`);
+          if (levels.length === 1) pluginClauses.push(`level = ${ph(levels[0])}`);
+          else if (levels.length > 1) pluginClauses.push(`level IN ${inList(levels)}`);
+          if (q.pluginId) pluginClauses.push(`"pluginId" = ${ph(q.pluginId)}`);
+          if (q.deviceId) pluginClauses.push(`"deviceId" = ${ph(q.deviceId)}`);
+          if (pat) pluginClauses.push(`("message" ILIKE ${ph(pat)} OR "context" ILIKE ${ph(pat)})`);
+          if (allowed !== null) pluginClauses.push(`"deviceId" IN ${inList([...allowed])}`);
+        }
 
-      const deviceClauses: string[] = [];
-      if (wantDevice) {
-        if (fromIso) deviceClauses.push(`"tsMs" >= ${ph(Date.parse(fromIso))}`);
-        if (toIso) deviceClauses.push(`"tsMs" < ${ph(Date.parse(toIso))}`);
-        if (levels.length === 1) deviceClauses.push(`level = ${ph(levels[0])}`);
-        else if (levels.length > 1) deviceClauses.push(`level IN ${inList(levels)}`);
-        if (q.pluginId) deviceClauses.push(`"pluginId" = ${ph(q.pluginId)}`);
-        if (q.deviceId) deviceClauses.push(`"deviceId" = ${ph(q.deviceId)}`);
-        if (pat) {
-          deviceClauses.push(
-            `("message" ILIKE ${ph(pat)} OR "hostname" ILIKE ${ph(pat)} OR "appname" ILIKE ${ph(pat)} OR "facility" ILIKE ${ph(pat)} OR "srcIp" ILIKE ${ph(pat)} OR "dstIp" ILIKE ${ph(pat)} OR "senderIp" ILIKE ${ph(pat)})`
+        const deviceClauses: string[] = [];
+        if (wantDevice) {
+          if (fromIso) deviceClauses.push(`"tsMs" >= ${ph(Date.parse(fromIso))}`);
+          if (toIso) deviceClauses.push(`"tsMs" < ${ph(Date.parse(toIso))}`);
+          if (levels.length === 1) deviceClauses.push(`level = ${ph(levels[0])}`);
+          else if (levels.length > 1) deviceClauses.push(`level IN ${inList(levels)}`);
+          if (q.pluginId) deviceClauses.push(`"pluginId" = ${ph(q.pluginId)}`);
+          if (q.deviceId) deviceClauses.push(`"deviceId" = ${ph(q.deviceId)}`);
+          if (pat) {
+            deviceClauses.push(
+              `("message" ILIKE ${ph(pat)} OR "hostname" ILIKE ${ph(pat)} OR "appname" ILIKE ${ph(pat)} OR "facility" ILIKE ${ph(pat)} OR "srcIp" ILIKE ${ph(pat)} OR "dstIp" ILIKE ${ph(pat)} OR "senderIp" ILIKE ${ph(pat)})`
+            );
+          }
+          if (allowed !== null) deviceClauses.push(`"deviceId" IN ${inList([...allowed])}`);
+        }
+
+        // Both sides normalize to the SAME ISO-8601 text format for sort_key, so a
+        // single lexicographic ORDER BY is chronological across sources: plugin_logs
+        // stores JS toISOString() verbatim; security_events tsMs (bigint ms) is
+        // formatted into the identical shape (no parsing of untrusted text).
+        const sides: string[] = [];
+        if (wantPlugin) {
+          sides.push(
+            `SELECT 'plugin'::text AS source, id, level, message, context, "pluginId", "deviceId", NULL::text AS appname, NULL::text AS hostname, NULL::text AS "senderIp", "emittedAt" AS sort_key FROM plugin_logs${pluginClauses.length ? ` WHERE ${pluginClauses.join(' AND ')}` : ''}`
           );
         }
-        if (allowed !== null) deviceClauses.push(`"deviceId" IN ${inList([...allowed])}`);
-      }
+        if (wantDevice) {
+          sides.push(
+            `SELECT 'device'::text AS source, id, level, message, NULL::text AS context, "pluginId", "deviceId", appname, hostname, "senderIp", to_char(to_timestamp("tsMs" / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sort_key FROM security_events${deviceClauses.length ? ` WHERE ${deviceClauses.join(' AND ')}` : ''}`
+          );
+        }
 
-      // Both sides normalize to the SAME ISO-8601 text format for sort_key, so a
-      // single lexicographic ORDER BY is chronological across sources: plugin_logs
-      // stores JS toISOString() verbatim; security_events tsMs (bigint ms) is
-      // formatted into the identical shape (no parsing of untrusted text).
-      const sides: string[] = [];
-      if (wantPlugin) {
-        sides.push(
-          `SELECT 'plugin'::text AS source, id, level, message, context, "pluginId", "deviceId", NULL::text AS appname, NULL::text AS hostname, NULL::text AS "senderIp", "emittedAt" AS sort_key FROM plugin_logs${pluginClauses.length ? ` WHERE ${pluginClauses.join(' AND ')}` : ''}`
-        );
-      }
-      if (wantDevice) {
-        sides.push(
-          `SELECT 'device'::text AS source, id, level, message, NULL::text AS context, "pluginId", "deviceId", appname, hostname, "senderIp", to_char(to_timestamp("tsMs" / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS sort_key FROM security_events${deviceClauses.length ? ` WHERE ${deviceClauses.join(' AND ')}` : ''}`
-        );
-      }
+        const union = sides.join(' UNION ALL ');
+        // lo.limit/lo.offset are integers from parsePagination — safe to inline.
+        const lo = limitOffset(pg); // null in all-mode (unbounded)
+        const [rowsRes, countRes] = await Promise.all([
+          pool.query(
+            `SELECT * FROM (${union}) u ORDER BY sort_key ${orderDir.toUpperCase()}${lo ? ` LIMIT ${lo.limit} OFFSET ${lo.offset}` : ''}`,
+            params
+          ),
+          pool.query(`SELECT count(*)::int AS n FROM (${union}) u`, params),
+        ]);
 
-      const union = sides.join(' UNION ALL ');
-      // lo.limit/lo.offset are integers from parsePagination — safe to inline.
-      const lo = limitOffset(pg); // null in all-mode (unbounded)
-      const [rowsRes, countRes] = await Promise.all([
-        pool.query(
-          `SELECT * FROM (${union}) u ORDER BY sort_key ${orderDir.toUpperCase()}${lo ? ` LIMIT ${lo.limit} OFFSET ${lo.offset}` : ''}`,
-          params
-        ),
-        pool.query(`SELECT count(*)::int AS n FROM (${union}) u`, params),
-      ]);
+        const raw = rowsRes.rows as Array<{
+          source: string;
+          id: string;
+          level: string;
+          message: string;
+          context: string | null;
+          pluginId: string;
+          deviceId: string | null;
+          appname: string | null;
+          hostname: string | null;
+          senderIp: string | null;
+          sort_key: string;
+        }>;
+        const total = Number(countRes.rows[0]?.n ?? 0);
 
-      const raw = rowsRes.rows as Array<{
-        source: string;
-        id: string;
-        level: string;
-        message: string;
-        context: string | null;
-        pluginId: string;
-        deviceId: string | null;
-        appname: string | null;
-        hostname: string | null;
-        senderIp: string | null;
-        sort_key: string;
-      }>;
-      const total = Number(countRes.rows[0]?.n ?? 0);
+        // Batch-load display names (same pattern as /logs above).
+        const deviceIds = [...new Set(raw.map((r) => r.deviceId).filter((d): d is string => !!d))];
+        const pluginIds = [...new Set(raw.map((r) => r.pluginId))];
+        const [devicesQ, pluginsQ] = await Promise.all([
+          deviceIds.length > 0 ? db.query.devices.findMany({ where: inArray(schema.devices.id, deviceIds) }) : [],
+          pluginIds.length > 0 ? db.query.plugins.findMany({ where: inArray(schema.plugins.id, pluginIds) }) : [],
+        ]);
+        const deviceNameById = new Map(devicesQ.map((d) => [d.id, d.name] as const));
+        const pluginNameById = new Map(pluginsQ.map((p2) => [p2.id, p2.name] as const));
 
-      // Batch-load display names (same pattern as /logs above).
-      const deviceIds = [...new Set(raw.map((r) => r.deviceId).filter((d): d is string => !!d))];
-      const pluginIds = [...new Set(raw.map((r) => r.pluginId))];
-      const [devicesQ, pluginsQ] = await Promise.all([
-        deviceIds.length > 0 ? db.query.devices.findMany({ where: inArray(schema.devices.id, deviceIds) }) : [],
-        pluginIds.length > 0 ? db.query.plugins.findMany({ where: inArray(schema.plugins.id, pluginIds) }) : [],
-      ]);
-      const deviceNameById = new Map(devicesQ.map((d) => [d.id, d.name] as const));
-      const pluginNameById = new Map(pluginsQ.map((p2) => [p2.id, p2.name] as const));
-
-      res.status(200).json({
-        rows: raw.map((r) => ({
-          id: `${r.source}:${r.id}`, // prefixed — unique across both tables
-          source: r.source as 'plugin' | 'device',
-          tsMs: Date.parse(r.sort_key),
-          level: r.level,
-          message: r.message,
-          context: r.context ? safeParseJson(r.context) : null,
-          pluginId: r.pluginId ?? null,
-          pluginName: pluginNameById.get(r.pluginId) ?? null,
-          deviceId: r.deviceId ?? null,
-          deviceName: r.deviceId ? (deviceNameById.get(r.deviceId) ?? null) : null,
-          appname: r.appname ?? null,
-          hostname: r.hostname ?? null,
-          senderIp: r.senderIp ?? null,
-        })),
-        total,
-        ...envelopePage(pg, total),
-      });
+        return {
+          rows: raw.map((r) => ({
+            id: `${r.source}:${r.id}`, // prefixed — unique across both tables
+            source: r.source as 'plugin' | 'device',
+            tsMs: Date.parse(r.sort_key),
+            level: r.level,
+            message: r.message,
+            context: r.context ? safeParseJson(r.context) : null,
+            pluginId: r.pluginId ?? null,
+            pluginName: pluginNameById.get(r.pluginId) ?? null,
+            deviceId: r.deviceId ?? null,
+            deviceName: r.deviceId ? (deviceNameById.get(r.deviceId) ?? null) : null,
+            appname: r.appname ?? null,
+            hostname: r.hostname ?? null,
+            senderIp: r.senderIp ?? null,
+          })),
+          total,
+          ...envelopePage(pg, total),
+        };      });
+      res.status(200).json(envelope);
     } catch (err) {
       const e = err as { status?: number; message?: string };
       res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });

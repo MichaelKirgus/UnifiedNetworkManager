@@ -18,7 +18,7 @@ import * as schema from '../db/schema';
 import { nextScheduleRun, parseJsonField, pendingWindowState, previewSchedule, validateAutomationDraft } from '../automations/engine';
 import { listAutomationTemplates } from '../automations/templates';
 import type { ActionBlock, Automation, AutomationDraft, AutomationRun, LogTrigger, ScheduleSpec, TriggerBlock } from '../automations/types';
-import { dryRunRule, fireRule, manualTriggerRule, scanLogMatches, seedPendingUpdateWindows } from '../workers/automations';
+import { dryRunRule, fireRule, invalidateRulesCache, manualTriggerRule, scanLogMatches, seedPendingUpdateWindows } from '../workers/automations';
 
 const router = Router();
 
@@ -211,6 +211,7 @@ router.post('/automations', requireAuth, requirePermission('automations:write'),
     createdAt: now,
     updatedAt: now,
   });
+  invalidateRulesCache(); // new rule visible to the evaluator immediately
 
   // Seed deferral windows for updates that are already available — without this a
   // new rule would never pick up rows that predate it (no transition fires for them).
@@ -255,6 +256,7 @@ router.patch('/automations/:id', requireAuth, requirePermission('automations:wri
       updatedAt: new Date().toISOString(),
     })
     .where(eq(schema.automations.id, existing.id));
+  invalidateRulesCache(); // edited rule visible to the evaluator immediately
 
   // Re-enabling (or editing) an enabled rule with deferred update triggers → make
   // sure currently-available rows have a window. Idempotent — open windows keep
@@ -271,6 +273,7 @@ router.delete('/automations/:id', requireAuth, requirePermission('automations:wr
   const rows = await db.select({ id: schema.automations.id }).from(schema.automations).where(eq(schema.automations.id, id));
   if (rows.length === 0) { res.status(404).json({ error: 'Automation not found' }); return; }
   await db.delete(schema.automations).where(eq(schema.automations.id, id));
+  invalidateRulesCache(); // gone from the evaluator immediately
   res.status(200).json({ deleted: true });
 });
 

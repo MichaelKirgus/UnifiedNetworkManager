@@ -12,6 +12,7 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
+import { TtlCache } from '@unm/plugin-sdk';
 import { and, eq, lt } from 'drizzle-orm';
 import { db, pool } from '../db';
 import * as schema from '../db/schema';
@@ -19,6 +20,7 @@ import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { cachedResponse, settingTtlMs } from '../responseCache';
 import { emitNotification } from '../notifications';
 import { evaluateFlowCondition, evaluateMetricCondition, evaluateSchedules, hashLogLine, parseJsonField, pendingWindowState, scopeMatchesDevice, splitLogLines, updatePendingStateKey, updateRowMatches } from '../automations/engine';
 import type { UpdateTransition } from '../automations/engine';
@@ -31,6 +33,21 @@ const TICK_INTERVAL_MS = 15_000; // how often the leader scans for due triggers
 /** Run history retention — rows older than this are swept (hourly). */
 const RUN_RETENTION_DAYS = 30;
 const SWEEP_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * Short-TTL cache for the rule set loaded by every tick AND event hook. The TTL
+ * (automationRulesCacheTtlSec, default 10 s) is shorter than the 15 s tick, so a
+ * fresh read still happens at least once per tick; the cache saves the
+ * between-tick event hooks (device-status / update transitions) from re-reading.
+ * It is invalidated immediately on rule writes and after every firing — a fired
+ * rule's lastFiredAt moves, and cooldown checks must see the new value.
+ */
+const rulesCache = new TtlCache<Automation[]>({ maxSize: 4 });
+
+/** Drops the cached rule set — call after any write to the automations table. */
+export function invalidateRulesCache(): void {
+  rulesCache.clear();
+}
 
 interface RuleRow {
   id: string;
@@ -45,6 +62,12 @@ interface RuleRow {
 
 /** Loads every rule (the tick filters by `enabled` — cheap at this scale). */
 async function loadRules(): Promise<Automation[]> {
+  const ttlMs = await settingTtlMs('automationRulesCacheTtlSec');
+  return cachedResponse(rulesCache, ttlMs, 'rules', fetchRules);
+}
+
+/** The actual database read — only runs on a cache miss (or when the TTL is 0). */
+async function fetchRules(): Promise<Automation[]> {
   const rows = await db.query.automations.findMany();
   return (rows as unknown as RuleRow[]).map((r) => ({
     id: r.id,
@@ -107,6 +130,7 @@ export async function fireRule(automation: Automation, trigger: TriggerBlock, co
       planIds: JSON.stringify(planIds),
     });
     await db.update(schema.automations).set({ lastFiredAt: nowIso }).where(eq(schema.automations.id, automation.id));
+    invalidateRulesCache(); // cooldown state moved — the cached copy is stale
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[automations] failed to record run for rule ${automation.id}:`, err);

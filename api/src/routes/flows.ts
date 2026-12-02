@@ -15,6 +15,7 @@ import { COUNTRY_BY_ISO } from '../data/countries';
 import { mergeNetworkRows } from './networks';
 import type { MergedNetwork } from './networks';
 import { ipInCidr } from '@unm/plugin-sdk';
+import { cachedFlowsRoute } from '../responseCache';
 
 /**
  * Flows page routes (sFlow/NetFlow traffic visibility).
@@ -103,7 +104,7 @@ async function resolveSiteFilter(
  * estimated bytes over the window. Auto-picks flow_agg_5m (range ≤ its data)
  * or falls back to flow_agg_1h for older ranges.
  */
-router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('top-talkers', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
   const limit = parseLimit(q.limit, 20, 100);
@@ -254,13 +255,13 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), a
     console.error('Error querying top talkers:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flows/internet?deviceId=&from&to — per-device egress to the internet
  * (dstClass='internet') + the total. `deviceId` filters to one device's traffic.
  */
-router.get('/flows/internet', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/internet', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('internet', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
   const deviceId = typeof q.deviceId === 'string' && q.deviceId ? q.deviceId : null;
@@ -337,13 +338,13 @@ router.get('/flows/internet', requireAuth, requirePermission('flows:read'), asyn
     console.error('Error querying internet egress:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flows/pairs?from&to&limit — top internal device-to-device pairs by
  * estimated bytes (both endpoints classified internal with a known device).
  */
-router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('pairs', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
   const limit = parseLimit(q.limit, 20, 100);
@@ -428,7 +429,7 @@ router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), async (
     console.error('Error querying device pairs:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flows/devices?from&to&siteId — per-device TOTAL traffic over the
@@ -436,7 +437,7 @@ router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), async (
  * endpoints only). Feeds node sizing on the topology page: /flows/pairs alone
  * would undercount a device's internet egress (dstDeviceId NULL there).
  */
-router.get('/flows/devices', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/devices', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('devices', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
 
@@ -498,14 +499,14 @@ router.get('/flows/devices', requireAuth, requirePermission('flows:read'), async
     console.error('Error querying per-device flow totals:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flows/timeseries?from&to&bucket=5m|1h&deviceId=&class=internet|internal —
  * bucketed estimated-bytes series for charts. `class` filters on the DESTINATION
  * classification (e.g. "internet" = total egress to the internet over time).
  */
-router.get('/flows/timeseries', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/timeseries', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('timeseries', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
   const bucket = q.bucket === '1h' ? '1h' : '5m';
@@ -559,7 +560,7 @@ router.get('/flows/timeseries', requireAuth, requirePermission('flows:read'), as
     console.error('Error querying flow timeseries:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flows/ports?from&to&limit&ip=&siteId= — top L4 ports by estimated
@@ -567,7 +568,7 @@ router.get('/flows/timeseries', requireAuth, requirePermission('flows:read'), as
  * host (its outgoing source ports + incoming destination ports). Port 0 means
  * "no transport header" (ICMP etc.) and is included so totals add up.
  */
-router.get('/flows/ports', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/ports', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('ports', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
   const limit = parseLimit(q.limit, 20, 100);
@@ -633,7 +634,7 @@ router.get('/flows/ports', requireAuth, requirePermission('flows:read'), async (
     console.error('Error querying flow ports:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /** One logical network group with its subnets + VLANs (for flow mapping). */
 interface FlowNetworkGroup {
@@ -722,7 +723,7 @@ function mapIpToLogicalNetwork(ip: string, vlanId: number | null, groups: FlowNe
  * 'internet' aggregate under "(external)"; internal endpoints without a match
  * fall back to "(unknown)".
  */
-router.get('/flows/networks', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/networks', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('networks', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
   const limit = parseLimit(q.limit, 20, 100);
@@ -806,7 +807,7 @@ router.get('/flows/networks', requireAuth, requirePermission('flows:read'), asyn
     console.error('Error querying flow networks:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flows/inventory?from&to — traffic statistics keyed the way the
@@ -821,7 +822,7 @@ router.get('/flows/networks', requireAuth, requirePermission('flows:read'), asyn
  * to no inventoried network) but stay in perIp. No limit param: distinct
  * endpoints over a window stay small and the pages need complete data.
  */
-router.get('/flows/inventory', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/inventory', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('inventory', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
 
@@ -927,7 +928,7 @@ router.get('/flows/inventory', requireAuth, requirePermission('flows:read'), asy
     console.error('Error querying flow inventory stats:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flow-collectors — per-collector ingest stats. Combines the flows
@@ -1107,7 +1108,7 @@ async function loadMapSites(): Promise<MapSite[]> {
  *   - internal→internal rows between two devices become a site pair when both
  *     devices belong to sites.
  */
-router.get('/flows/map', requireAuth, requirePermission('flows:read'), async (req: Request, res: Response) => {
+router.get('/flows/map', requireAuth, requirePermission('flows:read'), cachedFlowsRoute('map', async (req: Request, res: Response) => {
   const q = req.query as Record<string, unknown>;
   const { fromMs, toMs } = resolveWindow(q);
 
@@ -1237,7 +1238,7 @@ router.get('/flows/map', requireAuth, requirePermission('flows:read'), async (re
     console.error('Error querying map pairs:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}));
 
 /**
  * GET /v1/flows/map/basemap — worker status + the stored GeoJSON world map.

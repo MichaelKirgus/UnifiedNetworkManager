@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { db, Device, Plugin, Telemetry } from '../db';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
 import { allowedDeviceIds, invalidateDeviceAccessCache } from '../deviceAccess';
+import { cachedResponse, devicesListCache, scopeKey, settingTtlMs } from '../responseCache';
 import { mintConsoleTicket } from '../consoleTickets';
 import { DeviceConsoleError, resolveConsoleTarget } from '../deviceConsole';
 import { asc, eq, and, desc, inArray } from 'drizzle-orm';
@@ -285,58 +286,64 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
     return;
   }
 
-  const filters = [];
-  if (typeof vendor === 'string' && vendor.length > 0) {
-    filters.push(eq(schema.devices.vendor, vendor));
-  }
-  if (typeof siteId === 'string' && siteId.length > 0) {
-    filters.push(eq(schema.devices.siteId, siteId));
-  }
-  if (allowed !== null) {
-    filters.push(inArray(schema.devices.id, [...allowed]));
-  }
+  // Short-TTL response cache (B1): the Devices page polls every 30 s and each
+  // poll re-ran the full enrichment fan-out. Identical scope + filters share one
+  // computed list for devicesListCacheTtlSec seconds (0 = query every request).
+  const cacheKey = [req.user!.sub, scopeKey(allowed), typeof vendor === 'string' ? vendor : '', typeof siteId === 'string' ? siteId : ''].join('|');
+  const withPlugins = await cachedResponse(devicesListCache, await settingTtlMs('devicesListCacheTtlSec'), cacheKey, async () => {
+    const filters = [];
+    if (typeof vendor === 'string' && vendor.length > 0) {
+      filters.push(eq(schema.devices.vendor, vendor));
+    }
+    if (typeof siteId === 'string' && siteId.length > 0) {
+      filters.push(eq(schema.devices.siteId, siteId));
+    }
+    if (allowed !== null) {
+      filters.push(inArray(schema.devices.id, [...allowed]));
+    }
 
-  const result = await db.query.devices.findMany({
-    where: filters.length > 0 ? and(...filters) : undefined,
-    orderBy: [desc(schema.devices.createdAt)],
+    const result = await db.query.devices.findMany({
+      where: filters.length > 0 ? and(...filters) : undefined,
+      orderBy: [desc(schema.devices.createdAt)],
+    });
+    const siteNames = await siteNamesFor(result);
+
+    // Attach the plugin assignments + each assignment's latest summary metrics
+    // so the overview table can render headline values (CPU, memory, ...) inline.
+    // Batched enrichment (B1): one query each for assignments, plugins, secrets,
+    // latest telemetry (LATERAL join) and secondary IPs — instead of ~6 per
+    // device plus one findFirst per plugin.
+    const [enrichment, ipsByDevice] = await Promise.all([
+      listAssignmentViewsForDevices(result),
+      listDeviceIpsForMany(result.map((d) => d.id)),
+    ]);
+
+    return result.map((device) => {
+      const plugins = enrichment.viewsByDevice.get(device.id) ?? [];
+      const perPluginTelemetry = plugins.map((p) => enrichment.latestTelemetry.get(`${device.id}|${p.pluginId}`));
+      const summaryMetrics = perPluginTelemetry.flatMap((t) => summaryMetricsFor(t));
+      const ips: { address: string; isPrimary: boolean }[] = [
+        { address: device.managementAddress, isPrimary: true },
+        ...(ipsByDevice.get(device.id) ?? []).map((ip) => ({ address: ip.address, isPrimary: false })),
+      ];
+      // Firmware/serial come from the latest telemetry, primary plugin first.
+      const primaryPluginId = plugins.find((p) => p.isPrimary)?.pluginId ?? plugins[0]?.pluginId;
+      const orderedTelemetry = [...perPluginTelemetry].sort(
+        (a, b) => Number(b?.pluginId === primaryPluginId) - Number(a?.pluginId === primaryPluginId)
+      );
+
+      return {
+        ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null),
+        plugins,
+        summaryMetrics,
+        ips,
+        // Canonical contract: every plugin emits system.swVersion on every poll.
+        detectedFirmwareVersion: firstMetricValue(orderedTelemetry, FIRMWARE_METRIC_KEYS),
+        serialNumber: firstMetricValue(orderedTelemetry, SERIAL_METRIC_KEYS),
+      };
+    });
+
   });
-  const siteNames = await siteNamesFor(result);
-
-  // Attach the plugin assignments + each assignment's latest summary metrics
-  // so the overview table can render headline values (CPU, memory, ...) inline.
-  // Batched enrichment (B1): one query each for assignments, plugins, secrets,
-  // latest telemetry (LATERAL join) and secondary IPs — instead of ~6 per
-  // device plus one findFirst per plugin.
-  const [enrichment, ipsByDevice] = await Promise.all([
-    listAssignmentViewsForDevices(result),
-    listDeviceIpsForMany(result.map((d) => d.id)),
-  ]);
-
-  const withPlugins = result.map((device) => {
-    const plugins = enrichment.viewsByDevice.get(device.id) ?? [];
-    const perPluginTelemetry = plugins.map((p) => enrichment.latestTelemetry.get(`${device.id}|${p.pluginId}`));
-    const summaryMetrics = perPluginTelemetry.flatMap((t) => summaryMetricsFor(t));
-    const ips: { address: string; isPrimary: boolean }[] = [
-      { address: device.managementAddress, isPrimary: true },
-      ...(ipsByDevice.get(device.id) ?? []).map((ip) => ({ address: ip.address, isPrimary: false })),
-    ];
-    // Firmware/serial come from the latest telemetry, primary plugin first.
-    const primaryPluginId = plugins.find((p) => p.isPrimary)?.pluginId ?? plugins[0]?.pluginId;
-    const orderedTelemetry = [...perPluginTelemetry].sort(
-      (a, b) => Number(b?.pluginId === primaryPluginId) - Number(a?.pluginId === primaryPluginId)
-    );
-
-    return {
-      ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null),
-      plugins,
-      summaryMetrics,
-      ips,
-      // Canonical contract: every plugin emits system.swVersion on every poll.
-      detectedFirmwareVersion: firstMetricValue(orderedTelemetry, FIRMWARE_METRIC_KEYS),
-      serialNumber: firstMetricValue(orderedTelemetry, SERIAL_METRIC_KEYS),
-    };
-  });
-
   res.status(200).json(withPlugins);
 });
 
