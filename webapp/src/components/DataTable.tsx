@@ -1,4 +1,4 @@
-import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import clsx from 'clsx';
 import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useTablePrefs } from './useTablePrefs';
@@ -284,6 +284,24 @@ function downloadFile(filename: string, content: string, mime: string): void {
   URL.revokeObjectURL(url);
 }
 
+/** Mount registry so every DataTable knows how many siblings are visible on the
+ * page right now. Drives AUTO FULL-HEIGHT: when exactly ONE table is mounted it
+ * can fill the whole page column (list pages like Devices, Sites, Logs…). Pages
+ * with splitters or several stacked tables mount ≥2 at once — or nest their
+ * table inside a card/grid — so they keep the fixed max-height cap. Explicit
+ * `fillHeight` always wins over this auto behavior. */
+let dataTableMounts = 0;
+const dataTableListeners = new Set<() => void>();
+function subscribeDataTableCount(listener: () => void): () => void {
+  dataTableListeners.add(listener);
+  return () => {
+    dataTableListeners.delete(listener);
+  };
+}
+function getDataTableCount(): number {
+  return dataTableMounts;
+}
+
 export function DataTable<T>({
   columns,
   rows = [],
@@ -311,6 +329,31 @@ export function DataTable<T>({
   // Rows-per-page choices for server mode — the global `tablePageSizeOptions`
   // setting (via /auth/me); an explicit serverPagination.pageSizeOptions wins.
   const tablePageSizeOptions = useTablePageSizeOptions();
+  // AUTO FULL-HEIGHT — register this mount, watch how many tables are visible,
+  // and whether we sit directly in the page container (<main>). All three must
+  // hold (and no explicit fillHeight) for the table to fill the viewport:
+  //   • sole mounted table on the page (no splitters / stacked tables),
+  //   • direct child of <main> — nested tables (cards, grids, tab components)
+  //     can't own the page column and keep the capped behavior,
+  //   • explicit `fillHeight` always wins.
+  const mountedTables = useSyncExternalStore(subscribeDataTableCount, getDataTableCount);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [directPageChild, setDirectPageChild] = useState(false);
+  useLayoutEffect(() => {
+    dataTableMounts += 1;
+    dataTableListeners.forEach((l) => l());
+    return () => {
+      dataTableMounts -= 1;
+      dataTableListeners.forEach((l) => l());
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const mainEl = el.closest('main');
+    setDirectPageChild(!!mainEl && el.parentElement === mainEl);
+  }, []);
+  const autoFill = !fillHeight && mountedTables === 1 && directPageChild;
   const [menuOpen, setMenuOpen] = useState(false); // column visibility picker
   const [exportOpen, setExportOpen] = useState(false); // export dropdown
   const menuRef = useRef<HTMLDivElement>(null);
@@ -683,7 +726,20 @@ export function DataTable<T>({
   // state with a Clear button — otherwise the whole dataview vanishes and the
   // user can neither see nor clear the very search that hid it.
   if ((!rows || rows.length === 0) && !hasActiveNarrowing) {
-    return <div className="rounded-md border border-border bg-card p-6 text-center text-sm text-muted-foreground">{emptyMessage}</div>;
+    // Sole table on the page → stretch the empty state to fill the column too,
+    // so a short/empty list shows a full-height card instead of a small box
+    // with dead space below it.
+    return (
+      <div
+        ref={rootRef}
+        className={clsx(
+          'rounded-md border border-border bg-card p-6 text-center text-sm text-muted-foreground',
+          autoFill && 'flex min-h-[160px] flex-1 items-center justify-center'
+        )}
+      >
+        {emptyMessage}
+      </div>
+    );
   }
 
   const sortKey = prefs.sort?.key ?? null;
@@ -691,11 +747,21 @@ export function DataTable<T>({
   return (
     // NOTE: no overflow-hidden here — the toolbar dropdowns are absolutely
     // positioned and must be allowed to extend beyond the card's edges.
-    // Flex column with a viewport-based cap: tall tables scroll INTERNALLY so
-    // the toolbar, status line and (sticky) header rows never leave the screen.
-    // With fillHeight the parent's height is authoritative (no viewport cap);
-    // otherwise tall tables are capped so they scroll internally on normal pages.
-    <div className={clsx('flex flex-col rounded-md border border-border bg-card shadow-sm', fillHeight ? 'h-full' : 'max-h-[calc(100vh-200px)]')}>
+    // Flex column; height strategy:
+    //   • fillHeight (explicit) → parent's height is authoritative,
+    //   • autoFill (sole mounted table AND direct child of <main>) → flex-1
+    //     fills exactly the remaining page column below toolbar/tabs, so list
+    //     pages like Devices use the full viewport with no dead gap at the
+    //     bottom — splitter/multi-table pages never reach this branch,
+    //   • otherwise a viewport-based cap so tall tables scroll INTERNALLY and
+    //     the toolbar, status line and (sticky) header rows stay on screen.
+    <div
+      ref={rootRef}
+      className={clsx(
+        'flex flex-col rounded-md border border-border bg-card shadow-sm',
+        fillHeight ? 'h-full' : autoFill ? 'min-h-0 flex-1' : 'max-h-[calc(100vh-200px)]'
+      )}
+    >
       {/* Toolbar: quick search + filter toggle | column picker + export */}
       <div className="relative flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5" ref={menuRef}>
         {showSearch && (
