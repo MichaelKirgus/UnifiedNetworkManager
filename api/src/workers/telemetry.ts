@@ -29,6 +29,7 @@ import {
   trackBeat,
 } from './stats';
 import { computeFailureBackoffDelay, normalizeFailureBackoffCap } from './telemetryBackoff';
+import { IngestMirror, canonicalJson, setHash } from './telemetryIngestMirror';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 // --- Window-based staggered scheduling --------------------------------------
@@ -436,7 +437,10 @@ async function ingestUpdates(
     const e = r['extra'];
     if (!e || typeof e !== 'object' || Array.isArray(e)) return '{}';
     try {
-      return JSON.stringify(e);
+      // Canonical (key-sorted) JSON — stable across polls even when the plugin's
+      // server renders the same object with different key orders. The stored form
+      // is canonical too, so rows don't churn on rewrites.
+      return canonicalJson(e);
     } catch {
       return '{}';
     }
@@ -475,24 +479,39 @@ async function ingestUpdates(
       applyInput: (() => {
         const ai = r['applyInput'];
         if (!ai || typeof ai !== 'object' || Array.isArray(ai)) return '{}';
-        try { return JSON.stringify(ai); } catch { return '{}'; }
+        try { return canonicalJson(ai); } catch { return '{}'; }
       })(),
       extra: extraOf(r),
       collectedAt,
     });
   }
-  // Capture the pre-poll row set BEFORE mutating — the automation worker's
-  // updateAvailable triggers fire on TRANSITIONS (appeared / advanced /
-  // disappeared), so we diff old vs new after the commit below.
-  const prevRows = await db.query.deviceUpdates.findMany({
-    where: and(eq(schema.deviceUpdates.deviceId, deviceId), eq(schema.deviceUpdates.pluginId, pluginId)),
-  });
-
   // Dedupe within the poll (same kind|name reported twice = one row, last wins) —
   // used for BOTH the insert and the transition diff below.
   const byKey = new Map<string, typeof values[number]>();
   for (const v of values) byKey.set(`${v.kind}|${v.name}`, v);
   const deduped = Array.from(byKey.values());
+
+  // Skip-if-unchanged (see telemetryIngestMirror.ts): the per-poll wholesale
+  // replace is the dominant DB cost on big fleets; identical content inside the
+  // touch window rewrites nothing. The transition diff below only runs on real
+  // changes/touches, where it reads the previous row set from the DB as before.
+  const updatesTouchMs = Number(await getEffectiveSettingValue('telemetryUpdatesTouchMs')) || 0;
+  const mirrorKey = `${deviceId}|${pluginId}`;
+  const contentHash = setHash(deduped.map((v) => [
+    v.kind, v.name, v.currentVersion ?? '', v.latestVersion ?? '',
+    v.rebootRequired === null ? '' : String(v.rebootRequired), v.sizeBytes ?? '',
+    v.releaseNotesUrl ?? '', v.releaseNotes ?? '', v.branch ?? '',
+    v.applyActionId ?? '', v.applyInput, v.extra,
+  ].join('\u0002')));
+  if (updatesTouchMs > 0 && updatesMirror.checkSkip(mirrorKey, contentHash, updatesTouchMs, Date.now())) return;
+
+  // Capture the pre-poll row set BEFORE mutating — the automation worker's
+  // updateAvailable triggers fire on TRANSITIONS (appeared / advanced /
+  // disappeared), so we diff old vs new after the commit below. Only fetched
+  // when the gate lets a write through — skipped polls cost zero DB reads.
+  const prevRows = await db.query.deviceUpdates.findMany({
+    where: and(eq(schema.deviceUpdates.deviceId, deviceId), eq(schema.deviceUpdates.pluginId, pluginId)),
+  });
 
   if (deduped.length > 0) {
     await db.insert(schema.deviceUpdates).values(deduped).onConflictDoUpdate({
@@ -518,6 +537,7 @@ async function ingestUpdates(
         eq(schema.deviceUpdates.pluginId, pluginId),
         notInArray(sql`"kind" || '|' || name`, Array.from(seenKeys))
       ));
+    updatesMirror.recordWrite(mirrorKey, contentHash, Date.now());
   } else {
     // Present-but-nothing-available is the authoritative wipe — same contract as containers.
     await db.delete(schema.deviceUpdates)
@@ -525,6 +545,7 @@ async function ingestUpdates(
         eq(schema.deviceUpdates.deviceId, deviceId),
         eq(schema.deviceUpdates.pluginId, pluginId)
       ));
+    updatesMirror.recordWrite(mirrorKey, contentHash, Date.now());
   }
 
   // Actions & Schedules — updateAvailable triggers fire on TRANSITIONS between
@@ -574,6 +595,11 @@ async function ingestUpdates(
  * VALUES overflows it). */
 const BOM_INGEST_CHUNK_SIZE = 500;
 
+/** Skip-if-unchanged mirrors for the per-poll wholesale rewrites below
+ * (see telemetryIngestMirror.ts) — one entry per (device, plugin) pair. */
+const packageMirror = new IngestMirror();
+const updatesMirror = new IngestMirror();
+
 async function ingestInstalledPackages(
   deviceId: string,
   pluginId: string,
@@ -587,7 +613,10 @@ async function ingestInstalledPackages(
     const e = r['extra'];
     if (!e || typeof e !== 'object' || Array.isArray(e)) return '{}';
     try {
-      return JSON.stringify(e);
+      // Canonical (key-sorted) JSON — stable across polls even when the plugin's
+      // server renders the same object with different key orders. The stored form
+      // is canonical too, so rows don't churn on rewrites.
+      return canonicalJson(e);
     } catch {
       return '{}';
     }
@@ -615,17 +644,30 @@ async function ingestInstalledPackages(
     });
   }
 
-  if (values.length > 0) {
-    const byKey = new Map<string, typeof values[number]>();
-    for (const v of values) byKey.set(`${v.component}|${v.componentName}|${v.name}`, v); // one row per composite key (PK is case-sensitive; the cve worker matches names case-insensitively)
-    // The emitted set is AUTHORITATIVE for this (device, plugin) — nothing else
-    // writes these rows — so replace it wholesale in ONE transaction: delete +
-    // chunked inserts. This is equivalent to upsert + delete-on-absent but
-    // scales to real fleets: a single multi-row VALUES with ~20k rows overflows
-    // drizzle's recursive SQL merge (RangeError: Maximum call stack size
-    // exceeded), and the delete-on-absent NOT IN list would hit the same wall
-    // plus Postgres' 65k bind-parameter cap.
-    const rows = Array.from(byKey.values());
+  // One row per composite key (PK is case-sensitive; the cve worker matches
+  // names case-insensitively). Dedupe BEFORE the skip check so the hash covers
+  // exactly what would be written.
+  const byKey = new Map<string, typeof values[number]>();
+  for (const v of values) byKey.set(`${v.component}|${v.componentName}|${v.name}`, v);
+  const rows = Array.from(byKey.values());
+
+  // Skip-if-unchanged (see telemetryIngestMirror.ts): the wholesale replace is
+  // the dominant per-poll DB cost on big fleets; identical content inside the
+  // touch window rewrites nothing. The empty set hashes differently from any
+  // previous non-empty write, so the authoritative wipe always still runs.
+  const pkgTouchMs = Number(await getEffectiveSettingValue('telemetryPackageIngestTouchMs')) || 0;
+  const mirrorKey = `${deviceId}|${pluginId}`;
+  const contentHash = setHash(rows.map((v) => [v.component, v.componentName, v.name, v.version ?? '', v.ecosystem, v.extra].join('\u0002')));
+  if (pkgTouchMs > 0 && packageMirror.checkSkip(mirrorKey, contentHash, pkgTouchMs, Date.now())) return;
+
+  // The emitted set is AUTHORITATIVE for this (device, plugin) — nothing else
+  // writes these rows — so replace it wholesale in ONE transaction: delete +
+  // chunked inserts. This is equivalent to upsert + delete-on-absent but
+  // scales to real fleets: a single multi-row VALUES with ~20k rows overflows
+  // drizzle's recursive SQL merge (RangeError: Maximum call stack size
+  // exceeded), and the delete-on-absent NOT IN list would hit the same wall
+  // plus Postgres' 65k bind-parameter cap.
+  if (rows.length > 0) {
     await db.transaction(async (tx) => {
       await tx.delete(schema.devicePackages).where(and(
         eq(schema.devicePackages.deviceId, deviceId),
@@ -643,6 +685,7 @@ async function ingestInstalledPackages(
         eq(schema.devicePackages.pluginId, pluginId)
       ));
   }
+  packageMirror.recordWrite(mirrorKey, contentHash, Date.now());
 }
 
 async function ingestInventory(

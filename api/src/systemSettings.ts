@@ -263,6 +263,32 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'How long to wait before re-polling a device that just failed. Each consecutive unreachable poll doubles the delay up to this cap (e.g. 30 s → 1 min → 2 min → …), so dead devices stop hammering plugins and the database; one successful poll resets to the normal window. Set 0 to disable backoff (legacy constant-rate polling).',
   },
+  {
+    key: 'telemetryPackageIngestTouchMs',
+    label: 'Package ingest touch interval',
+    type: 'integer',
+    category: 'Telemetry',
+    unit: 'ms',
+    min: 0,
+    max: 86_400_000,
+    default: 3_600_000,
+    envVar: 'TELEMETRY_PACKAGE_INGEST_TOUCH_MS',
+    help:
+      'How often unchanged installed-package inventories are re-written to refresh their collectedAt timestamp. The per-poll wholesale replace of device_packages is the dominant DB cost on big fleets; with this at 1 h, a host reporting identical packages costs ~1 statement/hour instead of ~41 statements/30 s. Rows older than the interval are rewritten so the telemetry retention sweep never prunes them. 0 = legacy per-poll rewrite.',
+  },
+  {
+    key: 'telemetryUpdatesTouchMs',
+    label: 'Update ingest touch interval',
+    type: 'integer',
+    category: 'Telemetry',
+    unit: 'ms',
+    min: 0,
+    max: 86_400_000,
+    default: 3_600_000,
+    envVar: 'TELEMETRY_UPDATES_TOUCH_MS',
+    help:
+      'How often unchanged device-update inventories are re-written to refresh their collectedAt timestamp. Update transitions (appeared / advanced / disappeared) still fire on the very poll where content changes — only identical polls are skipped. 0 = legacy per-poll rewrite.',
+  },
 
   // Data retention.
   {
