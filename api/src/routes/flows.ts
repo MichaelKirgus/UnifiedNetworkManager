@@ -1040,9 +1040,9 @@ router.get(
       if (agentIps.length > 0) {
         const dRes = await pool.query(
           `SELECT address, d.id AS "deviceId", d.name FROM (
-             SELECT "managementAddress" AS address, id FROM devices WHERE "managementAddress" IS NOT NULL
+             SELECT "managementAddress" AS address, id AS "deviceId" FROM devices WHERE "managementAddress" IS NOT NULL
              UNION ALL
-             SELECT address, "deviceId" FROM device_ips
+             SELECT address, "deviceId" AS "deviceId" FROM device_ips
            ) all_ips
            JOIN devices d ON d.id = all_ips."deviceId"
            WHERE all_ips.address = ANY($1::text[])`,
