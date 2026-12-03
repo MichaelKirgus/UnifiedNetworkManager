@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { requireAuth, requirePermission } from '../auth/middleware';
-import { listAllSettings, updateSetting, resetSetting } from '../systemSettings';
+import { listAllSettings, updateSetting, resetSetting, listProfiles, applyProfile, exportSettings, importSettings } from '../systemSettings';
 import { listFileRepoProviders } from '../fileRepoBroker';
 import { listWebFetchProviders } from '../webFetchBroker';
 
@@ -44,6 +44,80 @@ router.get(
     } catch (err) {
       const e = err as { status?: number; message?: string };
       res.status(e.status ?? 500).json({ error: e.message ?? 'Failed to list plugin providers' });
+    }
+  }
+);
+
+// GET /settings/profiles - built-in profiles (from the shipped JSON file).
+router.get(
+  '/settings/profiles',
+  requireAuth,
+  requirePermission('system:read'),
+  async (_req, res: Response) => {
+    try {
+      res.status(200).json({ profiles: listProfiles() });
+    } catch (err) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status ?? 500).json({ error: e.message ?? 'Failed to list profiles' });
+    }
+  }
+);
+
+// POST /settings/profiles/apply - applies one built-in profile. Replaces every
+// stored override with the profile's values (all-or-nothing, transactional).
+router.post(
+  '/settings/profiles/apply',
+  requireAuth,
+  requirePermission('system:write'),
+  async (req, res: Response) => {
+    try {
+      const name = typeof req.body?.name === 'string' ? req.body.name : '';
+      const out = await applyProfile(name);
+      res.status(200).json(out);
+    } catch (err) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status ?? 500).json({ error: e.message ?? 'Failed to apply profile' });
+    }
+  }
+);
+
+// GET /settings/export?mode=all|non-default - downloads the settings as JSON.
+// Export is read-only; any authenticated system:read user may download it.
+router.get(
+  '/settings/export',
+  requireAuth,
+  requirePermission('system:read'),
+  async (req, res: Response) => {
+    try {
+      const mode = req.query.mode === 'all' ? 'all' : 'non-default';
+      const doc = await exportSettings(mode);
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Disposition', `attachment; filename="unm-settings-${mode}-${stamp}.json"`);
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(doc);
+    } catch (err) {
+      const e = err as { status?: number; message?: string };
+      res.status(e.status ?? 500).json({ error: e.message ?? 'Failed to export settings' });
+    }
+  }
+);
+
+// POST /settings/import - imports settings from a JSON document (export shape
+// or flat { key: value, ... }). All-or-nothing: any invalid entry rejects the
+// whole import with the failure list. Imported keys are overwritten; stored rows
+// for keys absent from the document are left untouched.
+router.post(
+  '/settings/import',
+  requireAuth,
+  requirePermission('system:write'),
+  async (req, res: Response) => {
+    try {
+      const out = await importSettings(req.body);
+      res.status(200).json(out);
+    } catch (err) {
+      const e = err as { status?: number; message?: string; failures?: Array<{ key: string; reason: string }> };
+      res.status(e.status ?? 500).json({ error: e.message ?? 'Failed to import settings', failures: e.failures });
     }
   }
 );

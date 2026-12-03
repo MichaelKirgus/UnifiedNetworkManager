@@ -2,6 +2,8 @@ import { eq } from 'drizzle-orm';
 import { db, pool, DEFAULT_CONNECTION_TIMEOUT_MS } from './db';
 import { parseCidrList } from './utils/ipClassification';
 import { parseTablePageSizeOptions } from './utils/pagination';
+import { systemSettings } from './db/schema';
+import { loadBuiltInProfiles, getBuiltInProfile, listBuiltInProfiles, profileKeys } from './profiles';
 
 /**
  * Central registry of runtime-tunable system settings (the Settings page).
@@ -195,6 +197,23 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: true,
     help:
       'Master switch for the automation engine (the Actions & Schedules page). When off, no triggers are evaluated and no rules fire — existing rules keep their state and resume when re-enabled.',
+  },
+
+  // Settings profiles (see profiles.ts + api/config/profiles.json). The marker
+  // row is stored here; ACTUAL apply happens via POST /settings/profiles/apply.
+  {
+    key: 'activeProfile',
+    label: 'Active settings profile',
+    type: 'string',
+    category: 'Profiles',
+    default: 'default',
+    validate: (s) => {
+      if (!getBuiltInProfile(s)) {
+        throw new Error('Unknown settings profile — built-ins: ' + profileKeys().join(', '));
+      }
+    },
+    help:
+      'Which built-in profile is active. Change it from the Profiles card above the table (Apply replaces every stored override with the profile\'s values) — editing this value directly only changes the marker, it does NOT re-apply the profile\'s keys. Safe to reset here.',
   },
 
   // Telemetry / worker cadence (previously the only tunable knobs, on the Workers page).
@@ -2228,6 +2247,31 @@ function badType(key: string, expected: string): Error & { status?: number } {
   return e;
 }
 
+/** Coerces a raw (user/profile/import) value into a validated SettingValue. Throws on bad input. */
+async function coerceSettingValue(d: SettingDescriptor, rawValue: unknown): Promise<SettingValue> {
+  const key = d.key;
+  if (d.type === 'integer') {
+    const n = Number(rawValue);
+    if (!Number.isFinite(n)) throw badType(key, 'number');
+    return clampInt(n, d.min ?? -Infinity, d.max ?? Infinity);
+  }
+  if (d.type === 'boolean') {
+    if (typeof rawValue === 'boolean') return rawValue;
+    if (['true', 'false'].includes(String(rawValue).trim().toLowerCase()))
+      return String(rawValue).trim().toLowerCase() === 'true';
+    throw badType(key, 'boolean');
+  }
+  const s = typeof rawValue === 'string' ? rawValue : rawValue == null ? '' : String(rawValue);
+  if (d.minLength !== undefined && s.length < d.minLength)
+    throw new Error(`"${key}" must be at least ${d.minLength} characters`);
+  if (d.maxLength !== undefined && s.length > d.maxLength)
+    throw new Error(`"${key}" must be at most ${d.maxLength} characters`);
+  if (d.pattern && !new RegExp(d.pattern).test(s))
+    throw new Error(`"${key}" does not match the required pattern`);
+  await d.validate?.(s); // structured check (e.g. CIDR list, existing id) — throws on failure
+  return s;
+}
+
 /** Validates + clamps one setting and persists it. Returns the updated view. */
 export async function updateSetting(key: string, rawValue: unknown): Promise<SettingView> {
   const d = BY_KEY[key];
@@ -2238,25 +2282,14 @@ export async function updateSetting(key: string, rawValue: unknown): Promise<Set
   }
 
   let value: SettingValue;
-  if (d.type === 'integer') {
-    const n = Number(rawValue);
-    if (!Number.isFinite(n)) throw badType(key, 'number');
-    value = clampInt(n, d.min ?? -Infinity, d.max ?? Infinity);
-  } else if (d.type === 'boolean') {
-    if (typeof rawValue === 'boolean') value = rawValue;
-    else if (['true', 'false'].includes(String(rawValue).trim().toLowerCase()))
-      value = String(rawValue).trim().toLowerCase() === 'true';
-    else throw badType(key, 'boolean');
-  } else {
-    const s = typeof rawValue === 'string' ? rawValue : rawValue == null ? '' : String(rawValue);
-    if (d.minLength !== undefined && s.length < d.minLength)
-      throw new Error(`"${key}" must be at least ${d.minLength} characters`);
-    if (d.maxLength !== undefined && s.length > d.maxLength)
-      throw new Error(`"${key}" must be at most ${d.maxLength} characters`);
-    if (d.pattern && !new RegExp(d.pattern).test(s))
-      throw new Error(`"${key}" does not match the required pattern`);
-    await d.validate?.(s); // structured check (e.g. CIDR list, existing id) — throws → 400
-    value = s;
+  try {
+    value = await coerceSettingValue(d, rawValue);
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    if (e.status) throw e;
+    const wrapped = new Error(err instanceof Error ? err.message : String(err)) as Error & { status?: number };
+    wrapped.status = 400;
+    throw wrapped;
   }
 
   const now = new Date().toISOString();
@@ -2323,3 +2356,172 @@ export const SETTINGS_LIMITS = {
   MIN_JITTER_PERCENT: BY_KEY.telemetryJitterPercent.min!,
   MAX_JITTER_PERCENT: BY_KEY.telemetryJitterPercent.max!,
 };
+
+// --- Built-in profiles + JSON export/import --------------------------------
+// The profile values live in api/config/profiles.json (data, not code). The
+// activeProfile marker is a regular stored row; applying a profile REPLACES
+// every stored override with the profile's values (all-or-nothing, in a
+// transaction) so a profile is a complete starting point, not a merge.
+
+export interface ProfileSummary {
+  key: string;
+  label: string;
+  description: string;
+  settingCount: number;
+}
+
+/** Metadata of every built-in profile (from the shipped JSON file). */
+export function listProfiles(): ProfileSummary[] {
+  return listBuiltInProfiles();
+}
+
+/** Applies one built-in profile — replaces every stored override in a single transaction. */
+export async function applyProfile(name: string): Promise<{ profile: string; applied: string[] }> {
+  const key = String(name ?? '').trim().toLowerCase();
+  const profile = getBuiltInProfile(key);
+  if (!profile) {
+    const e = new Error(`Unknown settings profile "${name}" — built-ins: ${profileKeys().join(', ')}`) as Error & { status?: number };
+    e.status = 400;
+    throw e;
+  }
+  const oldRows = await db.select({ key: systemSettings.key, value: systemSettings.value }).from(systemSettings);
+  const oldByKey = new Map(oldRows.map((r) => [r.key, r.value]));
+  // Coerce every key BEFORE touching the database — all-or-nothing.
+  const toWrite = new Map<string, SettingValue>();
+  toWrite.set('activeProfile', profile.key);
+  for (const [k, rawValue] of Object.entries(profile.settings)) {
+    const d = BY_KEY[k];
+    if (!d) {
+      const e = new Error(`Built-in profile "${profile.key}" references unknown setting "${k}"`) as Error & { status?: number };
+      e.status = 500;
+      throw e;
+    }
+    toWrite.set(k, await coerceSettingValue(d, rawValue));
+  }
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    await tx.delete(systemSettings);
+    for (const [k, value] of toWrite) {
+      await tx.insert(systemSettings).values({ key: k, value: String(value), updatedAt: now });
+    }
+  });
+  cache = null;
+  // Re-run onChange hooks for keys whose stored value changed — mirrors updateSetting.
+  for (const [k, value] of toWrite) {
+    if (k === 'activeProfile') continue;
+    const d = BY_KEY[k];
+    if (!d || !d.onChange) continue;
+    if (oldByKey.get(k) === String(value)) continue;
+    try {
+      await d.onChange!();
+    } catch (err) {
+      console.error(`[settings] onChange hook for "${k}" failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { profile: profile.key, applied: [...toWrite.keys()] };
+}
+
+export interface ExportSettingsResult {
+  version: 1;
+  exportedAt: string;
+  app: string;
+  profile: string;
+  settings: Record<string, SettingValue>;
+}
+
+/**
+ * Exports settings as a JSON document. `all` = every registry key with its
+ * effective value; `non-default` = keys whose effective value differs from the
+ * descriptor default. The `activeProfile` marker is included as a regular key.
+ */
+export async function exportSettings(mode: 'all' | 'non-default' = 'all'): Promise<ExportSettingsResult> {
+  const values = await getEffectiveValues();
+  const profileName = String(values['activeProfile'] ?? 'default');
+  const settings: Record<string, SettingValue> = {};
+  for (const d of SETTING_DESCRIPTORS) {
+    const v = values[d.key];
+    if (v === undefined) continue;
+    if (mode === 'non-default' && JSON.stringify(v) === JSON.stringify(d.default)) continue;
+    settings[d.key] = v;
+  }
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    app: 'unified-network-manager',
+    profile: profileName,
+    settings,
+  };
+}
+
+export interface ImportSettingsResult {
+  applied: string[];
+}
+
+/**
+ * Imports settings from a JSON document (the export shape, or a flat
+ * { key: value, ... } object). Validation is all-or-nothing: every entry is
+ * validated against the registry first — any failure rejects the whole import
+ * with the list of failures — then the valid entries are written in one
+ * transaction. Importing does NOT remove stored rows for keys that are absent
+ * from the document (it is additive for unknown keys, overwriting only the
+ * imported ones).
+ */
+export async function importSettings(input: unknown): Promise<ImportSettingsResult> {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    const e = new Error('Body must be a settings object: { "settings": { "key": value, ... } } or a flat { "key": value, ... }') as Error & { status?: number };
+    e.status = 400;
+    throw e;
+  }
+  const obj = input as Record<string, unknown>;
+  const raw = obj.settings !== undefined ? obj.settings : obj;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    const e = new Error('Body must carry a "settings" object (or be a flat { "key": value } object)') as Error & { status?: number };
+    e.status = 400;
+    throw e;
+  }
+  const oldRows = await db.select({ key: systemSettings.key, value: systemSettings.value }).from(systemSettings);
+  const oldByKey = new Map(oldRows.map((r) => [r.key, r.value]));
+  const failures: { key: string; reason: string }[] = [];
+  const parsed = new Map<string, SettingValue>();
+  for (const [key, rawValue] of Object.entries(raw as Record<string, unknown>)) {
+    const d = BY_KEY[key];
+    if (!d) {
+      failures.push({ key, reason: 'unknown setting' });
+      continue;
+    }
+    try {
+      parsed.set(key, await coerceSettingValue(d, rawValue));
+    } catch (err) {
+      failures.push({ key, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  if (failures.length > 0) {
+    const e = new Error(`${failures.length} setting(s) rejected — no settings were imported`) as Error & { status?: number; failures?: Array<{ key: string; reason: string }> };
+    e.status = 400;
+    e.failures = failures;
+    throw e;
+  }
+  const now = new Date().toISOString();
+  await db.transaction(async (tx) => {
+    for (const [key, value] of parsed) {
+      await tx
+        .insert(systemSettings)
+        .values({ key, value: String(value), updatedAt: now })
+        .onConflictDoUpdate({ target: systemSettings.key, set: { value: String(value), updatedAt: now } });
+    }
+  });
+  cache = null;
+  // Re-run onChange hooks for keys whose stored value changed — mirrors updateSetting.
+  for (const [key, value] of parsed) {
+    const d = BY_KEY[key];
+    if (!d || !d.onChange) continue;
+    if (oldByKey.get(key) === String(value)) continue;
+    try {
+      await d.onChange!();
+    } catch (err) {
+      console.error(`[settings] onChange hook for "${key}" failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { applied: [...parsed.keys()] };
+}
+

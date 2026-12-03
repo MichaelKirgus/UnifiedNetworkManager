@@ -20,7 +20,9 @@ export class ApiError extends Error {
   details?: string[];
   /** Session-credential candidates — present on `credential_selection_required` errors. */
   candidates?: SessionCredentialCandidate[];
-  constructor(message: string, status: number, fieldErrors?: Record<string, string>, code?: string, candidates?: SessionCredentialCandidate[], details?: string[]) {
+  /** Per-key failure list — present on settings import (400) rejections. */
+  failures?: { key: string; reason: string }[];
+  constructor(message: string, status: number, fieldErrors?: Record<string, string>, code?: string, candidates?: SessionCredentialCandidate[], details?: string[], failures?: { key: string; reason: string }[]) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
@@ -28,6 +30,7 @@ export class ApiError extends Error {
     this.code = code;
     if (candidates) this.candidates = candidates;
     if (details) this.details = details;
+    if (failures) this.failures = failures;
   }
 }
 
@@ -2298,6 +2301,33 @@ export interface SystemSettingsResponse extends SystemSettings {
 }
 
 /** One central system setting (GET /settings). */
+/** One built-in settings profile (metadata — no settings map; see /settings/profiles). */
+export interface ProfileSummary {
+  key: string;
+  label: string;
+  description: string;
+  settingCount: number;
+}
+
+export interface ProfileApplyResult {
+  profile: string;
+  /** Keys whose stored rows were written (incl. the activeProfile marker). */
+  applied: string[];
+}
+
+/** The JSON document produced by GET /settings/export. */
+export interface ExportSettingsDocument {
+  version: 1;
+  exportedAt: string;
+  app: string;
+  profile: string;
+  settings: Record<string, number | string | boolean>;
+}
+
+export interface ImportSettingsResult {
+  applied: string[];
+}
+
 export interface SettingView {
   key: string;
   label: string;
@@ -4415,6 +4445,7 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
     let code: string | undefined;
     let candidates: SessionCredentialCandidate[] | undefined;
     let details: string[] | undefined;
+    let failures: { key: string; reason: string }[] | undefined;
     try {
       const body = await res.json();
       if (body?.error) message = body.error;
@@ -4423,6 +4454,7 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
       if (Array.isArray(body?.candidates)) candidates = body.candidates as SessionCredentialCandidate[];
       if (Array.isArray(body?.details) && body.details.every((d: unknown) => typeof d === 'string')) details = body.details as string[];
       else if (Array.isArray(body?.issues) && body.issues.every((d: unknown) => typeof d === 'string')) details = body.issues as string[]; // log-rule parse rejections
+      if (Array.isArray(body?.failures) && body.failures.every((f: unknown) => f !== null && typeof f === 'object' && typeof (f as { key?: unknown }).key === 'string' && typeof (f as { reason?: unknown }).reason === 'string')) failures = body.failures as { key: string; reason: string }[];
     } catch {
       // ignore body parse errors, fall back to generic message
     }
@@ -4434,7 +4466,7 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
       localStorage.removeItem('accessToken');
       window.location.assign('/login' + (code === 'user_disabled' ? '?reason=disabled' : ''));
     }
-    throw new ApiError(message, res.status, fieldErrors, code, candidates, details);
+    throw new ApiError(message, res.status, fieldErrors, code, candidates, details, failures);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -5811,6 +5843,14 @@ export const api = {
   listSettings: () => apiFetch<SettingsListResponse>('/settings'),
   updateSetting: (key: string, value: number | string | boolean) =>
     apiFetch<{ setting: SettingView }>(`/settings/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ value }) }),
+  // Built-in settings profiles + JSON export/import.
+  listProfiles: () => apiFetch<{ profiles: ProfileSummary[] }>('/settings/profiles'),
+  applyProfile: (name: string) =>
+    apiFetch<ProfileApplyResult>('/settings/profiles/apply', { method: 'POST', body: JSON.stringify({ name }) }),
+  exportSettingsJSON: (mode: 'all' | 'non-default' = 'non-default') =>
+    apiFetch<ExportSettingsDocument>(`/settings/export?mode=${encodeURIComponent(mode)}`),
+  importSettings: (document: unknown) =>
+    apiFetch<ImportSettingsResult>('/settings/import', { method: 'POST', body: JSON.stringify(document) }),
   resetSetting: (key: string) =>
     apiFetch<{ setting: SettingView }>(`/settings/${encodeURIComponent(key)}`, { method: 'DELETE' }),
   /** Registered plugin instances advertising a capability — feeds the provider comboboxes. */

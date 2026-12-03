@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
-import { api, PluginProviderOption, RetentionPolicy, SettingView } from '../api/client';
+import { api, ApiError, PluginProviderOption, RetentionPolicy, SettingView } from '../api/client';
 import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
-import { ChevronDown, ChevronRight, RotateCcw, Save, Settings2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, Layers, RotateCcw, Save, Settings2, Upload, X } from 'lucide-react';
 import { COUNTRIES, countryName } from '../utils/countries';
 
 /** Compact duration for seconds values ("1 h" / "30 min"). */
@@ -305,13 +305,65 @@ function SettingEditor({
 export default function Settings() {
   const queryClient = useQueryClient();
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
-
   const settingsQuery = useQuery({
     queryKey: ['settings'],
     queryFn: api.listSettings,
   });
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['settings'] });
+  const settings = settingsQuery.data?.settings ?? [];
+
+  // Built-in settings profiles (data-driven from api/config/profiles.json).
+  const profilesQ = useQuery({ queryKey: ['profiles'], queryFn: api.listProfiles });
+  const activeProfile = String(settings?.find((s) => s.key === 'activeProfile')?.value ?? 'default');
+  const [profilePick, setProfilePick] = useState<string>('');
+  const effectiveProfile = profilePick || activeProfile;
+  const applyMutation = useMutation({
+    mutationFn: (name: string) => api.applyProfile(name),
+    onSuccess: () => {
+      setProfilePick('');
+      invalidate();
+    },
+  });
+  const [importState, setImportState] = useState<{ ok: boolean; message: string; failures?: { key: string; reason: string }[] } | null>(null);
+  const onImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportState(null);
+    try {
+      const text = await file.text();
+      let doc: unknown;
+      try {
+        doc = JSON.parse(text);
+      } catch {
+        throw new Error('Not valid JSON — expected a settings export document');
+      }
+      const out = await api.importSettings(doc);
+      setImportState({ ok: true, message: `Imported ${out.applied.length} setting(s) — imported keys overwrite existing overrides; untouched keys keep their values.` });
+      invalidate();
+    } catch (err) {
+      const failures = err instanceof ApiError ? err.failures : undefined;
+      setImportState({ ok: false, message: err instanceof Error ? err.message : 'Import failed', failures });
+    }
+  };
+  const downloadSettings = async (mode: 'all' | 'non-default') => {
+    try {
+      const doc = await api.exportSettingsJSON(mode);
+      const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `unm-settings-${mode}-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setImportState({ ok: false, message: err instanceof Error ? err.message : 'Export failed' });
+    }
+  };
+
 
   const updateMutation = useMutation({
     mutationFn: ({ key, value }: { key: string; value: number | string | boolean }) => api.updateSetting(key, value),
@@ -323,7 +375,6 @@ export default function Settings() {
   });
 
   const canWrite = can('system:write');
-  const settings = settingsQuery.data?.settings ?? [];
 
   // Provider comboboxes — one query per capability the registry uses for a
   // setting value (currently fileRepo + webFetch). Disabled until we know the
@@ -471,6 +522,90 @@ export default function Settings() {
       }
     >
       <div className="space-y-4">
+        <section className="rounded-md border border-border bg-card shadow-sm">
+          <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+            <Layers className="h-4 w-4 text-muted-foreground" />
+            <h2 className="text-sm font-semibold text-foreground">Settings profiles</h2>
+            <span className="ml-auto text-xs text-faint">built-in · data-driven (api/config/profiles.json)</span>
+          </div>
+          <div className="space-y-3 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                aria-label="Settings profile"
+                value={effectiveProfile}
+                onChange={(e) => setProfilePick(e.target.value)}
+                className="rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+              >
+                {(profilesQ.data?.profiles ?? []).map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.label}{p.key === 'default' ? ' — reset everything' : ` — ${p.settingCount} keys`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => applyMutation.mutate(effectiveProfile)}
+                disabled={!canWrite || applyMutation.isPending || !effectiveProfile}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              >
+                {applyMutation.isPending ? 'Applying…' : 'Apply profile'}
+              </button>
+              <span className="text-xs text-faint">
+                Active: <span className="font-medium text-foreground">{activeProfile}</span>
+              </span>
+            </div>
+            <p className="text-xs leading-relaxed text-secondary">
+              <strong className="text-foreground">Apply</strong> replaces every stored override with the profile&apos;s values in one transaction — you will need to re-apply your custom settings afterwards.
+              The Default profile clears everything back to the defaults.
+              The profile values live in a JSON file (api/config/profiles.json) — edit the file to change them, no code change needed.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void downloadSettings('non-default')}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+              >
+                <Download className="h-4 w-4" /> Export modified
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadSettings('all')}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+              >
+                <Download className="h-4 w-4" /> Export all
+              </button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+                <Upload className="h-4 w-4" /> Import JSON
+                <input type="file" accept="application/json,.json" hidden onChange={onImportFile} />
+              </label>
+            </div>
+            {importState && (
+              <div role="status" className={`text-xs ${importState.ok ? 'text-success' : 'text-danger'}`}>
+                {importState.message}
+                {importState.failures && importState.failures.length > 0 && (
+                  <ul className="mt-1 list-disc pl-5">
+                    {importState.failures.map((f) => (
+                      <li key={f.key}>
+                        <span className="font-mono">{f.key}</span> — {f.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            {applyMutation.isSuccess && (
+              <div role="status" className="text-xs text-success">
+                Applied {applyMutation.data.profile} ({applyMutation.data.applied.length} keys).
+              </div>
+            )}
+            {applyMutation.isError && (
+              <div role="alert" className="text-xs text-danger">
+                {applyMutation.error instanceof Error ? applyMutation.error.message : 'Failed to apply profile'}
+              </div>
+            )}
+          </div>
+        </section>
+
         <section className="rounded-md border border-border bg-card shadow-sm">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
             <Settings2 className="h-4 w-4 text-muted-foreground" />
