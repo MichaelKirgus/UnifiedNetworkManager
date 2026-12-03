@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower } from 'lucide-react';
 import { Layout } from '../components/Layout';
@@ -146,7 +146,7 @@ function CountryCell({ row }: { row: FlowInternetCountry }) {
  * samples (5-minute / hourly rollups). Gated by `flows:read`.
  */
 export default function Flows() {
-  const [range, setRange] = useState<TimeRangeValue>('24h');
+  const [range, setRange] = useState<TimeRangeValue>('6h');
   // Site filter — '' = all sites. Options come from /sites (gated on sites:read).
   const [siteId, setSiteId] = useState('');
   // Port drilldown — click a talker IP to scope the port tables to that host.
@@ -154,6 +154,37 @@ export default function Flows() {
   // Page tabs (Mail/Security pattern) — one long scroll was hard to read with
   // live traffic; each view group gets its own tab. Filters stay global above.
   const [tab, setTab] = useState<'traffic' | 'internet' | 'map' | 'networks' | 'security' | 'collectors'>('traffic');
+
+  // The Flows defaults come from central settings (system:read) so the page
+  // opens on the configured range/site instead of hard-coded 24h / all sites.
+  // Users without system:read keep the 6h / all-sites fallback.
+  const settingsQ = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => api.listSettings(),
+    enabled: can('system:read'),
+    staleTime: 60_000,
+  });
+  const flowsDefaults = useMemo(() => {
+    if (!settingsQ.data) return null;
+    const settings = settingsQ.data.settings;
+    const rangeRaw = settings.find((s) => s.key === 'flowsDefaultTimeRange')?.value;
+    const siteRaw = settings.find((s) => s.key === 'flowsDefaultSiteId')?.value;
+    const PRESETS: TimeRangeValue[] = ['all', '15m', '1h', '6h', '24h', '7d', '30d'];
+    return {
+      range:
+        typeof rangeRaw === 'string' && PRESETS.includes(rangeRaw as TimeRangeValue)
+          ? (rangeRaw as TimeRangeValue)
+          : '6h' as TimeRangeValue,
+      siteId: typeof siteRaw === 'string' ? siteRaw : '',
+    };
+  }, [settingsQ.data]);
+  const defaultsApplied = useRef(false);
+  useEffect(() => {
+    if (!flowsDefaults || defaultsApplied.current) return;
+    defaultsApplied.current = true;
+    setRange(flowsDefaults.range);
+    setSiteId(flowsDefaults.siteId);
+  }, [flowsDefaults]);
 
   // Memoized per range so query keys stay stable across re-renders. The Map
   // tab takes from/to as props (part of its query key) — recomputing fresh ISO

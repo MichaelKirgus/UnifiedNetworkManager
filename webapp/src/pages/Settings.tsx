@@ -2,7 +2,7 @@ import { useState, type ChangeEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
-import { api, ApiError, PluginProviderOption, RetentionPolicy, SettingView } from '../api/client';
+import { api, ApiError, PluginProviderOption, RetentionPolicy, SettingView, Site } from '../api/client';
 import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { ChevronDown, ChevronRight, Download, Layers, RotateCcw, Save, Settings2, Upload, X } from 'lucide-react';
@@ -78,6 +78,7 @@ function SettingEditor({
   onSave,
   providers,
   policies,
+  sites,
 }: {
   setting: SettingView;
   canWrite: boolean;
@@ -87,6 +88,8 @@ function SettingEditor({
   providers?: PluginProviderOption[];
   /** Retention policies for `setting.retentionPolicyPicker` — undefined while loading. */
   policies?: RetentionPolicy[];
+  /** Sites for `setting.sitePicker` — undefined while loading. */
+  sites?: Site[];
 }) {
   const [draft, setDraft] = useState<string>(String(setting.value));
 
@@ -141,6 +144,55 @@ function SettingEditor({
             </option>
           ))}
           {!known && draft !== '' && <option value={draft}>{draft} (not registered)</option>}
+        </select>
+        {dirty && (
+          <>
+            <button
+              type="button"
+              onClick={() => onSave(draft)}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" />
+              {saving ? 'Saving…' : 'Save'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDraft(String(setting.value))}
+              disabled={saving}
+              className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted disabled:opacity-50"
+            >
+              <X className="h-4 w-4" />
+              Cancel
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // Site settings render a combobox of managed sites — the empty value keeps
+  // its "all sites" meaning, so it stays an explicit option.
+  if (setting.sitePicker) {
+    if (!sites) {
+      return <span className="text-xs text-faint">Loading sites…</span>;
+    }
+    const known = sites.some((s) => s.id === draft);
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={draft}
+          disabled={saving}
+          onChange={(e) => setDraft(e.target.value)}
+          className="w-96 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+        >
+          <option value="">All sites</option>
+          {sites.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+          {!known && draft !== '' && <option value={draft}>{draft} (unknown site)</option>}
         </select>
         {dirty && (
           <>
@@ -382,6 +434,7 @@ export default function Settings() {
   const needsFileRepo = settings.some((s) => s.pluginCapability === 'fileRepo');
   const needsWebFetch = settings.some((s) => s.pluginCapability === 'webFetch');
   const needsRetentionPicker = settings.some((s) => s.retentionPolicyPicker);
+  const needsSitePicker = settings.some((s) => s.sitePicker);
   const fileRepoProvidersQ = useQuery({
     queryKey: ['plugin-providers', 'fileRepo'],
     queryFn: () => api.listPluginProviders('fileRepo'),
@@ -397,6 +450,11 @@ export default function Settings() {
     queryFn: () => api.listRetentionPolicies(),
     enabled: needsRetentionPicker,
   });
+  const sitesQ = useQuery({
+    queryKey: ['sites'],
+    queryFn: () => api.sites(),
+    enabled: needsSitePicker,
+  });
 
   /** Display name for a plugin-instance setting value ('' → Auto; unknown id → shortened). */
   const providerLabel = (cap: 'fileRepo' | 'webFetch', id: string): string => {
@@ -411,6 +469,13 @@ export default function Settings() {
     if (!id) return 'None';
     const p = retentionPoliciesQ.data?.policies.find((x) => x.id === id);
     return p ? p.name : id.length > 12 ? `${id.slice(0, 8)}…` : id;
+  };
+
+  /** Display name for a site setting value ('' → All sites; unknown id → shortened). */
+  const siteLabel = (id: string): string => {
+    if (!id) return 'All sites';
+    const s = sitesQ.data?.find((x) => x.id === id);
+    return s ? s.name : id.length > 12 ? `${id.slice(0, 8)}…` : id;
   };
 
   const toggle = (key: string) =>
@@ -472,6 +537,7 @@ export default function Settings() {
         <span className="font-mono text-sm">
           {row.pluginCapability && typeof row.value === 'string' ? providerLabel(row.pluginCapability, row.value)
             : row.retentionPolicyPicker && typeof row.value === 'string' ? retentionLabel(row.value)
+              : row.sitePicker && typeof row.value === 'string' ? siteLabel(row.value)
               : fmtValue(row.value, row.unit)}
           {row.isModified && <span className="ml-1.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg">modified</span>}
         </span>
@@ -485,6 +551,7 @@ export default function Settings() {
         <span className="font-mono text-sm text-muted-foreground">
           {row.pluginCapability && typeof row.defaultValue === 'string' ? providerLabel(row.pluginCapability, row.defaultValue)
             : row.retentionPolicyPicker && typeof row.defaultValue === 'string' ? retentionLabel(row.defaultValue)
+              : row.sitePicker && typeof row.defaultValue === 'string' ? siteLabel(row.defaultValue)
               : fmtValue(row.defaultValue, row.unit)}
         </span>
       ),
@@ -639,6 +706,7 @@ export default function Settings() {
                           : undefined
                     }
                     policies={row.retentionPolicyPicker ? retentionPoliciesQ.data?.policies : undefined}
+                    sites={row.sitePicker ? sitesQ.data : undefined}
                   />
                 </div>
               );

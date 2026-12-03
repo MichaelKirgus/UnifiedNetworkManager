@@ -2347,6 +2347,8 @@ export interface SettingView {
   pluginCapability?: 'fileRepo' | 'webFetch' | null;
   /** Set when the value is a retention-policy id — render a policy combobox (GET /files/retention-policies); empty = no default. */
   retentionPolicyPicker?: boolean | null;
+  /** Set when the value is a site id — render a site combobox (GET /sites); empty = all sites. */
+  sitePicker?: boolean | null;
 }
 
 export interface SettingsListResponse {

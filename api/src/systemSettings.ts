@@ -60,6 +60,12 @@ export interface SettingDescriptor {
    * instead of a free-text input. The empty value means "no default policy".
    */
   retentionPolicyPicker?: boolean;
+  /**
+   * When set, this value is a site id and the Settings page renders a combobox
+   * of existing sites (fetched via GET /sites) instead of a free-text input.
+   * The empty value means "no default".
+   */
+  sitePicker?: boolean;
   /** When true, this value is injected into plugins via x-unm-global-settings. */
   exposeToPlugins?: boolean;
   /**
@@ -98,6 +104,8 @@ export interface SettingView {
   pluginCapability?: 'fileRepo' | 'webFetch';
   /** Set when the value is a retention-policy id — the UI renders a policy combobox. */
   retentionPolicyPicker?: boolean;
+  /** Set when the value is a site id — the UI renders a site combobox. */
+  sitePicker?: boolean;
 }
 
 // --- The registry -----------------------------------------------------------
@@ -692,6 +700,38 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     validate: (v) => { parseCidrList(v); }, // throws on a malformed CIDR → 400
     help:
       'Optional comma-separated IPv4 CIDR blocks classified as EXTERNAL (internet) even when they fall inside "Flow internal IP ranges" or an inventoried network — e.g. a public block you own but want counted as egress ("203.0.113.0/24"). Carve-outs beat the broad range/network matches, but an IP that is a known device (exact inventory hit) still counts as internal. Empty = no carve-outs.',
+  },
+  {
+    key: 'flowsDefaultTimeRange',
+    label: 'Default time range',
+    type: 'string',
+    category: 'Flows',
+    pattern: '^(all|15m|1h|6h|24h|7d|30d)$',
+    default: '6h',
+    envVar: 'FLOWS_DEFAULT_TIME_RANGE',
+    help:
+      'Preset time range pre-selected on the Flows page. 24h means scanning a day of flow traffic — on big networks that is hundreds of thousands of events, slow page loads and laggy charts; 6h (the default) is plenty for operational questions. Shorter ranges show more recent detail at the cost of history; longer ranges are better for trend checks on quiet networks.',
+  },
+  {
+    key: 'flowsDefaultSiteId',
+    label: 'Default site',
+    type: 'string',
+    category: 'Flows',
+    default: '',
+    envVar: 'FLOWS_DEFAULT_SITE_ID',
+    maxLength: 128,
+    sitePicker: true,
+    validate: async (value) => {
+      if (!value.trim()) return; // empty = all sites
+      const row = await db.query.sites.findFirst({ where: (t) => eq(t.id, value) });
+      if (!row) {
+        const e = new Error('"flowsDefaultSiteId" must reference an existing site');
+        (e as { status?: number }).status = 400;
+        throw e;
+      }
+    },
+    help:
+      'Site pre-selected in the site filter on the Flows page — the Flows page opens scoped to this site instead of every site. Empty = all sites (the default). Change this if you mostly watch one location and want the page to open there.',
   },
 
   // Reverse-DNS enrichment of flow endpoints (utils/reverseDns.ts + workers).
@@ -2229,6 +2269,7 @@ function viewFor(d: SettingDescriptor, values: Record<string, SettingValue>): Se
     pattern: d.pattern,
     pluginCapability: d.pluginCapability,
     retentionPolicyPicker: d.retentionPolicyPicker,
+    sitePicker: d.sitePicker,
     value,
     defaultValue,
     isModified: value !== defaultValue,
