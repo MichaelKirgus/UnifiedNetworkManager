@@ -10161,6 +10161,169 @@ paths:
         '403':
           description: Missing system:read permission
 
+  /settings/profiles:
+    get:
+      tags: [System]
+      summary: List built-in settings profiles
+      description: >-
+        Every shipped built-in profile as metadata (key, label, description,
+        settingCount) — no settings map. Requires permission `system:read`.
+      responses:
+        '200':
+          description: Built-in profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profiles]
+                properties:
+                  profiles:
+                    type: array
+                    items:
+                      type: object
+                      required: [key, label, description, settingCount]
+                      properties:
+                        key: { type: string, description: "Stable key — matches the shipped JSON object key" }
+                        label: { type: string, description: "Human-readable label" }
+                        description: { type: string, description: "Human-readable description" }
+                        settingCount: { type: integer, description: "Number of settings the profile applies" }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing system:read permission
+
+  /settings/profiles/apply:
+    post:
+      tags: [System]
+      summary: Apply a built-in profile
+      description: >-
+        Applies one built-in profile — replaces every stored override with the
+        profile's values (all-or-nothing, transactional). Requires permission
+        `system:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, description: "Built-in profile key (case-insensitive, e.g. balanced)" }
+      responses:
+        '200':
+          description: Profile applied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [profile, applied]
+                properties:
+                  profile: { type: string, description: "Applied profile key (normalized lowercase)" }
+                  applied:
+                    type: array
+                    items: { type: string }
+                    description: "Every key written by the profile (includes activeProfile), in write order"
+        '400':
+          description: Unknown profile key
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing system:write permission
+
+  /settings/export:
+    get:
+      tags: [System]
+      summary: Export settings as JSON
+      description: >-
+        Downloads the effective settings as a JSON document. `mode=all` includes
+        every registry key with its effective value; `mode=non-default` (the
+        default) includes only keys whose effective value differs from the
+        descriptor default. Requires permission `system:read`.
+      parameters:
+        - name: mode
+          in: query
+          required: false
+          description: "all = every key; non-default = keys differing from the descriptor default (default)"
+          schema:
+            type: string
+            enum: [all, non-default]
+            default: non-default
+      responses:
+        '200':
+          description: Settings export (application/json attachment)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, exportedAt, app, profile, settings]
+                properties:
+                  version: { type: integer, const: 1 }
+                  exportedAt: { type: string, format: date-time }
+                  app: { type: string, description: "Always unified-network-manager" }
+                  profile: { type: string, description: "The active profile marker (or default)" }
+                  settings:
+                    type: object
+                    description: "Setting key → effective value (string, number or boolean)"
+                    additionalProperties:
+                      description: "The effective value"
+                      oneOf: [{ type: string }, { type: number }, { type: boolean }]
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing system:read permission
+
+  /settings/import:
+    post:
+      tags: [System]
+      summary: Import settings from a JSON document
+      description: >-
+        Imports settings from a JSON document (the export shape with a
+        `settings` object, or a flat { key: value } object). Validation is
+        all-or-nothing across every key — any failure rejects the whole import
+        with the list of failures — then the valid entries are written in one
+        transaction. Additive for unknown keys absent from the document;
+        overwrites only the imported keys. Requires permission `system:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "Either { settings: { key: value, ... } } (export shape) or a flat { key: value, ... }"
+              additionalProperties: true
+      responses:
+        '200':
+          description: Settings imported
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applied]
+                properties:
+                  applied:
+                    type: array
+                    items: { type: string }
+                    description: "Every setting key written by the import"
+        '400':
+          description: "Validation failed — no settings were imported (per-key failures listed), or a malformed body"
+          content:
+            application/json:
+              examples:
+                validationFailures:
+                  summary: Per-key validation failures
+                  value:
+                    error: "3 setting(s) rejected — no settings were imported"
+                    failures:
+                      - { key: telemetryMaxConcurrency, reason: "Value must be between 1 and 128" }
+                malformedBody:
+                  summary: Malformed body
+                  value:
+                    error: "Body must carry a settings object (or be a flat { key: value } object)"
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing system:write permission
+
   /settings/{key}:
     put:
       tags: [System]
