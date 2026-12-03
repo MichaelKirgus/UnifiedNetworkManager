@@ -29,7 +29,7 @@ One control plane for a mixed-vendor estate — here's what that looks like in p
 ## Features
 
 - **Open API** — vendor-neutral REST contract in [`openapi/`](openapi/unified-network-manager.openapi.yaml), validated at runtime on every request.
-- **Plugin system** — vendor adapters are independent microservices that self-register with the API; a device can carry **multiple plugins at once**, each with its own credentials. All 28 shipped plugins: [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin system** — vendor adapters are independent microservices that self-register with the API; a device can carry **multiple plugins at once**, each with its own credentials. All 29 shipped plugins: [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Authentication with RBAC + 2FA** — JWT auth, DB-backed roles, TOTP/passkey for privileged operations (gate AMRs configurable per user, incl. a per-user `token` grant for service accounts); credential verification delegated to the pluggable basic-auth identity provider.
 - **Secrets management** — device credentials encrypted at rest by the pluggable secrets-provider plugin (the API only ever stores ciphertext); generatable types (WireGuard keys, tunnel PSKs, OpenVPN CA) creatable from the UI or as part of a plan.
 - **Configuration workflows** — single-device config jobs plus multi-step [plans](docs/PLANS-AUTOMATIONS.md): dependencies, token substitution between step results, pre-write snapshots and secret provisioning.
@@ -72,7 +72,7 @@ flowchart LR
 - **Plugin runtime** — each plugin advertises itself via `/discover` (identity, capabilities, options, actions, device-model catalog). The API caches descriptors and injects effective settings as an `x-unm-settings` JSON header on every call it makes to a plugin.
 - **Telemetry pipeline** — normalized metrics + inventory ride in one `telemetry` row per poll; the API fans inventory out into the cross-device `networks`, `hosts`, `routes`, and tunnel tables.
 
-The repository contains `api/` (Express + Drizzle + Postgres), `webapp/` (React SPA), `plugins/` (28 vendor adapters), `packages/plugin-sdk/`, `mcp/` and the OpenAPI contract in `openapi/` — full layout, dev setup and build workflow: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+The repository contains `api/` (Express + Drizzle + Postgres), `webapp/` (React SPA), `plugins/` (29 vendor adapters), `packages/plugin-sdk/`, `mcp/` and the OpenAPI contract in `openapi/` — full layout, dev setup and build workflow: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Getting started
 
@@ -101,7 +101,7 @@ before you can use anything else. There is no skip — once the wizard completes
 
 | Document | What it covers |
 |----------|----------------|
-| [docs/PLUGINS.md](docs/PLUGINS.md) | **Plugin catalog** — all 28 shipped plugins with supported vendors & devices, plus how the plugin model works (multi-IP addressing, log pipeline, multi-instance deployments) |
+| [docs/PLUGINS.md](docs/PLUGINS.md) | **Plugin catalog** — all 29 shipped plugins with supported vendors & devices, plus how the plugin model works (multi-IP addressing, log pipeline, multi-instance deployments) |
 | [docs/PLUGIN-DEVELOPMENT.md](docs/PLUGIN-DEVELOPMENT.md) | The plugin developer guide — contract, SDK usage, settings loop, discovery, deployment |
 | [docs/PERMISSIONS.md](docs/PERMISSIONS.md) | Full RBAC reference — every permission, the API route → permission map, inline gates and webapp page guards |
 | [docs/INTENTS.md](docs/INTENTS.md) | Plan intents reference — the per-plugin building blocks plans are made of |
@@ -112,11 +112,14 @@ before you can use anything else. There is no skip — once the wizard completes
 | [docs/BACKUP-REPLICATION.md](docs/BACKUP-REPLICATION.md) | Backups, restore and cross-instance replication (incl. secret portability + dev → prod recipe) |
 | [docs/RADIUS-FAILOVER.md](docs/RADIUS-FAILOVER.md) | FreeRADIUS sidecar — WiFi EAP-TLS, accounting and failover/replication |
 | [docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md) | Remote access via nginx / Caddy / Cloudflare examples |
+| [docs/FLOWS.md](docs/FLOWS.md) | Flow telemetry ingestion (sFlow/NetFlow), rollups, country attribution and security detectors |
+| [docs/LOG-RULES.md](docs/LOG-RULES.md) | Sigma-based detection over ingested device logs (planned) |
+| [docs/POSTGRES-STALL-RESILIENCE.md](docs/POSTGRES-STALL-RESILIENCE.md) | Postgres-stall resilience — L1–L5 guard layers, tunable settings and multi-replica analysis |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Repository layout, hot-reload dev setup, build workflow and key API environment variables |
 
 ## Security model
 
-RBAC (~58 permissions — full catalog in [docs/PERMISSIONS.md](docs/PERMISSIONS.md)), mandatory 2FA for privileged operations (per-user gate AMRs — `totp`, `webauthn`, and a per-user-only `token` grant for service accounts), secrets encrypted at rest by the pluggable secrets provider (the API only ever stores ciphertext), and long-lived API tokens with per-token permission narrowing.
+RBAC (~53 permissions — full catalog in [docs/PERMISSIONS.md](docs/PERMISSIONS.md)), mandatory 2FA for privileged operations (per-user gate AMRs — `totp`, `webauthn`, and a per-user-only `token` grant for service accounts), secrets encrypted at rest by the pluggable secrets provider (the API only ever stores ciphertext), and long-lived API tokens with per-token permission narrowing.
 
 > **Keep UNM off the public internet** — it holds credentials for every device and can write their configuration (firewalls included). Expose only via VPN or an authenticated reverse proxy (TLS termination + auth): [docs/SECURITY.md](docs/SECURITY.md) and [docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md).
 

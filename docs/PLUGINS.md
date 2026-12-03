@@ -1,6 +1,6 @@
 # Plugin catalog — supported vendors & devices
 
-UNM ships **28 plugins** as independent microservices (one directory each under `plugins/`, plus `_template/` as the scaffold for new ones). Every plugin speaks one common contract and self-registers with the API on boot, so adding a device family never means touching the core — see [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) for how to build your own.
+UNM ships **29 plugins** as independent microservices (one directory each under `plugins/`, plus `_template/` as the scaffold for new ones). Every plugin speaks one common contract and self-registers with the API on boot, so adding a device family never means touching the core — see [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) for how to build your own.
 
 A device can carry **multiple plugins at once** (e.g. generic SNMP + a vendor plugin), each with its own credentials; exactly one is *primary*. Every plugin also supports multi-instance deployments (`PLUGIN_INSTANCE_ID`) for remote sites.
 
@@ -21,6 +21,7 @@ A device can carry **multiple plugins at once** (e.g. generic SNMP + a vendor pl
 | Zabbix Plugin | `plugins/zabbix/` | Zabbix | Any Zabbix server as an external inventory source | monitoring, inventorySync |
 | netcup SCP Plugin | `plugins/netcup-scp/` | netcup | netcup VPS fleet via the SCP REST API (one Bearer token per account) | monitoring (server + task tables), inventory (networks from VM interface IP aliases, firewall rules from interface policies), configuration (~20 plan-gated actions: power, hostname/nickname, snapshots, rescue system, ISO attach/detach, OS image setup, firewall policy CRUD + apply, rDNS, task cancellation — with pre-change rollback snapshot), planning |
 | WLED Plugin | `plugins/wled/` | WLED | Any WLED light controller (ESP8266/ESP32) over its plain-HTTP JSON API — monitoring is credential-free; optional PIN slot for rename/firmware upload on protected units | monitoring, configuration (firmware update/revert, rename, on/brightness), planning, updates (GitHub release feed via web-fetch broker → one-click apply), quickActions |
+| Shelly Plugin | `plugins/shelly/` | Shelly | Smart plugs, relays, switches & sensors across all generations — Gen1 (ESP8266, legacy REST over fw 3.x–4.x) and Gen2+ (Plus/Pro/Wave/Gen3/Gen4, JSON-RPC 2.0 over fw 1.x/2.x+), auto-detected at runtime | monitoring (firmware, uptime, RAM/flash, relays, power meters, WLAN), updates (firmware update rows, stable/beta stage), quickActions (`shelly.firmware.update`, `shelly.reboot`), planning (fan-out firmware updates with settle wait + inventory refresh) |
 
 ## Generic & platform adapters
 

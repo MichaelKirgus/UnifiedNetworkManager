@@ -49,7 +49,7 @@ chunked at 2,500 rows); it runs once per hour on the leader only and is
 bounded by the row count of one day's aggregates — acceptable for now, and it
 can no longer hang the process even if it misbehaves (L1 + L3).
 
-### Tunable guards (v0.19.4)
+### Tunable guards (v0.19.4; extended v0.19.9)
 
 Every timeout/limit in the table above is a **system setting** — visible in
 Settings UI, changeable at runtime, with env overrides for deployment-level
@@ -66,6 +66,7 @@ previously hard-coded value.
 | `geoipBackfillChunkSize` | GeoIP | 100 IPs/chunk | 10–5,000 | — |
 | `flowSecuritySeenSetTimeoutMs` | Flows | 120 s | 10 s–60 min | `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS` |
 | `rdnsWriteBackTimeoutMs` | Flows | 300 s | 10 s–60 min | `UNM_RDNS_WRITE_BACK_TIMEOUT_MS` |
+| `securityEventsMaxRowsPerRequest` | Security | 5,000 rows/request | 50–10,000 | `UNM_SECURITY_EVENTS_MAX_ROWS_PER_REQUEST` |
 
 Semantics:
 
@@ -143,7 +144,7 @@ damage to a failed beat instead of a process death.
   defaults (`GEO_BACKFILL_DISCOVERY_TIMEOUT_MS`,
   `GEO_BACKFILL_STATEMENT_TIMEOUT_MS`,
   `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS`, `UNM_RDNS_WRITE_BACK_TIMEOUT_MS`,
-  `UNM_WORKER_START_STAGGER_MS`).
+  `UNM_WORKER_START_STAGGER_MS`, `UNM_SECURITY_EVENTS_MAX_ROWS_PER_REQUEST`).
 - Kill switches unchanged: `geoipEnabled=false`, `rdnsEnabled=false` in
   `system_settings`.
 - Troubleshooting: every worker row on the Workers & HA page has a

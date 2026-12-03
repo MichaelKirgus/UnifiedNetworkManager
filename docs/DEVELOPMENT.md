@@ -10,7 +10,7 @@ For people working on UNM itself (or extending it): what lives where, how to run
 | `webapp/` | React 18 + Vite + Tailwind SPA (login, devices, plans, networks, hosts, routes, tunnels, Wi-Fi, flows, logs, plugins, secrets, sites, users, roles, tokens) |
 | `packages/plugin-sdk/` | Shared TypeScript SDK for plugins (`@unm/plugin-sdk`): HTTP server scaffolding (incl. auto-mounted self-metrics `/metrics`), settings reading, API client, structured logger |
 | `packages/snmp-client/` | Shared net-snmp CLI wrapper used by the SNMP + LANCOM plugins |
-| `plugins/` | One microservice per vendor adapter — 28 plugins in total. The full list with supported vendors & devices lives in [PLUGINS.md](PLUGINS.md); `_template/` is the scaffold for new plugins |
+| `plugins/` | One microservice per vendor adapter — 29 plugins in total. The full list with supported vendors & devices lives in [PLUGINS.md](PLUGINS.md); `_template/` is the scaffold for new plugins |
 | `plugins/basic-auth/` | Identity provider plugin — local users + TOTP verification on behalf of the API (swappable via `AUTH_PLUGIN_ID`) |
 | `plugins/secrets-provider/` | Secrets provider plugin — encryption at rest (owns `MASTER_KEY`) + key/cert generation (swappable via `SECRETS_PLUGIN_ID`) |
 | `mcp/` | MCP server exposing the OpenAPI operations as tools (+ read-only SQL & plugin probes on a gated debug endpoint) — see [MCP.md](MCP.md) |

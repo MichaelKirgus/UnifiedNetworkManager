@@ -10,7 +10,7 @@ How UNM protects itself and the devices it manages: RBAC, 2FA, secrets handling,
 - **SNMP transport** — SNMP queries run in-process over native UDP (`@unm/snmp-client` on the `net-snmp` npm package); credentials (community strings, USM passphrases) are never passed as command-line arguments or written to logs. DES privacy is rejected at credential-validation time (Node ≥17 OpenSSL dropped it) — use AES.
 - **API tokens** — long-lived bearer tokens (`unm_…`) for agents/scripts, self-service on the Tokens page or `POST /v1/tokens`, with per-token permission narrowing. A token session passes the privileged-action gate only when its user's policy grants `token` in `gateAmrs` (per-user opt-in).
 
-The full catalog — all ~58 permissions, the API route → permission map, inline gates (secrets personal area, self-vs-other credential ops) and webapp page guards — is documented in [PERMISSIONS.md](PERMISSIONS.md).
+The full catalog — all ~53 permissions, the API route → permission map, inline gates (secrets personal area, self-vs-other credential ops) and webapp page guards — is documented in [PERMISSIONS.md](PERMISSIONS.md).
 
 ## Network exposure — keep it off the public internet
 
