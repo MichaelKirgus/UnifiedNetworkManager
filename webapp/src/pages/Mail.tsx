@@ -421,7 +421,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
 
   const [form, setForm] = useState<MailboxForm>(() => ({
     deviceId: row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId ?? '',
-    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId))?.pluginId ?? '',
+    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId))?.pluginId ?? '',
     domain: row?.domain ?? state.presetDomain ?? domains[0]?.domain ?? '',
     localPart: row?.localPart ?? '',
     name: row?.name ?? '',
@@ -647,7 +647,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
 
   const [form, setForm] = useState<AliasForm>(() => ({
     deviceId: row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId ?? '',
-    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId))?.pluginId ?? '',
+    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId))?.pluginId ?? '',
     address: row?.address ?? '',
     goto: row?.goto ?? (presetMailbox ? `${presetMailbox.username}@${presetMailbox.domain}` : ''),
     sogoVisible: true,
