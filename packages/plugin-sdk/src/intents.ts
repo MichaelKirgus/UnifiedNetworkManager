@@ -51,8 +51,51 @@ export const INTENT_DNS_RENAME = 'dns.rename' as const;
  */
 export const INTENT_CONTAINERS_IMAGE_SET = 'containers.image.set' as const;
 
+// ---------------------------------------------------------------------------
+// Firewall rules — the cross-vendor abstraction for rule CRUD
+// ---------------------------------------------------------------------------
+/**
+ * Canonical intent ids for firewall rule management — the cross-vendor
+ * abstraction behind UNM's Firewall page: create, update, enable/disable and
+ * delete filter rules. Every plugin that owns a firewall rule set implements
+ * these under the same id + a COMPATIBLE subset of this schema, so the webapp
+ * can drive every vendor through one code path:
+ *
+ *   - the action id is identical everywhere (`firewall.rule.add`, …),
+ *   - the input is the flat canonical shape below (vendorRuleId for updates,
+ *     not vendor-local names), so the webapp never sniffs vendors,
+ *   - identity flows the wrong way round deliberately: the read model supplies
+ *     `vendorRuleId` (OPNsense uuid / RouterOS .id / uci `fw4:@rule[N]`) and the
+ *     plugin maps it onto its native id in `execute`.
+ *
+ * Identity semantics differ per vendor and are documented per vendor:
+ *   - OPNsense (filter): vendorRuleId = uuid; staged — the webapp runs mutate
+ *     step(s) then a trailing `firewall.apply`.
+ *   - RouterOS: vendorRuleId = `.id` (read model); immediate; identity by
+ *     comment for add (rules have no name field).
+ * The read model (`FirewallRuleRow`) stores the same flat shape.
+ */
+export const INTENT_FIREWALL_RULE_ADD = 'firewall.rule.add' as const;
+export const INTENT_FIREWALL_RULE_UPDATE = 'firewall.rule.update' as const;
+export const INTENT_FIREWALL_RULE_TOGGLE = 'firewall.rule.toggle' as const;
+export const INTENT_FIREWALL_RULE_DELETE = 'firewall.rule.delete' as const;
+/** Apply staged firewall changes (OPNsense); immediate vendors treat it as a no-op (or don't advertise it). */
+export const INTENT_FIREWALL_APPLY = 'firewall.apply' as const;
+
 /** All canonical intent ids, in rollout order. */
-export const CANONICAL_INTENTS: readonly string[] = [INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, INTENT_DNS_SET, INTENT_DNS_DELETE, INTENT_DNS_RENAME, INTENT_CONTAINERS_IMAGE_SET];
+export const CANONICAL_INTENTS: readonly string[] = [
+  INTENT_NETWORK_CREATE,
+  INTENT_NETWORK_DELETE,
+  INTENT_DNS_SET,
+  INTENT_DNS_DELETE,
+  INTENT_DNS_RENAME,
+  INTENT_CONTAINERS_IMAGE_SET,
+  INTENT_FIREWALL_RULE_ADD,
+  INTENT_FIREWALL_RULE_UPDATE,
+  INTENT_FIREWALL_RULE_TOGGLE,
+  INTENT_FIREWALL_RULE_DELETE,
+  INTENT_FIREWALL_APPLY,
+];
 
 // ---------------------------------------------------------------------------
 // L2 topology — the cross-vendor abstraction for interface layering
@@ -382,6 +425,67 @@ export const CONTAINER_IMAGE_SET_SCHEMA: InputSchema = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Firewall rules — canonical input schemas (flat superset contract)
+// ---------------------------------------------------------------------------
+
+/** Optional fields shared by add and update. Every plugin implements a compatible subset. */
+const FIREWALL_RULE_PATCH_FIELDS = {
+  description: { type: 'string' as const, required: false, maxLength: 255, description: 'Human note — the rule\'s identity on vendors that have no name field (RouterOS → comment); OPNsense passes it through as rule.description' },
+  enabled: { type: 'boolean' as const, required: false, default: true, description: 'Enabled (default: true)' },
+  action: { type: 'string' as const, required: false, enum: ['allow', 'deny', 'other'], default: 'allow', description: 'Rule action — allow | deny | other' },
+  protocol: { type: 'string' as const, required: false, maxLength: 32, description: 'Protocol (tcp, udp, icmp, number, …); omit for any' },
+  sourceIp: { type: 'string' as const, required: false, maxLength: 128, description: 'Source address/CIDR/alias (v4 or v6)' },
+  destIp: { type: 'string' as const, required: false, maxLength: 128, description: 'Destination address/CIDR/alias (v4 or v6)' },
+  sourcePort: { type: 'string' as const, required: false, maxLength: 32, description: 'Source port(s) or range (e.g. "80", "8000-9000")' },
+  destPort: { type: 'string' as const, required: false, maxLength: 32, description: 'Destination port(s) or range' },
+  scope: { type: 'string' as const, required: false, maxLength: 64, description: 'Scope label — RouterOS: chain (input/forward/output); OPNsense: interface' },
+  ipVersion: { type: 'string' as const, required: false, enum: ['v4', 'v6', 'both'], description: 'IP family — v4 | v6 | both' },
+};
+
+/** Canonical input schema for `firewall.rule.add` (create a filter rule). Idempotent when the vendor supports it (RouterOS: same unique comment → no-op). */
+export const FIREWALL_RULE_ADD_SCHEMA: InputSchema = {
+  description: { ...FIREWALL_RULE_PATCH_FIELDS.description, required: false },
+  enabled: FIREWALL_RULE_PATCH_FIELDS.enabled,
+  action: FIREWALL_RULE_PATCH_FIELDS.action,
+  protocol: FIREWALL_RULE_PATCH_FIELDS.protocol,
+  sourceIp: FIREWALL_RULE_PATCH_FIELDS.sourceIp,
+  destIp: FIREWALL_RULE_PATCH_FIELDS.destIp,
+  sourcePort: FIREWALL_RULE_PATCH_FIELDS.sourcePort,
+  destPort: FIREWALL_RULE_PATCH_FIELDS.destPort,
+  scope: FIREWALL_RULE_PATCH_FIELDS.scope,
+  ipVersion: FIREWALL_RULE_PATCH_FIELDS.ipVersion,
+};
+
+/** Canonical input schema for `firewall.rule.update` (patch an existing rule in place). */
+export const FIREWALL_RULE_UPDATE_SCHEMA: InputSchema = {
+  vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: 'Rule identity from the read model (OPNsense uuid / RouterOS .id / uci key)' },
+  description: FIREWALL_RULE_PATCH_FIELDS.description,
+  enabled: FIREWALL_RULE_PATCH_FIELDS.enabled,
+  action: FIREWALL_RULE_PATCH_FIELDS.action,
+  protocol: FIREWALL_RULE_PATCH_FIELDS.protocol,
+  sourceIp: FIREWALL_RULE_PATCH_FIELDS.sourceIp,
+  destIp: FIREWALL_RULE_PATCH_FIELDS.destIp,
+  sourcePort: FIREWALL_RULE_PATCH_FIELDS.sourcePort,
+  destPort: FIREWALL_RULE_PATCH_FIELDS.destPort,
+  scope: FIREWALL_RULE_PATCH_FIELDS.scope,
+  ipVersion: FIREWALL_RULE_PATCH_FIELDS.ipVersion,
+};
+
+/** Canonical input schema for `firewall.rule.toggle` (enable/disable an existing rule). */
+export const FIREWALL_RULE_TOGGLE_SCHEMA: InputSchema = {
+  vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: 'Rule identity from the read model' },
+  enabled: { type: 'boolean', required: true, description: 'New enabled state' },
+};
+
+/** Canonical input schema for `firewall.rule.delete` (remove an existing rule). */
+export const FIREWALL_RULE_DELETE_SCHEMA: InputSchema = {
+  vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: 'Rule identity from the read model' },
+};
+
+/** Canonical input schema for `firewall.apply` (activate staged changes; immediate vendors ignore it). */
+export const FIREWALL_APPLY_SCHEMA: InputSchema = {};
+
 /** Canonical intent → input schema lookup (the superset contract). */
 export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_NETWORK_CREATE]: NETWORK_CREATE_SCHEMA,
@@ -390,6 +494,11 @@ export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_DNS_DELETE]: DNS_DELETE_SCHEMA,
   [INTENT_DNS_RENAME]: DNS_RENAME_SCHEMA,
   [INTENT_CONTAINERS_IMAGE_SET]: CONTAINER_IMAGE_SET_SCHEMA,
+  [INTENT_FIREWALL_RULE_ADD]: FIREWALL_RULE_ADD_SCHEMA,
+  [INTENT_FIREWALL_RULE_UPDATE]: FIREWALL_RULE_UPDATE_SCHEMA,
+  [INTENT_FIREWALL_RULE_TOGGLE]: FIREWALL_RULE_TOGGLE_SCHEMA,
+  [INTENT_FIREWALL_RULE_DELETE]: FIREWALL_RULE_DELETE_SCHEMA,
+  [INTENT_FIREWALL_APPLY]: FIREWALL_APPLY_SCHEMA,
 };
 
 // ---------------------------------------------------------------------------
