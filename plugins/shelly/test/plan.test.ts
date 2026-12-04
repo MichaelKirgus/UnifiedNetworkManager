@@ -60,12 +60,16 @@ describe('buildPlan — reboot fan-out (no settle tail)', () => {
   });
 });
 
-describe('buildPlan — firmware update appends settle-wait + inventory refresh', () => {
-  it('single device: update step, then a 120 s wait, then an inventory refresh that depends on the wait', () => {
+describe('buildPlan — firmware update appends config backup + settle-wait + inventory refresh', () => {
+  it('single device: backup, update, then a 120 s wait, then an inventory refresh that depends on the wait', () => {
     const plan = buildPlan(reqFor('shelly.firmware.update', [device('dev-0001')], {}));
-    expect(plan.steps.map((s) => s.actionId)).toEqual(['shelly.firmware.update', SYSTEM_STEP_WAIT, SYSTEM_STEP_INVENTORY_REFRESH]);
+    expect(plan.steps.map((s) => s.actionId)).toEqual([
+      'shelly.config.backup', 'shelly.firmware.update', SYSTEM_STEP_WAIT, SYSTEM_STEP_INVENTORY_REFRESH,
+    ]);
 
-    const [update, wait, refresh] = plan.steps;
+    const [backup, update, wait, refresh] = plan.steps;
+    expect(backup.deviceId).toBe('dev-0001');
+    expect(backup.bestEffort).toBe(true);
     expect(update.deviceId).toBe('dev-0001');
     expect(wait.input).toEqual({ ms: 120_000 });
     expect(wait.bestEffort).toBe(true);
@@ -73,21 +77,30 @@ describe('buildPlan — firmware update appends settle-wait + inventory refresh'
     expect(refresh.dependsOn).toEqual([wait.stepIndex]);
     expect(refresh.bestEffort).toBe(true);
     // indices are dense and final
-    expect(plan.steps.map((s) => s.stepIndex)).toEqual([0, 1, 2]);
+    expect(plan.steps.map((s) => s.stepIndex)).toEqual([0, 1, 2, 3]);
   });
 
-  it('two devices: each updated device gets its own wait + refresh pair', () => {
+  it('two devices: each updated device gets its own backup + wait + refresh pair', () => {
     const plan = buildPlan(reqFor('shelly.firmware.update', [device('dev-0001'), device('dev-0002')], {}));
-    expect(plan.steps).toHaveLength(6);
+    expect(plan.steps).toHaveLength(8);
+    const backups = plan.steps.filter((s) => s.actionId === 'shelly.config.backup');
     const waits = plan.steps.filter((s) => s.actionId === SYSTEM_STEP_WAIT);
     const refreshes = plan.steps.filter((s) => s.actionId === SYSTEM_STEP_INVENTORY_REFRESH);
+    expect(backups.map((s) => s.deviceId)).toEqual(['dev-0001', 'dev-0002']);
     expect(waits.map((s) => s.deviceId)).toEqual(['dev-0001', 'dev-0002']);
     expect(refreshes.map((s) => s.deviceId)).toEqual(['dev-0001', 'dev-0002']);
+    for (const b of backups) expect(b.bestEffort).toBe(true);
     for (const w of waits) expect(w.input).toEqual({ ms: 120_000 });
     // each refresh depends on ITS OWN wait
     for (const r of refreshes) {
       const ownWait = plan.steps.find((s) => s.actionId === SYSTEM_STEP_WAIT && s.deviceId === r.deviceId)!;
       expect(r.dependsOn).toEqual([ownWait.stepIndex]);
     }
+  });
+
+  it('does NOT prepend a config backup for non-firmware intents', () => {
+    const plan = buildPlan(reqFor('shelly.reboot', [device('dev-0001')], {}));
+    expect(plan.steps.map((s) => s.actionId)).toEqual(['shelly.reboot']);
+    expect(plan.steps.some((s) => s.actionId === 'shelly.config.backup')).toBe(false);
   });
 });

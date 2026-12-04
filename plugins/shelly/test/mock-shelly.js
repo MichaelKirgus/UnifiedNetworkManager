@@ -16,6 +16,10 @@
  *   - Local login: when `authEnabled`, Gen1 requires HTTP Basic on /status,
  *     /ota and /relay; Gen2+ enforces the shellyun-auth cookie handshake (first
  *     request with valid Basic gets Set-Cookie, later requests may use the cookie).
+ *   - Config backup/restore: GET /settings (Gen1) / Shelly.GetConfig (Gen2+) return
+ *     a full configuration document; Gen1 POST /settings and Gen2+ per-component
+ *     <Component>.SetConfig are accepted (recorded in state.settingsPosts / state.getConfigCalls /
+ *     state.setConfigCalls) and answered with success.
  *   - Relay control: state.relays[] tracks each relay's ison; Gen1 POST
  *     /relay/{id}?turn=on|off and (both namespaces) Switch.Set {id, on} all
  *     mutate it. Out-of-range ids answer 404 (Gen1) / -32602 Invalid params
@@ -76,6 +80,11 @@ function startMockShelly(opts) {
     cookieIssued: 0,
     cookieUses: 0,
     badAuth: 0,
+    // Config backup/restore observability.
+    settingsPosts: [], // Gen1 POST /settings bodies (in order)
+    getConfigCalls: 0, // Gen2+ Shelly.GetConfig invocations
+    setConfigCalls: [], // Gen2+ <Component>.SetConfig {method, params} (in order)
+    settingsGetCalls: 0, // Gen1 GET /settings invocations
   };
 
   const timers = new Set();
@@ -135,21 +144,58 @@ function startMockShelly(opts) {
   const CLASSIC_METHODS = new Set([
     'Shelly.GetDeviceInfo', 'Shelly.GetStatus', 'WiFi.GetStatus',
     'Firmware.GetStatus', 'Shelly.Update', 'Shelly.Reboot', 'Switch.Set',
+    'Shelly.GetConfig',
   ]);
   const MODERN_METHODS = new Set([
     'Sys.GetDeviceInfo', 'Sys.GetStatus', 'Wifi.GetStatus',
     'Firmware.GetStatus', 'Firmware.Update', 'Sys.Reboot', 'Switch.Set',
+    'Shelly.GetConfig',
   ]);
+
+  // Per-component restore contract (both namespaces): <Component>.SetConfig —
+  // the mock accepts any component-level SetConfig and records the call.
+  const SET_CONFIG = /^[A-Z][A-Za-z0-9]*\.SetConfig$/;
+
+  /** A realistic full configuration document for the current mock device. */
+  function mockConfig() {
+    return {
+      sys: {
+        name: state.name,
+        hostname: `mock-${profile}`,
+        cfg_rev: 5,
+        temperature: { enabled: true },
+      },
+      wifi: {
+        ssid: state.ssid,
+        password: 'mock-wifi-password',
+        cfg_rev: 2,
+      },
+      switch: {
+        cfg_rev: 1,
+      },
+    };
+  }
 
   function dispatchRpc(method, params) {
     const isClassic = profile === 'gen2-classic';
     const allowed = isClassic ? CLASSIC_METHODS : MODERN_METHODS;
-    if (!allowed.has(method)) return { __error: { code: -32601, message: `Method not found: ${method}` } };
+    const isSetConfig = typeof method === 'string' && SET_CONFIG.test(method);
+    if (!allowed.has(method) && !isSetConfig) {
+      return { __error: { code: -32601, message: `Method not found: ${method}` } };
+    }
+    if (isSetConfig) {
+      state.setConfigCalls.push({ method, params: params ?? {} });
+      return {};
+    }
 
     switch (method) {
       case 'Shelly.GetDeviceInfo':
       case 'Sys.GetDeviceInfo':
         return { id: state.model, mac: state.mac, fw_version: state.fw, name: state.name };
+      case 'Shelly.GetConfig':
+        // Full configuration document — the documented backup path.
+        state.getConfigCalls += 1;
+        return mockConfig();
       case 'Shelly.GetStatus':
       case 'Sys.GetStatus':
         return {
@@ -252,6 +298,30 @@ function startMockShelly(opts) {
         beginDownWindow(false);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end('{}');
+        return;
+      }
+      // --- Config backup/restore (Gen1): /settings ---
+      if (req.method === 'GET' && url.pathname === '/settings') {
+        state.settingsGetCalls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          wifi_sta: { enabled: true, ssid: state.ssid, password: 'mock-wifi-password' },
+          coiot: { enabled: false },
+          relay0: { btn_type: 'toggle', initial_state: 'restore_last' },
+          mqtt: { enabled: false },
+        }));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/settings') {
+        let raw = '';
+        req.on('data', (c) => (raw += c));
+        req.on('end', () => {
+          let body = null;
+          try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+          state.settingsPosts.push(body);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, settings: body }));
+        });
         return;
       }
       const relayMatch = /^\/relay\/(\d+)$/.exec(url.pathname);

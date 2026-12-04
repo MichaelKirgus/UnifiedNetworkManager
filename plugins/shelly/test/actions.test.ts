@@ -72,13 +72,15 @@ const GEN2_CLASSIC: DeviceProfile = { gen: 2, ns: 'classic', model: 'SWN-1PM', n
 const GEN2_MODERN: DeviceProfile = { gen: 2, ns: 'modern', model: 'Pro4Gen4', name: 'Pro 4 Gen4', mac: 'AABBCCDDEE01', fw: '2.0.5' };
 
 describe('shellyActions — registry shape', () => {
-  it('exposes all three actions in the catalog with correct modules', () => {
+  it('exposes all five actions in the catalog with correct modules', () => {
     const ids = shellyActions.listCatalog().map((a) => a.id).sort();
-    expect(ids).toEqual(['shelly.firmware.update', 'shelly.reboot', 'shelly.setRelay']);
-    expect(shellyActions.listModules().sort()).toEqual(['Firmware', 'Relays', 'System']);
+    expect(ids).toEqual(['shelly.config.backup', 'shelly.config.restore', 'shelly.firmware.update', 'shelly.reboot', 'shelly.setRelay']);
+    expect(shellyActions.listModules().sort()).toEqual(['Config', 'Firmware', 'Relays', 'System']);
     expect(shellyActions.getAction('shelly.firmware.update')?.riskLevel).toBe('dangerous');
     expect(shellyActions.getAction('shelly.reboot')?.riskLevel).toBe('write');
     expect(shellyActions.getAction('shelly.setRelay')?.riskLevel).toBe('write');
+    expect(shellyActions.getAction('shelly.config.backup')?.riskLevel).toBe('read');
+    expect(shellyActions.getAction('shelly.config.restore')?.riskLevel).toBe('dangerous');
   });
 
   it('validates the stage enum — rejects unknown stages, accepts stable/beta/absent', () => {
@@ -87,6 +89,20 @@ describe('shellyActions — registry shape', () => {
     expect(isValidInput(schema, { stage: 'stable' })).toBe(true);
     expect(isValidInput(schema, { stage: 'beta' })).toBe(true);
     expect(isValidInput(schema, {})).toBe(true); // stage optional — defaults to stable
+  });
+
+  it('config.backup takes no input', () => {
+    const schema = shellyActions.getAction('shelly.config.backup')!.inputSchema;
+    expect(isValidInput(schema, {})).toBe(true);
+    expect(validateInput(schema, { unexpected: 'nope' })).toHaveLength(0); // unknown keys are tolerated
+  });
+
+  it('config.restore requires a repoFileId string', () => {
+    const schema = shellyActions.getAction('shelly.config.restore')!.inputSchema;
+    expect(isValidInput(schema, { repoFileId: 'repo-id-123' })).toBe(true);
+    expect(isValidInput(schema, {})).toBe(false);
+    expect(validateInput(schema, {})).toHaveLength(1); // required
+    expect(validateInput(schema, { repoFileId: 42 })).toHaveLength(1); // must be string
   });
 
   it('reboot accepts an optional soft flag (defaults to full reboot)', () => {

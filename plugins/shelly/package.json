@@ -1,6 +1,6 @@
 {
   "name": "unm-plugin-shelly",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "UNM plugin for Shelly smart devices (Gen1 REST + Gen2+ JSON-RPC): monitoring, firmware updates, WLAN metrics",
   "license": "EUPL-1.2",
   "private": true,

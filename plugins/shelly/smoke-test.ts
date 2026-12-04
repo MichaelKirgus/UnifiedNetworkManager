@@ -9,12 +9,19 @@
  *   gen2-classic — JSON-RPC fw 1.x namespaces (Shelly.*, WiFi.*, Firmware.*)
  *   gen2-modern  — JSON-RPC fw 2.x+ namespaces (Sys.*, Wifi.*, Firmware.*)
  *
- * Covered: /discover contract, monitoring per generation (ok + updates row),
- * namespace separation in the RPC traffic, unreachable + auth-rejected
- * health, firmware update end-to-end (trigger → simulated reboot window →
- * version bump → authoritative empty updates), stable-only/URL guards on
- * Gen1, reboot, /plan fan-out with the settle-wait + inventory-refresh tail,
- * and the web-UI quick action.
+ * A stub UNM file repository (in-process, same process) emulates the central
+ * file store so the config-backup/restore flow runs end-to-end through the
+ * REAL SDK client (upload → recordUse → get → per-component SetConfig /
+ * POST /settings) exactly as it does in production.
+ *
+ * Covered: /discover contract (incl. the config.backup/config.restore actions
+ * and the daily-config-backup automation template), monitoring per generation
+ * (ok + updates row), namespace separation in the RPC traffic, unreachable +
+ * auth-rejected health, firmware update end-to-end (trigger → simulated reboot
+ * window → version bump → authoritative empty updates), stable-only/URL guards
+ * on Gen1, reboot, relay control, config backup + restore per profile,
+ * /plan fan-out with the config-backup prepend + settle-wait + inventory-refresh
+ * tail, and the web-UI quick action.
  *
  * Usage: npm run smoke-test   (from plugins/shelly)
  */
@@ -23,6 +30,8 @@
 // built-in require is available — no createRequire needed.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { startMockShelly } = require('./test/mock-shelly.js');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const http = require('node:http');
 
 const GEN1_PORT = 49320; // Gen1 mock (fw 4.5.0 → 4.5.1 pending)
 const CLASSIC_PORT = 49321; // Gen2 classic mock (fw 1.4.1 → 1.4.2 pending)
@@ -30,12 +39,76 @@ const MODERN_PORT = 49322; // Gen2 modern mock (fw 2.0.5 → 2.0.6 pending)
 const AUTH_GEN1_PORT = 49323; // Gen1 mock with local login enabled, no creds bound
 const PLUGIN_PORT = 49324;
 const CLOSED_PORT = 49398; // nothing listens here → unreachable target
+const REPO_PORT = 49326; // stub UNM file repository (in-process)
 const BASE = `http://localhost:${PLUGIN_PORT}`;
 
 const REBOOT_WAIT_MS = 700; // mock reboot window
 const SETTLE_AFTER_TRIGGER_MS = 1_200; // > REBOOT_WAIT_MS with margin
 
 process.env.PORT = String(PLUGIN_PORT);
+process.env.UNM_API_URL = `http://localhost:${REPO_PORT}/v1`;
+process.env.PLUGIN_API_KEY = 'smoke-test-plugin-key';
+
+/**
+ * In-process stub of UNM's central file repository — emulates
+ * POST /plugin/files (upload), GET /plugin/files/{id} (meta),
+ * GET /plugin/files/{id}/content (bytes) and POST /plugin/files/{id}/use
+ * (recordUse), exactly as the real API implements them. In-memory only.
+ */
+function startStubRepo(): Promise<{ server: any; files: Map<string, { name: string; category: string; bytes: Buffer }> }> {
+  const files = new Map<string, { name: string; category: string; bytes: Buffer }>();
+  let counter = 0;
+  const server = http.createServer((req: any, res: any) => {
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${REPO_PORT}`);
+    const parts = url.pathname.split('/').filter(Boolean); // ['v1','plugin','files',...]
+    const send = (status: number, body: unknown) => {
+      const buf = Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
+      res.writeHead(status, { 'Content-Type': body instanceof Buffer ? 'application/octet-stream' : 'application/json' });
+      res.end(buf);
+    };
+    const bytesOf = (req: any) =>
+      new Promise<Buffer>((resolve) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => resolve(Buffer.concat(chunks)));
+      });
+
+    if (req.method === 'POST' && parts.length === 3 && parts[2] === 'files') {
+      // Upload
+      const name = String(req.headers['x-file-name'] ?? '');
+      const category = String(req.headers['x-file-category'] ?? 'other');
+      if (!name) return send(400, { error: 'x-file-name required' });
+      bytesOf(req).then((bytes) => {
+        const id = `stub-file-${++counter}`;
+        files.set(id, { name, category, bytes });
+        send(200, { id, name, category, tags: [], sizeBytes: bytes.length, sha256: 'stub', uploadedBy: null, createdAt: new Date().toISOString() });
+      });
+      return;
+    }
+    if (req.method === 'GET' && parts.length === 4 && parts[2] === 'files') {
+      const id = parts[3];
+      const file = files.get(id);
+      if (!file) return send(404, { error: 'not found' });
+      return send(200, { id, name: file.name, category: file.category, tags: [], sizeBytes: file.bytes.length, sha256: 'stub', uploadedBy: null, createdAt: new Date().toISOString() });
+    }
+    if (req.method === 'GET' && parts.length === 5 && parts[2] === 'files' && parts[4] === 'content') {
+      const id = parts[3];
+      const file = files.get(id);
+      if (!file) return send(404, { error: 'not found' });
+      return send(200, file.bytes);
+    }
+    if (req.method === 'POST' && parts.length === 5 && parts[2] === 'files' && parts[4] === 'use') {
+      bytesOf(req).then(() => send(200, { ok: true }));
+      return;
+    }
+    send(404, { error: `no such route: ${req.method} ${url.pathname}` });
+  });
+  return new Promise((resolve) => {
+    server.listen(REPO_PORT, '127.0.0.1', () => resolve({ server, files }));
+  });
+}
+
+let stubRepo: { server: any; files: Map<string, { name: string; category: string; bytes: Buffer }> } | null = null;
 
 let failures = 0;
 function check(label: string, cond: boolean, extra?: unknown): void {
@@ -56,6 +129,11 @@ async function main(): Promise<void> {
 
   for (const m of [gen1, classic, modern, locked]) await new Promise<void>((r) => m.server.listen(m.state.port, '127.0.0.1', () => r()));
   console.log(`mock devices up on ${GEN1_PORT}/${CLASSIC_PORT}/${MODERN_PORT}/${AUTH_GEN1_PORT}`);
+
+  // In-process stub of the UNM central file repository — the plugin uploads to it
+  // through the real SDK client, so the backup/restore flow runs end-to-end.
+  stubRepo = await startStubRepo();
+  console.log(`stub file repo up on ${REPO_PORT}`);
 
   // --- Real plugin (in-process; PORT env set above) ---------------------------
   await import('./src/index');
@@ -109,6 +187,30 @@ async function main(): Promise<void> {
     'setRelay is write-level with a boolean on input',
     setRelayAction?.riskLevel === 'write' && setRelayAction?.inputSchema?.on?.type === 'boolean',
     setRelayAction
+  );
+  const backupAction = (disc.actions ?? []).find((a: any) => a.id === 'shelly.config.backup');
+  check('config.backup is read-level', backupAction?.riskLevel === 'read', backupAction);
+  check(
+    'config.backup has no required input (nightly fleet automation calls it with {})',
+    !!backupAction && !Object.values(backupAction.inputSchema ?? {}).some((s: any) => s?.required === true),
+    backupAction
+  );
+  const restoreAction = (disc.actions ?? []).find((a: any) => a.id === 'shelly.config.restore');
+  check(
+    'config.restore is dangerous with a required repoFileId string input',
+    restoreAction?.riskLevel === 'dangerous' && restoreAction?.inputSchema?.repoFileId?.type === 'string' && restoreAction?.inputSchema?.repoFileId?.required !== false,
+    restoreAction
+  );
+  const autoTemplate = (disc.automationTemplates ?? []).find((t: any) => t.id === 'daily-config-backup');
+  check(
+    'daily-config-backup template present (schedule 03:00 → shelly.config.backup, empty devices)',
+    !!autoTemplate &&
+      autoTemplate.draft?.triggers?.[0]?.type === 'schedule' &&
+      autoTemplate.draft?.triggers?.[0]?.schedule?.kind === 'dailyAt' &&
+      autoTemplate.draft?.triggers?.[0]?.schedule?.time === '03:00' &&
+      autoTemplate.draft?.actions?.[0]?.actionId === 'shelly.config.backup' &&
+      JSON.stringify(autoTemplate.draft?.actions?.[0]?.devices) === '{}',
+    autoTemplate
   );
   check('quick action webui advertised', (disc.quickActions ?? []).some((q: any) => q.id === 'webui' && q.kind === 'url'), disc.quickActions);
   check(
@@ -278,6 +380,52 @@ async function main(): Promise<void> {
   m = await mon(`localhost:${MODERN_PORT}`);
   check('modern relay0On flipped to 0', m.data.metrics?.['shelly.relay0On'] === 0, m.data.metrics?.['shelly.relay0On']);
 
+  // --- /config — config backup + restore ----------------------------------------
+  console.log('\n/config (gen1 config.backup + restore)');
+  const readBackupJson = (id: string | undefined): any => {
+    if (!id || !stubRepo) return undefined;
+    const bytes = stubRepo.files.get(id)?.bytes;
+    if (!bytes) return undefined;
+    try { return JSON.parse(bytes.toString('utf8')); } catch { return undefined; }
+  };
+
+  c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${GEN1_PORT}`, actionId: 'shelly.config.backup', input: {} });
+  check('gen1 backup stored in the file repo', c.data.success === true && typeof c.data.result?.details?.repoFileId === 'string', c.data);
+  const gen1BackupId = c.data.result?.details?.repoFileId as string | undefined;
+  check('backup file name follows the convention', /config-backup/.test(String(c.data.result?.details?.fileName ?? '')), c.data.result?.details?.fileName);
+  check('backup reports the source + size', c.data.result?.details?.source === 'gen1-rest-settings' && Number(c.data.result?.details?.sizeBytes ?? 0) > 0, c.data.result?.details);
+  const gen1BackupJson = readBackupJson(gen1BackupId);
+  check('backup payload contains the device settings', gen1BackupJson?.wifi_sta?.ssid === 'KirgusNET_IoT', gen1BackupJson);
+  check('device used GET /settings for the backup', gen1.state.settingsGetCalls >= 1, gen1.state.settingsGetCalls);
+
+  c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${GEN1_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: gen1BackupId! } });
+  check('gen1 restore accepted (full POST /settings)', c.data.success === true, c.data);
+  check('device saw the settings write', gen1.state.settingsPosts.length === 1 && gen1.state.settingsPosts[0]?.wifi_sta?.ssid === 'KirgusNET_IoT', gen1.state.settingsPosts);
+  c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${GEN1_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: 'nonexistent-id' } });
+  check('restore with a missing repo file fails honestly', c.data.success === false, c.data);
+
+  console.log('\n/config (gen2 classic config.backup + restore)');
+  c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${CLASSIC_PORT}`, actionId: 'shelly.config.backup', input: {} });
+  check('classic backup stored', c.data.success === true && typeof c.data.result?.details?.repoFileId === 'string', c.data);
+  const classicBackupId = c.data.result?.details?.repoFileId as string | undefined;
+  const classicBackupJson = readBackupJson(classicBackupId);
+  check('backup payload contains sys + wifi (cfg_rev stripped)', classicBackupJson?.sys?.name === 'Shelly Plus Wave Mock' && classicBackupJson?.sys?.cfg_rev === undefined && classicBackupJson?.wifi?.ssid === 'KirgusNET_IoT', classicBackupJson);
+  check('device ran Shelly.GetConfig', classic.state.getConfigCalls >= 1, classic.state.getConfigCalls);
+  c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${CLASSIC_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: classicBackupId! } });
+  check('classic restore accepted', c.data.success === true, c.data);
+  check('classic per-component WiFi.SetConfig called (namespace casing)', classic.state.setConfigCalls.some((x: any) => x.method === 'WiFi.SetConfig'), classic.state.setConfigCalls.map((x: any) => x.method));
+  check('read-only cfg_rev stripped from the restore payload', !classic.state.setConfigCalls.some((x: any) => x.params?.config?.cfg_rev !== undefined), classic.state.setConfigCalls);
+
+  console.log('\n/config (gen2 modern config.backup + restore)');
+  c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${MODERN_PORT}`, actionId: 'shelly.config.backup', input: {} });
+  check('modern backup stored', c.data.success === true && typeof c.data.result?.details?.repoFileId === 'string', c.data);
+  const modernBackupId = c.data.result?.details?.repoFileId as string | undefined;
+  const modernBackupJson = readBackupJson(modernBackupId);
+  check('backup payload contains sys + wifi', modernBackupJson?.sys?.name === 'Shelly Pro 4 Gen4 Mock' && modernBackupJson?.wifi?.ssid === 'KirgusNET_IoT', modernBackupJson);
+  c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${MODERN_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: modernBackupId! } });
+  check('modern restore accepted', c.data.success === true, c.data);
+  check('modern per-component Wifi.SetConfig called (namespace casing)', modern.state.setConfigCalls.some((x: any) => x.method === 'Wifi.SetConfig'), modern.state.setConfigCalls.map((x: any) => x.method));
+
   // --- /plan ----------------------------------------------------------------------
   console.log('\n/plan');
   let p = await post('/plan', {
@@ -287,15 +435,17 @@ async function main(): Promise<void> {
   const steps: any[] = p.data?.plan?.steps ?? [];
   check('plan HTTP 200', p.status === 200, p.status);
   check(
-    'firmware.update plan = update + settle wait + inventory refresh',
-    JSON.stringify(steps.map((s) => s.actionId)) === JSON.stringify(['shelly.firmware.update', 'unm.wait', 'unm.inventory.refresh']),
+    'firmware.update plan = backup + update + settle wait + inventory refresh',
+    JSON.stringify(steps.map((s) => s.actionId)) ===
+      JSON.stringify(['shelly.config.backup', 'shelly.firmware.update', 'unm.wait', 'unm.inventory.refresh']),
     steps.map((s) => s.actionId)
   );
-  check('settle wait is 120000ms, best-effort', steps[1]?.input?.ms === 120000 && steps[1]?.bestEffort === true, steps[1]);
+  check('config backup is prepended as a best-effort step', steps[0]?.bestEffort === true && steps[0]?.actionId === 'shelly.config.backup', steps[0]);
+  check('settle wait is 120000ms, best-effort', steps[2]?.input?.ms === 120000 && steps[2]?.bestEffort === true, steps[2]);
   check(
     'inventory refresh depends on the wait step, best-effort',
-    steps[2]?.actionId === 'unm.inventory.refresh' && JSON.stringify(steps[2]?.dependsOn) === '[1]' && steps[2]?.bestEffort === true,
-    steps[2]
+    steps[3]?.actionId === 'unm.inventory.refresh' && JSON.stringify(steps[3]?.dependsOn) === '[2]' && steps[3]?.bestEffort === true,
+    steps[3]
   );
 
   p = await post('/plan', {
@@ -320,15 +470,20 @@ async function main(): Promise<void> {
   });
   const multiSteps: any[] = p.data?.plan?.steps ?? [];
   check(
-    'multi-device fan-out: all update steps first, then per-device tail (6 steps)',
+    'multi-device fan-out: backup per device first, then updates, then per-device tail (8 steps)',
     JSON.stringify(multiSteps.map((s) => s.actionId)) ===
-      JSON.stringify(['shelly.firmware.update', 'shelly.firmware.update', 'unm.wait', 'unm.inventory.refresh', 'unm.wait', 'unm.inventory.refresh']),
+      JSON.stringify(['shelly.config.backup', 'shelly.config.backup', 'shelly.firmware.update', 'shelly.firmware.update', 'unm.wait', 'unm.inventory.refresh', 'unm.wait', 'unm.inventory.refresh']),
     multiSteps.map((s) => s.actionId)
   );
   check(
     'each refresh depends on its own wait step, both best-effort',
-    JSON.stringify(multiSteps[3]?.dependsOn) === '[2]' && JSON.stringify(multiSteps[5]?.dependsOn) === '[4]' && multiSteps[3]?.bestEffort === true && multiSteps[5]?.bestEffort === true,
-    [multiSteps[3], multiSteps[5]]
+    JSON.stringify(multiSteps[5]?.dependsOn) === '[4]' && JSON.stringify(multiSteps[7]?.dependsOn) === '[6]' && multiSteps[5]?.bestEffort === true && multiSteps[7]?.bestEffort === true,
+    [multiSteps[5], multiSteps[7]]
+  );
+  check(
+    'both backup steps are best-effort',
+    multiSteps[0]?.bestEffort === true && multiSteps[1]?.bestEffort === true,
+    [multiSteps[0], multiSteps[1]]
   );
 
   p = await post('/plan', { intent: { actionId: 'nope.nope', inputs: {} }, devices: [{ deviceId: 'd', managementAddress: `localhost:${GEN1_PORT}`, credentials: {} }] });
@@ -346,6 +501,7 @@ async function main(): Promise<void> {
   // --- Summary ----------------------------------------------------------------------
   console.log('');
   for (const m2 of [gen1, classic, modern, locked]) m2.server.close();
+  stubRepo?.server.close();
   if (failures > 0) {
     console.log(`❌ ${failures} check(s) FAILED`);
     process.exit(1);

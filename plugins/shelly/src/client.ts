@@ -157,13 +157,14 @@ export async function gen1Get<T = unknown>(
   return rest;
 }
 
-/** One Gen1 REST POST (e.g. `/reboot`). */
+/** One Gen1 REST POST (e.g. `/reboot`, `POST /settings` with a JSON body). */
 export async function gen1Post<T = unknown>(
   opts: ShellyClientOptions,
   path: string,
   auth?: ShellyAuth,
+  body?: unknown,
 ): Promise<ShellyResult<T>> {
-  const r = await doRequest<T>(opts, 'post', path, undefined, auth);
+  const r = await doRequest<T>(opts, 'post', path, body, auth);
   const { setCookies: _cookies, ...rest } = r;
   return rest;
 }

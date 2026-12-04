@@ -10,6 +10,12 @@
  * per updated device — the Updates page row and firmware metrics clear to the
  * new version without waiting for the next poll cycle. Both are best-effort
  * system steps executed by the API's plan runner, never dispatched here.
+ *
+ * Safety net before the risky step: every plan containing
+ * `shelly.firmware.update` gets a best-effort `shelly.config.backup` step
+ * prepended per device — the full config is stored in the central file
+ * repository before the device flashes, giving a rollback artifact even if
+ * the flash goes sideways (same idiom as WLED).
  */
 
 import { PlanningError, appendSettleAndRefresh, finalizePlan, validateInput } from '@unm/plugin-sdk';
@@ -58,10 +64,21 @@ export function buildPlan(req: PlanRequest): Plan {
     input: { ...(inputs ?? {}), ...((req.deviceInputs ?? {})[d.deviceId] ?? {}) },
   }));
 
-  // No rollback mechanism in v1 (config backup is out of scope) — no prepend.
-  const plan = finalizePlan(actionId, devices, [], rawSteps, () => false);
+  // Prepend a best-effort config backup per device that receives a firmware
+  // flash — the full config lands in the central file repository and can be
+  // restored through shelly.config.restore if the flash goes sideways.
+  const plan = finalizePlan(actionId, devices, [], rawSteps, needsConfigBackup, {
+    rollbackStep: () => ({ actionId: 'shelly.config.backup', input: {} }),
+  });
 
   // After an update the device reboots into the new firmware — settle, then
   // refresh the cached inventory so the Updates page clears the row immediately.
   return appendSettleAndRefresh(plan, ['shelly.firmware.update'], POST_UPDATE_SETTLE_MS);
+}
+
+/** True when a step warrants a pre-step config backup. Only the firmware flash
+ *  can lose or corrupt settings — reboot and relay control are trivially
+ *  reversible, so only the flash triggers the best-effort prepend. */
+function needsConfigBackup(stepActionId: string): boolean {
+  return stepActionId === 'shelly.firmware.update';
 }

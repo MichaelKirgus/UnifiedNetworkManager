@@ -1,7 +1,7 @@
 /**
  * Shelly action catalog — plan-executable operations against one device.
  *
- * Two actions ship in v1:
+ * Five actions ship in v1.1:
  *   shelly.firmware.update  (dangerous) — triggers the vendor update flow:
  *       Gen1  : GET /ota?update=true            (stable track only)
  *       Gen2+ : Shelly.Update {stage, url?}     (classic fw 1.x)
@@ -14,17 +14,41 @@
  *   shelly.setRelay         (write) — sets a relay's state (the wall-switch
  *     use case): Gen1 POST /relay/{id}?turn=on|off; Gen2+ (both namespaces)
  *     Switch.Set {id, on} — the Switch component is stable across firmware.
+ *   shelly.config.backup    (read) — downloads the device's full configuration
+ *     (Gen1 GET /settings; Gen2+ Shelly.GetConfig) into UNM's central file
+ *     repository, leaving the device untouched. This is what the nightly
+ *     fleet-backup automation calls (see src/index.ts's automationTemplates).
+ *   shelly.config.restore   (dangerous) — writes a previously stored backup
+ *     back onto the device (Gen1 POST /settings; Gen2+ per-component
+ *     <Component>.SetConfig). Take a fresh backup first.
  */
 
-import { ActionResult, ActionDescriptor, createRegistry } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, type FileRepoClient } from '@unm/plugin-sdk';
 import { gen1Get, gen1Post, rpc, type ShellyAuth, type ShellyClientOptions } from './client';
 import type { DeviceProfile } from './detect';
+import { fetchConfig, restoreConfig } from './configBackup';
 
 /** Executor context bound per device by the plugin's /config route. */
 export interface ShellyActionContext {
   client: ShellyClientOptions;
   profile: DeviceProfile;
   auth?: ShellyAuth;
+  /** UNM device id — used for the repo-use note. */
+  deviceId?: string | null;
+  /** Management address — drives the backup file name when no device name is given. */
+  managementAddress?: string;
+}
+
+let repoClient: FileRepoClient | undefined;
+
+function fileRepo(): FileRepoClient {
+  if (!repoClient) repoClient = createFileRepoClient();
+  return repoClient;
+}
+
+/** Test-only seam — lets unit tests inject a stub file repo. Not used in production. */
+export function __setFileRepoForTests(client: FileRepoClient | undefined): void {
+  repoClient = client;
 }
 
 const str = (input: Record<string, unknown>, key: string): string | undefined => {
@@ -166,5 +190,161 @@ const setRelayAction: ActionDescriptor<ShellyActionContext> = {
   },
 };
 
+/**
+ * Downloads the device's full configuration into UNM's central file repository.
+ * Read-only on the device — used by the nightly fleet backup and as the
+ * rollback artifact prepended to firmware-update plans.
+ */
+const configBackupAction: ActionDescriptor<ShellyActionContext> = {
+  id: 'shelly.config.backup',
+  label: 'Backup configuration',
+  description:
+    "Reads the device's FULL running configuration (Gen1: GET /settings; Gen2+: Shelly.GetConfig) and stores it in UNM's central file repository (category 'config-backup'), named from the shared convention (<device>__config-backup-<UTC-ts>.json). Read-only on the device — use as the rollback point before risky changes. Stored backups are referenceable via details.repoFileId (restore with shelly.config.restore).",
+  module: 'Config',
+  riskLevel: 'read' as const,
+  deviceCount: 1,
+  timeoutMs: 90_000,
+  inputSchema: {},
+  async execute(ctx: ShellyActionContext): Promise<ActionResult> {
+    const source = ctx.profile.gen === 1 ? 'gen1-rest-settings' : 'gen2-rpc-shelly-get-config';
+    const fetched = await fetchConfig(ctx.client, ctx.auth, ctx.profile);
+    if (!fetched.ok) {
+      return { success: false, details: { error: `Could not fetch the full configuration (${fetched.error})`, source } };
+    }
+    const text = JSON.stringify(fetched.config, null, 2);
+    const sizeBytes = Buffer.byteLength(text);
+    const fileName = configBackupFileName({
+      device: ctx.managementAddress?.trim() || null,
+      host: ctx.managementAddress?.trim() || null,
+      ext: 'json',
+    });
+    try {
+      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup' }, 120_000);
+      void fileRepo().recordUse(entry.id, {
+        deviceId: ctx.deviceId ?? undefined,
+        note: `config backup of ${ctx.managementAddress ?? 'device'} (${source})`,
+      }).catch(() => undefined);
+      return {
+        success: true,
+        applied: true,
+        details: {
+          fileName,
+          repoFileId: entry.id,
+          sizeBytes,
+          source,
+          generatedAt: new Date().toISOString(),
+          note: `Configuration backup stored in UNM's central file repository as ${fileName}.`,
+        },
+      };
+    } catch (e) {
+      // The repo is a convenience — a failed store must not fail the backup the
+      // way a device error would, but it must be honest: report the failure
+      // rather than base64 the config (which holds WiFi/MQTT credentials) into
+      // the step result.
+      return {
+        success: false,
+        details: {
+          error: `Backup downloaded (${sizeBytes} bytes) but could NOT be stored in the UNM file repository: ${e instanceof Error ? e.message : String(e)}`,
+          fileName,
+          sizeBytes,
+          source,
+          generatedAt: new Date().toISOString(),
+          note: 'The backup itself is not persisted anywhere — retry the action; the device was not modified.',
+        },
+      };
+    }
+  },
+};
+
+/**
+ * Restores a previously stored backup onto the device. DANGEROUS — overwrites
+ * the running configuration (Gen1: POST /settings with the full settings JSON;
+ * Gen2+: per-component <Component>.SetConfig).
+ */
+const configRestoreAction: ActionDescriptor<ShellyActionContext> = {
+  id: 'shelly.config.restore',
+  label: 'Restore configuration backup',
+  description:
+    "Restores a configuration backup from UNM's central file repository onto the device (referenced by repoFileId, produced by shelly.config.backup). Gen1: POST /settings with the full settings JSON. Gen2+: per-component <Component>.SetConfig — read-only fields (cfg_rev) are stripped and per-component failures are reported. DANGEROUS — overwrites the entire running configuration. Take a fresh backup first, and never restore a configuration whose WiFi credentials/hostname would leave the device unreachable.",
+  module: 'Config',
+  riskLevel: 'dangerous' as const,
+  deviceCount: 1,
+  timeoutMs: 120_000,
+  retryOnDispatchFailure: false,
+  inputSchema: {
+    repoFileId: { type: 'string', required: true, description: 'UNM file-repo id of the backup to restore (from shelly.config.backup).' },
+  },
+  async execute(ctx: ShellyActionContext, input: Record<string, unknown>): Promise<ActionResult> {
+    const repoFileId = typeof input.repoFileId === 'string' ? input.repoFileId.trim() : '';
+    if (!repoFileId) {
+      return { success: false, details: { error: 'repoFileId is required — the UNM file-repo id of the backup to restore.' } };
+    }
+    let payload: Buffer;
+    let fileName = 'config-backup';
+    try {
+      const [data, meta] = await Promise.all([fileRepo().get(repoFileId), fileRepo().getMeta(repoFileId)]);
+      payload = data;
+      if (meta?.name) fileName = meta.name;
+    } catch (e) {
+      return { success: false, details: { error: `Could not fetch the backup from the repository: ${e instanceof Error ? e.message : String(e)}` } };
+    }
+    let config: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(payload.toString('utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a JSON object');
+      config = parsed as Record<string, unknown>;
+    } catch (e) {
+      return { success: false, details: { error: `Refusing to restore: the file is not a well-formed configuration backup (${e instanceof Error ? e.message : String(e)}).` } };
+    }
+
+    const outcome = await restoreConfig(ctx.client, ctx.auth, ctx.profile, config);
+
+    if (outcome.ok) {
+      void fileRepo().recordUse(repoFileId, {
+        deviceId: ctx.deviceId ?? undefined,
+        note: `restored on ${ctx.managementAddress ?? 'device'}`,
+      }).catch(() => undefined);
+      return {
+        success: true,
+        applied: true,
+        details: {
+          fileName,
+          repoFileId,
+          source: ctx.profile.gen === 1 ? 'gen1-rest-settings' : 'gen2-rpc-per-component-set-config',
+          componentsRestored: outcome.attempted,
+          note: `Configuration restored from ${fileName} (${Object.keys(config).length} component(s)/section(s)).`,
+        },
+      };
+    }
+
+    if (outcome.unverified) {
+      // Gen1: the device applied (or may have applied) the write without answering.
+      return {
+        success: false,
+        details: {
+          error: outcome.error ?? 'Restore submitted but the device did not answer the write',
+          fileName,
+          repoFileId,
+          unverified: true,
+          componentsRestored: [],
+          note: 'The Gen1 device applied the write but did not answer HTTP — verify with GET /settings (or a config backup) before trusting the result.',
+        },
+      };
+    }
+
+    return {
+      success: false,
+      details: {
+        error: outcome.error ?? 'Restore failed',
+        fileName,
+        repoFileId,
+        failures: outcome.failures,
+        attempted: outcome.attempted,
+        note: `${outcome.failures.length} of ${outcome.attempted.length} section(s) failed to restore. See failures for detail — the device configuration is PARTIALLY overwritten; verify with a fresh backup and restore again if needed.`,
+      },
+    };
+  },
+};
+
 /** The full Shelly action registry. */
-export const shellyActions = createRegistry<ShellyActionContext>([firmwareUpdateAction, rebootAction, setRelayAction]);
+export const shellyActions = createRegistry<ShellyActionContext>([firmwareUpdateAction, rebootAction, setRelayAction, configBackupAction, configRestoreAction]);

@@ -18,6 +18,11 @@
  *     The device reboots mid-flight — plans append a 120 s settle wait +
  *     inventory refresh automatically.
  *   - Reboot: `shelly.reboot` action (needed to verify update recovery).
+ *   - Config backup: `shelly.config.backup` (read-only — GET /settings /
+ *     Shelly.GetConfig → central file repository, for the nightly fleet backup)
+ *     and `shelly.config.restore` (dangerous — POST /settings / per-component
+ *     <Component>.SetConfig). Both generation-aware; the smoke test and
+ *     plan-prepend (before any firmware flash) share the same code path.
  *
  * Credentials: monitoring is credential-free when the device's local login is
  * off (the default on fresh devices). When local login is enabled, bind a
@@ -43,7 +48,7 @@ import {
   validateInput,
   isTransientTransportError,
 } from '@unm/plugin-sdk';
-import type { ActionResult } from '@unm/plugin-sdk';
+import type { ActionResult, AutomationTemplate } from '@unm/plugin-sdk';
 import type { ShellyClientOptions } from './client';
 import { authSessionFor, ShellyCredentials } from './auth';
 import { detectDevice, DeviceProfile } from './detect';
@@ -61,11 +66,17 @@ const identity = resolvePluginIdentity({
   name: PLUGIN_NAME,
   description:
     "Monitoring (WLAN/uptime/RAM/flash) + firmware updates for all Shelly generations — Gen1 REST and Gen2+ JSON-RPC on one metric model, with runtime generation detection.",
-  version: '0.1.0',
+  // 0.2.0 — config backup: new read-level shelly.config.backup action (full
+  // config into the central file repository — GET /settings / Shelly.GetConfig),
+  // new dangerous shelly.config.restore action (POST /settings / per-component
+  // <Component>.SetConfig), auto-prepended best-effort before every firmware
+  // flash; schedulable on its own (see automationTemplates) for the nightly
+  // fleet backup.
+  version: '0.2.0',
   vendors: ['shelly'],
   // monitoring: /status (Gen1) or one batched /rpc (Gen2+) per poll.
   // updates: device firmware status → Updates page rows.
-  // configuration: plan-executable actions (firmware update, reboot).
+  // configuration: plan-executable actions (firmware update, reboot, relay, config backup/restore).
   // planning: POST /plan endpoint — the API builds plans from these intents.
   // quickActions: one-click open of the Shelly web UI from the Devices page.
   capabilities: ['monitoring', 'updates', 'configuration', 'planning', 'quickActions'],
@@ -165,6 +176,27 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
 ];
 
+/** Ready-made automation rule drafts — served by GET /automations/templates. */
+const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
+  {
+    id: 'daily-config-backup',
+    name: 'Daily config backup (03:00)',
+    description:
+      "Every day at 03:00, download the full running configuration of every Shelly device managed by this plugin into UNM's central file repository — read-only on the devices. Adjust the time or scope before saving.",
+    draft: {
+      name: 'Daily config backup — Shelly',
+      description: 'Fleet-wide scheduled config backup (read-only) via shelly.config.backup.',
+      enabled: true,
+      cooldownSec: 3600,
+      triggers: [{ id: 't-sched', type: 'schedule', schedule: { kind: 'dailyAt', time: '03:00' } }],
+      actions: [
+        // Empty scope = every device; the engine narrows it to devices this plugin is assigned to.
+        { id: 'a-backup', type: 'intent', pluginId: PLUGIN_UUID, actionId: 'shelly.config.backup', devices: {} },
+      ],
+    },
+  },
+];
+
 const server = createPluginServer({
   identity,
   logTag: 'shelly-plugin',
@@ -191,6 +223,7 @@ const server = createPluginServer({
     modules: shellyActions.listModules(),
     quickActions: QUICK_ACTIONS,
     iconUrl: '/icons/shelly.svg',
+    automationTemplates: AUTOMATION_TEMPLATES,
   },
 });
 const app = server.app;
@@ -396,7 +429,7 @@ app.post('/config', async (req, res) => {
     return;
   }
 
-  const ctx: ShellyActionContext = { client, profile, auth };
+  const ctx: ShellyActionContext = { client, profile, auth, deviceId, managementAddress };
 
   try {
     // Validate input against the action's declared schema — the plugin is the

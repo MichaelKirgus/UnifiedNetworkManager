@@ -13,8 +13,9 @@ The generation and namespace family are **detected at runtime per device** (auth
 |---|---|
 | Monitoring | One batched request per device per poll: firmware version, uptime, RAM/flash, relays, power meters, WLAN (RSSI / SSID / channel / BSSID / station IP) |
 | Updates | Firmware update rows on the Updates page; `shelly.firmware.update` action with `stable`/`beta` stage (Gen2+) — Gen1 has a single stable channel |
-| Actions | `shelly.firmware.update`, `shelly.reboot` |
-| Plans | Fan-out plans for firmware updates include a 120 s settle wait + inventory refresh (the device reboots mid-update and is unreachable for ~1–2 min) |
+| Actions | `shelly.firmware.update`, `shelly.reboot`, `shelly.setRelay`, `shelly.config.backup`, `shelly.config.restore` |
+| Config backup / restore | `shelly.config.backup` (read-level): full device config (Gen1 `GET /settings`; Gen2+ `Shelly.GetConfig`) stored in the central file repository as `<device>__config-backup-<UTC-ts>.json`, category `config-backup`. `shelly.config.restore` (dangerous): restores a stored backup — Gen1 `POST /settings`; Gen2+ per-component `<Component>.SetConfig` (classic `WiFi.SetConfig`, modern `Wifi.SetConfig`) with read-only keys (`cfg_rev`) stripped; per-component failures reported, never silently swallowed. The `daily-config-backup` automation template (03:00) covers whole-fleet nightly backups. |
+| Plans | Fan-out plans for firmware updates prepend a `shelly.config.backup` rollback step, then a 120 s settle wait + inventory refresh (the device reboots mid-update and is unreachable for ~1–2 min) |
 
 ## Options
 
@@ -50,13 +51,14 @@ Health: `ok` normally; `warning` on weak WLAN RSSI, low RAM (Gen1 device thresho
 
 ```sh
 npm install && npm run build   # tsc
-npm test                       # jest (detect / monitoring gen1+gen2 / updates / actions / plan)
-npm run smoke-test             # boots the plugin + a mock Shelly (Gen1 & Gen2+) and exercises the routes
+npm test                       # jest (detect / monitoring gen1+gen2 / updates / actions / plan / configBackup)
+npm run smoke-test             # boots the plugin + mock Shelly (Gen1 & Gen2+) and exercises the routes
 ```
 
 ## API notes
 
 - **Gen detection**: `GET /shelly` (auth-free) ⇒ Gen1; otherwise `Shelly.GetDeviceInfo` ⇒ Gen2 classic; otherwise `Sys.GetDeviceInfo` ⇒ Gen2 modern. Remembered per device in a TTL cache.
+- **Config backup/restore**: Gen1 `GET /settings` → upload to the file repo (category `config-backup`); restore is `POST /settings` with the whole document — never base64-encode it into the step result. Gen2+ `Shelly.GetConfig` (one batched call) → per-component `<Component>.SetConfig` on restore, with namespace-aware casing (`WiFi` vs `Wifi`) and `cfg_rev` stripped recursively. Transport-level failures for Gen1 are reported as unverified writes, not success.
 - **Gen2+ polling** is a single JSON-RPC batch: `[GetDeviceInfo, GetStatus, WiFi/Wifi.GetStatus, Firmware.GetStatus]` in one `POST /rpc`.
 - **Updates emission contract**: a present-but-empty `updates: []` is authoritative (device checked, nothing pending); on transport failure the key is omitted so previously stored rows survive an outage.
 - Exact response shapes follow the official Shelly API documentation examples; confirm on real hardware per generation before relying on them in production.
