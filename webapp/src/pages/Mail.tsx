@@ -1350,6 +1350,7 @@ export default function Mail() {
           rows={allDomains}
           rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.domain}`}
           storageKey="mail-domains"
+          isFetching={domainsQuery.isFetching}
           autoRefresh={{ intervalMs: 30_000, queries: [domainsQuery] }}
           searchPlaceholder="Search domains…"
           selectable={!isReadOnly}
@@ -1373,6 +1374,7 @@ export default function Mail() {
           rows={filteredMailboxes}
           rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.username}`}
           storageKey="mail-mailboxes"
+          isFetching={mailboxesQuery.isFetching}
           autoRefresh={{ intervalMs: 30_000, queries: [mailboxesQuery] }}
           searchPlaceholder="Search mailboxes…"
           selectable={!isReadOnly}
@@ -1396,6 +1398,7 @@ export default function Mail() {
           rows={filteredAliases}
           rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.address}`}
           storageKey="mail-aliases"
+          isFetching={aliasesQuery.isFetching}
           autoRefresh={{ intervalMs: 30_000, queries: [aliasesQuery] }}
           searchPlaceholder="Search aliases…"
           selectable={!isReadOnly}

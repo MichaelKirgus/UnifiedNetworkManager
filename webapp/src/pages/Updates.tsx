@@ -1113,6 +1113,7 @@ export default function Updates() {
           rows={devices}
           rowKey={(n) => n.key}
           storageKey="updates"
+          isFetching={updatesQuery.isFetching}
           searchPlaceholder="Search devices or updates…"
           emptyMessage={fileFilterIds.length > 0
             ? 'No device has reported an update for this file yet. Rows appear after each matching device\'s next telemetry poll (within a minute); "Check now" forces a fresh poll once any device reports.'

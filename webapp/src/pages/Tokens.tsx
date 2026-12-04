@@ -349,6 +349,7 @@ export default function Tokens() {
         rows={tokens}
         rowKey={(row) => row.id}
         storageKey="unm:tokens"
+        isFetching={loading}
         emptyMessage={loading ? 'Loading…' : 'No API tokens yet — create one to connect an agent (MCP server).'}
       />
     </Layout>

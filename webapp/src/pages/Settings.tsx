@@ -684,6 +684,7 @@ export default function Settings() {
             rows={settings}
             rowKey={(row) => row.key}
             storageKey="unm:table:settings"
+            isFetching={settingsQuery.isFetching}
             searchPlaceholder="Search settings…"
             emptyMessage="No settings available"
             renderRowDetail={(row) => {

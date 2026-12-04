@@ -790,6 +790,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
         storageKey="radius-wifi-certs"
         searchPlaceholder="Search client certificates…"
         emptyMessage="No EAP-TLS client certificates enrolled yet."
+        isFetching={wifiQuery.isFetching}
         autoRefresh={{ intervalMs: 60_000, queries: [wifiQuery] }}
         selectable={canManage}
         bulkActions={
@@ -1392,6 +1393,7 @@ function RadiusSlavesSection() {
                       storageKey={`radius-slave-events-${s.targetId}`}
                       searchPlaceholder="Search attempts…"
                       emptyMessage="No mirrored auth attempts yet — new logins on this slave appear here within a minute."
+                      isFetching={eventsQuery.isFetching}
                       autoRefresh={{ intervalMs: 30_000, queries: [eventsQuery] }}
                     />
                   </div>
@@ -1549,6 +1551,7 @@ function RadiusNasClientsSection() {
         storageKey="radius-nas-clients"
         searchPlaceholder="Search NAS clients…"
         emptyMessage="No NAS clients configured yet."
+        isFetching={clientsQuery.isFetching}
         autoRefresh={{ intervalMs: 60_000, queries: [clientsQuery] }}
         selectable={canWrite}
         bulkActions={
@@ -1953,6 +1956,7 @@ function RadiusUserProfilesSection() {
         storageKey="radius-user-profiles"
         searchPlaceholder="Search user profiles…"
         emptyMessage="No user profiles configured — all clients get plain access."
+        isFetching={profilesQuery.isFetching}
         autoRefresh={{ intervalMs: 60_000, queries: [profilesQuery] }}
         selectable={canWrite}
         bulkActions={

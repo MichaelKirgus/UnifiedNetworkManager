@@ -371,6 +371,7 @@ export default function Workers() {
             rows={status?.workers ?? []}
             rowKey={(row) => row.name}
             storageKey="unm:table:workers"
+            isFetching={statusQuery.isFetching}
             autoRefresh={{ intervalMs: 10_000, queries: [statusQuery] }}
             emptyMessage="No workers registered yet (API still starting up)"
           />

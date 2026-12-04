@@ -134,6 +134,28 @@ describe('DataTable empty-state behavior', () => {
     expect(await screen.findByRole('status')).toBeInTheDocument();
     expect(await screen.findByText(/No rows match the current search\/filters/)).toBeInTheDocument();
   });
+
+  it('shows a loading state (not the empty message) while the first fetch is in flight', async () => {
+    render(
+      renderTable(
+        <DataTable
+          columns={columns}
+          rows={[]}
+          rowKey={rowKey}
+          storageKey="datatable-regression-loading-initial"
+          serverPagination={serverPagination}
+          isFetching
+          emptyMessage="No hosts discovered yet."
+        />
+      )
+    );
+
+    // The empty card would flash the "nothing here" message for a few seconds
+    // under a slow first fetch — instead show the loading state.
+    expect(await screen.findByRole('status')).toBeInTheDocument();
+    expect(screen.getByText(/Loading…/)).toBeInTheDocument();
+    expect(screen.queryByText('No hosts discovered yet.')).not.toBeInTheDocument();
+  });
 });
 
 describe('DataTable per-column Filter button', () => {

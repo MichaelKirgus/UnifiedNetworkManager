@@ -725,6 +725,9 @@ export function DataTable<T>({
   // search box, header row) and let the body below render the "no rows match"
   // state with a Clear button — otherwise the whole dataview vanishes and the
   // user can neither see nor clear the very search that hid it.
+  // AND while a first fetch is still in flight (isFetching), show a loading
+  // state instead of the empty card — under a slow/heavy appliance the empty
+  // state would otherwise flash for a few seconds before real data lands.
   if ((!rows || rows.length === 0) && !hasActiveNarrowing) {
     // Sole table on the page → stretch the empty state to fill the column too,
     // so a short/empty list shows a full-height card instead of a small box
@@ -737,7 +740,14 @@ export function DataTable<T>({
           autoFill && 'flex min-h-[160px] flex-1 items-center justify-center'
         )}
       >
-        {emptyMessage}
+        {isFetching ? (
+          <div role="status" aria-live="polite" className="flex items-center justify-center gap-2 text-secondary">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-primary" aria-hidden="true" />
+            <span>Loading…</span>
+          </div>
+        ) : (
+          emptyMessage
+        )}
       </div>
     );
   }

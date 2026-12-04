@@ -622,6 +622,7 @@ export default function Time() {
               rows={rows}
               rowKey={(row) => row.deviceId}
               storageKey="time"
+              isFetching={timeQuery.isFetching}
               autoRefresh={{ intervalMs: 30_000, queries: [timeQuery] }}
               fillHeight
               searchPlaceholder="Search devices…"
