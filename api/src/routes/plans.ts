@@ -574,6 +574,16 @@ router.post(
   }
 );
 
+/** Domain gate helper — a firewall plan needs firewall:write on top of configs:apply + 2FA. */
+function requireFirewallWrite(req: Request, res: Response): boolean {
+  const perms = req.user?.permissions ?? [];
+  if (!perms.includes('firewall:write')) {
+    res.status(403).json({ error: 'Missing required permission: firewall:write' });
+    return false;
+  }
+  return true;
+}
+
 // POST /plans — plan an intent across devices via the plugin's /plan endpoint,
 // fulfil its provisionRequests (secrets are created NOW), persist everything.
 // Authoring is open to any `configs:apply` holder (incl. long-lived API tokens
@@ -600,6 +610,10 @@ router.post(
 
     if (!pluginId || !intentActionId) {
       res.status(400).json({ error: 'pluginId and intentActionId are required' });
+      return;
+    }
+    // Firewall plans need firewall:write on top of configs:apply (authoring).
+    if (intentActionId.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
       return;
     }
     if (devicesRaw.length === 0) {
@@ -1307,6 +1321,11 @@ router.post(
     }
     if (!EDITABLE_STATUSES.includes(plan.status)) {
       res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be executed` });
+      return;
+    }
+    // Firewall plans re-check firewall:write at execution time (authoring can
+    // be done ahead of time, the mutation itself must still pass the gate).
+    if (plan.intentActionId?.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
       return;
     }
     // Device-level access control — executing applies changes to every step's device.
