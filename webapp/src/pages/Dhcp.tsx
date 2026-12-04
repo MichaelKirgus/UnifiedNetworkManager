@@ -9,6 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
+import { PageTabs } from '../components/PageTabs';
 
 // ---------------------------------------------------------------------------
 // Validation patterns (mirror the plugins' action input schemas)
@@ -626,6 +627,11 @@ export default function Dhcp() {
   const [editingReservation, setEditingReservation] = useState<DhcpReservationRow | null>(null);
   const [addingNetwork, setAddingNetwork] = useState(false);
 
+  // --- Tabs ---------------------------------------------------------------------
+  // Networks / Reservations / Dynamic leases each get their own tab (shared
+  // PageTabs design, same as Mail / Firewall / Notifications).
+  const [tab, setTab] = useState<'networks' | 'reservations' | 'leases'>('networks');
+
   /** Collected DHCP networks grouped by device — powers the network dropdown. */
   const networksByDevice = useMemo(() => {
     const m: Record<string, DhcpNetworkRow[]> = {};
@@ -1116,33 +1122,7 @@ export default function Dhcp() {
   ];
 
   return (
-    <Layout
-      title="DHCP"
-      actions={
-        <>
-          {reservationAddDevices.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setAddingReservation({})}
-              disabled={isReadOnly || busy}
-              className={clsx('inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
-            >
-              <Plus className="h-4 w-4" /> Add reservation
-            </button>
-          )}
-          {networkCreateDevices.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setAddingNetwork(true)}
-              disabled={isReadOnly || busy}
-              className={clsx('inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
-            >
-              <Network className="h-4 w-4" /> Add network
-            </button>
-          )}
-        </>
-      }
-    >
+    <Layout title="DHCP">
       {dhcpQuery.isLoading && <p className="text-sm text-muted-foreground">Loading DHCP inventory...</p>}
       {dhcpQuery.isError && (
         <p className="text-sm text-danger-fg">Failed to load DHCP inventory: {(dhcpQuery.error as Error).message}</p>
@@ -1168,12 +1148,44 @@ export default function Dhcp() {
         </div>
       )}
 
+      {/* Tab bar (shared PageTabs design) — per-tab create buttons in the actions slot */}
+      <PageTabs
+        tabs={[
+          { id: 'networks' as const, label: 'Networks', icon: <Network size={14} />, count: dhcpQuery.data?.networks.length ?? null },
+          { id: 'reservations' as const, label: 'Reservations', icon: <Wifi size={14} />, count: dhcpQuery.data?.reservations.length ?? null },
+          { id: 'leases' as const, label: 'Dynamic leases', icon: <Wifi size={14} />, count: dynamicLeases.length },
+        ]}
+        value={tab}
+        onChange={setTab}
+        actions={
+          <>
+            {(tab === 'networks' || tab === 'leases') && reservationAddDevices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAddingReservation({})}
+                disabled={isReadOnly || busy}
+                className={clsx('inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-white hover:bg-primary-hover', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
+              >
+                <Plus size={12} /> Add reservation
+              </button>
+            )}
+            {tab === 'networks' && networkCreateDevices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAddingNetwork(true)}
+                disabled={isReadOnly || busy}
+                className={clsx('inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-muted', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
+              >
+                <Network size={12} /> Add network
+              </button>
+            )}
+          </>
+        }
+      />
+
       {dhcpQuery.data && (
         <>
-          <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Network className="h-4 w-4 text-primary" /> Networks ({dhcpQuery.data.networks.length})
-          </h2>
-          <div className="mb-6">
+          {tab === 'networks' && (
             <DataTable
               columns={networkColumns}
               rows={dhcpQuery.data.networks}
@@ -1183,33 +1195,31 @@ export default function Dhcp() {
               searchPlaceholder="Search DHCP networks…"
               emptyMessage="No DHCP server networks collected yet — assign a dhcp-capable plugin (RouterOS, OPNsense or OpenWrt) to a device and wait for the next poll."
             />
-          </div>
+          )}
 
-          <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Wifi className="h-4 w-4 text-primary" /> Reservations ({dhcpQuery.data.reservations.length})
-          </h2>
-          <DataTable
-            columns={reservationColumns}
-            rows={dhcpQuery.data.reservations}
-            rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.mac}`}
-            storageKey="dhcp-reservations"
-            autoRefresh={{ intervalMs: 30_000, queries: [dhcpQuery] }}
-            searchPlaceholder="Search DHCP reservations…"
-            emptyMessage="No static DHCP reservations collected yet — add one with “Add reservation”, or wait for the next poll after configuring them on a device."
-          />
+          {tab === 'reservations' && (
+            <DataTable
+              columns={reservationColumns}
+              rows={dhcpQuery.data.reservations}
+              rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.mac}`}
+              storageKey="dhcp-reservations"
+              autoRefresh={{ intervalMs: 30_000, queries: [dhcpQuery] }}
+              searchPlaceholder="Search DHCP reservations…"
+              emptyMessage="No static DHCP reservations collected yet — add one with “Add reservation”, or wait for the next poll after configuring them on a device."
+            />
+          )}
 
-          <h2 className="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Wifi className="h-4 w-4 text-primary" /> Dynamic leases without a static reservation ({dynamicLeases.length})
-          </h2>
-          <DataTable
-            columns={leaseColumns}
-            rows={dynamicLeases}
-            rowKey={(entry) => entry.host.mac}
-            storageKey="dhcp-dynamic-leases"
-            autoRefresh={{ intervalMs: 60_000, queries: [hostsQuery] }}
-            searchPlaceholder="Search dynamic leases…"
-            emptyMessage="No DHCP clients without a static reservation right now — hosts seen via DHCP appear here until you convert one to a fixed binding."
-          />
+          {tab === 'leases' && (
+            <DataTable
+              columns={leaseColumns}
+              rows={dynamicLeases}
+              rowKey={(entry) => entry.host.mac}
+              storageKey="dhcp-dynamic-leases"
+              autoRefresh={{ intervalMs: 60_000, queries: [hostsQuery] }}
+              searchPlaceholder="Search dynamic leases…"
+              emptyMessage="No DHCP clients without a static reservation right now — hosts seen via DHCP appear here until you convert one to a fixed binding."
+            />
+          )}
         </>
       )}
 
