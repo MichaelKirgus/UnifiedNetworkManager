@@ -151,8 +151,8 @@ describe('DataTable empty-state behavior', () => {
     );
 
     // The empty card would flash the "nothing here" message for a few seconds
-    // under a slow first fetch — instead show the loading state.
-    expect(await screen.findByRole('status')).toBeInTheDocument();
+    // under a slow first fetch — instead show the shared LoadingBar loading state.
+    expect(await screen.findByRole('progressbar')).toBeInTheDocument();
     expect(screen.getByText(/Loading…/)).toBeInTheDocument();
     expect(screen.queryByText('No hosts discovered yet.')).not.toBeInTheDocument();
   });

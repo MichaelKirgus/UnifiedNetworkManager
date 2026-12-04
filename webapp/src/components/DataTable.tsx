@@ -2,6 +2,7 @@ import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useEff
 import clsx from 'clsx';
 import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useTablePrefs } from './useTablePrefs';
+import { LoadingBar } from './LoadingBar';
 import { ALL_PAGES } from './useServerTable';
 import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
 
@@ -741,9 +742,8 @@ export function DataTable<T>({
         )}
       >
         {isFetching ? (
-          <div role="status" aria-live="polite" className="flex items-center justify-center gap-2 text-secondary">
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-border border-t-primary" aria-hidden="true" />
-            <span>Loading…</span>
+          <div className="flex w-full items-center justify-center">
+            <LoadingBar label="Loading…" className="w-full max-w-xs" />
           </div>
         ) : (
           emptyMessage
