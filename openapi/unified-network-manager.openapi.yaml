@@ -34,7 +34,184 @@ tags:
   - name: Tokens
   - name: System
   - name: Certificate Authority
+  - name: Device Groups
 paths:
+  /device-groups:
+    get:
+      tags: [Device Groups]
+      summary: List device groups
+      description: >-
+        Returns every device group, sorted by name, with member count and the
+        elected HA source member. Requires permission `groups:read`.
+      responses:
+        '200':
+          description: Device group list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeviceGroup'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing groups:read permission
+    post:
+      tags: [Device Groups]
+      summary: Create a device group
+      description: >-
+        Creates a device group. `name` is required and unique
+        (case-insensitive). Optional `siteId` (existing site or null) and
+        `description`. Requires permission `groups:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceGroupCreateRequest'
+      responses:
+        '201':
+          description: Group created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceGroup'
+        '400':
+          description: Invalid payload (missing/invalid name or bad site reference)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing groups:write permission
+        '409':
+          description: A group with this name already exists
+
+  /device-groups/{id}:
+    get:
+      tags: [Device Groups]
+      summary: Get a device group with members
+      description: >-
+        Returns the group detail including the full member list.
+        Requires permission `groups:read`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Group detail with members
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceGroupDetail'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing groups:read permission
+        '404':
+          description: Device group not found
+    patch:
+      tags: [Device Groups]
+      summary: Update a device group
+      description: >-
+        Partial update of name, description, siteId and/or the elected HA
+        source member (`sourceDeviceId` — must already be a group member,
+        null clears the election). Requires permission `groups:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceGroupUpdateRequest'
+      responses:
+        '200':
+          description: Updated group
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceGroup'
+        '400':
+          description: Invalid payload (no fields, or an invalid field)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing groups:write permission
+        '404':
+          description: Device group not found
+        '409':
+          description: Another group with this name already exists
+    delete:
+      tags: [Device Groups]
+      summary: Delete a device group
+      description: >-
+        Deletes the group. Refused with 409 while any device still
+        references it — move the devices out first.
+        Requires permission `groups:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: Device group deleted
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing groups:write permission
+        '404':
+          description: Device group not found
+        '409':
+          description: Devices still reference this group
+
+  /device-groups/{id}/members:
+    put:
+      tags: [Device Groups]
+      summary: Replace group membership
+      description: >-
+        Replaces the full member set. Devices already in the group stay;
+        newly listed devices are assigned (reassigned away from other
+        groups); former members not listed become ungrouped. If the elected
+        HA source member leaves the group, the election is cleared.
+        Requires permission `groups:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceIds]
+              properties:
+                deviceIds:
+                  type: array
+                  description: Full desired member set (device ids)
+                  items: { type: string }
+      responses:
+        '200':
+          description: Updated group with members
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceGroupDetail'
+        '400':
+          description: Invalid payload (unknown device id(s))
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing groups:write permission
+        '404':
+          description: Device group not found
+
   /auth/flow:
     get:
       tags: [Authentication]
@@ -800,6 +977,9 @@ paths:
         - in: query
           name: siteId
           schema: { type: string, description: "Filter by the device's assigned site" }
+        - in: query
+          name: groupId
+          schema: { type: string, description: "Filter by the device's device group" }
       responses:
         '200':
           description: Device list
@@ -8032,6 +8212,11 @@ paths:
             type: string
             enum: [filter, dnat, snat, one-to-one, npt]
           description: Filter by rule kind (filter rules vs. NAT kinds)
+        - in: query
+          name: groupId
+          required: false
+          schema: { type: string }
+          description: Filter to devices belonging to a device group
       responses:
         '200':
           description: Firewall rule rows (device + plugin identity included)
@@ -11619,6 +11804,57 @@ components:
         firmwareVersion: { type: [string, 'null'], description: "Optional firmware version for the selected model" }
         layerOverride: { type: [string, 'null'], description: "Optional manual topology-layer override (a network_layers id); null/omitted = auto-classify" }
         pollIntervalMs: { type: [integer, 'null'], minimum: 5000, maximum: 3600000, description: "Optional per-device metrics poll window (ms); null/omitted = inherit" }
+
+    DeviceGroup:
+      type: object
+      required: [id, name, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        siteId: { type: [string, 'null'], description: "Optional site the group belongs to" }
+        siteName: { type: [string, 'null'] }
+        sourceDeviceId: { type: [string, 'null'], description: "Elected HA source member (must be a member; null = none)" }
+        sourceDeviceName: { type: [string, 'null'] }
+        memberCount: { type: integer, description: "Number of devices currently in the group" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    DeviceGroupMember:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        managementAddress: { type: [string, 'null'] }
+
+    DeviceGroupDetail:
+      allOf:
+        - $ref: '#/components/schemas/DeviceGroup'
+        - type: object
+          required: [members]
+          properties:
+            members:
+              type: array
+              items:
+                $ref: '#/components/schemas/DeviceGroupMember'
+
+    DeviceGroupCreateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, description: "Unique group name (case-insensitive, max 200 chars)" }
+        description: { type: string, description: "Free-form description (max 1000 chars)" }
+        siteId: { type: [string, 'null'], description: "Existing site id or null" }
+
+    DeviceGroupUpdateRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, description: "New unique name (max 200 chars)" }
+        description: { type: [string, 'null'], description: "New description, or null to clear" }
+        siteId: { type: [string, 'null'], description: "New site id, or null to detach from the site" }
+        sourceDeviceId: { type: [string, 'null'], description: "Elected HA source member (must be an existing member); null clears the election" }
 
     Site:
       type: object

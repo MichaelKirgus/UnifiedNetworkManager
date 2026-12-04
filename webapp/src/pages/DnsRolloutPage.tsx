@@ -45,6 +45,7 @@ export default function DnsRolloutPage() {
   const [siteId, setSiteId] = useState('');
   const [tagInput, setTagInput] = useState('');
   const [layerId, setLayerId] = useState('');
+  const [groupId, setGroupId] = useState('');
   const tags = useMemo(() => tagInput.split(',').map((t) => t.trim()).filter(Boolean), [tagInput]);
 
   // --- Step 1: shared intent inputs (canonical dns.set schema) ------------------
@@ -67,6 +68,8 @@ export default function DnsRolloutPage() {
   const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices });
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites });
   const layersQuery = useQuery({ queryKey: ['layers'], queryFn: api.layers });
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: () => api.groups() });
+  const groupsList = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
   // Live DNS inventory — drives the "already deployed / will replace" badges.
   const dnsQuery = useQuery({ queryKey: ['dns'], queryFn: () => api.dns(), staleTime: 30_000 });
@@ -86,11 +89,12 @@ export default function DnsRolloutPage() {
     const all = devicesQuery.data ?? [];
     return all.filter((d) => {
       if (siteId && d.siteId !== siteId) return false;
+      if (groupId && d.groupId !== groupId) return false;
       if (layerId && layerOfDevice.get(d.id) !== layerId) return false;
       if (tags.length > 0 && !tags.some((t) => d.tags.includes(t))) return false;
       return true;
     });
-  }, [devicesQuery.data, siteId, layerId, tags, layerOfDevice]);
+  }, [devicesQuery.data, siteId, groupId, layerId, tags, layerOfDevice]);
 
   // Manual selection: once the user touches it, only checked devices count.
   const [manualMode, setManualMode] = useState(false);
@@ -352,7 +356,11 @@ export default function DnsRolloutPage() {
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Topology layer</span>
-                <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+          <option value="">Any device group</option>
+          {groupsList.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.memberCount})</option>)}
+        </select>
+        <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
                   <option value="">All layers</option>
                   {layers.map((l) => (<option key={l.id} value={l.id}>{l.name}</option>))}
                 </select>

@@ -451,10 +451,11 @@ interface ScopeDeviceRow {
   siteId?: string | null;
   tags: string[];
   managementAddress?: string | null;
+  groupId?: string | null;
 }
 
 /** Parses a device row's JSON `tags` column into the shape scopeMatchesDevice expects. */
-function toScopeDevice(row: { id: string; name: string; siteId?: string | null; tags?: unknown; managementAddress?: string | null }): ScopeDeviceRow {
+function toScopeDevice(row: { id: string; name: string; siteId?: string | null; tags?: unknown; managementAddress?: string | null; groupId?: string | null }): ScopeDeviceRow {
   let tags: string[] = [];
   if (Array.isArray(row.tags)) {
     tags = row.tags.filter((t): t is string => typeof t === 'string');
@@ -464,7 +465,7 @@ function toScopeDevice(row: { id: string; name: string; siteId?: string | null; 
       if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === 'string');
     } catch { /* malformed → no tags */ }
   }
-  return { id: row.id, name: row.name, siteId: row.siteId ?? null, tags, managementAddress: row.managementAddress ?? null };
+  return { id: row.id, name: row.name, siteId: row.siteId ?? null, tags, managementAddress: row.managementAddress ?? null, groupId: row.groupId ?? null };
 }
 
 // ── Log triggers (new-rows-since-watermark scan) ─────────────────────────────

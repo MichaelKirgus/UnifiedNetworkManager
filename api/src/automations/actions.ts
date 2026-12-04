@@ -39,7 +39,7 @@ export interface ActionResult {
 const WEBHOOK_TIMEOUT_MS = 10_000;
 
 /** Resolves the device ids a scope refers to (all devices when empty/absent). */
-async function resolveScopeDeviceIds(scope?: { siteIds?: string[]; tags?: string[]; deviceIds?: string[] }): Promise<string[]> {
+async function resolveScopeDeviceIds(scope?: { siteIds?: string[]; tags?: string[]; deviceIds?: string[]; groupIds?: string[] }): Promise<string[]> {
   const rows = await db.query.devices.findMany();
   return rows
     .filter((d) => {
@@ -47,7 +47,8 @@ async function resolveScopeDeviceIds(scope?: { siteIds?: string[]; tags?: string
       const siteIds = scope.siteIds ?? [];
       const tags = scope.tags ?? [];
       const deviceIds = scope.deviceIds ?? [];
-      if (siteIds.length === 0 && tags.length === 0 && deviceIds.length === 0) return true; // empty = all
+      const groupIds = scope.groupIds ?? [];
+      if (siteIds.length === 0 && tags.length === 0 && deviceIds.length === 0 && groupIds.length === 0) return true; // empty = all
       if (deviceIds.includes(d.id)) return true;
       if (d.siteId && siteIds.includes(d.siteId)) return true;
       // tags is a TEXT JSON column — parse defensively.
@@ -57,6 +58,7 @@ async function resolveScopeDeviceIds(scope?: { siteIds?: string[]; tags?: string
         if (Array.isArray(parsed)) dTags = parsed.filter((t): t is string => typeof t === 'string');
       } catch { /* malformed → no tags */ }
       if (tags.some((t) => dTags.includes(t))) return true;
+      if (d.groupId && groupIds.includes(d.groupId)) return true;
       return false;
     })
     .map((d) => d.id);

@@ -508,23 +508,26 @@ export interface ScopeDevice {
   id: string;
   siteId?: string | null;
   tags?: string[] | null;
+  groupId?: string | null;
 }
 
 /**
  * Does a device match a scope? "Any rule matches" semantics — same as user
  * deviceScope: empty/absent scope = every device. A device qualifies when it
- * matches ANY provided list (site, tag or explicit id).
+ * matches ANY provided list (site, tag, device group or explicit id).
  */
 export function scopeMatchesDevice(scope: DeviceScope | undefined, device: ScopeDevice): boolean {
   if (!scope) return true;
   const siteIds = scope.siteIds ?? [];
   const tags = scope.tags ?? [];
   const deviceIds = scope.deviceIds ?? [];
-  if (siteIds.length === 0 && tags.length === 0 && deviceIds.length === 0) return true; // empty scope = all
+  const groupIds = scope.groupIds ?? [];
+  if (siteIds.length === 0 && tags.length === 0 && deviceIds.length === 0 && groupIds.length === 0) return true; // empty scope = all
   if (deviceIds.includes(device.id)) return true;
   if (device.siteId && siteIds.includes(device.siteId)) return true;
   const deviceTags: string[] = Array.isArray(device.tags) ? device.tags : [];
   if (tags.some((t) => deviceTags.includes(t))) return true;
+  if (device.groupId && groupIds.includes(device.groupId)) return true;
   return false;
 }
 

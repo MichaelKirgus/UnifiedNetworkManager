@@ -209,15 +209,23 @@ function reorderByIds<T extends { id: string }>(list: T[], activeId: string, ove
 }
 
 /** Collapsible optional device-scope editor (sites / tags / explicit ids). */
-function ScopeEditor({ scope, onChange }: { scope?: { siteIds?: string[]; tags?: string[]; deviceIds?: string[] }; onChange: (scope: { siteIds?: string[]; tags?: string[]; deviceIds?: string[] }) => void }) {
+function ScopeEditor({ scope, onChange }: { scope?: { siteIds?: string[]; tags?: string[]; deviceIds?: string[]; groupIds?: string[] }; onChange: (scope: { siteIds?: string[]; tags?: string[]; deviceIds?: string[]; groupIds?: string[] }) => void }) {
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: () => api.sites() });
   const sites: Site[] = useMemo(() => sitesQuery.data ?? [], [sitesQuery.data]);
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: () => api.groups() });
+  const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const siteIds = scope?.siteIds ?? [];
+  const groupIds = scope?.groupIds ?? [];
   const tagsText = (scope?.tags ?? []).join(', ');
 
   function toggleSite(id: string) {
     const next = siteIds.includes(id) ? siteIds.filter((s) => s !== id) : [...siteIds, id];
     onChange({ ...scope, siteIds: next.length ? next : undefined });
+  }
+
+  function toggleGroup(id: string) {
+    const next = groupIds.includes(id) ? groupIds.filter((g) => g !== id) : [...groupIds, id];
+    onChange({ ...scope, groupIds: next.length ? next : undefined });
   }
 
   return (
@@ -231,6 +239,19 @@ function ScopeEditor({ scope, onChange }: { scope?: { siteIds?: string[]; tags?:
               <label key={s.id} className="flex items-center gap-1.5">
                 <input type="checkbox" checked={siteIds.includes(s.id)} onChange={() => toggleSite(s.id)} />
                 {s.name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+      {groups.length > 0 && (
+        <div className="mt-2">
+          <span className={labelCls}>Device groups</span>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            {groups.map((g) => (
+              <label key={g.id} className="flex items-center gap-1.5" title={g.description ?? undefined}>
+                <input type="checkbox" checked={groupIds.includes(g.id)} onChange={() => toggleGroup(g.id)} />
+                {g.name} <span className="text-xs text-faint">({g.memberCount})</span>
               </label>
             ))}
           </div>

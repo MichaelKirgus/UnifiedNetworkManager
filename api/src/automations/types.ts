@@ -19,6 +19,8 @@ export interface DeviceScope {
   siteIds?: string[];
   tags?: string[];
   deviceIds?: string[];
+  /** Group-level scope: every member of any of these device groups. */
+  groupIds?: string[];
 }
 
 // ── Trigger blocks ───────────────────────────────────────────────────────────

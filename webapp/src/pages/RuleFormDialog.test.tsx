@@ -325,7 +325,7 @@ const scpAddEntry: CatalogEntry = {
   riskLevel: 'write',
   inputSchema: {
     description: { type: 'string', required: true, label: 'description' },
-    interfaceMac: { type: 'string', required: true, minLength: 8, maxLength: 23, pattern: '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$', label: 'interfaceMac' },
+    interfaceMac: { type: 'string', required: true, pattern: '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$', label: 'interfaceMac' },
     enabled: { type: 'boolean', label: 'enabled', default: true },
     action: { type: 'string', enum: ['allow', 'deny'], label: 'action', default: 'allow' },
     protocol: { type: 'string', enum: ['tcp', 'udp', 'icmp', 'icmpv6'], label: 'protocol' },

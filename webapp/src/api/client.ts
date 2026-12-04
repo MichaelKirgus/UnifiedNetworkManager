@@ -3203,6 +3203,8 @@ export interface DeviceScope {
   tags?: string[];
   /** Explicitly visible device ids. */
   deviceIds?: string[];
+  /** Visible devices belonging to any of these device groups. */
+  groupIds?: string[];
 }
 
 /** A user account (never includes password hashes or TOTP secrets). */
@@ -4010,6 +4012,8 @@ export interface AutomationDeviceScope {
   siteIds?: string[];
   tags?: string[];
   deviceIds?: string[];
+  /** Every member of any of these device groups. */
+  groupIds?: string[];
 }
 
 export type AutomationScheduleSpec =

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
-import { api, DeviceScope } from '../api/client';
+import { api, DeviceGroup, DeviceScope } from '../api/client';
 
 /**
  * Editor for a device-scope object ({siteIds?, tags?, deviceIds?}). A user/role
@@ -65,10 +65,11 @@ function ScopePicker({
 }
 
 export function DeviceScopeEditor({ value, onChange }: DeviceScopeEditorProps) {
-  const unrestricted = !value.siteIds?.length && !value.tags?.length && !value.deviceIds?.length;
+  const unrestricted = !value.siteIds?.length && !value.tags?.length && !value.deviceIds?.length && !value.groupIds?.length;
 
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites });
   const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices });
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: () => api.groups() });
 
   // Union of every tag across all devices (the only tags that can ever match).
   const allTags = useMemo(() => {
@@ -89,13 +90,19 @@ export function DeviceScopeEditor({ value, onChange }: DeviceScopeEditorProps) {
     return m;
   }, [devicesQuery.data]);
 
+  const groupOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const g of groupsQuery.data ?? []) m.set(g.id, g.name);
+    return m;
+  }, [groupsQuery.data]);
+
   const tagOptions = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of allTags) m.set(t, t);
     return m;
   }, [allTags]);
 
-  function setKey(key: 'siteIds' | 'tags' | 'deviceIds', id: string) {
+  function setKey(key: 'siteIds' | 'tags' | 'deviceIds' | 'groupIds', id: string) {
     const current = value[key] ?? [];
     const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
     onChange({ ...value, [key]: next.length > 0 ? next : undefined });
@@ -123,8 +130,9 @@ export function DeviceScopeEditor({ value, onChange }: DeviceScopeEditorProps) {
           <p className="text-xs text-faint">
             The account can see a device if it matches ANY of the rules below (union). Changes apply to existing sessions within ~5 s.
           </p>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <ScopePicker label="Sites" hint="All devices assigned to these sites." selected={value.siteIds ?? []} options={siteOptions} onToggle={(id) => setKey('siteIds', id)} />
+            <ScopePicker label="Groups" hint="All members of these device groups." selected={value.groupIds ?? []} options={groupOptions} onToggle={(id) => setKey('groupIds', id)} />
             <ScopePicker label="Tags" hint="Devices carrying any of these tags." selected={value.tags ?? []} options={tagOptions} onToggle={(id) => setKey('tags', id)} />
             <ScopePicker label="Devices" hint="Specific devices by name." selected={value.deviceIds ?? []} options={deviceOptions} onToggle={(id) => setKey('deviceIds', id)} />
           </div>
