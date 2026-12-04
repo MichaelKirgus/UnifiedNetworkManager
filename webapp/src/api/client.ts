@@ -313,6 +313,44 @@ export interface Site {
   createdAt?: string;
 }
 
+/** A named device group (membership + HA source anchor). */
+export interface DeviceGroup {
+  id: string;
+  name: string;
+  description?: string | null;
+  siteId?: string | null;
+  siteName?: string | null;
+  sourceDeviceId?: string | null;
+  sourceDeviceName?: string | null;
+  memberCount: number;
+  members?: DeviceGroupMember[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Member row as returned by the detail/update endpoints. */
+export interface DeviceGroupMember {
+  id: string;
+  name: string;
+  vendor?: string;
+  status?: string;
+  managementAddress?: string;
+}
+
+export interface DeviceGroupCreateRequest {
+  name: string;
+  description?: string;
+  siteId?: string | null;
+}
+
+/** PATCH body for a group — null clears siteId/sourceDeviceId. */
+export interface DeviceGroupUpdateRequest {
+  name?: string;
+  description?: string | null;
+  siteId?: string | null;
+  sourceDeviceId?: string | null;
+}
+
 export interface SiteCreateRequest {
   name: string;
   description?: string;
@@ -3240,6 +3278,7 @@ export interface PermissionCatalog {
 }
 
 export interface DeviceCreateRequest {
+  groupId?: string | null;
   name: string;
   vendor: string;
   /** All roles this device fulfills, e.g. ["router", "firewall"] (required). */
@@ -3280,6 +3319,10 @@ export interface Device {
   siteId?: string | null;
   /** Display name of the assigned site (null = unassigned). */
   siteName?: string | null;
+  /** Device group this device belongs to (null = unassigned). */
+  groupId?: string | null;
+  /** Display name of the assigned group (null = unassigned). */
+  groupName?: string | null;
   status: string;
   /** Human-readable reasons for a non-ok status — rendered as a badge tooltip. */
   healthReasons?: DeviceHealthReason[];
@@ -4534,13 +4577,22 @@ export const api = {
   /** Mark the caller's first-run setup wizard as done/skipped (idempotent). */
   onboardingComplete: () => apiFetch<User>('/auth/onboarding/complete', { method: 'POST' }),
   devices: () => apiFetch<Device[]>('/devices'),
+  /** Devices with filters (vendor/siteId/groupId). */
+  listDevices: (params?: { vendor?: string; siteId?: string; groupId?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.vendor) qs.set('vendor', params.vendor);
+    if (params?.siteId) qs.set('siteId', params.siteId);
+    if (params?.groupId) qs.set('groupId', params.groupId);
+    const s = qs.toString();
+    return apiFetch<Device[]>(`/devices${s ? `?${s}` : ''}`);
+  },
   createDevice: (body: DeviceCreateRequest) =>
     apiFetch<Device & { plugins?: DevicePluginAssignment[] }>('/devices', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
   /** Update identity fields of an existing device (plugins are managed separately). */
-  updateDevice: (deviceId: string, body: Partial<Pick<Device, 'name' | 'vendor' | 'deviceTypes' | 'tags' | 'managementAddress' | 'model' | 'firmwareVersion' | 'layerOverride' | 'pollIntervalMs'>> & { siteId?: string | null; enabled?: boolean }) =>
+  updateDevice: (deviceId: string, body: Partial<Pick<Device, 'name' | 'vendor' | 'deviceTypes' | 'tags' | 'managementAddress' | 'model' | 'firmwareVersion' | 'layerOverride' | 'pollIntervalMs'>> & { siteId?: string | null; groupId?: string | null; enabled?: boolean }) =>
     apiFetch<Device>(`/devices/${deviceId}`, { method: 'PATCH', body: JSON.stringify(body) }),
   /** Clone a device — all settings (plugins + credentials, IPs, per-device
    * overrides) are reused; the clone gets a fresh id and "(copy)" name. */
@@ -4721,6 +4773,16 @@ export const api = {
    *  blocking device/host references when ANY site is still in use. */
   bulkDeleteSites: (ids: string[]) =>
     apiFetch<{ deleted: number; missing: string[] }>('/sites/bulk', { method: 'POST', body: JSON.stringify({ ids }) }),
+  // Device groups (Phase 3).
+  groups: () => apiFetch<DeviceGroup[]>('/device-groups'),
+  getGroup: (id: string) => apiFetch<DeviceGroup>(`/device-groups/${id}`),
+  createGroup: (body: DeviceGroupCreateRequest) =>
+    apiFetch<DeviceGroup>('/device-groups', { method: 'POST', body: JSON.stringify(body) }),
+  updateGroup: (id: string, body: DeviceGroupUpdateRequest) =>
+    apiFetch<DeviceGroup>(`/device-groups/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  setGroupMembers: (id: string, deviceIds: string[]) =>
+    apiFetch<DeviceGroup>(`/device-groups/${id}/members`, { method: 'PUT', body: JSON.stringify({ deviceIds }) }),
+  deleteGroup: (id: string) => apiFetch<void>(`/device-groups/${id}`, { method: 'DELETE' }),
   // Network layer registry (topology bands). Read is open; write needs layers:write.
   layers: () => apiFetch<NetworkLayer[]>('/layers'),
   createLayer: (body: LayerCreateRequest) =>

@@ -136,6 +136,7 @@ export const NAV_ITEMS: NavItem[] = [
   // Layer registry — the topology view's horizontal bands (open to all users).
   { to: '/layers', label: 'Layers', icon: LayersIcon },
   { to: '/sites', label: 'Sites', icon: MapPin, requiresPermission: 'sites:read' },
+  { to: '/groups', label: 'Groups', icon: UsersIcon, requiresPermission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { to: '/secrets', label: 'Secrets', icon: KeyRound, requiresPermission: ['secrets:read', 'secrets:self-write'] },
   // Multi-device execution plans (create/execute additionally require configs:apply + 2FA).

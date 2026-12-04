@@ -232,6 +232,8 @@ export default function Firewall() {
   // One entry per unique plugin assigned to a device — the same generics
   // pattern as the DNS page. Firewall-capable plugins expose the rule actions.
   const allDevicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices });
+  // Device groups — used by the bulk-copy target picker.
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: can('groups:read') });
   const assignedPluginIds = useMemo(
     () => Array.from(new Set((allDevicesQuery.data ?? []).flatMap((d) => (d.plugins ?? []).map((p) => p.pluginId)))),
     [allDevicesQuery.data],
@@ -498,63 +500,107 @@ export default function Firewall() {
 
   /** Bulk copy — one plan per target device per source row (same rule, distinct device).
    * Rows are copied per source device (same device's rule → target device(s)). */
+  /** Build the copy steps for one target device (one step per copyable row). Returns null when the target is unusable. */
+  function buildCopySteps(
+    rows: FirewallRuleRow[],
+    target: { id: string; name: string; plugins?: Array<{ pluginId: string; pluginName?: string }> },
+  ): { pluginId: string; steps: Array<{ deviceId: string; input: Record<string, unknown> }> } | null {
+    const targetPlugin = (target.plugins ?? []).find((p) => hasAction(p.pluginId, INTENT_ADD));
+    if (!targetPlugin) return null;
+    const samePluginRows = rows.filter((r) => r.pluginId === targetPlugin.pluginId);
+    if (samePluginRows.length === 0) return null;
+    const steps: Array<{ deviceId: string; input: Record<string, unknown> }> = [];
+    for (const row of samePluginRows) {
+      if (!FILTER_KINDS.includes(row.ruleType)) continue; // NAT write path lands in Phase 2
+      const body: Record<string, unknown> = {
+        description: row.description || `copied ${row.vendorRuleId}`,
+        enabled: row.enabled,
+        action: row.action,
+        scope: row.scope,
+        protocol: row.protocol || undefined,
+        sourceIp: row.sourceIp || undefined,
+        destIp: row.destIp || undefined,
+        sourcePort: row.sourcePort || undefined,
+        destPort: row.destPort || undefined,
+        ipVersion: row.ipVersion || undefined,
+      };
+      // RouterOS needs table + scope(chain) explicitly; OPNsense reads interface via scope.
+      const rosTarget = targetPlugin.pluginId.includes('mikrotik');
+      if (rosTarget) {
+        body.table = ruleKindToCanonicalTable(row.ruleType);
+        body.scope = row.scope || '';
+      }
+      steps.push({ deviceId: target.id, input: body });
+    }
+    if (steps.length === 0) return null;
+    return { pluginId: targetPlugin.pluginId, steps };
+  }
+
+  /** One plan per target device per source row (same rule, distinct device). */
   async function bulkCopy(rows: FirewallRuleRow[], targetDeviceId: string) {
     const attempt = async () => {
       if (isReadOnly) { setNotice({ kind: 'info', text: READONLY_MESSAGE }); return; }
       const target = (allDevicesQuery.data ?? []).find((d) => d.id === targetDeviceId);
       if (!target) { setNotice({ kind: 'error', text: 'Target device not found.' }); return; }
-      const targetPlugin = (target.plugins ?? []).find((p) => hasAction(p.pluginId, INTENT_ADD));
-      if (!targetPlugin) { setNotice({ kind: 'error', text: 'Target device has no rule-write plugin.' }); return; }
       if (!can('firewall:write')) { setNotice({ kind: 'info', text: 'Missing firewall:write permission — ask the admin to grant it.' }); return; }
-      // Only targets of the same vendor type: a RouterOS rule copied to an OPNsense
-      // device would carry RouterOS-native optional fields (chain names) the other
-      // vendor may not accept. Filter to targets with the same pluginId.
-      const samePluginRows = rows.filter((r) => r.pluginId === targetPlugin.pluginId);
-      if (samePluginRows.length === 0) { setNotice({ kind: 'info', text: 'Selected rules belong to another vendor — copy only works within the same vendor.' }); return; }
-      const input: Record<string, unknown> = {
-        description: '',
-        enabled: true,
-        action: 'allow',
-        table: 'filter',
-        scope: '',
-      };
-      // Build one step per source row — each carries the copied body.
-      const steps: Array<{ deviceId: string; input: Record<string, unknown> }> = [];
-      for (const row of samePluginRows) {
-        if (!FILTER_KINDS.includes(row.ruleType)) continue; // NAT write path lands in Phase 2
-        // Map the row onto the add schema: table (filter), scope (chain/interface), body.
-        const body: Record<string, unknown> = {
-          description: row.description || `copied ${row.vendorRuleId}`,
-          enabled: row.enabled,
-          action: row.action,
-          scope: row.scope,
-          protocol: row.protocol || undefined,
-          sourceIp: row.sourceIp || undefined,
-          destIp: row.destIp || undefined,
-          sourcePort: row.sourcePort || undefined,
-          destPort: row.destPort || undefined,
-          ipVersion: row.ipVersion || undefined,
-        };
-        // RouterOS needs table + scope(chain) explicitly; OPNsense reads interface via scope.
-        const rosTarget = targetPlugin.pluginId.includes('mikrotik');
-        if (rosTarget) {
-          body.table = ruleKindToCanonicalTable(row.ruleType);
-          body.scope = row.scope || '';
-        }
-        steps.push({ deviceId: targetDeviceId, input: body });
-      }
-      if (steps.length === 0) { setNotice({ kind: 'info', text: 'No copyable rules in the selection (NAT rules land in Phase 2).' }); return; }
+      const built = buildCopySteps(rows, target);
+      if (!built) { setNotice({ kind: 'error', text: 'Target device has no rule-write plugin, or no selected rule copies to it (same vendor).' }); return; }
       const planId = await createAndExecutePlan(
-        targetPlugin.pluginId,
+        built.pluginId,
         INTENT_ADD,
-        steps,
-        isStagedVendor(targetPlugin.pluginId),
+        built.steps,
+        isStagedVendor(built.pluginId),
       );
       if (isPlanMode) {
-        setNotice({ kind: 'ok', text: `Copy of ${steps.length} rule(s) → ${target.name}: saved as a plan — not executed.` });
+        setNotice({ kind: 'ok', text: `Copy of ${built.steps.length} rule(s) → ${target.name}: saved as a plan — not executed.` });
         return;
       }
       trackPlan(planId, [targetDeviceId], [`Copy → ${target.name}`]);
+    };
+    try {
+      await attempt();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Copy rules', retry: attempt });
+      else setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+
+  /** Copy rules to every writable member of a device group (one plan per target device). */
+  async function bulkCopyToGroup(rows: FirewallRuleRow[], groupId: string) {
+    const attempt = async () => {
+      if (isReadOnly) { setNotice({ kind: 'info', text: READONLY_MESSAGE }); return; }
+      if (!can('firewall:write')) { setNotice({ kind: 'info', text: 'Missing firewall:write permission — ask the admin to grant it.' }); return; }
+      const group = (groupsQuery.data ?? []).find((g) => g.id === groupId);
+      if (!group) { setNotice({ kind: 'error', text: 'Group not found.' }); return; }
+      const devices = allDevicesQuery.data ?? [];
+      const members = devices.filter((d) => d.groupId === groupId);
+      const plans: string[] = [];
+      let copied = 0;
+      const failures: string[] = [];
+      for (const member of members) {
+        const built = buildCopySteps(rows, member);
+        if (!built) { failures.push(`${member.name}: no copyable rules (same vendor) or no rule-write plugin`); continue; }
+        const planId = await createAndExecutePlan(
+          built.pluginId,
+          INTENT_ADD,
+          built.steps,
+          isStagedVendor(built.pluginId),
+        );
+        if (!isPlanMode) trackPlan(planId, [member.id], [`Copy → ${member.name}`]);
+        plans.push(planId);
+        copied += built.steps.length;
+      }
+      const failureNote = failures.length > 0 ? ` (${failures.length} skipped: ${failures.join('; ')})` : '';
+      if (plans.length === 0) {
+        setNotice({ kind: 'info', text: `Nothing copied — ${failures.length || members.length} member(s) have no copyable rules.` });
+        return;
+      }
+      setNotice({
+        kind: 'ok',
+        text: isPlanMode
+          ? `Copy of ${copied} rule(s) → group ${group.name}: saved as ${plans.length} plan(s) — not executed.${failureNote}`
+          : `Copy of ${copied} rule(s) → group ${group.name}: ${plans.length} plan(s).${failureNote}`,
+      });
     };
     try {
       await attempt();
@@ -1041,6 +1087,7 @@ export default function Firewall() {
                   </p>
                 </div>
                 <div className="max-h-80 overflow-y-auto px-5 py-3">
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Devices</div>
                   {firewallTargets
                     .filter((t) => t.id !== (copyRows?.[0]?.deviceId ?? '') && (copyRows ?? []).some((r) => r.pluginId === t.pluginId))
                     .map((t) => (
@@ -1060,6 +1107,29 @@ export default function Firewall() {
                     ))}
                   {firewallTargets.filter((t) => t.id !== (copyRows?.[0]?.deviceId ?? '') && (copyRows ?? []).some((r) => r.pluginId === t.pluginId)).length === 0 && (
                     <p className="px-3 py-2 text-sm text-muted-foreground">No valid targets — pick a different device or vendor.</p>
+                  )}
+
+                  {(groupsQuery.data ?? []).length > 0 && (
+                    <>
+                      <div className="mb-2 mt-4 border-t border-border pt-3 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        Groups
+                      </div>
+                      {(groupsQuery.data ?? []).map((g) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            onClick={async () => {
+                              await bulkCopyToGroup(copyRows ?? [], g.id);
+                              setCopyPickerOpen(false);
+                              setCopyRows(null);
+                            }}
+                            className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-muted"
+                          >
+                            <span className="font-medium text-heading">{g.name}</span>
+                            <span className="text-xs text-muted-foreground">{g.memberCount} device{g.memberCount === 1 ? '' : 's'}</span>
+                          </button>
+                      ))}
+                    </>
                   )}
                 </div>
                 <div className="flex justify-end gap-2 border-t border-border px-5 py-3">

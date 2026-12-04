@@ -60,7 +60,7 @@ export default function Devices() {
   // firmwareVersion are optional — chosen from the assigned plugins' catalogs.
   // deviceTypes is a multi-value list (a box can be router AND firewall);
   // tags are free-form user labels for future filtering / plan targeting.
-  const emptyIdentity = { name: '', vendor: '', deviceTypes: ['firewall'] as string[], tags: [] as string[], managementAddress: '', siteId: '', model: '', firmwareVersion: '', layerOverride: '', pollIntervalMs: '' };
+  const emptyIdentity = { name: '', vendor: '', deviceTypes: ['firewall'] as string[], tags: [] as string[], managementAddress: '', siteId: '', groupId: '', model: '', firmwareVersion: '', layerOverride: '', pollIntervalMs: '' };
   const [identity, setIdentity] = useState(emptyIdentity);
 
   // Telemetry polling toggle (create + edit modes). Default enabled — disabled
@@ -106,6 +106,8 @@ export default function Devices() {
   const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets, enabled: canWriteDevices && can('secrets:read') });
   // Site picker options (the Sites page owns creation; this is read-only here).
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites, enabled: can('sites:read') && canWriteDevices });
+  // Group picker options — the Groups page owns creation; this is read-only here.
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: can('groups:read') && canWriteDevices });
   // Layer registry — drives the manual topology-layer override select.
   const layersQuery = useQuery({ queryKey: ['layers'], queryFn: () => api.layers() });
 
@@ -285,6 +287,7 @@ export default function Devices() {
         tags: identity.tags,
         managementAddress: identity.managementAddress.trim(),
         siteId: identity.siteId || null,
+        groupId: identity.groupId || null,
         model: identity.model.trim() || null,
         firmwareVersion: identity.firmwareVersion.trim() || null,
         layerOverride: identity.layerOverride || null,
@@ -369,6 +372,7 @@ export default function Devices() {
       createDevice.mutate({
         ...identity,
         siteId: identity.siteId || null,
+        groupId: identity.groupId || null,
         ips: additionalIps.length > 0 ? additionalIps : undefined,
         plugins: assignments,
         model: identity.model.trim() || null,
@@ -405,6 +409,7 @@ export default function Devices() {
       tags: device.tags ?? [],
       managementAddress: device.managementAddress,
       siteId: device.siteId ?? '',
+      groupId: device.groupId ?? '',
       model: device.model ?? '',
       firmwareVersion: device.firmwareVersion ?? '',
       layerOverride: device.layerOverride ?? '',
@@ -497,6 +502,7 @@ export default function Devices() {
       render: (row) => row.serialNumber ? <span className="font-mono text-xs">{row.serialNumber}</span> : <span className="text-faint">—</span>,
     },
     { header: 'Site', key: 'siteName', render: (row) => row.siteName ?? <span className="text-faint">—</span> },
+    { header: 'Group', key: 'groupName', render: (row) => row.groupName ?? <span className="text-faint">—</span> },
     {
       // Manual topology-layer override — most devices stay on "Auto" (the
       // plugin suggestion / heuristic decides); a badge shows the pinned layer.
@@ -862,6 +868,21 @@ export default function Devices() {
                 <option key={s.id} value={s.id}>
                   {s.name}
                   {s.country ? ` (${s.country})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="mb-1 block text-sm font-medium text-secondary">Group</label>
+            <select
+              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              value={identity.groupId}
+              onChange={(e) => setIdentity({ ...identity, groupId: e.target.value })}
+            >
+              <option value="">— unassigned —</option>
+              {(groupsQuery.data ?? []).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.memberCount} device{g.memberCount === 1 ? '' : 's'})
                 </option>
               ))}
             </select>

@@ -10,6 +10,7 @@ import PlanDetail from './pages/PlanDetail';
 import Automations from './pages/Automations';
 import Plugins from './pages/Plugins';
 import Sites from './pages/Sites';
+import Groups from './pages/Groups';
 import Layers from './pages/Layers';
 import Networks from './pages/Networks';
 import NetworkRolloutPage from './pages/NetworkRolloutPage';
@@ -134,6 +135,7 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   // on auth:policies:write (the page renders read-only without it).
   { path: '/credential-policies' },
   { path: '/sites', permission: 'sites:read' },
+  { path: '/groups', permission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { path: '/secrets', permission: ['secrets:read', 'secrets:self-write'] },
   { path: '/plans', permission: 'plans:read' },
@@ -195,6 +197,7 @@ export default function App() {
       <Route path="/automations" element={<Page permission="automations:read"><Automations /></Page>} />
       <Route path="/plugins" element={<Page permission="plugins:read"><Plugins /></Page>} />
       <Route path="/sites" element={<Page permission="sites:read"><Sites /></Page>} />
+      <Route path="/groups" element={<Page permission="groups:read"><Groups /></Page>} />
       <Route path="/networks" element={<Page permission="networks:read"><Networks /></Page>} />
       {/* Full-page rollout wizard (replaces the old dialog) — same read perm as /networks. */}
       <Route path="/networks/rollout" element={<Page permission="networks:read"><NetworkRolloutPage /></Page>} />
