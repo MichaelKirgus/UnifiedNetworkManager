@@ -18,7 +18,7 @@
  */
 
 import { Health } from '@unm/plugin-sdk';
-import type { ScpClient, ScpServer, ScpServerMinimal, ScpInterface, ScpFirewallRule, ScpFirewallPolicy, ScpServerFirewall } from './client/scpClient';
+import type { ScpClient, ScpServer, ScpServerMinimal, ScpInterface, ScpFirewallPolicy, ScpServerFirewall } from './client/scpClient';
 import { isAuthError } from './client/scpClient';
 
 /** Cap on per-server detail fetches per poll (a huge fleet must not blow the 10 s budget). */
@@ -90,27 +90,59 @@ function ipVersionOf(...addrs: string[]): 'v4' | 'v6' | 'both' {
   return hasV6 ? 'v6' : 'v4';
 }
 
-/** Normalizes one SCP firewall rule into the unified row shape. */
-function toUnifiedRule(rule: ScpFirewallRule, serverName: string, mac: string, position: number): FirewallRuleRow {
-  const sources = Array.isArray(rule.sources) ? rule.sources.filter((s) => typeof s === 'string' && s.trim() !== '') : [];
-  const destinations = Array.isArray(rule.destinations) ? rule.destinations.filter((d) => typeof d === 'string' && d.trim() !== '') : [];
+/** Relative policy source referenced by an interface firewall entry. */
+export interface PolicySource {
+  policy: ScpFirewallPolicy;
+  source: 'user' | 'copied';
+}
+
+/**
+ * Expands an interface firewall's policy IDs into concrete policies, in the
+ * same order the interface references them (user policies first). Duplicates
+ * and missing policies are skipped.
+ */
+export function policiesForInterface(fw: ScpServerFirewall, policyById: Map<number, ScpFirewallPolicy> | null): PolicySource[] {
+  const out: PolicySource[] = [];
+  if (!policyById) return out;
+  const seen = new Set<number>();
+  for (const ref of [...(fw.userPolicies ?? []), ...(fw.copiedPolicies ?? [])]) {
+    const id = typeof ref === 'number' ? ref : (ref as { id?: number }).id;
+    if (typeof id !== 'number' || seen.has(id)) continue;
+    const policy = policyById.get(id);
+    if (!policy) continue;
+    seen.add(id);
+    out.push({ policy, source: (fw.userPolicies ?? []).some((r) => (typeof r === 'number' ? r : (r as { id?: number }).id) === id) ? 'user' : 'copied' });
+  }
+  return out;
+}
+
+/**
+ * Canonical firewall-rule row — ONE row per (policy × interface) pair.
+ * The identity is `scp:<policyId>:<UPPERCASED-MAC>` (Option A, Phase 2).
+ * Display fields come from the policy's FIRST rule (the policy is the unit).
+ */
+export function toUnifiedPolicyRow(policy: ScpFirewallPolicy, mac: string): FirewallRuleRow {
+  const rule = policy.rules?.[0];
+  const sources = Array.isArray(rule?.sources) ? rule.sources.filter((s) => typeof s === 'string' && s.trim() !== '') : [];
+  const destinations = Array.isArray(rule?.destinations) ? rule.destinations.filter((d) => typeof d === 'string' && d.trim() !== '') : [];
+  const protocol = (rule?.protocol ?? '').toLowerCase();
   return {
     ruleType: 'filter',
-    vendorRuleId: `${serverName}/${mac.toLowerCase()}/pos-${position}`,
-    position,
-    protocol: (rule.protocol ?? '').toLowerCase(),
+    vendorRuleId: `scp:${policy.id}:${mac.toUpperCase()}`,
+    position: 0,
+    protocol: protocol === 'icmpv6' ? 'icmp' : protocol,
     sourceIp: sources.join(', '),
     destIp: destinations.join(', '),
-    sourcePort: typeof rule.sourcePorts === 'string' && rule.sourcePorts !== '' ? rule.sourcePorts : null,
-    destPort: typeof rule.destinationPorts === 'string' && rule.destinationPorts !== '' ? rule.destinationPorts : null,
-    action: rule.action === 'ACCEPT' ? 'allow' : rule.action === 'DROP' ? 'deny' : 'other',
-    enabled: true, // SCP has no per-rule disable flag — every listed rule is active
-    description: typeof rule.description === 'string' ? rule.description : '',
-    scope: `${serverName} ${mac.toLowerCase()} ${rule.direction ?? ''}`.trim(),
+    sourcePort: typeof rule?.sourcePorts === 'string' && rule.sourcePorts !== '' ? rule.sourcePorts : null,
+    destPort: typeof rule?.destinationPorts === 'string' && rule.destinationPorts !== '' ? rule.destinationPorts : null,
+    action: rule?.action === 'ACCEPT' ? 'allow' : rule?.action === 'DROP' ? 'deny' : 'other',
+    enabled: true, // the row exists because the interface references the policy — it IS active
+    description: typeof policy.name === 'string' ? policy.name : '',
+    scope: '', // SCP has no zone/chain notion — scope is unused (documented)
     ipVersion: ipVersionOf(...sources, ...destinations),
     packets: null, // SCP does not expose per-rule hit counters via the REST API
     bytes: null,
-    extra: { direction: rule.direction ?? null },
+    extra: { policyId: policy.id, mac: mac.toUpperCase(), direction: rule?.direction ?? null },
   };
 }
 
@@ -321,9 +353,8 @@ export async function collectScpMonitoring(client: ScpClient, opts: ScpMonitorin
       if (r.status === 'rejected') { firewallReadsFailed = true; continue; } // omit — keep previous rows for this interface
       const fw = r.value;
       if (fw === null) { firewallReadsFailed = true; continue; }
-      let pos = 0;
-      for (const rule of rulesForInterface(fw, policyById)) {
-        firewallRules.push(toUnifiedRule(rule, firewallTargets[i].serverName, firewallTargets[i].mac, pos++));
+      for (const entry of policiesForInterface(fw, policyById)) {
+        firewallRules.push(toUnifiedPolicyRow(entry.policy, firewallTargets[i].mac));
       }
     }
   }
@@ -345,19 +376,6 @@ async function readFirewallSafe(client: ScpClient, serverId: number, mac: string
   } catch {
     return null;
   }
-}
-
-/** Expands an interface firewall's policy IDs into concrete rules (user policies first). */
-function rulesForInterface(fw: ScpServerFirewall, policyById: Map<number, ScpFirewallPolicy> | null): ScpFirewallRule[] {
-  const out: ScpFirewallRule[] = [];
-  if (!policyById) return out;
-  for (const ref of [...(fw.userPolicies ?? []), ...(fw.copiedPolicies ?? [])]) {
-    const id = typeof ref === 'number' ? ref : (ref as { id?: number }).id;
-    if (typeof id !== 'number') continue;
-    const policy = policyById.get(id);
-    for (const rule of policy?.rules ?? []) out.push(rule);
-  }
-  return out;
 }
 
 function summarizeIps(full: ScpServer | undefined): string {
