@@ -247,6 +247,64 @@ router.patch('/device-groups/:id', requireAuth, requirePermission('groups:write'
   });
 });
 
+// PUT /device-groups/:id/members — replace the group's membership set.
+// Devices listed here are assigned to the group (reassigning ones that were in
+// another group); devices previously in the group that are not listed are
+// ungrouped. Returns the updated group with the full member list.
+router.put('/device-groups/:id/members', requireAuth, requirePermission('groups:write'), async (req: Request, res: Response) => {
+  const id = String(req.params.id ?? '');
+  const group = await db.query.deviceGroups.findFirst({ where: eq(schema.deviceGroups.id, id) });
+  if (!group) { res.status(404).json({ error: 'Device group not found' }); return; }
+
+  const body = (req.body ?? {}) as { deviceIds?: unknown };
+  const deviceIds = Array.isArray(body.deviceIds) ? body.deviceIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim()) : [];
+  if (!Array.isArray(body.deviceIds)) {
+    res.status(400).json({ error: '"deviceIds" must be an array of device ids' });
+    return;
+  }
+  const unique = Array.from(new Set(deviceIds));
+
+  const existing = await db.query.devices.findMany({ where: inArray(schema.devices.id, unique) });
+  const found = new Set(existing.map((d) => d.id));
+  const missing = unique.filter((d) => !found.has(d));
+  if (missing.length > 0) {
+    res.status(400).json({ error: `Unknown device(s): ${missing.join(', ')}` });
+    return;
+  }
+
+  // Currently-grouped devices not in the new set → ungrouped.
+  const current = await groupMembers(id);
+  const toUngroup = current.filter((d) => !found.has(d.id));
+  for (const d of toUngroup) {
+    await db.update(schema.devices).set({ groupId: null }).where(eq(schema.devices.id, d.id));
+  }
+  for (const d of existing) {
+    if (d.groupId !== id) {
+      await db.update(schema.devices).set({ groupId: id }).where(eq(schema.devices.id, d.id));
+    }
+  }
+
+  const members = await groupMembers(id);
+  // If the elected source member left the group, clear the election.
+  let updated = group;
+  if (group.sourceDeviceId && !found.has(group.sourceDeviceId)) {
+    await db.update(schema.deviceGroups).set({ sourceDeviceId: null, updatedAt: new Date().toISOString() }).where(eq(schema.deviceGroups.id, id));
+    const ref = await db.query.deviceGroups.findFirst({ where: eq(schema.deviceGroups.id, id) });
+    if (!ref) { res.status(500).json({ error: 'Failed to retrieve updated group' }); return; }
+    updated = ref;
+  }
+  const siteNames = await siteNameLookup([updated]);
+  const sourceDevice = updated.sourceDeviceId ? members.find((m) => m.id === updated.sourceDeviceId) ?? null : null;
+  res.status(200).json({
+    ...serializeGroup(updated, {
+      siteName: updated.siteId ? siteNames.get(updated.siteId) ?? null : null,
+      memberCount: members.length,
+      sourceDeviceName: sourceDevice?.name ?? null,
+    }),
+    members: members.map((m) => memberRow(m)),
+  });
+});
+
 // DELETE /device-groups/:id — refuse while any device still references the group.
 router.delete('/device-groups/:id', requireAuth, requirePermission('groups:write'), async (req: Request, res: Response) => {
   const id = String(req.params.id ?? '');
