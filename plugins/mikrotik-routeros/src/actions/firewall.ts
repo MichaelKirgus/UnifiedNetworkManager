@@ -3,11 +3,20 @@
  *
  * RouterOS firewall rules have NO name field — the `comment` property is the
  * only human-manageable identifier, so every rule this plugin creates carries
- * one and update/toggle/delete address rules by `.id` or by comment.
+ * one (as `description` in the canonical input, written as the rule's `comment`)
+ * and update/toggle/delete address rules by `vendorRuleId` (the `.id`).
  *
  * Tables (all verified): /ip/firewall/filter, /ip/firewall/nat,
  * /ip/firewall/address-list (fields: `list`, `address`). Writes apply
  * IMMEDIATELY — there is no staged model; every write is verified by re-read.
+ *
+ * Canonical contract (Phase 1): `description` ↔ comment, `enabled` ↔ disabled
+ * (inverted), `scope` ↔ chain, `sourceIp`/`destIp` ↔ src-address/dst-address,
+ * `sourcePort`/`destPort` ↔ src-port/dst-port, `action` ↔ native action
+ * (accept/drop/reject/…). `table` is required on add (filter vs nat) and
+ * `chain`/`table` is required via `scope`. The old `ruleId`/`comment`/
+ * `srcAddress`/`dstAddress`/`srcPort`/`dstPort`/`disabled`/`comment` fields
+ * were removed — the webapp only sees the canonical shape.
  */
 
 import { fetchLiveConnections } from '../hostStates';
@@ -42,7 +51,9 @@ function normalizeRule(row: Row, kind: 'filter' | 'nat'): Record<string, unknown
   };
 }
 
-/** Finds a rule by .id or (unique) comment across both tables. */
+/** Finds a rule by .id or (unique) comment across both tables.
+ *  Note: `findRule` resolves by comment only when `ruleId` is empty — for
+ *  rename-in-place operations callers should always pass a `ruleId`. */
 async function findRule(ctx: ActionContext, ruleId?: string, comment?: string): Promise<{ row: Row; table: string; kind: 'filter' | 'nat' } | null> {
   for (const { table, kind } of RULE_TABLES) {
     const rows = await ctx.client.get<Row[]>(table).catch(() => [] as Row[]);
@@ -79,73 +90,67 @@ export const firewallRulesReadAction: ActionDescriptor = {
 
 // --- firewall.rule.add -------------------------------------------------------------------------------
 
-/** Maps the flat input schema onto RouterOS rule fields. */
-function buildRuleBody(input: Record<string, unknown>): { body: Record<string, unknown> } | { error: string } {
-  const chain = String(input.chain ?? '').trim();
-  const action = String(input.action ?? '').trim();
-  if (!chain || !action) return { error: 'Both `chain` and `action` are required.' };
-
-  const body: Record<string, unknown> = { chain, action };
-  const strFields: Array<[string, string]> = [
-    ['protocol', 'protocol'],
-    ['srcAddress', 'src-address'],
-    ['dstAddress', 'dst-address'],
-    ['srcPort', 'src-port'],
-    ['dstPort', 'dst-port'],
-    ['inInterface', 'in-interface'],
-    ['outInterface', 'out-interface'],
-    ['toAddresses', 'to-addresses'],
-    ['toPorts', 'to-ports'],
-  ];
-  for (const [key, rosKey] of strFields) {
-    const v = typeof input[key] === 'string' ? (input[key] as string).trim() : '';
-    if (v) body[rosKey] = v;
-  }
-
-  // NAT sanity — dst-nat needs a target.
-  if (action === 'dst-nat' && !body['to-addresses']) return { error: "NAT action `dst-nat` requires `toAddresses`." };
-  if (action === 'src-nat' && body['to-ports']) return { error: '`toPorts` is only valid for dst-nat rules.' };
-
-  const comment = typeof input.comment === 'string' ? input.comment.trim() : '';
-  if (!comment) return { error: '`comment` is required — RouterOS firewall rules have no name field; the comment is how UNM identifies this rule later.' };
-  body['comment'] = comment;
-
-  if (input.disabled === true) body['disabled'] = true;
-  return { body };
-}
-
 export const firewallRuleAddAction: ActionDescriptor = {
   id: 'firewall.rule.add',
   label: 'Add a firewall rule (filter or NAT)',
-  description: "Adds one filter or NAT rule. The `comment` is REQUIRED and doubles as the rule's identity — an existing rule with the same comment is left untouched (idempotent). New rules are appended at the END of the chain; use update to change matchers.",
+  description: "Adds one filter or NAT rule. The `description` is REQUIRED — RouterOS firewall rules have no name field, so the description is written as the rule's `comment` (the rule's identity). Idempotent — an existing rule with the same comment is left untouched; new rules are appended at the END of the chain.",
   module: 'Firewall',
   riskLevel: 'write',
   deviceCount: 1,
   inputSchema: {
     table: { type: 'string', required: true, enum: ['filter', 'nat'], description: "Which firewall — `filter` (packet filter) or `nat`" },
-    chain: { type: 'string', required: true, description: "Chain name (filter: input/forward/output; nat: prerouting/dstnat/srcnat/postrouting)" },
+    scope: { type: 'string', required: true, description: "Chain name (filter: input/forward/output; nat: prerouting/dstnat/srcnat/postrouting)" },
     action: { type: 'string', required: true, description: "Action — accept | drop | reject | dst-nat | src-nat | ..." },
+    description: { type: 'string', required: true, minLength: 1, maxLength: 256, description: "Rule identity — unique per device; written as `comment`" },
+    enabled: { type: 'boolean', description: 'Enabled (default: true — omit to create an enabled rule)' },
     protocol: { type: 'string', description: "Protocol (tcp/udp/icmp or number)" },
-    srcAddress: { type: 'string', description: "Source address/CIDR or address-list name" },
-    dstAddress: { type: 'string', description: "Destination address/CIDR or address-list name" },
-    srcPort: { type: 'string', description: "Source port(s)" },
-    dstPort: { type: 'string', description: "Destination port(s)" },
+    sourceIp: { type: 'string', description: "Source address/CIDR or address-list name" },
+    destIp: { type: 'string', description: "Destination address/CIDR or address-list name" },
+    sourcePort: { type: 'string', description: "Source port(s)" },
+    destPort: { type: 'string', description: "Destination port(s)" },
     inInterface: { type: 'string', description: "Incoming interface (filter only)" },
     outInterface: { type: 'string', description: "Outgoing interface (filter only)" },
-    toAddresses: { type: 'string', description: "NAT target address(es) (dst-nat/src-nat)" },
+    toAddresses: { type: 'string', description: "NAT target address(es) (dst-nat/src-nat, REQUIRED for dst-nat)" },
     toPorts: { type: 'string', description: "NAT target port(s) (dst-nat only)" },
-    comment: { type: 'string', required: true, minLength: 1, maxLength: 256, description: "Rule identity — unique per device; used by update/toggle/delete" },
-    disabled: { type: 'boolean', description: 'Add the rule in a disabled state' },
   },
   execute: async (ctx, input) => {
     const table = String(input.table ?? '').trim();
     const entry = RULE_TABLES.find((t) => t.kind === table);
     if (!entry) return { success: false, error: "`table` must be 'filter' or 'nat'." };
 
-    const built = buildRuleBody(input);
-    if ('error' in built) return { success: false, error: built.error };
-    const body = built.body;
-    const comment = String(body['comment']);
+    const comment = String(input.description ?? '').trim();
+    if (!comment) return { success: false, error: '`description` is required — RouterOS firewall rules have no name field; the description is written as the rule\'s `comment` identity.' };
+
+    const body: Record<string, unknown> = {
+      chain: String(input.scope ?? '').trim(),
+      action: String(input.action ?? '').trim(),
+      comment,
+    };
+    if (!body.chain) return { success: false, error: '`scope` (the chain) is required.' };
+    if (!body.action) return { success: false, error: '`action` is required.' };
+
+    // NAT sanity — dst-nat needs a target.
+    if (body.action === 'dst-nat' && !input.toAddresses) return { success: false, error: "NAT action `dst-nat` requires `toAddresses`." };
+    if (body.action === 'src-nat' && input.toPorts) return { success: false, error: '`toPorts` is only valid for dst-nat rules.' };
+
+    const rosFields: Array<[string, string]> = [
+      ['protocol', 'protocol'],
+      ['sourceIp', 'src-address'],
+      ['destIp', 'dst-address'],
+      ['sourcePort', 'src-port'],
+      ['destPort', 'dst-port'],
+      ['inInterface', 'in-interface'],
+      ['outInterface', 'out-interface'],
+      ['toAddresses', 'to-addresses'],
+      ['toPorts', 'to-ports'],
+    ];
+    for (const [key, rosKey] of rosFields) {
+      const v = typeof input[key] === 'string' ? (input[key] as string).trim() : '';
+      if (v) body[rosKey] = v;
+    }
+
+    // Enabled defaults to true — an explicit `enabled: false` writes disabled: true.
+    if (input.enabled === false) body['disabled'] = true;
 
     // Idempotency — same comment already exists.
     const rows = await ctx.client.get<Row[]>(entry.table).catch(() => [] as Row[]);
@@ -171,49 +176,53 @@ export const firewallRuleAddAction: ActionDescriptor = {
 export const firewallRuleUpdateAction: ActionDescriptor = {
   id: 'firewall.rule.update',
   label: 'Update a firewall rule',
-  description: "Updates an existing filter/NAT rule's matchers or action. Identify the rule by `ruleId` (from rules.read) or its unique `comment`. Only the fields you provide are changed.",
+  description: "Updates an existing filter/NAT rule's matchers, action or enabled state. Identify the rule by `vendorRuleId` (from firewall.rules.read). Only the fields you provide are changed — a partial patch. Renaming the rule means changing its `description` (comment); do that deliberately.",
   module: 'Firewall',
   riskLevel: 'write',
   deviceCount: 1,
   inputSchema: {
-    ruleId: { type: 'string', description: "Rule .id (preferred — from firewall.rules.read)" },
-    comment: { type: 'string', description: "Unique rule comment (alternative to ruleId)" },
+    vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: "Rule .id (from firewall.rules.read)" },
+    description: { type: 'string', description: "New rule identity — maps to the rule's `comment` (rename)" },
+    enabled: { type: 'boolean', description: "New enabled state — omit to leave it unchanged" },
     action: { type: 'string', description: "New action" },
     protocol: { type: 'string', description: "New protocol matcher" },
-    srcAddress: { type: 'string', description: "New source matcher" },
-    dstAddress: { type: 'string', description: "New destination matcher" },
-    srcPort: { type: 'string', description: "New source port matcher" },
-    dstPort: { type: 'string', description: "New destination port matcher" },
-    inInterface: { type: 'string', description: "New incoming interface matcher" },
-    outInterface: { type: 'string', description: "New outgoing interface matcher" },
-    toAddresses: { type: 'string', description: "New NAT target address(es)" },
-    toPorts: { type: 'string', description: "New NAT target port(s)" },
+    sourceIp: { type: 'string', description: "New source matcher" },
+    destIp: { type: 'string', description: "New destination matcher" },
+    sourcePort: { type: 'string', description: "New source port matcher" },
+    destPort: { type: 'string', description: "New destination port matcher" },
+    scope: { type: 'string', description: "New chain (filter: input/forward/output; nat: …)" },
+    inInterface: { type: 'string', description: "New incoming interface matcher (filter only)" },
+    outInterface: { type: 'string', description: "New outgoing interface matcher (filter only)" },
+    toAddresses: { type: 'string', description: "New NAT target address(es) (dst-nat/src-nat)" },
+    toPorts: { type: 'string', description: "New NAT target port(s) (dst-nat only)" },
   },
   execute: async (ctx, input) => {
-    const ruleId = typeof input.ruleId === 'string' && input.ruleId.trim() ? input.ruleId.trim() : undefined;
-    const comment = typeof input.comment === 'string' && input.comment.trim() ? input.comment.trim() : undefined;
-    if (!ruleId && !comment) return { success: false, error: "Identify the rule by `ruleId` or its unique `comment`." };
+    const vendorRuleId = typeof input.vendorRuleId === 'string' && input.vendorRuleId.trim() ? input.vendorRuleId.trim() : undefined;
+    if (!vendorRuleId) return { success: false, error: "Identify the rule by `vendorRuleId` (from firewall.rules.read)." };
 
-    const found = await findRule(ctx, ruleId, comment);
-    if (!found) return { success: false, error: `No firewall rule found (ruleId=${ruleId ?? '-'} comment=${comment ?? '-'}) — run firewall.rules.read to list them.` };
+    const found = await findRule(ctx, vendorRuleId);
+    if (!found) return { success: false, error: `No firewall rule found (vendorRuleId=${vendorRuleId}) — run firewall.rules.read to list them.` };
 
     const body: Record<string, unknown> = {};
-    const strFields: Array<[string, string]> = [
+    const rosFields: Array<[string, string]> = [
       ['action', 'action'],
       ['protocol', 'protocol'],
-      ['srcAddress', 'src-address'],
-      ['dstAddress', 'dst-address'],
-      ['srcPort', 'src-port'],
-      ['dstPort', 'dst-port'],
+      ['sourceIp', 'src-address'],
+      ['destIp', 'dst-address'],
+      ['sourcePort', 'src-port'],
+      ['destPort', 'dst-port'],
       ['inInterface', 'in-interface'],
       ['outInterface', 'out-interface'],
       ['toAddresses', 'to-addresses'],
       ['toPorts', 'to-ports'],
     ];
-    for (const [key, rosKey] of strFields) {
+    for (const [key, rosKey] of rosFields) {
       const v = typeof input[key] === 'string' ? (input[key] as string).trim() : '';
       if (v) body[rosKey] = v;
     }
+    if (typeof input.scope === 'string' && input.scope.trim()) body['chain'] = input.scope.trim();
+    if (typeof input.description === 'string' && input.description.trim()) body['comment'] = input.description.trim();
+    if (typeof input.enabled === 'boolean') body['disabled'] = !input.enabled;
     if (Object.keys(body).length === 0) return { success: false, error: 'Nothing to update — provide at least one field.' };
 
     const id = rosString(found.row, ['.id']);
@@ -226,11 +235,20 @@ export const firewallRuleUpdateAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>(found.table).catch(() => [] as Row[])).find((r) => rosString(r, ['.id']) === id);
     if (!after) return { success: false, error: 'Verification failed — rule vanished after update.' };
-    for (const [key, rosKey] of strFields) {
+    for (const [key, rosKey] of rosFields) {
       const v = body[rosKey];
       if (typeof v === 'string' && rosString(after, [rosKey]) !== v) {
         return { success: false, error: `Verification failed — ${rosKey} is "${rosString(after, [rosKey])}" after update.` };
       }
+    }
+    if (typeof body['chain'] === 'string' && rosString(after, ['chain']) !== body['chain']) {
+      return { success: false, error: `Verification failed — chain is "${rosString(after, ['chain'])}" after update.` };
+    }
+    if (typeof body['disabled'] === 'boolean' && (rosString(after, ['disabled']) === 'true') !== body['disabled']) {
+      return { success: false, error: `Verification failed — enabled state is wrong after update.` };
+    }
+    if (typeof body['comment'] === 'string' && rosString(after, ['comment']) !== body['comment']) {
+      return { success: false, error: `Verification failed — comment is "${rosString(after, ['comment'])}" after update.` };
     }
     return { success: true, applied: true, details: normalizeRule(after, found.kind) } as const;
   },
@@ -241,27 +259,25 @@ export const firewallRuleUpdateAction: ActionDescriptor = {
 export const firewallRuleToggleAction: ActionDescriptor = {
   id: 'firewall.rule.toggle',
   label: "Enable/disable a firewall rule",
-  description: "Toggles the `disabled` flag of one filter/NAT rule (identified by `ruleId` or unique `comment`). Idempotent — an already-disabled/enabled rule is left untouched.",
+  description: "Toggles the `disabled` flag of one filter/NAT rule (identified by `vendorRuleId`). Idempotent — an already-disabled/enabled rule is left untouched.",
   module: 'Firewall',
   riskLevel: 'write',
   deviceCount: 1,
   inputSchema: {
-    ruleId: { type: 'string', description: "Rule .id (preferred)" },
-    comment: { type: 'string', description: "Unique rule comment (alternative to ruleId)" },
-    disabled: { type: 'boolean', required: true, description: 'true = disable the rule, false = enable it' },
+    vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: "Rule .id (from firewall.rules.read)" },
+    enabled: { type: 'boolean', required: true, description: 'true = enable the rule, false = disable it' },
   },
   execute: async (ctx, input) => {
-    const ruleId = typeof input.ruleId === 'string' && input.ruleId.trim() ? input.ruleId.trim() : undefined;
-    const comment = typeof input.comment === 'string' && input.comment.trim() ? input.comment.trim() : undefined;
-    if (!ruleId && !comment) return { success: false, error: "Identify the rule by `ruleId` or its unique `comment`." };
+    const vendorRuleId = typeof input.vendorRuleId === 'string' && input.vendorRuleId.trim() ? input.vendorRuleId.trim() : undefined;
+    if (!vendorRuleId) return { success: false, error: "Identify the rule by `vendorRuleId` (from firewall.rules.read)." };
 
-    const found = await findRule(ctx, ruleId, comment);
-    if (!found) return { success: false, error: `No firewall rule found (ruleId=${ruleId ?? '-'} comment=${comment ?? '-'}) — run firewall.rules.read to list them.` };
+    const found = await findRule(ctx, vendorRuleId);
+    if (!found) return { success: false, error: `No firewall rule found (vendorRuleId=${vendorRuleId}) — run firewall.rules.read to list them.` };
 
-    const wantDisabled = input.disabled === true;
+    const wantDisabled = input.enabled === false;
     const currentlyDisabled = rosString(found.row, ['disabled']) === 'true';
     if (currentlyDisabled === wantDisabled) {
-      return { success: true, applied: false, details: { skipped: `rule already ${wantDisabled ? 'disabled' : 'enabled'}`, ruleId: rosString(found.row, ['.id']) } };
+      return { success: true, applied: false, details: { skipped: `rule already ${wantDisabled ? 'disabled' : 'enabled'}`, vendorRuleId: rosString(found.row, ['.id']) } };
     }
 
     const id = rosString(found.row, ['.id']);
@@ -285,21 +301,19 @@ export const firewallRuleToggleAction: ActionDescriptor = {
 export const firewallRuleDeleteAction: ActionDescriptor = {
   id: 'firewall.rule.delete',
   label: 'Delete a firewall rule',
-  description: "Removes one filter/NAT rule by `ruleId` or unique `comment`. Idempotent — an unknown rule is a no-op.",
+  description: "Removes one filter/NAT rule by `vendorRuleId`. Idempotent — an unknown rule is a no-op.",
   module: 'Firewall',
   riskLevel: 'write',
   deviceCount: 1,
   inputSchema: {
-    ruleId: { type: 'string', description: "Rule .id (preferred)" },
-    comment: { type: 'string', description: "Unique rule comment (alternative to ruleId)" },
+    vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: "Rule .id (from firewall.rules.read)" },
   },
   execute: async (ctx, input) => {
-    const ruleId = typeof input.ruleId === 'string' && input.ruleId.trim() ? input.ruleId.trim() : undefined;
-    const comment = typeof input.comment === 'string' && input.comment.trim() ? input.comment.trim() : undefined;
-    if (!ruleId && !comment) return { success: false, error: "Identify the rule by `ruleId` or its unique `comment`." };
+    const vendorRuleId = typeof input.vendorRuleId === 'string' && input.vendorRuleId.trim() ? input.vendorRuleId.trim() : undefined;
+    if (!vendorRuleId) return { success: false, error: "Identify the rule by `vendorRuleId` (from firewall.rules.read)." };
 
-    const found = await findRule(ctx, ruleId, comment);
-    if (!found) return { success: true, applied: false, details: { skipped: `no firewall rule (ruleId=${ruleId ?? '-'} comment=${comment ?? '-'})` } };
+    const found = await findRule(ctx, vendorRuleId);
+    if (!found) return { success: true, applied: false, details: { skipped: `no firewall rule (vendorRuleId=${vendorRuleId})` } };
 
     const id = rosString(found.row, ['.id']);
     if (!id) return { success: false, error: `Rule has no .id — cannot remove it.` };
@@ -311,7 +325,7 @@ export const firewallRuleDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>(found.table).catch(() => [] as Row[])).find((r) => rosString(r, ['.id']) === id);
     if (after) return { success: false, error: 'Verification failed — rule still present.' };
-    return { success: true, applied: true, details: { deleted: comment ?? id, table: found.kind } };
+    return { success: true, applied: true, details: { deleted: vendorRuleId, table: found.kind } };
   },
 };
 
