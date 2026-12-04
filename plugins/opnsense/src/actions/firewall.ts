@@ -18,6 +18,32 @@ function rowsOf(res: { ok: boolean; data: unknown }): Record<string, unknown>[] 
   return Array.isArray(d?.['rows']) ? (d!['rows'] as Record<string, unknown>[]) : [];
 }
 
+/**
+ * Maps the canonical (vendor-agnostic) rule input onto the native OPNsense
+ * rule object. Only provided fields are written — OPNsense applies partial
+ * patches, so unprovided fields keep their current values. `vendorRuleId` is
+ * handled by the caller (the action's `execute` passes it to the client call).
+ */
+function opnsenseRuleFromCanonical(input: Record<string, unknown>): Record<string, unknown> {
+  const rule: Record<string, unknown> = {};
+  if (typeof input.description === 'string') rule['description'] = input.description;
+  if (typeof input.enabled === 'boolean') rule['disabled'] = input.enabled ? '0' : '1';
+  if (typeof input.action === 'string' && input.action) {
+    // allow/deny map to OPNsense's pass/block; anything else passes through.
+    rule['action'] = input.action === 'allow' ? 'pass' : input.action === 'deny' ? 'block' : input.action;
+  }
+  if (typeof input.protocol === 'string' && input.protocol) rule['protocol'] = input.protocol;
+  if (typeof input.sourceIp === 'string') rule['source_net'] = input.sourceIp;
+  if (typeof input.destIp === 'string') rule['destination_net'] = input.destIp;
+  if (typeof input.sourcePort === 'string') rule['source_port'] = input.sourcePort;
+  if (typeof input.destPort === 'string') rule['destination_port'] = input.destPort;
+  if (typeof input.scope === 'string') rule['interface'] = input.scope;
+  if (typeof input.ipVersion === 'string') {
+    rule['ipprotocol'] = input.ipVersion === 'v6' ? 'inet6' : input.ipVersion === 'v4' ? 'inet' : 'inet46';
+  }
+  return rule;
+}
+
 export const firewallActions: ActionDescriptor[] = [
   // --- Reads -----------------------------------------------------------------
 
@@ -78,10 +104,19 @@ export const firewallActions: ActionDescriptor[] = [
     staged: true,
     deviceCount: 1,
     inputSchema: {
-      rule: { type: 'object', required: true, description: 'Rule object (description, source_net, destination_net, protocol, ...)' },
+      description: { type: 'string', required: false, maxLength: 255, description: 'Rule description / name (OPNsense: rule.description)' },
+      enabled: { type: 'boolean', required: false, description: 'Enabled (default: true — pass the rule in an enabled state)' },
+      action: { type: 'string', required: false, enum: ['allow', 'deny', 'other'], description: 'allow (pass) | deny (block) | other (vendor-native pass-through)' },
+      protocol: { type: 'string', required: false, maxLength: 32, description: 'Protocol (tcp, udp, icmp, …)' },
+      sourceIp: { type: 'string', required: false, maxLength: 128, description: 'Source address/CIDR/alias' },
+      destIp: { type: 'string', required: false, maxLength: 128, description: 'Destination address/CIDR/alias' },
+      sourcePort: { type: 'string', required: false, maxLength: 32, description: 'Source port(s) or range' },
+      destPort: { type: 'string', required: false, maxLength: 32, description: 'Destination port(s) or range' },
+      scope: { type: 'string', required: false, maxLength: 64, description: 'IF scope label (OPNsense: interface)' },
+      ipVersion: { type: 'string', required: false, enum: ['v4', 'v6', 'both'], description: 'IP family' },
     },
     execute: async (ctx, input) => {
-      const res = await fw.addFilterRule(ctx.client, (input.rule as Record<string, unknown>) ?? {});
+      const res = await fw.addFilterRule(ctx.client, opnsenseRuleFromCanonical(input));
       return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
     },
   },
@@ -93,11 +128,20 @@ export const firewallActions: ActionDescriptor[] = [
     staged: true,
     deviceCount: 1,
     inputSchema: {
-      uuid: { type: 'string', required: true },
-      rule: { type: 'object', required: true },
+      vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: 'Rule uuid from firewall.rules.read (vendorRuleId)' },
+      description: { type: 'string', required: false, maxLength: 255 },
+      enabled: { type: 'boolean', required: false },
+      action: { type: 'string', required: false, enum: ['allow', 'deny', 'other'] },
+      protocol: { type: 'string', required: false, maxLength: 32 },
+      sourceIp: { type: 'string', required: false, maxLength: 128 },
+      destIp: { type: 'string', required: false, maxLength: 128 },
+      sourcePort: { type: 'string', required: false, maxLength: 32 },
+      destPort: { type: 'string', required: false, maxLength: 32 },
+      scope: { type: 'string', required: false, maxLength: 64 },
+      ipVersion: { type: 'string', required: false, enum: ['v4', 'v6', 'both'] },
     },
     execute: async (ctx, input) => {
-      const res = await fw.setFilterRule(ctx.client, String(input.uuid), (input.rule as Record<string, unknown>) ?? {});
+      const res = await fw.setFilterRule(ctx.client, String(input.vendorRuleId), opnsenseRuleFromCanonical(input));
       return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
     },
   },
@@ -108,9 +152,12 @@ export const firewallActions: ActionDescriptor[] = [
     riskLevel: 'write',
     staged: true,
     deviceCount: 1,
-    inputSchema: { uuid: { type: 'string', required: true }, enabled: { type: 'boolean', required: true } },
+    inputSchema: {
+      vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: 'Rule uuid from firewall.rules.read (vendorRuleId)' },
+      enabled: { type: 'boolean', required: true },
+    },
     execute: async (ctx, input) => {
-      const res = await fw.toggleFilterRule(ctx.client, String(input.uuid), Boolean(input.enabled));
+      const res = await fw.toggleFilterRule(ctx.client, String(input.vendorRuleId), Boolean(input.enabled));
       return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
     },
   },
@@ -121,9 +168,11 @@ export const firewallActions: ActionDescriptor[] = [
     riskLevel: 'write',
     staged: true,
     deviceCount: 1,
-    inputSchema: { uuid: { type: 'string', required: true } },
+    inputSchema: {
+      vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 128, description: 'Rule uuid from firewall.rules.read (vendorRuleId)' },
+    },
     execute: async (ctx, input) => {
-      const res = await fw.deleteFilterRule(ctx.client, String(input.uuid));
+      const res = await fw.deleteFilterRule(ctx.client, String(input.vendorRuleId));
       return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
     },
   },
