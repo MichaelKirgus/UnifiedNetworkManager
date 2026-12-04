@@ -88,7 +88,7 @@ function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
   }
 }
 
-function serializeDevice(row: Device, siteName?: string | null) {
+function serializeDevice(row: Device, siteName?: string | null, groupName?: string | null) {
   const deviceTypes = readStringArray(row.deviceTypes);
   return {
     id: row.id,
@@ -103,6 +103,8 @@ function serializeDevice(row: Device, siteName?: string | null) {
     managementAddress: row.managementAddress,
     siteId: row.siteId ?? undefined,
     siteName: siteName ?? null,
+    groupId: row.groupId ?? undefined,
+    groupName: groupName ?? null,
     status: row.status,
     // Human-readable reasons for a non-ok status (worst-wins rollup of the
     // last poll outcomes) — rendered as a tooltip on the webapp's badge.
@@ -149,6 +151,13 @@ function normalizeOptionalModelField(field: 'model' | 'firmwareVersion', raw: un
 }
 
 /** Batch-loads the names of the sites referenced by a set of devices. */
+async function groupNamesFor(devices: Device[]): Promise<Map<string, string>> {
+  const ids = [...new Set(devices.map((d) => d.groupId).filter((v): v is string => !!v))];
+  if (ids.length === 0) return new Map();
+  const rows = await db.query.deviceGroups.findMany({ where: inArray(schema.deviceGroups.id, ids) });
+  return new Map(rows.map((g) => [g.id, g.name]));
+}
+
 async function siteNamesFor(devices: Device[]): Promise<Map<string, string>> {
   const ids = [...new Set(devices.map((d) => d.siteId).filter((v): v is string => !!v))];
   if (ids.length === 0) return new Map();
@@ -169,6 +178,17 @@ async function validateLayerRef(layerId: unknown): Promise<{ value?: string | nu
 }
 
 /** Validates a siteId reference; returns the id or an error message. */
+async function validateGroupRef(groupId: unknown): Promise<{ value?: string | null; error?: string }> {
+  if (groupId === undefined) return {};
+  if (groupId === null) return { value: null };
+  if (typeof groupId !== 'string' || groupId.trim().length === 0) {
+    return { error: '"groupId" must be a non-empty string or null' };
+  }
+  const found = await db.query.deviceGroups.findFirst({ where: eq(schema.deviceGroups.id, groupId.trim()) });
+  if (!found) return { error: `Unknown group: ${groupId}` };
+  return { value: groupId.trim() };
+}
+
 async function validateSiteRef(siteId: unknown): Promise<{ value?: string | null; error?: string }> {
   if (siteId === undefined || siteId === null) return { value: null };
   if (typeof siteId !== 'string' || siteId.trim().length === 0) {
@@ -274,7 +294,7 @@ function firstMetricValue(rows: ({ metrics: unknown } | undefined)[], keys: stri
 
 // All device read routes require devices:read.
 router.get('/devices', requireAuth, requirePermission('devices:read'), async (req, res) => {
-  const { vendor, siteId } = req.query;
+  const { vendor, siteId, groupId } = req.query;
 
   // Device-level access control: scoped callers only ever see their devices.
   // `null` = unrestricted (devices:all or no scope rules); an empty set means
@@ -289,7 +309,7 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
   // Short-TTL response cache (B1): the Devices page polls every 30 s and each
   // poll re-ran the full enrichment fan-out. Identical scope + filters share one
   // computed list for devicesListCacheTtlSec seconds (0 = query every request).
-  const cacheKey = [req.user!.sub, scopeKey(allowed), typeof vendor === 'string' ? vendor : '', typeof siteId === 'string' ? siteId : ''].join('|');
+  const cacheKey = [req.user!.sub, scopeKey(allowed), typeof vendor === 'string' ? vendor : '', typeof siteId === 'string' ? siteId : '', typeof groupId === 'string' ? groupId : ''].join('|');
   const withPlugins = await cachedResponse(devicesListCache, await settingTtlMs('devicesListCacheTtlSec'), cacheKey, async () => {
     const filters = [];
     if (typeof vendor === 'string' && vendor.length > 0) {
@@ -297,6 +317,9 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
     }
     if (typeof siteId === 'string' && siteId.length > 0) {
       filters.push(eq(schema.devices.siteId, siteId));
+    }
+    if (typeof groupId === 'string' && groupId.length > 0) {
+      filters.push(eq(schema.devices.groupId, groupId));
     }
     if (allowed !== null) {
       filters.push(inArray(schema.devices.id, [...allowed]));
@@ -306,7 +329,7 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
       where: filters.length > 0 ? and(...filters) : undefined,
       orderBy: [desc(schema.devices.createdAt)],
     });
-    const siteNames = await siteNamesFor(result);
+    const [siteNames, groupNames] = await Promise.all([siteNamesFor(result), groupNamesFor(result)]);
 
     // Attach the plugin assignments + each assignment's latest summary metrics
     // so the overview table can render headline values (CPU, memory, ...) inline.
@@ -333,7 +356,7 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
       );
 
       return {
-        ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null),
+        ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null, groupNames.get(device.groupId ?? '') ?? null),
         plugins,
         summaryMetrics,
         ips,
@@ -356,7 +379,7 @@ interface DevicePluginRef {
 }
 
 router.post('/devices', requireAuth, requirePermission('devices:write'), async (req, res) => {
-  const { name, vendor, managementAddress, siteId, plugins, ips } = req.body ?? {};
+  const { name, vendor, managementAddress, siteId, groupId, plugins, ips } = req.body ?? {};
 
   if (!Array.isArray(plugins) || plugins.length === 0) {
     res.status(400).json({ error: 'At least one plugin assignment is required ("plugins": [{ "pluginId", ... }])' });
@@ -401,6 +424,8 @@ router.post('/devices', requireAuth, requirePermission('devices:write'), async (
 
   // Optional site reference (must point at an existing site, or null/omitted).
   const siteRef = await validateSiteRef(siteId);
+  const groupRef = await validateGroupRef(groupId);
+  if (groupRef.error) { res.status(400).json({ error: groupRef.error }); return; }
   if (siteRef.error) {
     res.status(400).json({ error: siteRef.error });
     return;
@@ -461,6 +486,7 @@ router.post('/devices', requireAuth, requirePermission('devices:write'), async (
     tags: JSON.stringify(tags),
     managementAddress,
     siteId: siteRef.value ?? null,
+    groupId: groupRef.value ?? null,
     status: 'unknown',
     model: modelRef.value ?? null,
     firmwareVersion: firmwareRef.value ?? null,
@@ -507,11 +533,11 @@ router.post('/devices', requireAuth, requirePermission('devices:write'), async (
   } catch {
     /* device exists — treat as no secondaries */
   }
-  const createdSiteNames = await siteNamesFor([created]);
+  const [createdSiteNames, createdGroupNames] = await Promise.all([siteNamesFor([created]), groupNamesFor([created])]);
   // A new device may match a scoped caller's tag/site rules — refresh caches.
   invalidateDeviceAccessCache();
   res.status(201).json({
-    ...serializeDevice(created, createdSiteNames.get(created.siteId ?? '') ?? null),
+    ...serializeDevice(created, createdSiteNames.get(created.siteId ?? '') ?? null, createdGroupNames.get(created.groupId ?? '') ?? null),
     plugins: pluginsView,
     ips: ipsView,
   });
@@ -579,6 +605,17 @@ router.patch('/devices/:id', requireAuth, requirePermission('devices:write'), as
       return;
     }
     updates.siteId = ref.value ?? null;
+  }
+
+  // groupId is handled separately: null clears the assignment, a string must
+  // reference an existing group.
+  if ('groupId' in body) {
+    const ref = await validateGroupRef(body.groupId);
+    if (ref.error) {
+      res.status(400).json({ error: ref.error });
+      return;
+    }
+    updates.groupId = ref.value ?? null;
   }
 
   // model / firmwareVersion are handled separately too: unlike the identity
@@ -656,9 +693,9 @@ router.patch('/devices/:id', requireAuth, requirePermission('devices:write'), as
   } catch {
     /* device exists — treat as no secondaries */
   }
-  const updatedSiteNames = await siteNamesFor([updated]);
+  const [updatedSiteNames, updatedGroupNames] = await Promise.all([siteNamesFor([updated]), groupNamesFor([updated])]);
   res.status(200).json({
-    ...serializeDevice(updated, updatedSiteNames.get(updated.siteId ?? '') ?? null),
+    ...serializeDevice(updated, updatedSiteNames.get(updated.siteId ?? '') ?? null, updatedGroupNames.get(updated.groupId ?? '') ?? null),
     plugins,
     ips,
   });
@@ -698,6 +735,7 @@ router.post('/devices/:id/clone', requireAuth, requirePermission('devices:write'
       tags: source.tags,
       managementAddress: source.managementAddress,
       siteId: source.siteId ?? null,
+      groupId: source.groupId ?? null,
       status: 'unknown',
       model: source.model ?? null,
       firmwareVersion: source.firmwareVersion ?? null,
@@ -762,11 +800,11 @@ router.post('/devices/:id/clone', requireAuth, requirePermission('devices:write'
     } catch {
       /* device exists — treat as no secondaries */
     }
-    const siteNames = await siteNamesFor([created]);
+    const [siteNames, groupNames] = await Promise.all([siteNamesFor([created]), groupNamesFor([created])]);
     // The clone inherits the source's tags/site — refresh access caches.
     invalidateDeviceAccessCache();
     res.status(201).json({
-      ...serializeDevice(created, siteNames.get(created.siteId ?? '') ?? null),
+      ...serializeDevice(created, siteNames.get(created.siteId ?? '') ?? null, groupNames.get(created.groupId ?? '') ?? null),
       plugins: pluginsView,
       ips: ipsView,
     });

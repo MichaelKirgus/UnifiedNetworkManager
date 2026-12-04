@@ -75,6 +75,22 @@ export const roles = pgTable('roles', {
 // Sites are first-class objects (name + description + address/country/timezone)
 // that devices reference via `devices.siteId`. Replaces the old free-text
 // `site` column — see backfillDeviceSites() in db.ts for the one-time migration.
+export const deviceGroups = pgTable('device_groups', {
+  id: text('id').primaryKey(),
+  // Unique per instance (case-insensitive enforcement lives in the API layer).
+  name: text('name').notNull(),
+  description: text('description'),
+  // Optional site anchor for the group (NULL = no site).
+  siteId: text('siteId'),
+  // Elected source member of the group — the HA sync anchor. Phase 3 stores it;
+  // Phase 4 validates member drift against this member. NULL = not elected yet.
+  sourceDeviceId: text('sourceDeviceId'),
+  createdAt: text('createdAt').notNull(),
+  updatedAt: text('updatedAt').notNull(),
+}, (table) => ({
+  uqDeviceGroupsName: uniqueIndex('uq_device_groups_name').on(table.name),
+}));
+
 export const sites = pgTable('sites', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
@@ -107,6 +123,9 @@ export const devices = pgTable('devices', {
   managementAddress: text('managementAddress').notNull(),
   // Reference to the site this device lives at (NULL = unassigned).
   siteId: text('siteId'),
+  // Reference to the device group this device belongs to (NULL = unassigned).
+  // One group max per device; groups are independent of sites.
+  groupId: text('groupId'),
   status: text('status').notNull().default('unknown'),
   // Human-readable reasons for a non-ok status (JSON array of
   // {pluginId, pluginName, severity, message}), derived worst-wins from the

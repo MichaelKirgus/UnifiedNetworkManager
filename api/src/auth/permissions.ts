@@ -100,6 +100,8 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // intent actions create plans, which the plan engine handles as usual.
   'automations:read': 'View automation rules (Actions & Schedules) and their run history',
   'automations:write': 'Create, edit, delete and test-run automation rules',
+  'groups:read': 'View device groups (membership + HA source anchor)',
+  'groups:write': 'Create, update and delete device groups; set the elected HA source member',
   'sites:read': 'View sites',
   'plans:read': 'View execution plans and their steps',
   'plugins:read': 'View plugins, their options and self-metrics',

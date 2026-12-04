@@ -12,6 +12,7 @@ import devicesRouter from './routes/devices';
 import pluginsRouter from './routes/plugins';
 import secretsRouter from './routes/secrets';
 import sitesRouter from './routes/sites';
+import deviceGroupsRouter from './routes/deviceGroups';
 import layersRouter from './routes/layers';
 import usersRouter from './routes/users';
 import credentialPoliciesRouter from './routes/credentialPolicies';
@@ -312,6 +313,7 @@ async function main(): Promise<void> {
   api.use(pluginsRouter);
   api.use('/secrets', secretsRouter);
   api.use(sitesRouter);
+  api.use(deviceGroupsRouter);
   // Network layer registry (topology bands) — self-defining /layers paths.
   api.use(layersRouter);
   api.use(usersRouter);
