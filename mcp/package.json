@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "license": "EUPL-1.2",
   "private": true,
-  "description": "Model Context Protocol server for UnifiedNetworkManager \u2014 exposes the API's OpenAPI operations as MCP tools (stdio, or HTTP with /mcp + /debug/mcp when MCP_PORT is set). Authenticated with a long-lived UNM API token.",
+  "description": "Model Context Protocol server for UnifiedNetworkManager — exposes the API's OpenAPI operations as MCP tools (stdio, or HTTP with /mcp + /debug/mcp when MCP_PORT is set). Authenticated with a long-lived UNM API token.",
   "type": "module",
   "bin": {
     "unm-mcp": "dist/index.js"
@@ -28,7 +28,7 @@
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",
-    "typescript": "^5.3.2"
+    "typescript": "^7.0.2"
   },
   "overrides": {
     "hono": "^4.13.21",
