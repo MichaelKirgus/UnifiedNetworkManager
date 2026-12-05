@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "license": "EUPL-1.2",
   "private": true,
-  "description": "UnifiedNetworkManager plugin TEMPLATE — copy this folder to plugins/<your-plugin>/ and follow docs/PLUGIN-DEVELOPMENT.md.",
+  "description": "UnifiedNetworkManager plugin TEMPLATE \u2014 copy this folder to plugins/<your-plugin>/ and follow docs/PLUGIN-DEVELOPMENT.md.",
   "main": "dist/src/index.js",
   "scripts": {
     "dev": "ts-node-dev --respawn src/index.ts",
@@ -25,6 +25,7 @@
     "ts-node": "^10.9.2"
   },
   "overrides": {
-    "brace-expansion@1": "^1.1.21"
+    "brace-expansion@1": "^1.1.21",
+    "ws": "^8.23.0"
   }
 }
