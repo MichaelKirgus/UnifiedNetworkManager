@@ -71,9 +71,9 @@ A minimal compose file (adjust image tags / secrets for production):
 ```yaml
 services:
   pg:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment: { POSTGRES_USER: unm, POSTGRES_PASSWORD: <strong-password>, POSTGRES_DB: unm }
-    volumes: [ "pgdata:/var/lib/postgresql/data" ]
+    volumes: [ "pgdata:/var/lib/postgresql" ]   # PG18+ uses version-specific PGDATA
 
   api:
     image: ghcr.io/michaelkirgus/unifiednetworkmanager-api:<tag>   # same build as the primary

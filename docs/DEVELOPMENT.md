@@ -7,7 +7,7 @@ For people working on UNM itself (or extending it): what lives where, how to run
 | Path | What it is |
 |------|-----------|
 | `api/` | Express API service (Drizzle ORM + Postgres), OpenAPI-validated, JWT/RBAC/TOTP auth, workers for telemetry/config jobs/plans/log retention |
-| `webapp/` | React 18 + Vite + Tailwind SPA (login, devices, plans, networks, hosts, routes, tunnels, Wi-Fi, flows, logs, plugins, secrets, sites, users, roles, tokens) |
+| `webapp/` | React 19 + Vite + Tailwind SPA (login, devices, plans, networks, hosts, routes, tunnels, Wi-Fi, flows, logs, plugins, secrets, sites, users, roles, tokens) |
 | `packages/plugin-sdk/` | Shared TypeScript SDK for plugins (`@unm/plugin-sdk`): HTTP server scaffolding (incl. auto-mounted self-metrics `/metrics`), settings reading, API client, structured logger |
 | `packages/snmp-client/` | Shared net-snmp CLI wrapper used by the SNMP + LANCOM plugins |
 | `plugins/` | One microservice per vendor adapter — 29 plugins in total. The full list with supported vendors & devices lives in [PLUGINS.md](PLUGINS.md); `_template/` is the scaffold for new plugins |
@@ -19,7 +19,7 @@ For people working on UNM itself (or extending it): what lives where, how to run
 
 ## Hot-reload dev setup
 
-If you're working on UNM itself, use `setup.sh` instead of plain compose — it needs Node.js ≥ 20 and builds everything from source (it works against `docker-compose.dev.yml`, which carries the `build:` blocks). The script detects whether you can reach the Docker daemon without sudo and only escalates when truly needed.
+If you're working on UNM itself, use `setup.sh` instead of plain compose — it needs Node.js ≥ 24 and builds everything from source (it works against `docker-compose.dev.yml`, which carries the `build:` blocks). The script detects whether you can reach the Docker daemon without sudo and only escalates when truly needed.
 
 ```bash
 ./setup.sh

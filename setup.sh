@@ -21,6 +21,11 @@ discover_plugin_services() {
   if ! command -v node &> /dev/null; then
     fail "node is required (the dev workflow runs the API/webapp with npm)."
   fi
+  local node_major
+  node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  if [ "$node_major" -lt 24 ]; then
+    fail "Node.js >= 24 is required (found $(node -v)); the repo pins engines node >=24 <25."
+  fi
   local lines svc port
   # One line per service: "<name> <published-tcp-port>" — parsed from the
   # canonical compose JSON, so it always matches what actually gets deployed.

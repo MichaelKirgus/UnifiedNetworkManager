@@ -4,7 +4,7 @@
 [![API & Webapp CI](https://github.com/MichaelKirgus/UnifiedNetworkManager/actions/workflows/ci.yml/badge.svg)](https://github.com/MichaelKirgus/UnifiedNetworkManager/actions/workflows/ci.yml)
 [![Docker publish](https://github.com/MichaelKirgus/UnifiedNetworkManager/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/MichaelKirgus/UnifiedNetworkManager/actions/workflows/docker-publish.yml)
 [![License: EUPL-1.2](https://img.shields.io/badge/License-EUPL--1.2-blue.svg)](LICENSE.md)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-brightgreen)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D24-brightgreen)](https://nodejs.org/)
 [![Docker](https://img.shields.io/badge/Docker-required-2496ed)](https://www.docker.com/)
 
 Open-source network management and monitoring platform for mixed-vendor environments. A central control plane that manages devices through **pluggable vendor adapters** — each plugin is a small microservice speaking one common contract, so adding a new device family never means touching the core.
@@ -46,7 +46,7 @@ flowchart LR
         W[Webapp<br/>React + Vite]
     end
     subgraph Docker
-        A[API :3000/v1<br/>Express + Drizzle + Postgres 16]
+        A[API :3000/v1<br/>Express + Drizzle + Postgres 19]
         P1[Generic SNMP plugin]
         P2[ICMP plugin]
         P3["Generic HTTP(S) / NTP plugins"]
@@ -55,7 +55,7 @@ flowchart LR
         SP[secrets-provider plugin<br/>crypto holder]
         M[MCP server :3901]
     end
-    D[(Postgres 16)]
+    D[(Postgres 19)]
     HW[Real appliances /<br/>mock-appliance]
 
     W -->|REST + JWT| A

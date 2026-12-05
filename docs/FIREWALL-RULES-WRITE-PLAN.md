@@ -29,7 +29,7 @@ auto-deploy rules onto its peer; that is exactly the gap this closes).
    and the HA sync feature on top of it.
 
 **Tech stack:** the existing UNM stack — TypeScript/Express API (Drizzle +
-Postgres), React 18/TS webapp (TanStack Query, DataTable, ExecutionModeToggle),
+Postgres), React 19/TS webapp (TanStack Query, DataTable, ExecutionModeToggle),
 per-vendor plugins under `plugins/` with canonical ids in
 `packages/plugin-sdk/src/intents.ts`, vitest for unit tests.
 **Scope constraint (YAGNI):** filter rules (`filter` kind) everywhere in
