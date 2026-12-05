@@ -9,32 +9,10 @@ import { activePlanCount, usePlanActivity } from '../planActivity';
 import { MY_ACCOUNT_ITEM, orderedNavItems, BADGE_COLORS, type NavItem } from './navItems';
 import { NavCustomizer } from './NavCustomizer';
 import { useNavLock } from './NavLock';
+import { useWebappBuildTag } from '../hooks/useWebappBuildTag';
 
 const COLLAPSED_KEY = 'unm:sidebar-collapsed';
 
-/**
- * The webapp's own build tag is baked into dist/manifest.json at image build
- * time (webapp/Dockerfile writes it from UNM_BUILD_TAG) and served same-origin.
- * In dev mode the file doesn't exist — a 404 simply means "no tag".
- */
-function useWebappBuildTag(): string | null {
-  const [tag, setTag] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    fetch('/manifest.json')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { buildTag?: string } | null) => {
-        if (!cancelled && typeof data?.buildTag === 'string' && data.buildTag !== '') setTag(data.buildTag);
-      })
-      .catch(() => {
-        // No manifest (dev server / pre-build) — nothing to show.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return tag;
-}
 
 /** One sidebar row (icon + label) with an optional count badge. While the nav
  *  lock is active (wizard / action dialog in progress) rows render dimmed and
