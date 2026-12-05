@@ -1,7 +1,7 @@
 # Build context is the REPO ROOT (see docker-compose.yml `context: .`) so the
 # shared @unm/plugin-sdk package can be copied in alongside this plugin.
 # Digest auth is pure node:crypto; no extra apk packages needed.
-FROM node:20-alpine
+FROM node:24-alpine
 
 # Build tag baked in at image build time (CI sets UNM_BUILD_TAG to the branch or
 # release tag; empty = local/dev build). Surfaced via /discover -> Plugins page.

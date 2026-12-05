@@ -24,7 +24,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20'
+          node-version: '24'
 
       # Root deps (js-yaml for the spec validator) — cheap, and lets us fail on
       # a broken OpenAPI spec BEFORE spending time on installs/builds/tests.
@@ -48,7 +48,7 @@ jobs:
       # Install every workspace's dependencies (mirrors `make setup`).
       # npm install — NOT npm ci: these workspaces depend on sibling packages via
       # file: links, and the committed lockfiles store those as versioned entries.
-      # Local npm 9 accepts that shape; CI runners ship npm 10 (with Node 20), which
+      # Local npm 9 accepts that shape; CI runners ship npm 11 (with Node 24), which
       # rejects it — `npm ci` fails with EUSAGE "Missing: @unm/… from lock file" in
       # every such workspace. npm install uses the committed package-lock.json as its
       # starting point and works on both, so installs stay reproducible.

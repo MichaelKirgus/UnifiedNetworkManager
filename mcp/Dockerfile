@@ -3,7 +3,7 @@
 #   POST /debug/mcp  extended debug (read-only SQL + plugin probes), keyed by MCP_DEBUG_KEY
 # Build context is the REPO ROOT (see docker-compose.yml) so the OpenAPI spec —
 # which the server reads at runtime to generate its tools — can be baked in.
-FROM node:20-alpine
+FROM node:24-alpine
 
 # Build tag baked in at image build time (CI sets UNM_BUILD_TAG; empty = local).
 ARG UNM_BUILD_TAG=

@@ -24,13 +24,13 @@
 version: "3.9"
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-unm}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unm}
       POSTGRES_DB: ${POSTGRES_DB:-unm}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     # TrueNAS app.update (containers.update) recreates all app containers with a
     # hard stop; without an explicit grace period postgres only gets Docker's
     # default 10s. A busy shutdown (checkpoint + WAL flush) can exceed that,
@@ -949,7 +949,7 @@ services:
   mock-appliance:
     profiles:
       - test
-    image: node:20-alpine
+    image: node:24-alpine
     network_mode: host
     entrypoint:
       - node
