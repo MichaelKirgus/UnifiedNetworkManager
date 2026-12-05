@@ -12,5 +12,8 @@
   },
   "overrides": {
     "@esbuild-kit/core-utils": { "esbuild": "^0.25.4" }
+  },
+  "engines": {
+    "node": ">=24 <25"
   }
 }

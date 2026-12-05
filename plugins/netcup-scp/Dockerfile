@@ -1,6 +1,6 @@
 # Build context is the REPO ROOT (see docker-compose.yml `context: .`) so the
 # shared @unm/plugin-sdk package can be copied in alongside this plugin.
-FROM node:20-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 

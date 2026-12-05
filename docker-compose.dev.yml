@@ -1608,13 +1608,13 @@ services:
   # Start on demand: `docker compose --profile test up -d mock-appliance`.
   mock-appliance:
     profiles: ["test"]
-    image: node:20-alpine
+    image: node:24-alpine
     network_mode: host
     entrypoint: ["node", "/mock/mock.js"]
     volumes:
       - ./packages/plugin-test-kit/src/fixtures/opnsenseAppliance.cjs:/mock/mock.js:ro
       # Self-signed TLS material generated on the host (openssl req -x509);
-      # node:20-alpine has no openssl and apk access is unreliable here.
+      # node:24-alpine has no openssl and apk access is unreliable here.
       - ./packages/plugin-test-kit/src/fixtures/tls:/mock/tls:ro
     # Test-only fixture (profile "test", host network): plain-HTTP check of
     # the captured-request endpoint on :80.

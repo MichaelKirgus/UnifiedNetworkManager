@@ -10,7 +10,7 @@ import '@testing-library/jest-dom/vitest';
  * test touching localStorage dies with
  * "Cannot read properties of undefined (reading 'removeItem')".
  *
- * CI runs Node 20 (no webstorage globals) where this is a no-op; local dev on
+ * CI runs Node 24 (no webstorage globals) where this is a no-op; local dev on
  * newer Node gets a small in-memory Storage instead. Install only when the
  * ambient storage is missing or broken — real browsers and older Node keep
  * their native implementation.

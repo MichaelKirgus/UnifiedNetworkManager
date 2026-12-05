@@ -949,7 +949,7 @@ services:
   mock-appliance:
     profiles:
       - test
-    image: node:20-alpine
+    image: node:24-alpine
     network_mode: host
     entrypoint:
       - node

@@ -45,7 +45,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20'
+          node-version: '24'
 
       # The api has a file: dependency on @unm/plugin-sdk (types-only). npm COPIES
       # the package into api/node_modules at install time, so its dist/ must exist
@@ -65,7 +65,7 @@ jobs:
           npm run build
 
       # npm install — NOT npm ci: the api depends on a sibling package via a file:
-      # link, and CI runners ship npm 10 (Node 20) which rejects the committed
+      # link, and CI runners ship npm 11 (Node 24) which rejects the committed
       # lockfile shape for such workspaces. See plugin-tests.yml for the full note.
       - name: Install api dependencies
         run: |
@@ -139,7 +139,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20'
+          node-version: '24'
 
       # The webapp has no file: dependencies, so a plain per-workspace install works.
       - name: Install webapp dependencies

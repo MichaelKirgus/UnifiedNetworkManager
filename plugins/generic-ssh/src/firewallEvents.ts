@@ -273,7 +273,7 @@ function parseReadOutput(host: string, stdout: string): ParsedRead {
 }
 
 // ---------------------------------------------------------------------------
-// Push client — global fetch (Node ≥18; runtime is node:20-alpine), one retry.
+// Push client — global fetch (Node ≥18; runtime is node:24-alpine), one retry.
 // ---------------------------------------------------------------------------
 
 const apiBase = (): string => (process.env.UNM_API_URL ?? 'http://localhost:3000/v1').replace(/\/+$/, '');
