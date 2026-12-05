@@ -2282,12 +2282,36 @@ export interface PostgresTableStat {
   partitionKey?: string | null;
   /** Partition bound (e.g. "FOR VALUES FROM (...) TO (...)") — partition child rows only. */
   bound?: string | null;
-  /** Parent table name — partition child rows only. */
-  parent?: string;
-}
+  /** Parent table name — set on partition child rows only. */
+    parent?: string;
+  }
 
-/** Read-only Postgres snapshot (version, connections, ALL user tables + partitions). */
-export interface PostgresStats {
+  export interface WaitEventStat {
+    waitType: string;
+    waitEvent: string;
+    count: number;
+  }
+
+  export interface LongRunningTransaction {
+    pid: number;
+    usename: string;
+    state: string;
+    transactionDurationSec: number;
+    queryDurationSec: number;
+    query: string;
+  }
+
+  export interface TableBloatStat {
+    name: string;
+    liveTuples: number;
+    deadTuples: number;
+    deadTuplesPct: number;
+    lastVacuum: string | null;
+    lastAutovacuum: string | null;
+  }
+
+  /** Read-only Postgres snapshot (version, connections, ALL user tables + partitions). */
+  export interface PostgresStats {
   version: string;
   databaseName: string;
   databaseSizePretty?: string;
@@ -2299,6 +2323,14 @@ export interface PostgresStats {
   tables: PostgresTableStat[];
   /** One row per partition of every user partitioned table (expandable detail). */
   partitions: PostgresTableStat[];
+  /** Cache hit ratio (blks_hit / (blks_hit + blks_read)) — 0-1, higher is better. */
+  cacheHitRatio: number;
+  /** Current wait events for active connections. */
+  waitEvents: WaitEventStat[];
+  /** Long-running transactions (>60s) that may be blocking other operations. */
+  longRunningTransactions: LongRunningTransaction[];
+  /** Tables with highest dead tuple percentage (bloat candidates). */
+  tableBloat: TableBloatStat[];
 }
 
 /** Full system status payload (GET /system/status). */

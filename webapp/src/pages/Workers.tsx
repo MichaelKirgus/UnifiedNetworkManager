@@ -7,7 +7,7 @@ import { api, PostgresTableStat, SystemEvent, WorkerRuntime } from '../api/clien
 import { formatMs } from '../components/formatMetric';
 import { useTimeFormat } from '../utils/time';
 import { can } from '../auth/permissions';
-import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset, AlertTriangle, Clock, TrendingUp } from 'lucide-react';
 
 /** Window duration in compact form (ms → "15 min" / "2 h" / "90 s"). */
 function fmtWindow(ms?: number | null): string {
@@ -551,6 +551,11 @@ export default function Workers() {
                 value={`${pg.connectionsTotal} / ${pg.maxConnections}`}
                 sub={`${pg.connectionsActive} active · ${pg.connectionsIdle} idle`}
               />
+              <Stat
+                label="Cache Hit Ratio"
+                value={`${(pg.cacheHitRatio * 100).toFixed(2)}%`}
+                sub={pg.cacheHitRatio > 0.95 ? 'Healthy' : pg.cacheHitRatio > 0.90 ? 'Warning' : 'Critical'}
+              />
               <div className="col-span-2">
                 <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
                   <span>Connection usage</span>
@@ -564,6 +569,83 @@ export default function Workers() {
                 </div>
               </div>
             </div>
+            
+            {/* Wait Events Summary */}
+            {pg.waitEvents && pg.waitEvents.length > 0 && (
+              <div className="border-t border-border px-4 py-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-muted-foreground" />
+                  <h3 className="text-sm font-semibold text-foreground">Wait Events</h3>
+                </div>
+                <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+                  {pg.waitEvents.slice(0, 4).map((we, idx) => (
+                    <div key={idx} className="rounded border border-border bg-muted/30 px-3 py-2">
+                      <div className="text-xs font-medium text-muted-foreground">{we.waitType}</div>
+                      <div className="text-sm font-semibold text-foreground">{we.count}</div>
+                      <div className="text-xs text-muted-foreground truncate" title={we.waitEvent}>{we.waitEvent}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            
+            {/* Long-Running Transactions */}
+            {pg.longRunningTransactions && pg.longRunningTransactions.length > 0 && (
+              <div className="border-t border-border px-4 py-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-status-warn" />
+                  <h3 className="text-sm font-semibold text-foreground">Long-Running Transactions</h3>
+                  <span className="ml-auto text-xs text-muted-foreground">{pg.longRunningTransactions.length} found</span>
+                </div>
+                <div className="space-y-2">
+                  {pg.longRunningTransactions.slice(0, 5).map((tx, idx) => (
+                    <div key={idx} className="rounded border border-status-warn/30 bg-status-warn/5 px-3 py-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-foreground">PID {tx.pid} · {tx.usename}</span>
+                        <span className="text-xs text-muted-foreground">{tx.state}</span>
+                      </div>
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        Transaction: {Math.round(tx.transactionDurationSec / 60)}m · Query: {Math.round(tx.queryDurationSec / 60)}m
+                      </div>
+                      <div className="mt-1 text-xs text-foreground truncate" title={tx.query}>
+                        {tx.query}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            
+            {/* Table Bloat */}
+            {pg.tableBloat && pg.tableBloat.length > 0 && (
+              <div className="border-t border-border px-4 py-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-muted-foreground" />
+                  <h3 className="text-sm font-semibold text-foreground">Table Bloat (Dead Tuples)</h3>
+                </div>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {pg.tableBloat.slice(0, 6).map((tb, idx) => (
+                    <div key={idx} className="rounded border border-border bg-muted/30 px-3 py-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-foreground">{tb.name}</span>
+                        <span className={`text-xs font-semibold ${tb.deadTuplesPct > 20 ? 'text-status-critical' : tb.deadTuplesPct > 10 ? 'text-status-warn' : 'text-muted-foreground'}`}>
+                          {tb.deadTuplesPct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {tb.liveTuples.toLocaleString()} live · {tb.deadTuples.toLocaleString()} dead
+                      </div>
+                      {tb.lastAutovacuum && (
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          Last autovacuum: {new Date(tb.lastAutovacuum).toLocaleString()}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            
             <DataTable<PostgresTableStat>
               columns={tableColumns}
               rows={pg.tables}

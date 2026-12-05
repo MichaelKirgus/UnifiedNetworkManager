@@ -226,6 +226,30 @@ export interface PostgresTableStat {
   parent?: string;
 }
 
+export interface WaitEventStat {
+  waitType: string;
+  waitEvent: string;
+  count: number;
+}
+
+export interface LongRunningTransaction {
+  pid: number;
+  usename: string;
+  state: string;
+  transactionDurationSec: number;
+  queryDurationSec: number;
+  query: string;
+}
+
+export interface TableBloatStat {
+  name: string;
+  liveTuples: number;
+  deadTuples: number;
+  deadTuplesPct: number;
+  lastVacuum: string | null;
+  lastAutovacuum: string | null;
+}
+
 export interface PostgresStats {
   version: string;
   databaseName: string;
@@ -237,11 +261,19 @@ export interface PostgresStats {
   tables: PostgresTableStat[];
   /** One row per partition of every user partitioned table (for expandable rows). */
   partitions: PostgresTableStat[];
+  /** Cache hit ratio (blks_hit / (blks_hit + blks_read)) — 0-1, higher is better. */
+  cacheHitRatio: number;
+  /** Current wait events for active connections. */
+  waitEvents: WaitEventStat[];
+  /** Long-running transactions (>60s) that may be blocking other operations. */
+  longRunningTransactions: LongRunningTransaction[];
+  /** Tables with highest dead tuple percentage (bloat candidates). */
+  tableBloat: TableBloatStat[];
 }
 
 /** One-shot read-only snapshot of the Postgres instance (pg_catalog only). */
 export async function getPostgresStats(): Promise<PostgresStats> {
-  const [versionRes, sizeRes, maxConnRes, activityRes, tablesRes, partitionsRes] = await Promise.all([
+  const [versionRes, sizeRes, maxConnRes, activityRes, tablesRes, partitionsRes, dbStatsRes, waitEventsRes, longTxRes, bloatRes] = await Promise.all([
     pool.query('SELECT version() AS v'),
     pool.query("SELECT current_database() AS db, pg_size_pretty(pg_database_size(current_database())) AS size"),
     pool.query("SELECT setting::int AS n FROM pg_settings WHERE name = 'max_connections'"),
@@ -295,6 +327,52 @@ export async function getPostgresStats(): Promise<PostgresStats> {
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_%'
         AND c.relkind IN ('r', 'p')
       ORDER BY parent_name, name`),
+    // Database-level statistics for cache hit ratio and I/O metrics
+    pool.query(`
+      SELECT blks_hit, blks_read,
+             tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted,
+             xact_commit, xact_rollback
+      FROM pg_stat_database
+      WHERE datname = current_database()`),
+    // Wait events for active connections
+    pool.query(`
+      SELECT COALESCE(wait_event_type, 'CPU') AS wait_type,
+             COALESCE(wait_event, 'running') AS wait_event,
+             count(*)::int AS count
+      FROM pg_stat_activity
+      WHERE backend_type = 'client backend'
+        AND state = 'active'
+      GROUP BY 1, 2
+      ORDER BY 3 DESC`),
+    // Long-running transactions (>60s)
+    pool.query(`
+      SELECT pid,
+             usename,
+             state,
+             EXTRACT(EPOCH FROM (now() - xact_start))::int AS transaction_duration_sec,
+             EXTRACT(EPOCH FROM (now() - query_start))::int AS query_duration_sec,
+             left(query, 200) AS query
+      FROM pg_stat_activity
+      WHERE state IN ('idle in transaction', 'active')
+        AND now() - xact_start > interval '1 minute'
+        AND pid <> pg_backend_pid()
+      ORDER BY transaction_duration_sec DESC
+      LIMIT 10`),
+    // Table bloat statistics (dead tuples)
+    pool.query(`
+      SELECT relname AS name,
+             n_live_tup AS live_tuples,
+             n_dead_tup AS dead_tuples,
+             CASE WHEN n_live_tup > 0
+               THEN round(100.0 * n_dead_tup / n_live_tup, 2)
+               ELSE 0
+             END AS dead_tuples_pct,
+             last_vacuum,
+             last_autovacuum
+      FROM pg_stat_user_tables
+      WHERE n_dead_tup > 0
+      ORDER BY n_dead_tup DESC
+      LIMIT 20`),
   ]);
 
   const tables: PostgresTableStat[] = (tablesRes.rows ?? []).map((r) => ({
@@ -316,6 +394,39 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     bound: r.bound ? String(r.bound) : null,
   }));
 
+  // Calculate cache hit ratio
+  const dbStats = dbStatsRes.rows?.[0];
+  const blksHit = Number(dbStats?.blks_hit ?? 0);
+  const blksRead = Number(dbStats?.blks_read ?? 0);
+  const cacheHitRatio = blksHit + blksRead > 0 ? blksHit / (blksHit + blksRead) : 1;
+
+  // Parse wait events
+  const waitEvents: WaitEventStat[] = (waitEventsRes.rows ?? []).map((r) => ({
+    waitType: String(r.wait_type),
+    waitEvent: String(r.wait_event),
+    count: Number(r.count),
+  }));
+
+  // Parse long-running transactions
+  const longRunningTransactions: LongRunningTransaction[] = (longTxRes.rows ?? []).map((r) => ({
+    pid: Number(r.pid),
+    usename: String(r.usename),
+    state: String(r.state),
+    transactionDurationSec: Number(r.transaction_duration_sec),
+    queryDurationSec: Number(r.query_duration_sec),
+    query: String(r.query),
+  }));
+
+  // Parse table bloat stats
+  const tableBloat: TableBloatStat[] = (bloatRes.rows ?? []).map((r) => ({
+    name: String(r.name),
+    liveTuples: Number(r.live_tuples),
+    deadTuples: Number(r.dead_tuples),
+    deadTuplesPct: Number(r.dead_tuples_pct),
+    lastVacuum: r.last_vacuum ? new Date(r.last_vacuum).toISOString() : null,
+    lastAutovacuum: r.last_autovacuum ? new Date(r.last_autovacuum).toISOString() : null,
+  }));
+
   return {
     version: String(versionRes.rows?.[0]?.v ?? 'unknown'),
     databaseName: String(sizeRes.rows?.[0]?.db ?? ''),
@@ -326,5 +437,9 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     connectionsIdle: Number(activityRes.rows?.[0]?.idle ?? 0),
     tables,
     partitions,
+    cacheHitRatio,
+    waitEvents,
+    longRunningTransactions,
+    tableBloat,
   };
 }
