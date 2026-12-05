@@ -31,9 +31,10 @@ export interface Pkcs12Bundle {
 /** Generate a random P12 import password (16 chars, unambiguous charset). */
 export function generateP12Password(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-  const bytes = crypto.randomBytes(16);
+  // crypto.randomInt is uniform over [0, alphabet.length) — no modulo bias
+  // (256 % 55 !== 0, so `randomBytes(i) % len` would favour the first 36 chars).
   let out = '';
-  for (let i = 0; i < 16; i++) out += alphabet[bytes[i] % alphabet.length];
+  for (let i = 0; i < 16; i++) out += alphabet[crypto.randomInt(alphabet.length)];
   return out;
 }
 
