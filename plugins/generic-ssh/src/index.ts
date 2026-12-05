@@ -252,6 +252,33 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
       'Maximum journal entries scanned per read (backlog protection on busy boxes). When the cap is hit the read resumes from the last pushed event on the next beat — nothing is skipped, only spread over more beats.',
   },
   {
+    key: 'firewallRulesEnabled',
+    label: 'Collect firewall rules',
+    type: 'boolean' as const,
+    default: false,
+    description:
+      'Read the host\'s firewall rules (nftables and/or iptables) into UNM\'s cross-device Firewall page, where they can be managed through the plan workflow (2FA + audit trail) like on dedicated firewall plugins. OFF by default — most appliances have a safer dedicated plugin; enable only on generic Linux boxes without one. Reads are behavior-preserving (never inject or modify rules); the firewall.log.enable/disable actions remain separate.',
+  },
+  {
+    key: 'firewallRulesBackend',
+    label: 'Firewall rules backend',
+    type: 'string' as const,
+    default: 'auto',
+    enumOptions: ['auto', 'nftables', 'iptables'],
+    description:
+      'Which backend to read firewall rules from. auto (default) prefers the backend that actually has rules: iptables-save content when it lists rules (consistent read+write source on iptables-nft shim hosts), otherwise nftables. Pin explicitly when a host runs both and you only want one of them managed.',
+  },
+  {
+    key: 'firewallRulesMaxRows',
+    label: 'Firewall rules row cap',
+    type: 'integer' as const,
+    default: 500,
+    min: 1,
+    max: 5_000,
+    description:
+      'Hard cap on firewall-rule rows ingested per device. Rulesets larger than the cap are truncated (the plugin reports this); rulesets whose raw dump exceeds 2 MB are skipped entirely for safety.',
+  },
+  {
     key: 'logSources',
     label: 'Log file sources (one per line)',
     type: 'string' as const,
@@ -535,6 +562,15 @@ app.post('/monitoring', async (req, res) => {
       collectContainers: lw ? settings.collectContainers === true : settings.collectContainers !== false,
       collectUpdates: lw ? settings.collectUpdates === true : settings.collectUpdates !== false,
       collectPackages: lw ? settings.collectPackages === true : settings.collectPackages !== false,
+      // Firewall rules: OFF by default; when the block is present the key is
+      // always emitted (disabled/no backend → [] = authoritative empty). One
+      // cheap exec per poll — it rides EVERY poll (not just the inventory
+      // window) so freshly created/removed rules show up without waiting 15 min.
+      firewallRules: {
+        enabled: settings.firewallRulesEnabled === true,
+        backendOverride: String(settings.firewallRulesBackend ?? 'auto'),
+        maxRows: Number(settings.firewallRulesMaxRows ?? 500),
+      },
     });
 
     // Security checks ride the INVENTORY window (like updates): file-integrity
@@ -871,7 +907,7 @@ app.post('/config', async (req, res) => {
       return;
     }
 
-    const ctx: ActionContext = { backend, host, deviceId, credentials: creds };
+    const ctx: ActionContext = { backend, host, deviceId, credentials: creds, settings };
     const result = await action.execute(ctx, input);
     if (!result.success) {
       logger.warn(`Config action ${actionId} reported failure for ${managementAddress}: ${typeof result.error === 'string' ? result.error : JSON.stringify(result.details ?? {})}`, { deviceId, context: { host: managementAddress, actionId } });
@@ -923,7 +959,7 @@ app.post('/preflight', async (req, res) => {
       res.status(200).json({ result: { deviceId: String(dev.deviceId ?? ''), values: [], degraded: true, error: 'No SSH credential bound' } });
       return;
     }
-    const ctx: ActionContext = { backend, host, deviceId: typeof dev.deviceId === 'string' ? dev.deviceId : undefined, credentials: creds };
+    const ctx: ActionContext = { backend, host, deviceId: typeof dev.deviceId === 'string' ? dev.deviceId : undefined, credentials: creds, settings };
     const result = await resolver(ctx, inputs);
     res.status(200).json({ result });
   } catch (err) {

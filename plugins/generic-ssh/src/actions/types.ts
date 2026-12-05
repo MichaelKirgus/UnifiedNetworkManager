@@ -29,6 +29,10 @@ export interface ActionContext {
   deviceId?: string | null;
   /** Assignment credentials + provisioned plan material namespaced by secretRef. */
   credentials: StepCredentials;
+  /** Effective plugin settings for this call (readSettings: defaults ⊕ the
+   *  `x-unm-settings` header the API injects). Optional so older call sites
+   *  keep working; gated actions must treat a missing value as "default off". */
+  settings?: Record<string, unknown>;
 }
 
 /** A fully-described action (SDK descriptor bound to this plugin's context). */

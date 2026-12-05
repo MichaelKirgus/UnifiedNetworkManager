@@ -18,6 +18,7 @@ import { collectGpuRows, INVENTORY_INTERVAL_MS, buildDeviceTimeInfo, ianaZoneToO
 import type { GpuRow, InstalledPackage, MetricDescriptor, UpdateRow } from '@unm/plugin-sdk';
 import type { CommandRunner } from './client/privilege';
 import { collectDockerInventory } from './containers';
+import { collectFirewallRules } from './firewallRules/collect';
 import type {
   BoardInfo,
   DiskRow,
@@ -744,6 +745,11 @@ export interface MonitoringOpts {
   /** Installed-packages listing for CVE tracking (`dpkg-query -W`, …) —
    *  `collectPackages` option. One big round-trip per inventory window. */
   collectPackages?: boolean;
+  /** Firewall-rule read model (`firewallRules` metric) — present (even with
+   *  `enabled: false`) means the key is ALWAYS emitted: disabled or no backend
+   *  → `[]` (authoritative empty — stale rows vanish at ingest); a collection
+   *  failure omits the key (absent = no wipe). Undefined = untouched. */
+  firewallRules?: import('./firewallRules/collect').FirewallRulesOpts;
 }
 
 /** Assembles the complete monitoring response for one poll. */
@@ -854,6 +860,20 @@ export async function collectMonitoring(
     }
   }
 
+  // Firewall rules (cross-device Firewall page): gated by `firewallRulesEnabled`
+  // — OFF by default (most appliances have a safer dedicated plugin). When the
+  // block is present the key is ALWAYS emitted: disabled or no backend detected
+  // → [] (authoritative empty — stale rows vanish at ingest); a collection
+  // failure omits the key entirely (absent = no wipe, per the ingestion
+  // contract). One cheap exec per poll; backend detection is TTL-cached.
+  if (opts.firewallRules !== undefined) {
+    try {
+      metrics['firewallRules'] = await collectFirewallRules(hostKey, backend, opts.firewallRules);
+    } catch {
+      /* unreachable or transient — keep previously stored rows */
+    }
+  }
+
   // Health: anything collected at all → ok. A box that answers SSH but yields
   // no /proc data is still reachable — warning, not critical.
   let health: MonitoringResult['health'];
@@ -945,6 +965,8 @@ export function descriptorsFromMetrics(metrics: Record<string, unknown>): Metric
     ['filesystems', 'Filesystems', ['name', 'type', 'sizeBytes', 'usedBytes', 'availBytes', 'mountpoint']],
     // Installed OS packages (CVE tracking input) — also feeds the Security page.
     ['installedPackages', 'Installed Packages', ['name', 'version', 'ecosystem']],
+    // Cross-device Firewall page rows (openwrt-identical descriptor shape).
+    ['firewallRules', 'Firewall Rules', ['ruleType', 'position', 'protocol', 'sourceIp', 'destIp', 'action', 'enabled']],
   ];
   for (const [key, label, columns] of tables) {
     const v = metrics[key];
