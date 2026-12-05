@@ -39,7 +39,7 @@ version: "3.9"
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-unm}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unm}
@@ -53,7 +53,7 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
     # Accepting-connections check (no auth) with the initdb user/database.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-unm} -d ${POSTGRES_DB:-unm}"]
