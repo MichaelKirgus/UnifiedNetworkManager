@@ -152,6 +152,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // permissions — this is UNM's OWN PKI, not appliance cert inventory.
   'ca:read': 'View the certificate authority status and issued certificates',
   'ca:manage': 'Manage the certificate authority (revoke certificates)',
+  'ca:passwords:read': 'Reveal the stored PKCS#12 import passwords of issued EAP-TLS certificates (fresh 2FA required, every reveal audited)',
   // RADIUS server (unm-radius sidecar — FreeRADIUS EAP-TLS): the dedicated
   // /radius page — self-monitoring probe + auth-fail audit trail, the NAS client
   // allowlist (IP + shared-secret reference) and per-user reply profiles.

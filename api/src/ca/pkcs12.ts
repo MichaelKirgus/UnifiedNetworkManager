@@ -4,8 +4,10 @@
  * Windows, Android, iOS and macOS all import PKCS#12 (PEM is not accepted by
  * their standard import flows), so the download route offers `?format=p12` in
  * addition to the plain PEM bundle. The P12 contains the leaf + intermediate(s)
- * + private key, encrypted with a freshly generated random password that is
- * returned ONCE alongside the blob (the UI shows it for re-entry on import).
+ * + private key, encrypted with the given password — or a freshly generated
+ * random one when none is provided (p12Vault.ts stores the stable per-cert
+ * password so re-downloads keep working; the password is shown for re-entry on
+ * import and revealed to privileged admins via the audited password route).
  *
  * Implementation: shell out to `openssl pkcs12 -export` (installed in the API
  * image — see api/Dockerfile). The PEMs are written to a temp dir, deleted
@@ -24,7 +26,7 @@ import * as crypto from 'crypto';
 export interface Pkcs12Bundle {
   /** Base64-encoded .p12 bytes (the UI downloads it as a Blob). */
   p12Base64: string;
-  /** Random import password — shown to the user for re-entry on import. */
+  /** Import password (generated, or the stable vault password) — shown for re-entry on import. */
   password: string;
 }
 
@@ -43,8 +45,10 @@ export function generateP12Password(): string {
  * private key PEM. Throws with a readable message when openssl is missing or
  * fails (the route maps that to a 500).
  */
-export async function buildPkcs12(chainPem: string, keyPem: string): Promise<Pkcs12Bundle> {
-  const password = generateP12Password();
+export async function buildPkcs12(chainPem: string, keyPem: string, password?: string): Promise<Pkcs12Bundle> {
+  // A caller-provided password is used as-is (p12Vault.ts holds the stable
+  // per-cert password); without one a fresh random password is generated.
+  const pw = password ?? generateP12Password();
 
   // Temp dir with the two PEM inputs + the output file. Everything is deleted
   // in `finally` — the decrypted key must not linger on disk.
@@ -78,7 +82,7 @@ export async function buildPkcs12(chainPem: string, keyPem: string): Promise<Pkc
           ...args,
           '-name', 'unm-eaptls-client',
           '-caname', 'unm-ca-intermediate',
-          '-password', `pass:${password}`,
+          '-password', `pass:${pw}`,
           '-out', outPath,
           // Modern crypto — required for current Windows/macOS import dialogs.
           '-keypbe', 'AES-256-CBC',
@@ -94,7 +98,7 @@ export async function buildPkcs12(chainPem: string, keyPem: string): Promise<Pkc
     });
 
     const p12Base64 = fs.readFileSync(outPath).toString('base64');
-    return { p12Base64, password };
+    return { p12Base64, password: pw };
   } finally {
     // Best-effort cleanup of the whole temp dir (key material included).
     try {

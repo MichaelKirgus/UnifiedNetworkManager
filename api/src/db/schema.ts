@@ -569,12 +569,100 @@ export const wifiClientCerts = pgTable(
     // AES-256-GCM encrypted PKCS#8 private key (base64 iv‖tag‖ct). Decrypted only
     // on download (GET /ca/wifi-certs/:serial/download) and never logged.
     keyEncrypted: text('keyEncrypted').notNull(),
+    // AES-256-GCM encrypted PKCS#12 import password (base64 iv‖tag‖ct).
+    // Generated at the FIRST .p12 download and reused by every later download
+    // and the enrollment portal, so the password is recoverable (it used to be
+    // shown once and lost). Revealed only via GET /ca/wifi-certs/:serial/password
+    // (ca:passwords:read + fresh 2FA, audited). Never logged.
+    p12PasswordEncrypted: text('p12PasswordEncrypted'),
     // Full PEM bundle: leaf + intermediate (+ root), ready to install on a supplicant.
     certPem: text('certPem').notNull(),
     createdAt: text('createdAt').notNull(),
   },
   (table) => ({
     idxWifiClientCertsName: index('idx_wifi_client_certs_name').on(table.name),
+  })
+);
+
+// Security audit trail for sensitive CA operations: P12 password reveals,
+// enrollment-invite lifecycle (create/resend/revoke/link-view), portal
+// redemptions and OTP failures. Written best-effort by api/src/ca/audit.ts —
+// a failing audit write never breaks the request. Read via GET /ca/audit
+// (ca:read). This is NOT the syslog-derived security_events table.
+export const caSecurityAudit = pgTable(
+  'ca_security_audit',
+  {
+    id: text('id').primaryKey(),
+    // Epoch ms of the event — the queryable axis (list is newest-first).
+    tsMs: bigint('tsMs', { mode: 'number' }).notNull(),
+    // Actor: user sub on the admin side; 'portal' for public-endpoint events.
+    actor: text('actor').notNull(),
+    // e.g. password-reveal | invite-created | invite-resent | invite-revoked |
+    // invite-link-viewed | otp-sent | redeem-success | redeem-failed.
+    action: text('action').notNull(),
+    targetType: text('targetType').notNull(),
+    targetId: text('targetId').notNull(),
+    // Free-form JSON context (CN, failure reason, ...).
+    detail: text('detail'),
+    ip: text('ip'),
+    userAgent: text('userAgent'),
+  },
+  (table) => ({
+    idxCaSecurityAuditTs: index('idx_ca_security_audit_ts').on(table.tsMs),
+    idxCaSecurityAuditTarget: index('idx_ca_security_audit_target').on(table.targetType, table.targetId),
+  })
+);
+
+// Single-use enrollment links for EAP-TLS client certificates (F3): an admin
+// pre-enrolls a cert (existing plan action), mints an invite here and mails
+// the link; the end user opens the public portal page once and downloads the
+// bundle. The token is stored TWICE on purpose: sha256 hash for the lookup
+// index + keyVault-encrypted copy so admins can re-show/resend a pending link
+// (hash-only would force revoke+reissue). Never log the plaintext token.
+export const wifiCertInvites = pgTable(
+  'wifi_cert_invites',
+  {
+    id: text('id').primaryKey(),
+    // Human label for the admin list ("phone-alice", "laptop-bob").
+    name: text('name').notNull(),
+    // The pre-enrolled wifi_client_certs row this link delivers.
+    serial: text('serial').notNull(),
+    // sha256(token) hex — the unique lookup index for portal redemption.
+    tokenHash: text('tokenHash').notNull(),
+    // AES-256-GCM encrypted token copy (base64 iv‖tag‖ct) for re-show/resend.
+    tokenEncrypted: text('tokenEncrypted').notNull(),
+    // pending | redeemed | revoked — 'expired' is COMPUTED from expiresAt.
+    status: text('status').notNull(),
+    // ISO timestamps (text — same convention as the wifi_client_certs rows).
+    createdAt: text('createdAt').notNull(),
+    expiresAt: text('expiresAt').notNull(),
+    redeemedAt: text('redeemedAt'),
+    redeemedIp: text('redeemedIp'),
+    redeemedUserAgent: text('redeemedUserAgent'),
+    revokedAt: text('revokedAt'),
+    revokedReason: text('revokedReason'),
+    // Delivery contacts — email drives the invite/OTP mail; phone is
+    // informational (no SMS sender plugin exists).
+    contactEmail: text('contactEmail'),
+    contactPhone: text('contactPhone'),
+    // Optional OTP second factor: 6 digits, sha256 at rest, short TTL,
+    // capped sends/attempts → invite revoked with reason 'otp-abuse'.
+    otpEnabled: boolean('otpEnabled').notNull().default(false),
+    otpTarget: text('otpTarget'),
+    otpCodeHash: text('otpCodeHash'),
+    otpExpiresAt: text('otpExpiresAt'),
+    // Last send timestamp (ISO) — drives the 60s resend cooldown.
+    otpLastSentAt: text('otpLastSentAt'),
+    otpSends: integer('otpSends').notNull().default(0),
+    otpAttempts: integer('otpAttempts').notNull().default(0),
+    // Notification channel used for the invite email + OTP mail (null = link-only).
+    channelId: text('channelId'),
+    createdBy: text('createdBy').notNull(),
+  },
+  (table) => ({
+    uniqWifiCertInvitesToken: uniqueIndex('uniq_wifi_cert_invites_token').on(table.tokenHash),
+    idxWifiCertInvitesSerial: index('idx_wifi_cert_invites_serial').on(table.serial),
+    idxWifiCertInvitesStatus: index('idx_wifi_cert_invites_status').on(table.status),
   })
 );
 

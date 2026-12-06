@@ -4,11 +4,13 @@ import * as crypto from 'crypto';
 import { db, pgErrorCode } from '../db';
 import { caCertificates, clientCertTemplates, wifiClientCerts } from '../db/schema';
 import { eq } from 'drizzle-orm';
-import { requireAuth, requirePermission } from '../auth/middleware';
+import { requireAuth, requirePermission, require2FA } from '../auth/middleware';
 import { getCaStatus, revokeCertificate } from '../ca/stepCaAdmin';
 import { renewApiMtls } from '../ca/apiMtls';
 import { decryptKeyPem } from '../ca/keyVault';
-import { buildPkcs12 } from '../ca/pkcs12';
+import { buildWifiP12 } from '../ca/p12Vault';
+import { listCaAudit, recordCaAudit } from '../ca/audit';
+import { pemToDer, pemToPkcs7 } from '../ca/rootFormats';
 import { recordRevokedSerial } from '../ca/mutations';
 
 /**
@@ -223,9 +225,12 @@ router.get(
 // GET /ca/wifi-certs/:serial/download - the full install bundle for a supplicant.
 // Default (or ?format=pem): cert chain + private key as one PEM file.
 // ?format=p12: PKCS#12 (.p12) — what Windows/Android/iOS/macOS import dialogs
-// expect; JSON response { p12Base64, password } with a freshly generated random
-// import password (returned ONCE). Revoked certs → 409 (the key is still stored
-// but must not be handed out). The decrypted key never touches logs.
+// expect; JSON response { p12Base64, password }. The password is the cert's
+// STABLE vault password (api/src/ca/p12Vault.ts): generated + encrypted at the
+// first .p12 download and reused afterwards, so re-downloads keep working
+// (the old flow generated a fresh random password per download, returned it
+// once, and lost it). Revoked certs → 409 (the key is still stored but must
+// not be handed out). The decrypted key never touches logs.
 router.get(
   '/ca/wifi-certs/:serial/download',
   requireAuth,
@@ -254,24 +259,31 @@ router.get(
       return;
     }
 
-    let keyPem: string;
-    try {
-      keyPem = decryptKeyPem(row.keyEncrypted);
-    } catch (err) {
-      const e = err as { message?: string };
-      res.status(500).json({ error: `Failed to decrypt the stored private key: ${e.message ?? 'unknown error'}` });
-      return;
-    }
-
     if (format === 'p12') {
+      // buildWifiP12 decrypts the key and reuses the cert's stable vault
+      // password (generating + encrypting + storing one on first download).
       try {
-        const bundle = await buildPkcs12(row.certPem, keyPem);
+        const bundle = await buildWifiP12({
+          id: row.id,
+          certPem: row.certPem,
+          keyEncrypted: row.keyEncrypted,
+          p12PasswordEncrypted: row.p12PasswordEncrypted,
+        });
         res.status(200).json({ format: 'p12', p12Base64: bundle.p12Base64, password: bundle.password });
       } catch (err) {
         const e = err as { message?: string };
         console.warn('[ca] P12 build failed:', e.message);
         res.status(500).json({ error: `Failed to build the PKCS#12 bundle: ${e.message ?? 'unknown error'}` });
       }
+      return;
+    }
+
+    let keyPem: string;
+    try {
+      keyPem = decryptKeyPem(row.keyEncrypted);
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: `Failed to decrypt the stored private key: ${e.message ?? 'unknown error'}` });
       return;
     }
 
@@ -282,20 +294,139 @@ router.get(
   }
 );
 
-// GET /ca/root-bundle - the CA root PEM (for client trust stores / RADIUS servers).
+// GET /ca/wifi-certs/:serial/password - reveal the stored P12 import password.
+// Security-sensitive on purpose: a SEPARATE permission (ca:passwords:read —
+// deliberately NOT part of ca:manage, so a role can manage certs without
+// bulk-revealing passwords), a FRESH 2FA challenge (same middleware the token
+// endpoints use) and an audit row per reveal. 404 unknown serial, 409 revoked
+// or not-yet-downloaded (the password is created at the first .p12 download),
+// 500 only on a decrypt failure.
+router.get(
+  '/ca/wifi-certs/:serial/password',
+  requireAuth,
+  requirePermission('ca:passwords:read'),
+  require2FA,
+  async (req, res: Response) => {
+    const serial = String(req.params.serial ?? '').trim();
+    if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+      res.status(400).json({ error: 'serial must be a hex string' });
+      return;
+    }
+
+    try {
+      const rows = await db.query.wifiClientCerts.findMany({ where: eq(wifiClientCerts.serial, serial) });
+      if (rows.length === 0) {
+        res.status(404).json({ error: `No WiFi client certificate with serial ${serial}` });
+        return;
+      }
+      const row = rows[0];
+      if (row.status === 'revoked') {
+        res.status(409).json({ error: 'This certificate has been revoked — password reveal is disabled' });
+        return;
+      }
+      if (!row.p12PasswordEncrypted) {
+        res.status(409).json({ error: 'No P12 import password stored yet — it is created at the first .p12 download' });
+        return;
+      }
+
+      let password: string;
+      try {
+        password = decryptKeyPem(row.p12PasswordEncrypted);
+      } catch {
+        res.status(500).json({ error: 'Failed to decrypt the stored P12 password' });
+        return;
+      }
+
+      // Best-effort audit — recordCaAudit never throws.
+      await recordCaAudit({
+        actor: req.user?.sub ?? 'unknown',
+        action: 'password-reveal',
+        targetType: 'wifi-cert',
+        targetId: serial,
+        detail: { cn: row.cn },
+        ip: req.ip || null,
+        userAgent: req.get('user-agent') ?? null,
+      });
+
+      res.status(200).json({ serial, cn: row.cn, password });
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: e.message ?? 'Failed to reveal the P12 password' });
+    }
+  }
+);
+
+// GET /ca/audit?limit=&offset= - the CA security audit trail (newest first):
+// password reveals, invite lifecycle, portal redemptions. ca:read-gated;
+// paging is clamped server-side (limit 1..200, offset >= 0).
+router.get(
+  '/ca/audit',
+  requireAuth,
+  requirePermission('ca:read'),
+  async (req, res: Response) => {
+    try {
+      const limit = Number(req.query.limit ?? 50);
+      const offset = Number(req.query.offset ?? 0);
+      const entries = await listCaAudit({
+        limit: Number.isFinite(limit) ? limit : 50,
+        offset: Number.isFinite(offset) ? offset : 0,
+      });
+      res.status(200).json({ entries });
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: e.message ?? 'Failed to list the CA audit trail' });
+    }
+  }
+);
+
+// GET /ca/root-bundle?format=... - the CA root certificate for client trust
+// stores / RADIUS servers. format=pem (default): PEM text; format=cer: DER
+// binary (.cer — what the Windows certificate import dialog expects);
+// format=p7b: PKCS#7 DER (.p7b — RADIUS server trust stores / mobile config
+// profiles). 400 unknown format, 503 root file unreadable, 500 conversion
+// failure.
 router.get(
   '/ca/root-bundle',
   requireAuth,
   requirePermission('ca:read'),
-  async (_req, res: Response) => {
+  async (req, res: Response) => {
+    const format = String(req.query.format ?? 'pem').toLowerCase();
+    if (format !== 'pem' && format !== 'cer' && format !== 'p7b') {
+      res.status(400).json({ error: '"format" must be "pem", "cer" or "p7b"' });
+      return;
+    }
+
+    let pem: string;
     try {
-      const pem = fs.readFileSync(ROOT_PEM_PATH, 'utf8');
-      res.setHeader('Content-Type', 'application/x-pem-file');
-      res.setHeader('Content-Disposition', 'attachment; filename="unm-ca-root.pem"');
-      res.status(200).send(pem);
+      pem = fs.readFileSync(ROOT_PEM_PATH, 'utf8');
     } catch (err) {
       const e = err as { message?: string };
       res.status(503).json({ error: `Root certificate not available: ${e.message ?? 'unknown error'}` });
+      return;
+    }
+
+    if (format === 'pem') {
+      res.setHeader('Content-Type', 'application/x-pem-file');
+      res.setHeader('Content-Disposition', 'attachment; filename="unm-ca-root.pem"');
+      res.status(200).send(pem);
+      return;
+    }
+
+    try {
+      if (format === 'cer') {
+        const der = await pemToDer(pem);
+        res.setHeader('Content-Type', 'application/x-x509-ca-cert');
+        res.setHeader('Content-Disposition', 'attachment; filename="unm-ca-root.cer"');
+        res.status(200).send(der);
+      } else {
+        const p7b = await pemToPkcs7(pem);
+        res.setHeader('Content-Type', 'application/x-pkcs7-certificates');
+        res.setHeader('Content-Disposition', 'attachment; filename="unm-ca-root.p7b"');
+        res.status(200).send(p7b);
+      }
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: `Failed to convert the root certificate: ${e.message ?? 'unknown error'}` });
     }
   }
 );

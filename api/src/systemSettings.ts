@@ -1588,6 +1588,16 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'Validity used when a client does not request a specific one. Clients renew at ~2/3 of their leaf lifetime, so this also sets the renewal cadence.',
   },
   {
+    key: 'caEnrollmentPublicBaseUrl',
+    label: 'Enrollment portal base URL',
+    type: 'string',
+    category: 'Certificate Authority',
+    default: '',
+    envVar: 'UNM_CA_ENROLLMENT_BASE_URL',
+    maxLength: 500,
+    help: 'Public base URL of this UNM instance used in EAP-TLS enrollment invite links (e.g. https://unm.example.org). Leave empty to fall back to the Origin of the request that created the invite — set it when the API is reached through a different public hostname (reverse proxy, DMZ sidecar).',
+  },
+  {
     key: 'caAcmeEnrollmentPolicy',
     label: 'ACME enrollment policy',
     type: 'string',
