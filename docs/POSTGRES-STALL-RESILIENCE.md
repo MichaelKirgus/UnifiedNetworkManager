@@ -38,7 +38,7 @@ fixed the geoip storm and the deadlock; v0.19.3 closes the systemic gaps below.
 |---|---|---|---|
 | GeoIP discovery `SELECT` (was the storm's origin; DISTINCT removed, JS dedup) | `workers/geoip.ts` | txn + `SET LOCAL statement_timeout` | 60 s |
 | GeoIP backfill UPDATE chunks (100 IPs/chunk, ≤50k rows/beat budget) | `workers/geoip.ts` | txn + `SET LOCAL statement_timeout` | 600 s |
-| Flow-security seen-set baseline: two full-table `SELECT DISTINCT dstIp` scans (once per process life, retried on failure) | `workers/flowSecurity.ts` | **new** — one txn + `SET LOCAL statement_timeout` | 120 s |
+| Flow-security seen-set baseline: load of the persistent `flow_security_seen_dst` table (replaces the old two full-table `SELECT DISTINCT dstIp` scans that could not finish on large fleets — 2026-12 prod incident) + one historical-backfill chunk per beat (bounded window, persisted cursor) | `workers/flowSecurity.ts` | **new** — one txn + `SET LOCAL statement_timeout` | 120 s |
 | Reverse-DNS history write-back UPDATE (≤5k IPs over ≤7-day window, both directions) | `workers/reverseDns.ts` worker | **new** — per-direction txn + `SET LOCAL statement_timeout`, idempotent (`IS NULL` guard) so retry-after-timeout is safe | 300 s |
 
 All other query sites (census: **608** `(pool|client).query(` call sites in
@@ -65,6 +65,8 @@ previously hard-coded value.
 | `geoipBackfillBatchLimit` | GeoIP | 2,000 rows/beat | 10–50,000 | — |
 | `geoipBackfillChunkSize` | GeoIP | 100 IPs/chunk | 10–5,000 | — |
 | `flowSecuritySeenSetTimeoutMs` | Flows | 120 s | 10 s–60 min | `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS` |
+| `flowSecuritySeenSetBackfillDays` | Flows | 30 days | 1–365 days | `UNM_FLOW_SECURITY_SEEN_SET_BACKFILL_DAYS` |
+| `flowSecuritySeenSetBackfillChunkHours` | Flows | 48 h/chunk/beat | 1–168 h | `UNM_FLOW_SECURITY_SEEN_SET_BACKFILL_CHUNK_HOURS` |
 | `rdnsWriteBackTimeoutMs` | Flows | 300 s | 10 s–60 min | `UNM_RDNS_WRITE_BACK_TIMEOUT_MS` |
 | `securityEventsMaxRowsPerRequest` | Security | 5,000 rows/request | 50–10,000 | `UNM_SECURITY_EVENTS_MAX_ROWS_PER_REQUEST` |
 
