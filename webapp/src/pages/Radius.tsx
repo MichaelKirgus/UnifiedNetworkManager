@@ -1733,7 +1733,7 @@ function RadiusDeleteButton({ id, label, onError }: { id: string; label: string;
 
 /** Add / edit dialog — IP + name + secret picker (same pattern as device forms).
  *  Submits through a system plan (radius.nas-client.create | .update). */
-function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusNasClient | null; secrets: Secret[]; onClose: () => void }) {
+export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusNasClient | null; secrets: Secret[]; onClose: () => void }) {
   const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
@@ -1805,6 +1805,7 @@ function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusN
             <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
             <button
               type="submit"
+              form="nas-client-form"
               disabled={!ip.trim() || busy || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
@@ -1816,6 +1817,7 @@ function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusN
         }
       >
         <form
+          id="nas-client-form"
           onSubmit={(e) => {
             e.preventDefault();
             void submit();
@@ -2139,7 +2141,7 @@ function RadiusProfileDeleteButton({ id, label, onError }: { id: string; label: 
 
 /** Add / edit dialog — cert serial picker + VLAN / static IP / session limits.
  *  Submits through a system plan (radius.profile.create | .update). */
-function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: RadiusUserProfile | null; wifiCerts: WifiClientCert[]; onClose: () => void }) {
+export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: RadiusUserProfile | null; wifiCerts: WifiClientCert[]; onClose: () => void }) {
   const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
@@ -2228,6 +2230,7 @@ function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: Rad
           <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
           <button
             type="submit"
+            form="radius-user-profile-form"
             disabled={!serial.trim() || busy || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
@@ -2239,6 +2242,7 @@ function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: Rad
       }
     >
       <form
+        id="radius-user-profile-form"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
