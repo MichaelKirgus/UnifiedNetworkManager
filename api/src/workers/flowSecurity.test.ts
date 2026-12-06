@@ -1,34 +1,71 @@
 /**
- * Unit tests for workers/flowSecurity.ts — the pure egress-baseline verdict
- * (extracted from detectEgressBaseline so its threshold semantics are pinned:
- * no-history skip, multiple×median gate with a strict <, zero-median anomaly,
- * one-decimal ratio rounding and the critical escalation at ratio ≥ 10).
+ * Unit tests for workers/flowSecurity.ts.
+ *
+ * Covers:
+ *  - the pure verdict cores (egressVerdict / beaconVerdict) — threshold semantics,
+ *  - the PERSISTENT seen-destination baseline: table load inside one timed
+ *    transaction, the chunked historical backfill with a persisted watermark
+ *    (cursor advanced only after COMMIT, ON CONFLICT making retries free),
+ *  - the beat's baseline gate: detection is suppressed while the backfill is
+ *    pending, the gate runs BEFORE the nothing-new early return (so the
+ *    backfill progresses even on quiet systems), and baseline failures reject
+ *    the beat so they surface on the worker row instead of silently disabling
+ *    detector 1 forever.
  */
 
 // uuid v14 ships an ESM node entry that jest cannot require — the worker only
 // needs it for row ids, which these tests never assert on.
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
 
-// The seen-set baseline tests below drive pool.connect() through an explicit
-// transaction — mock the db module instead of opening real connections.
+// The baseline tests drive pool.connect()/pool.query() through fake clients —
+// mock the db module instead of opening real connections.
 jest.mock('../db', () => ({ pool: { connect: jest.fn(), query: jest.fn() } }));
 
-// v0.19.4 — the seen-set timeout is settings-driven; mock it so tests are
-// deterministic (the real module would fall back to env defaults via a failed
-// DB read against the mocked db).
+// Settings are resolved per beat; mock them so tests are deterministic (the
+// real module would fall back to env defaults via a failed DB read).
 jest.mock('../systemSettings', () => ({ getEffectiveValues: jest.fn() }));
 
-import { beaconVerdict, egressVerdict, getFlowSecurityStats, resetFlowSecurityBaseline } from './flowSecurity';
+// Notification emission is asserted on in the beat test — never let it reach
+// the real (DB-backed) notifications module.
+jest.mock('../notifications', () => ({ emitNotification: jest.fn() }));
+
+import {
+  beat,
+  beaconVerdict,
+  egressVerdict,
+  getFlowSecurityStats,
+  resetFlowSecurityBaseline,
+  runSeenSetBackfill,
+} from './flowSecurity';
 import { pool } from '../db';
 import { getEffectiveValues } from '../systemSettings';
+import { emitNotification } from '../notifications';
 
 const mockPool = pool as unknown as { connect: jest.Mock; query: jest.Mock };
+const mockSettings = getEffectiveValues as jest.Mock;
+const mockEmitNotification = emitNotification as jest.Mock;
 
 const MB = 1_048_576;
 /** One flow_agg_5m bucket (must match BUCKET_MS in the worker). */
 const B = 300_000;
 /** Bucket-aligned epoch ms for deterministic interval math. */
 const T0 = 1_700_000_000_000 - (1_700_000_000_000 % B);
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+
+/** Built-in defaults — must mirror the worker constants / systemSettings.ts. */
+const DEF_TIMEOUT_MS = 120_000;
+const DEF_BACKFILL_DAYS = 30;
+const DEF_CHUNK_HOURS = 48;
+
+/** Settings resolved per beat in the baseline-load tests. */
+const baseSettings = { flowSecuritySeenSetTimeoutMs: DEF_TIMEOUT_MS };
+/** …plus explicit backfill settings (the built-in defaults made explicit). */
+const backfillSettings = {
+  ...baseSettings,
+  flowSecuritySeenSetBackfillDays: DEF_BACKFILL_DAYS,
+  flowSecuritySeenSetBackfillChunkHours: DEF_CHUNK_HOURS,
+};
 
 describe('egressVerdict', () => {
   it('returns null when there is no baseline history (first-time pair → detector 1)', () => {
@@ -94,7 +131,9 @@ describe('beaconVerdict', () => {
   it('escalates to critical on perfect periodicity over ≥ 2× the minimum count', () => {
     // 8 consecutive buckets with minBuckets=4 → 8 ≥ 8 and cv = 0 → critical
     const starts = Array.from({ length: 8 }, (_, i) => T0 + i * B);
-    expect(beaconVerdict(starts, 4, 25)).toMatchObject({ severity: 'critical', periodMinutes: 5 });
+    expect(beaconVerdict(starts, 4, 25)).toMatchObject({
+      severity: 'critical', periodMinutes: 5,
+    });
   });
 
   it('stays warning at exactly the minimum count even with zero jitter', () => {
@@ -127,105 +166,507 @@ describe('beaconVerdict', () => {
   });
 });
 
-// ── Seen-set baseline load (v0.19.3: explicit txn + statement timeout) ──────
+// ── Test harness for the persistent seen-set baseline ────────────────────────
 
-/** Mock pg Client answering the seen-set transaction in order. */
-function makeSeenSetClient(overrides?: { failOn?: RegExp; rows5m?: string[]; rows1h?: string[] }) {
+/** Normalize whitespace so multi-line SQL literals can be matched robustly. */
+const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+/** SQL matchers over pool.query traffic (order-independent, substring based). */
+const SQL = {
+  autoResolve: (sql: string) => sql.includes(`UPDATE flow_security_findings SET status = 'resolved'`),
+  prune: (sql: string) => sql.includes('DELETE FROM flow_security_findings'),
+  backfillState: (sql: string) => sql.includes('SELECT "cursorBucket", "completedAt" FROM flow_security_seen_backfill'),
+  backfillReset: (sql: string) => sql.includes('INSERT INTO flow_security_seen_backfill') && sql.includes('"cursorBucket" = NULL'),
+  backfillComplete: (sql: string) => sql.includes('INSERT INTO flow_security_seen_backfill') && sql.includes('"completedAt" = now()') && !sql.includes('"cursorBucket" = NULL'),
+  extendSeen: (sql: string) => sql.includes('INSERT INTO flow_security_seen_dst'),
+  newDstDetector: (sql: string) => sql.includes('GROUP BY 1, 2') && !sql.includes('HAVING') && !sql.includes('LIMIT 20') && sql.includes('flow_agg_5m'),
+  portScanDetector: (sql: string) => sql.includes('HAVING COUNT(DISTINCT'),
+  beaconDetector: (sql: string) => sql.includes('GROUP BY 1, 2, 3'),
+  egressCandidates: (sql: string) => sql.includes('HAVING SUM("estBytes")'),
+  egressBaselineJoin: (sql: string) => sql.includes('unnest($1::inet[], $2::inet[])') && sql.includes('flow_agg_1h'),
+  upsertExisting: (sql: string) => sql.includes('SELECT id, severity FROM flow_security_findings'),
+  upsertInsert: (sql: string) => sql.includes('INSERT INTO flow_security_findings'),
+  deviceName: (sql: string) => sql.includes('SELECT name FROM devices'),
+};
+
+interface PoolAnswer {
+  match: (sql: string) => boolean;
+  rows?: unknown[];
+  fail?: boolean;
+}
+
+/**
+ * Answers pool.query by SQL matcher (first match wins; unmatched SQL throws so
+ * query-order drift surfaces as a test failure instead of silent {rows:[]}).
+ * Returns the recorded calls for assertions.
+ */
+function answerPool(answers: PoolAnswer[]): Array<{ sql: string; params?: unknown[] }> {
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  mockPool.query.mockImplementation(async (sql: string, params?: unknown[]) => {
+    calls.push({ sql: String(sql), params });
+    for (const a of answers) {
+      if (a.match(String(sql))) {
+        if (a.fail) throw new Error('canceling statement due to statement timeout');
+        return { rows: a.rows ?? [] };
+      }
+    }
+    throw new Error(`unexpected pool.query SQL: ${sql}`);
+  });
+  return calls;
+}
+
+interface BaselineClientOpts {
+  /** Rows for the persistent-table load (SELECT "dstIp" FROM flow_security_seen_dst). */
+  seenRows?: string[];
+  /** RETURNING rows of the chunked 5m-tier insert. */
+  chunk5mRows?: string[];
+  /** RETURNING rows of the chunked 1h-tier insert. */
+  chunk1hRows?: string[];
+  /** SQL matching this throws (statement-timeout simulation). */
+  failOn?: RegExp;
+}
+
+/** Fake pg Client answering the seen-set/backfill transaction statements. */
+function makeBaselineClient(opts: BaselineClientOpts = {}) {
   const release = jest.fn();
-  const query = jest.fn(async (sql: string) => {
-    if (/^BEGIN$/.test(sql)) return {};
-    if (/SET LOCAL statement_timeout/.test(sql)) return {};
-    if (/flow_agg_5m/.test(sql)) {
-      if (overrides?.failOn && overrides.failOn.test(sql)) throw new Error('canceling statement due to statement timeout');
-      return { rows: (overrides?.rows5m ?? ['1.2.3.4']).map((dstIp) => ({ dstIp })) };
+  const query = jest.fn(async (sql: string, params?: unknown[]) => {
+    const s = norm(String(sql));
+    if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(s)) return { rows: [] };
+    if (s.startsWith('SET LOCAL statement_timeout')) return { rows: [] };
+    if (s.includes('SELECT "dstIp" FROM flow_security_seen_dst')) {
+      if (opts.failOn && opts.failOn.test(s)) throw new Error(`canceling statement due to statement timeout (seen-table load)`);
+      return { rows: (opts.seenRows ?? []).map((dstIp) => ({ dstIp })) };
     }
-    if (/flow_agg_1h/.test(sql)) {
-      if (overrides?.failOn && overrides.failOn.test(sql)) throw new Error('canceling statement due to statement timeout');
-      return { rows: (overrides?.rows1h ?? ['5.6.7.8']).map((dstIp) => ({ dstIp })) };
+    if (s.includes('INSERT INTO flow_security_seen_backfill')) return { rows: [] }; // singleton bootstrap
+    if (s.includes('INSERT INTO flow_security_seen_dst') && s.includes('flow_agg_5m')) {
+      if (opts.failOn && opts.failOn.test(s)) throw new Error('canceling statement due to statement timeout (5m chunk)');
+      return { rows: (opts.chunk5mRows ?? []).map((dstIp) => ({ dstIp })) };
     }
-    if (/^COMMIT$/.test(sql)) return {};
-    if (/^ROLLBACK$/.test(sql)) return {};
-    throw new Error(`unexpected SQL: ${sql}`);
+    if (s.includes('INSERT INTO flow_security_seen_dst') && s.includes('flow_agg_1h')) {
+      if (opts.failOn && opts.failOn.test(s)) throw new Error('canceling statement due to statement timeout (1h chunk)');
+      return { rows: (opts.chunk1hRows ?? []).map((dstIp) => ({ dstIp })) };
+    }
+    if (s.startsWith('UPDATE flow_security_seen_backfill')) return { rows: [] }; // cursor advance
+    throw new Error(`unexpected client SQL: ${sql}`);
   });
   return { client: { query, release }, query, release };
 }
 
-describe('ensureSeenSet (via resetFlowSecurityBaseline) — v0.19.3 guards', () => {
+/** Silence worker logging for the duration of a test. */
+function silenceConsole() {
+  jest.spyOn(console, 'log').mockImplementation(() => {});
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.spyOn(console, 'warn').mockImplementation(() => {});
+}
+function restoreConsole() {
+  (console.log as jest.Mock).mockRestore();
+  (console.error as jest.Mock).mockRestore();
+  (console.warn as jest.Mock).mockRestore();
+}
+
+// ── Persistent seen-set baseline load ────────────────────────────────────────
+
+describe('persistent seen-set baseline load (via resetFlowSecurityBaseline)', () => {
   beforeEach(() => {
     mockPool.connect.mockReset();
     mockPool.query.mockReset();
-    // Default: the built-in seen-set timeout (no stored override).
-    (getEffectiveValues as jest.Mock).mockResolvedValue({ flowSecuritySeenSetTimeoutMs: 120_000 });
-    jest.spyOn(console, 'log').mockImplementation(() => {});
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockEmitNotification.mockReset();
+    mockSettings.mockReset();
+    mockSettings.mockResolvedValue(baseSettings);
+    silenceConsole();
   });
+  afterEach(restoreConsole);
 
-  afterEach(() => {
-    (console.log as jest.Mock).mockRestore();
-    (console.error as jest.Mock).mockRestore();
-    (console.warn as jest.Mock).mockRestore();
-  });
-
-  it('runs both full-table DISTINCT scans inside ONE transaction with a statement timeout', async () => {
-    const { client, query, release } = makeSeenSetClient();
+  it('loads the baseline from flow_security_seen_dst inside ONE transaction with a statement timeout', async () => {
+    const { client, query, release } = makeBaselineClient({ seenRows: ['1.2.3.4', '5.6.7.8'] });
     mockPool.connect.mockResolvedValue(client);
+    answerPool([{ match: SQL.backfillReset }]); // a successful reset also invalidates the backfill watermark
 
     const res = await resetFlowSecurityBaseline();
 
     expect(res).toEqual({ reloaded: true, size: 2 });
     expect(getFlowSecurityStats().seenDstCount).toBe(2);
-    // Exact statement order — the timeout must be armed BEFORE any scan runs.
-    expect(query.mock.calls.map((c) => String(c[0]))).toEqual([
+    // Exact statement order — the timeout must be armed BEFORE the table read.
+    expect(query.mock.calls.map((c) => norm(String(c[0])))).toEqual([
       'BEGIN',
-      'SET LOCAL statement_timeout = 120000',
-      `SELECT DISTINCT "dstIp" FROM flow_agg_5m`,
-      `SELECT DISTINCT "dstIp" FROM flow_agg_1h`,
+      `SET LOCAL statement_timeout = ${DEF_TIMEOUT_MS}`,
+      'SELECT "dstIp" FROM flow_security_seen_dst',
       'COMMIT',
     ]);
     expect(release).toHaveBeenCalledTimes(1); // connection always returned to the pool
   });
 
-  it('rolls back, releases and reports failure when a scan times out (no crash, no leak)', async () => {
-    const { client, query, release } = makeSeenSetClient({ failOn: /flow_agg_5m/ });
+  it('rolls back, releases and reports failure when the table load times out (no crash, no leak)', async () => {
+    const { client, query, release } = makeBaselineClient({ failOn: /flow_security_seen_dst/ });
     mockPool.connect.mockResolvedValue(client);
+    answerPool([]); // the failed load must not reach the backfill invalidation
 
     const res = await resetFlowSecurityBaseline();
 
     expect(res).toEqual({ reloaded: false, size: 0 }); // seen-set stays null → next beat retries
-    expect(query.mock.calls.map((c) => String(c[0]))).toContain('ROLLBACK');
+    expect(query.mock.calls.map((c) => norm(String(c[0])))).toContain('ROLLBACK');
     expect(release).toHaveBeenCalledTimes(1);
   });
 
   it('reports failure (does not throw) when the pool cannot hand out a connection in time', async () => {
     mockPool.connect.mockRejectedValue(new Error('ConnectionTimeoutError: Pool acquisition timed out'));
+    answerPool([]);
 
     const res = await resetFlowSecurityBaseline();
 
     expect(res).toEqual({ reloaded: false, size: 0 });
   });
 
-  it('honors a custom seen-set timeout from settings (v0.19.4)', async () => {
-    (getEffectiveValues as jest.Mock).mockResolvedValue({ flowSecuritySeenSetTimeoutMs: 45_000 });
-    const { client, query, release } = makeSeenSetClient();
+  it('honors a custom seen-set timeout from settings', async () => {
+    mockSettings.mockResolvedValue({ flowSecuritySeenSetTimeoutMs: 45_000 });
+    const { client, query, release } = makeBaselineClient();
     mockPool.connect.mockResolvedValue(client);
+    answerPool([{ match: SQL.backfillReset }]);
 
     const res = await resetFlowSecurityBaseline();
 
-    expect(res).toEqual({ reloaded: true, size: 2 });
-    expect(query.mock.calls.map((c) => String(c[0]))).toContain('SET LOCAL statement_timeout = 45000');
+    expect(res).toEqual({ reloaded: true, size: 0 });
+    expect(query.mock.calls.map((c) => norm(String(c[0])))).toContain(`SET LOCAL statement_timeout = 45000`);
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to the built-in default when the setting is missing or invalid (v0.19.4)', async () => {
+  it('falls back to the built-in default when the setting is missing or invalid', async () => {
     for (const bad of [{}, { flowSecuritySeenSetTimeoutMs: 'garbage' }, { flowSecuritySeenSetTimeoutMs: -5 }]) {
-      (getEffectiveValues as jest.Mock).mockResolvedValue(bad);
-      const { client, query } = makeSeenSetClient();
+      mockSettings.mockResolvedValue(bad);
+      const { client, query } = makeBaselineClient();
       mockPool.connect.mockResolvedValue(client);
+      answerPool([{ match: SQL.backfillReset }]);
 
       await resetFlowSecurityBaseline();
 
-      expect(query.mock.calls.map((c) => String(c[0]))).toContain('SET LOCAL statement_timeout = 120000');
+      expect(query.mock.calls.map((c) => norm(String(c[0])))).toContain(`SET LOCAL statement_timeout = ${DEF_TIMEOUT_MS}`);
     }
+  });
+
+  it('invalidates the historical backfill watermark on a successful reset', async () => {
+    const { client } = makeBaselineClient({ seenRows: ['1.2.3.4'] });
+    mockPool.connect.mockResolvedValue(client);
+    const calls = answerPool([{ match: SQL.backfillReset }]);
+
+    const res = await resetFlowSecurityBaseline();
+
+    expect(res.reloaded).toBe(true);
+    const invalidate = calls.filter((c) => SQL.backfillReset(c.sql));
+    expect(invalidate).toHaveLength(1);
+    expect(norm(invalidate[0].sql)).toContain('ON CONFLICT (id) DO UPDATE SET "cursorBucket" = NULL, "completedAt" = NULL');
+  });
+});
+
+// ── Chunked historical backfill ──────────────────────────────────────────────
+
+describe('historical backfill of the persistent seen-set (runSeenSetBackfill)', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    mockPool.connect.mockReset();
+    mockPool.query.mockReset();
+    mockEmitNotification.mockReset();
+    mockSettings.mockReset();
+    mockSettings.mockResolvedValue(backfillSettings);
+    silenceConsole();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    restoreConsole();
+  });
+
+  it('reads the persisted watermark and runs ONE chunk per call while coverage is pending', async () => {
+    const nowMs = T0 + 10 * B; // bucket-aligned fake "now"
+    jest.setSystemTime(nowMs);
+    const cursor0 = Math.floor(nowMs / B) * B;
+    const fromMs = cursor0 - DEF_CHUNK_HOURS * HOUR_MS; // first chunk = newest 48 h
+    const toMs = cursor0;
+    const { client, release } = makeBaselineClient({ seenRows: ['1.2.3.4'], chunk5mRows: ['9.9.9.9'] });
+    mockPool.connect.mockResolvedValue(client);
+    answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.backfillState, rows: [{ cursorBucket: null, completedAt: null }] },
+    ]);
+    // Clean module state: reset reloads an empty-ish baseline and clears the watermark cache.
+    expect((await resetFlowSecurityBaseline()).reloaded).toBe(true);
+    // The reset and the chunk share the fake client — assert on the chunk's statements only.
+    const chunkStart = client.query.mock.calls.length;
+
+    const done = await runSeenSetBackfill();
+
+    expect(done).toBe(false); // 30 days of history never fit into one 48 h chunk
+    // One timed transaction: bootstrap → 5m chunk → 1h chunk → cursor advance → COMMIT.
+    const chunkCalls = client.query.mock.calls.slice(chunkStart);
+    const sqls = chunkCalls.map((c) => norm(String(c[0])));
+    expect(sqls[0]).toBe('BEGIN');
+    expect(sqls[1]).toBe(`SET LOCAL statement_timeout = ${DEF_TIMEOUT_MS}`);
+    expect(sqls[2]).toContain('INSERT INTO flow_security_seen_backfill (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
+    expect(sqls[3]).toContain('INSERT INTO flow_security_seen_dst ("dstIp") SELECT DISTINCT "dstIp" FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2 ON CONFLICT ("dstIp") DO NOTHING RETURNING "dstIp"');
+    expect(sqls[4]).toContain('flow_agg_1h');
+    expect(sqls[4]).toContain('ON CONFLICT ("dstIp") DO NOTHING');
+    expect(sqls[5]).toContain('UPDATE flow_security_seen_backfill SET "cursorBucket" = $1');
+    expect(sqls[6]).toBe('COMMIT');
+    // The chunk window is [cursor − 48 h, cursor) and the cursor only moves AFTER the inserts.
+    expect(chunkCalls[3][1]).toEqual([new Date(fromMs).toISOString(), new Date(toMs).toISOString()]);
+    expect(chunkCalls[5][1]).toEqual([new Date(fromMs).toISOString()]);
+    // RETURNING rows extend the in-memory set without re-reading the table.
+    expect(getFlowSecurityStats().seenDstCount).toBe(2);
+    expect(getFlowSecurityStats().seenBackfill).toMatchObject({ pending: true, completedAt: null, cursorBucketMs: fromMs });
+    expect(release).toHaveBeenCalledTimes(2); // reset load + chunk
+  });
+
+  it('marks coverage complete without scanning when the watermark is already past the target', async () => {
+    const nowMs = T0 + 10 * B;
+    jest.setSystemTime(nowMs);
+    const { client } = makeBaselineClient({ seenRows: ['1.2.3.4'] });
+    mockPool.connect.mockResolvedValue(client);
+    answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.backfillState, rows: [{ cursorBucket: new Date(nowMs - 40 * DAY_MS).toISOString(), completedAt: null }] },
+      { match: SQL.backfillComplete },
+    ]);
+    await resetFlowSecurityBaseline();
+
+    const done = await runSeenSetBackfill();
+
+    expect(done).toBe(true);
+    // No chunk ran — the client only ever saw the reset's table load.
+    expect(client.query.mock.calls.map((c) => norm(String(c[0])))).toEqual([
+      'BEGIN',
+      `SET LOCAL statement_timeout = ${DEF_TIMEOUT_MS}`,
+      'SELECT "dstIp" FROM flow_security_seen_dst',
+      'COMMIT',
+    ]);
+    expect(getFlowSecurityStats().seenBackfill).toMatchObject({ pending: false });
+  });
+
+  it('returns done without any extra database work once coverage completed', async () => {
+    jest.setSystemTime(T0 + 10 * B);
+    const { client } = makeBaselineClient({ seenRows: ['1.2.3.4'] });
+    mockPool.connect.mockResolvedValue(client);
+    const calls = answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.backfillState, rows: [{ cursorBucket: new Date(T0).toISOString(), completedAt: new Date(T0).toISOString() }] },
+    ]);
+    await resetFlowSecurityBaseline();
+
+    const done = await runSeenSetBackfill();
+
+    expect(done).toBe(true);
+    // Exactly one state read (plus the reset's queries) — no chunk statements.
+    expect(calls.filter((c) => SQL.backfillState(c.sql))).toHaveLength(1);
+    expect(calls.filter((c) => SQL.extendSeen(c.sql))).toHaveLength(0);
+  });
+
+  it('walks history backwards chunk by chunk and completes exactly at the configured lookback', async () => {
+    const nowMs = T0 + 10 * B;
+    jest.setSystemTime(nowMs);
+    const targetMs = nowMs - DEF_BACKFILL_DAYS * DAY_MS; // 30 d = 15 × 48 h chunks
+    const { client } = makeBaselineClient({ chunk5mRows: ['9.9.9.9'] });
+    mockPool.connect.mockResolvedValue(client);
+    answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.backfillState, rows: [{ cursorBucket: null, completedAt: null }] },
+    ]);
+    await resetFlowSecurityBaseline(); // empty seen table
+
+    const results: boolean[] = [];
+    for (let i = 0; i < 15; i++) results.push(await runSeenSetBackfill());
+
+    expect(results.slice(0, 14)).toEqual(Array(14).fill(false));
+    expect(results[14]).toBe(true);
+    // The final chunk lands exactly on the target boundary and stamps completedAt.
+    const cursorUpdates = client.query.mock.calls.filter((c) => norm(String(c[0])).startsWith('UPDATE flow_security_seen_backfill'));
+    expect(cursorUpdates).toHaveLength(15);
+    expect(cursorUpdates[14][1]).toEqual([new Date(targetMs).toISOString()]);
+    expect(norm(String(cursorUpdates[14][0]))).toContain('"completedAt" = now()');
+    // Repeated RETURNING rows dedupe through the set (ON CONFLICT semantics).
+    expect(getFlowSecurityStats().seenDstCount).toBe(1);
+  });
+
+  it('honors custom backfill window and chunk size from settings', async () => {
+    const nowMs = T0 + 10 * B;
+    jest.setSystemTime(nowMs);
+    mockSettings.mockResolvedValue({
+      flowSecuritySeenSetTimeoutMs: 30_000,
+      flowSecuritySeenSetBackfillDays: 2,
+      flowSecuritySeenSetBackfillChunkHours: 12,
+    });
+    const { client } = makeBaselineClient();
+    mockPool.connect.mockResolvedValue(client);
+    answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.backfillState, rows: [{ cursorBucket: null, completedAt: null }] },
+    ]);
+    await resetFlowSecurityBaseline();
+
+    const results: boolean[] = [];
+    for (let i = 0; i < 4; i++) results.push(await runSeenSetBackfill()); // 2 d = 4 × 12 h
+
+    expect(results).toEqual([false, false, false, true]);
+    const firstInsert = client.query.mock.calls.find((c) => norm(String(c[0])).includes('flow_agg_5m'));
+    expect(firstInsert?.[1]).toEqual([new Date(nowMs - 12 * HOUR_MS).toISOString(), new Date(nowMs).toISOString()]);
+    expect(client.query.mock.calls.map((c) => norm(String(c[0])))).toContain('SET LOCAL statement_timeout = 30000');
+  });
+
+  it('falls back to the built-in defaults when the settings are missing or invalid', async () => {
+    jest.setSystemTime(T0 + 10 * B);
+    for (const bad of [{}, { flowSecuritySeenSetBackfillDays: -3, flowSecuritySeenSetBackfillChunkHours: 'garbage' }]) {
+      mockSettings.mockResolvedValue(bad);
+      mockPool.connect.mockReset();
+      mockPool.query.mockReset();
+      const { client } = makeBaselineClient();
+      mockPool.connect.mockResolvedValue(client);
+      answerPool([
+        { match: SQL.backfillReset },
+        { match: SQL.backfillState, rows: [{ cursorBucket: null, completedAt: null }] },
+      ]);
+      await resetFlowSecurityBaseline();
+
+      const results: boolean[] = [];
+      for (let i = 0; i < 15; i++) results.push(await runSeenSetBackfill());
+
+      expect(results[14]).toBe(true); // 30 d / 48 h → exactly 15 chunks
+      const firstInsert = client.query.mock.calls.find((c) => norm(String(c[0])).includes('flow_agg_5m'));
+      expect(firstInsert?.[1]).toEqual([
+        new Date(T0 + 10 * B - 48 * HOUR_MS).toISOString(),
+        new Date(T0 + 10 * B).toISOString(),
+      ]);
+    }
+  });
+
+  it('rolls back and rethrows when a chunk times out — the beat surfaces it on the worker row', async () => {
+    jest.setSystemTime(T0 + 10 * B);
+    const { client, release } = makeBaselineClient({ failOn: /flow_agg_5m/ });
+    mockPool.connect.mockResolvedValue(client);
+    answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.backfillState, rows: [{ cursorBucket: null, completedAt: null }] },
+    ]);
+    await resetFlowSecurityBaseline();
+
+    await expect(runSeenSetBackfill()).rejects.toThrow(/statement timeout/);
+
+    expect(client.query.mock.calls.map((c) => norm(String(c[0])))).toContain('ROLLBACK');
+    expect(release).toHaveBeenCalledTimes(2); // reset load + failed chunk
+    expect(getFlowSecurityStats().lastError).toMatch(/backfill/i);
+    // The watermark did NOT advance past the failed chunk — the next beat retries.
+    expect(getFlowSecurityStats().seenBackfill).toMatchObject({ pending: true, cursorBucketMs: null });
+  });
+});
+
+// ── Beat: baseline gate, suppression, error surfacing ────────────────────────
+
+describe('beat — baseline gate and detection (exported for unit testing)', () => {
+  beforeEach(() => {
+    mockPool.connect.mockReset();
+    mockPool.query.mockReset();
+    mockEmitNotification.mockReset();
+    mockSettings.mockReset();
+    silenceConsole();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    restoreConsole();
+  });
+
+  it('runs the baseline gate BEFORE the nothing-new early return (backfill progresses on quiet systems)', async () => {
+    // Real time: the module cursor is ~now, so newestProcessable < cursorBucketMs
+    // and the beat would early-return — the gate must still run first.
+    mockSettings.mockResolvedValue({ flowSecurityEnabled: true, flowSecuritySeenSetTimeoutMs: DEF_TIMEOUT_MS });
+    const { client } = makeBaselineClient({ seenRows: ['1.2.3.4'] });
+    mockPool.connect.mockResolvedValue(client);
+    const calls = answerPool([
+      { match: SQL.backfillReset }, // the setup reset invalidates the watermark
+      { match: SQL.autoResolve },
+      { match: SQL.prune },
+      { match: SQL.backfillState, rows: [{ cursorBucket: null, completedAt: null }] },
+    ]);
+    await resetFlowSecurityBaseline();
+    const cursorBefore = getFlowSecurityStats().cursorBucketMs;
+
+    await beat();
+
+    // The backfill state was read and a chunk attempted — the gate ran.
+    expect(calls.filter((c) => SQL.backfillState(c.sql))).toHaveLength(1);
+    expect(client.query.mock.calls.map((c) => norm(String(c[0]))).filter((s) => s.includes('flow_agg_5m'))).toHaveLength(1);
+    // Detection stayed suppressed while coverage is pending: no detector SQL ran.
+    expect(calls.filter((c) => c.sql.includes('GROUP BY'))).toHaveLength(0);
+    expect(getFlowSecurityStats().cursorBucketMs).toBe(cursorBefore); // cursor did not advance
+    expect(getFlowSecurityStats().seenBackfill).toMatchObject({ pending: true });
+  });
+
+  it('proceeds to detection once the backfill completed and extends the persistent baseline', async () => {
+    // Drive time past the 10-minute process lag so the beat has something to analyze.
+    const cursorBefore = getFlowSecurityStats().cursorBucketMs;
+    jest.useFakeTimers();
+    jest.setSystemTime(cursorBefore + 25 * 60 * 1000); // newestProcessable = cursorBefore + 3 buckets
+    const fromIso = new Date(cursorBefore + B).toISOString();
+    const toIso = new Date(cursorBefore + 4 * B).toISOString();
+    mockSettings.mockResolvedValue({ flowSecurityEnabled: true, flowSecuritySeenSetTimeoutMs: DEF_TIMEOUT_MS });
+    // Clean baseline: empty seen table, completed backfill.
+    const { client } = makeBaselineClient({ seenRows: [] });
+    mockPool.connect.mockResolvedValue(client);
+    const calls = answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.autoResolve },
+      { match: SQL.prune },
+      { match: SQL.backfillState, rows: [{ cursorBucket: new Date(cursorBefore).toISOString(), completedAt: new Date(cursorBefore).toISOString() }] },
+      { match: SQL.newDstDetector, rows: [{ srcIp: '10.0.0.5', dstIp: '9.9.9.9', est_bytes: '5000', country: 'US', hostname: 'laptop', device_id: null }] },
+      { match: SQL.upsertExisting, rows: [] }, // finding is new
+      { match: SQL.upsertInsert },
+      { match: SQL.portScanDetector, rows: [] },
+      { match: SQL.beaconDetector, rows: [] }, // no pairs touched → no avg query
+      { match: SQL.egressCandidates, rows: [] },
+      { match: SQL.egressBaselineJoin, rows: [] },
+      { match: SQL.extendSeen, rows: [{ dstIp: '9.9.9.9' }] },
+    ]);
+    await resetFlowSecurityBaseline();
+
+    await beat();
+
+    // The window's destinations were persisted into the baseline (INSERT … ON CONFLICT … RETURNING).
+    const extend = calls.filter((c) => SQL.extendSeen(c.sql));
+    expect(extend).toHaveLength(1);
+    expect(extend[0].params).toEqual([fromIso, toIso]);
+    expect(getFlowSecurityStats().seenDstCount).toBe(1);
+    // The unknown destination was recorded and notified (alert threshold 0 → notify on any volume).
+    expect(mockEmitNotification).toHaveBeenCalledTimes(1);
+    expect(mockEmitNotification.mock.calls[0][0]).toMatchObject({
+      severity: 'warning',
+      title: expect.stringContaining('New internet destination'),
+    });
+    // The cursor advanced to the newest processable bucket; the beat healed cleanly.
+    expect(getFlowSecurityStats().cursorBucketMs).toBe(cursorBefore + 3 * B);
+    expect(getFlowSecurityStats().lastRunAt).not.toBeNull();
+    expect(getFlowSecurityStats().lastError).toBeNull();
+  });
+
+  it('rejects when the seen-set baseline cannot load — the failure surfaces instead of silently disabling detection', async () => {
+    mockSettings.mockResolvedValue({ flowSecurityEnabled: true, flowSecuritySeenSetTimeoutMs: DEF_TIMEOUT_MS });
+    // A failing table load leaves the seen-set null (reset reports it, does not throw).
+    const { client } = makeBaselineClient({ failOn: /flow_security_seen_dst/ });
+    mockPool.connect.mockResolvedValue(client);
+    answerPool([]);
+    expect(await resetFlowSecurityBaseline()).toEqual({ reloaded: false, size: 0 });
+
+    mockPool.query.mockReset();
+    const calls = answerPool([{ match: SQL.autoResolve }, { match: SQL.prune }]);
+
+    await expect(beat()).rejects.toThrow(/seen-set load failed/);
+
+    expect(getFlowSecurityStats().lastError).toMatch(/seen-set load failed/);
+    // No detector SQL ran — the failure short-circuits the whole analysis.
+    expect(calls.filter((c) => c.sql.includes('GROUP BY'))).toHaveLength(0);
+  });
+
+  it('does no baseline or detection work while the master switch is off', async () => {
+    mockSettings.mockResolvedValue({ flowSecurityEnabled: false });
+    const calls = answerPool([{ match: SQL.autoResolve }, { match: SQL.prune }]);
+
+    await beat();
+
+    // Only the finding sweeps run — no baseline load, no backfill, no detectors.
+    expect(calls).toHaveLength(2);
+    expect(mockPool.connect).not.toHaveBeenCalled();
   });
 });

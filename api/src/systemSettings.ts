@@ -927,7 +927,33 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: 120_000,
     envVar: 'UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS',
     help:
-      'How long the one-time "seen destination" baseline scan (two DISTINCT scans over the flow aggregate tiers) may run before it is killed and retried on the next beat. On very large fleets the materializing DISTINCT scans can take a while — raise this if you see the new-destination detector skipping beats because the baseline load times out. The scan writes nothing, so a retry is always safe.',
+      'How long the seen-destination baseline load (reading the persistent flow_security_seen_dst table) and each historical-backfill chunk may run before they are killed and retried on the next beat. The table is small, so this only guards against pool/DB pathology — raise it only if you see baseline errors on the Workers page.',
+  },
+  {
+    key: 'flowSecuritySeenSetBackfillDays',
+    label: 'Seen-set backfill depth (days)',
+    type: 'integer',
+    category: 'Flows',
+    unit: 'days',
+    min: 1,
+    max: 365,
+    default: 30,
+    envVar: 'UNM_FLOW_SECURITY_SEEN_SET_BACKFILL_DAYS',
+    help:
+      'How far back the historical seen-destination backfill covers before the new-destination detector goes live. Needed after an upgrade (the persistent baseline table starts empty) or a baseline reset, so the fleet\'s own past is not mistaken for "new destinations". Lower = detector activates sooner but older destinations may be flagged once; raising it later and resetting the baseline re-covers more history.',
+  },
+  {
+    key: 'flowSecuritySeenSetBackfillChunkHours',
+    label: 'Seen-set backfill chunk size (hours)',
+    type: 'integer',
+    category: 'Flows',
+    unit: 'h',
+    min: 1,
+    max: 168,
+    default: 48,
+    envVar: 'UNM_FLOW_SECURITY_SEEN_SET_BACKFILL_CHUNK_HOURS',
+    help:
+      'How much flow history each backfill chunk absorbs per beat (one beat = one chunk). Bounds the database load of the backfill: smaller chunks mean a longer backfill but lighter beats. Each chunk runs inside the seen-set load timeout setting.',
   },
   {
     key: 'flowSecurityNewDstAlertMinBytes',

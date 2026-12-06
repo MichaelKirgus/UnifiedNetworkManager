@@ -1795,6 +1795,12 @@ export interface FlowsSecurityResponse {
     cursorBucketMs: number;
     seenDstCount: number;
     beaconTrackedPairs: number;
+    /** Historical backfill progress of the persistent seen-set baseline — null until the first state read. */
+    seenBackfill: {
+      pending: boolean;
+      completedAt: string | null;
+      cursorBucketMs: number | null;
+    } | null;
   };
   /** DNS heuristic detectors (DGA + tunneling over dns_query_events) — same findings table, separate watermark scan. */
   dnsHeuristics?: {

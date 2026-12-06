@@ -2274,6 +2274,40 @@ await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" I
     CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_security_findings_dedupe_open
       ON flow_security_findings ("dedupeKey") WHERE status = 'open' AND "dedupeKey" IS NOT NULL`);
 
+  // ── Flow-security seen-destination baseline (workers/flowSecurity.ts) ────
+  // Persistent replacement for the old boot-time full-table DISTINCT scans over
+  // flow_agg_5m/1h: one row per distinct destination IP the new-destination
+  // detector has already classified as known. The worker loads this table into
+  // memory on its first beat and keeps it current with an INSERT … ON CONFLICT
+  // per processed window, so a restart no longer re-scans hundreds of GB of
+  // aggregate tiers — that scan could not finish inside the statement timeout
+  // on large fleets (2026-12 prod incident: 287M rows, 120 s timeout, the
+  // detector silently dead). Rows are never pruned: the table converges to
+  // "every distinct destination ever processed", which stays tiny next to the
+  // flow tiers (distinct destinations, not flow rows).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS flow_security_seen_dst (
+      "dstIp" INET PRIMARY KEY
+    )`);
+  // Backfill bookkeeping for the table above (singleton row, enforced by the
+  // CHECK). On an upgraded deployment flow_security_seen_dst starts EMPTY —
+  // without a historical pass every stored destination would look "new" and
+  // the detector would fire on the whole fleet. The worker walks history
+  // backwards from `cursorBucket` in bounded chunks (one statement per beat,
+  // covered by flowSecuritySeenSetTimeoutMs), persisting the cursor in the
+  // SAME transaction as the chunk inserts so a crash mid-chunk simply repeats
+  // it (ON CONFLICT DO NOTHING makes repeats free). `completedAt` set =
+  // coverage reached flowSecuritySeenSetBackfillDays; a baseline reset clears
+  // both columns to re-verify coverage after backfills/retention changes.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS flow_security_seen_backfill (
+      id SMALLINT PRIMARY KEY DEFAULT 1,
+      "cursorBucket" TIMESTAMPTZ,
+      "completedAt" TIMESTAMPTZ,
+      "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT flow_security_seen_backfill_singleton CHECK (id = 1)
+    )`);
+
   // Log rules — Sigma-format detection over ingested device log lines
   // (security_events). Built-ins are seeded at boot by workers/logRules.ts;
   // user rules are managed via /v1/log-rules. sigmaYaml is the single source

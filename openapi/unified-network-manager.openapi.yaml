@@ -5892,6 +5892,13 @@ paths:
                       cursorBucketMs: { type: integer, format: int64 }
                       seenDstCount: { type: integer }
                       beaconTrackedPairs: { type: integer, description: (src → internet dst) pairs currently tracked by the beacon detector's rolling window }
+                      seenBackfill:
+                        type: [object, 'null']
+                        description: Progress of the historical backfill that fills the persistent seen-destination baseline (flow_security_seen_dst) after upgrades or baseline resets — null until the first state read. While pending, new-destination detection is suppressed.
+                        properties:
+                          pending: { type: boolean }
+                          completedAt: { type: [string, 'null'], format: date-time }
+                          cursorBucketMs: { type: [integer, 'null'], format: int64 }
                   dnsHeuristics:
                     type: object
                     description: DNS heuristic detectors (DGA + tunneling over dns_query_events; workers/dnsSecurity.ts)

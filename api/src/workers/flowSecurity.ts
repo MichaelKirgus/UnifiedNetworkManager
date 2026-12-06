@@ -35,9 +35,15 @@
  * Timing: buckets are only analyzed once they closed at least one full rollup
  * interval ago — by then the flows worker's 5-minute rollup tick covering them
  * has definitely run. The cursor starts at "now truncated" on boot (same
- * convention as the rollup cursors): pre-existing history is never re-analyzed,
- * and the new-destination seen-set is loaded from ALL stored data so a restart
- * cannot re-flag long-known destinations.
+ * convention as the rollup cursors): pre-existing history is never re-analyzed.
+ * The new-destination seen-set is PERSISTENT (flow_security_seen_dst — one row
+ * per distinct destination ever processed): a restart loads that small table
+ * instead of re-scanning the aggregate tiers, and an upgraded deployment's
+ * first run backfills history in bounded chunks (`flowSecuritySeenSetBackfillDays`
+ * deep, `flowSecuritySeenSetBackfillChunkHours` per beat) before detector 1 goes
+ * live — so the fleet's own past is never mistaken for "new destinations", and
+ * the old boot-time full-table scan that could not finish on large fleets is
+ * gone for good.
  */
 
 import { v4 as uuidv4 } from 'uuid';
@@ -72,7 +78,9 @@ const SEVERITY_RANK: Record<'info' | 'warning' | 'critical', number> = { info: 0
 
 /** Last processed bucket START (ms). Only buckets after boot are analyzed. */
 let cursorBucketMs = Math.floor(Date.now() / BUCKET_MS) * BUCKET_MS;
-/** Every dst IP stored in either agg tier at load time + everything processed since. */
+/** Every destination the persistent baseline knows: flow_security_seen_dst at
+ * load time + everything processed/backfilled since. Never null after a
+ * successful baseline load — a failed load leaves it null and the beat throws. */
 let seenDstIps: Set<string> | null = null;
 let lastEgressCheckMs = 0;
 /** Active-bucket history per (src → internet dst) pair for the beacon detector.
@@ -93,6 +101,8 @@ export function getFlowSecurityStats(): {
   cursorBucketMs: number;
   seenDstCount: number;
   beaconTrackedPairs: number;
+  /** Historical backfill progress — null until the first state read. */
+  seenBackfill: SeenBackfillState | null;
 } {
   return {
     lastRunAt,
@@ -100,22 +110,37 @@ export function getFlowSecurityStats(): {
     cursorBucketMs,
     seenDstCount: seenDstIps?.size ?? 0,
     beaconTrackedPairs: beaconHistory.size,
+    seenBackfill,
   };
 }
 
 /**
- * Clears and IMMEDIATELY reloads the seen-destination baseline from current
- * aggregate data (POST /flows/security/baseline/reset). The lazy boot-time load
- * races with anything that writes to flow_agg_5m/1h afterwards — rows inserted
- * after the load are "known", so a freshly seeded test destination is never
- * flagged as new. An eager reload right before seeding makes detection
+ * Clears and IMMEDIATELY reloads the seen-destination baseline from the
+ * persistent table (POST /flows/security/baseline/reset), and clears the
+ * historical-backfill watermark so the next beats re-verify coverage. The
+ * reload races with anything that writes to flow_agg_5m/1h afterwards — rows
+ * inserted after the load are "known", so a freshly seeded test destination is
+ * never flagged as new. An eager reload right before seeding makes detection
  * deterministic; operationally it also re-baselines after backfills or
- * retention changes.
+ * retention changes. A failed load is REPORTED ({reloaded: false}), not
+ * thrown — the route turns it into a 503 with the reason in the API logs.
  */
 export async function resetFlowSecurityBaseline(): Promise<{ reloaded: boolean; size: number }> {
   seenDstIps = null;
-  const ok = await ensureSeenSet(); // mutates seenDstIps — read the size via a fresh call
-  return { reloaded: ok, size: getFlowSecurityStats().seenDstCount };
+  try {
+    await ensureSeenSet(); // mutates seenDstIps — read the size via a fresh call
+  } catch {
+    return { reloaded: false, size: 0 }; // reason logged + lastError set by ensureSeenSet
+  }
+  // Re-verify historical coverage against current aggregate data: clear the
+  // persisted watermark so the next beats re-run the chunked backfill (already
+  // known destinations are absorbed by ON CONFLICT — re-running is cheap).
+  await pool.query(
+    `INSERT INTO flow_security_seen_backfill (id, "updatedAt") VALUES (1, now())
+     ON CONFLICT (id) DO UPDATE SET "cursorBucket" = NULL, "completedAt" = NULL, "updatedAt" = now()`
+  );
+  seenBackfill = null; // force the next backfill call to re-read the cleared watermark
+  return { reloaded: true, size: getFlowSecurityStats().seenDstCount };
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -228,26 +253,33 @@ async function lookupDeviceName(deviceId: string): Promise<string | null> {
 }
 
 /**
- * Loads the set of every destination IP stored in either aggregate tier.
- * Called once (lazily on the first beat). Failures keep `null` — the next beat
- * retries, and a missing seen-set simply means detector 1 skips that window
- * rather than flagging everything as new.
+ * Loads the persistent seen-destination baseline (flow_security_seen_dst — one
+ * row per distinct destination the detector has already classified) into
+ * memory. Called once, lazily on the first beat.
  *
- * v0.19.3: both full-table DISTINCT scans run inside ONE explicit transaction
- * with a statement timeout. Unbounded, they can pin a backend for minutes on
- * large fleets (DISTINCT materializes before the first row) — exactly the bug
- * class that brought the API down in the v0.19.x geoip storm. On timeout the
- * beat is skipped and retried next minute; nothing is written, so a retry is
- * always safe.
+ * History: v0.19.x scanned BOTH aggregate tiers with full-table DISTINCT
+ * queries inside one timed transaction. That scan cannot finish inside the
+ * statement timeout on large fleets (2026-12 prod incident: 287M rows / 73 GB,
+ * 120 s timeout, the beat silently skipped forever — detector 1 was dead and
+ * `seenDstCount` stayed 0 with no error anywhere). The persistent table makes
+ * the load O(distinct destinations) instead of O(flow rows), and failures now
+ * THROW so the beat surfaces them on the worker row (trackBeat → lastError /
+ * beatErrors) instead of the old silent return-false.
  *
  * v0.19.4: the timeout itself is configurable via `flowSecuritySeenSetTimeoutMs`
  * (category 'Flows'); absent/invalid values fall back to the default below.
+ * The table is tiny compared to the flow tiers, so the timeout only guards
+ * against pool/DB pathology.
  */
 const SEEN_SET_TIMEOUT_MS = 120_000;
+/** Historical-backfill depth for upgraded deployments (setting: flowSecuritySeenSetBackfillDays). */
+const SEEN_BACKFILL_DAYS_DEFAULT = 30;
+/** One backfill chunk per beat (setting: flowSecuritySeenSetBackfillChunkHours). */
+const SEEN_BACKFILL_CHUNK_HOURS_DEFAULT = 48;
 
-async function ensureSeenSet(): Promise<boolean> {
-  if (seenDstIps) return true;
-  // v0.19.4 — settings-configurable guard; getEffectiveValues() never throws in
+async function ensureSeenSet(): Promise<void> {
+  if (seenDstIps) return;
+  // Settings-configurable guard; getEffectiveValues() never throws in
   // production (DB hiccup → env defaults), and a bad value falls back to the built-in default.
   const values = await getEffectiveValues().catch(() => null);
   const raw = Number(values?.flowSecuritySeenSetTimeoutMs);
@@ -259,30 +291,170 @@ async function ensureSeenSet(): Promise<boolean> {
     lastError = `seen-set load failed: ${(err as Error).message}`;
     // eslint-disable-next-line no-console
     console.error('[flow-security] seen-set load failed:', err);
-    return false;
+    throw new Error(lastError); // the beat surfaces this on the worker row — no silent skip
   }
   try {
     await client.query('BEGIN');
     await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
     // Sequential on purpose: one pg Client is one connection — concurrent
     // queries on it would interleave results.
-    const a5m = await client.query(`SELECT DISTINCT "dstIp" FROM flow_agg_5m`);
-    const a1h = await client.query(`SELECT DISTINCT "dstIp" FROM flow_agg_1h`);
+    const res = await client.query(`SELECT "dstIp" FROM flow_security_seen_dst`);
     const set = new Set<string>();
     // Quoted DDL column names keep their case in pg result rows (r.dstIp, not r.dstip).
-    for (const r of a5m.rows) set.add(String(r.dstIp));
-    for (const r of a1h.rows) set.add(String(r.dstIp));
+    for (const r of res.rows) set.add(String(r.dstIp));
     seenDstIps = set;
     // eslint-disable-next-line no-console
-    console.log(`[flow-security] seen-destination baseline loaded (${set.size} distinct dst IPs)`);
+    console.log(`[flow-security] seen-destination baseline loaded (${set.size} known dst IPs from flow_security_seen_dst)`);
     await client.query('COMMIT');
-    return true;
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch { /* connection already unusable */ }
     lastError = `seen-set load failed: ${(err as Error).message}`;
     // eslint-disable-next-line no-console
     console.error('[flow-security] seen-set load failed:', err);
-    return false;
+    throw new Error(lastError);
+  } finally {
+    client.release();
+  }
+}
+
+// ── Persistent seen-set: historical backfill ─────────────────────────────────
+
+/** Snapshot of the persisted backfill watermark (flow_security_seen_backfill, singleton row). */
+export interface SeenBackfillState {
+  /** true while historical coverage is incomplete — detector 1 is suppressed. */
+  pending: boolean;
+  /** ISO timestamp the lookback was fully covered, null while pending. */
+  completedAt: string | null;
+  /** Resume point: oldest covered bucket START (ms); null = never started. */
+  cursorBucketMs: number | null;
+}
+
+/** In-memory cache of the persisted watermark (module state, refreshed on load/reset). */
+let seenBackfill: SeenBackfillState | null = null;
+
+/** Reads (and caches) the persisted backfill watermark. */
+async function loadSeenBackfillState(): Promise<SeenBackfillState> {
+  if (seenBackfill) return seenBackfill;
+  const res = await pool.query(
+    `SELECT "cursorBucket", "completedAt" FROM flow_security_seen_backfill WHERE id = 1`
+  );
+  const row = res.rows[0];
+  seenBackfill = {
+    pending: !row?.completedAt,
+    completedAt: row?.completedAt ? new Date(String(row.completedAt)).toISOString() : null,
+    cursorBucketMs: row?.cursorBucket ? new Date(String(row.cursorBucket)).getTime() : null,
+  };
+  return seenBackfill;
+}
+
+/** Stamps coverage complete for a cursor already at/past the target (fast path — no scan). */
+async function markSeenBackfillComplete(cursorMs: number): Promise<void> {
+  await pool.query(
+    `INSERT INTO flow_security_seen_backfill (id, "completedAt", "updatedAt") VALUES (1, now(), now())
+     ON CONFLICT (id) DO UPDATE SET "completedAt" = now(), "updatedAt" = now()`
+  );
+  seenBackfill = { pending: false, completedAt: new Date().toISOString(), cursorBucketMs: cursorMs };
+}
+
+/**
+ * One chunk of the historical backfill that fills the persistent seen-set on
+ * upgraded deployments (where flow_security_seen_dst starts EMPTY) and after
+ * baseline resets. Walks history BACKWARDS from the newest bucket in bounded
+ * chunks — one INSERT…SELECT DISTINCT per aggregate tier per call, inside ONE
+ * explicit transaction with the statement timeout armed. The cursor advances
+ * ONLY in the same transaction as the inserts, so a crash mid-chunk simply
+ * repeats it (ON CONFLICT DO NOTHING makes repeats free).
+ *
+ * Returns true when historical coverage is complete (the beat may run
+ * detectors); false means another chunk is owed — the beat retries next tick.
+ * Throws on failure so the beat surfaces the error on the worker row.
+ */
+export async function runSeenSetBackfill(): Promise<boolean> {
+  const state = await loadSeenBackfillState();
+  if (!state.pending) return true;
+
+  const values = await getEffectiveValues().catch(() => null);
+  const rawDays = Number(values?.flowSecuritySeenSetBackfillDays);
+  const backfillDays = Number.isFinite(rawDays) && rawDays > 0 ? Math.floor(rawDays) : SEEN_BACKFILL_DAYS_DEFAULT;
+  const rawChunk = Number(values?.flowSecuritySeenSetBackfillChunkHours);
+  const chunkHours = Number.isFinite(rawChunk) && rawChunk > 0 ? Math.floor(rawChunk) : SEEN_BACKFILL_CHUNK_HOURS_DEFAULT;
+  const rawTimeout = Number(values?.flowSecuritySeenSetTimeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.floor(rawTimeout) : SEEN_SET_TIMEOUT_MS;
+
+  const nowBucketMs = Math.floor(Date.now() / BUCKET_MS) * BUCKET_MS;
+  const targetMs = nowBucketMs - backfillDays * 86_400_000;
+  const cursor = state.cursorBucketMs ?? nowBucketMs;
+  if (cursor <= targetMs) {
+    // Coverage already reached the lookback (e.g. a smaller setting after a
+    // longer run) — stamp completion without scanning anything.
+    await markSeenBackfillComplete(cursor);
+    return true;
+  }
+
+  const toMs = cursor; // exclusive upper bound of this chunk
+  const fromMs = Math.max(cursor - chunkHours * 3_600_000, targetMs); // final chunk may be partial
+  const fromIso = new Date(fromMs).toISOString();
+  const toIso = new Date(toMs).toISOString();
+
+  let client: import('pg').PoolClient;
+  try {
+    client = await pool.connect(); // bounded wait — fails fast when the pool is exhausted
+  } catch (err) {
+    lastError = `seen-set backfill failed: ${(err as Error).message}`;
+    // eslint-disable-next-line no-console
+    console.error('[flow-security] seen-set backfill failed:', err);
+    throw new Error(lastError);
+  }
+  try {
+    await client.query('BEGIN');
+    await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
+    // Bootstrap the singleton bookkeeping row (idempotent).
+    await client.query(
+      `INSERT INTO flow_security_seen_backfill (id) VALUES (1) ON CONFLICT (id) DO NOTHING`
+    );
+    // Both agg tiers, bounded by the bucket window. RETURNING feeds the
+    // in-memory cache directly — no re-read of the table.
+    const r5m = await client.query(
+      `INSERT INTO flow_security_seen_dst ("dstIp")
+       SELECT DISTINCT "dstIp" FROM flow_agg_5m
+       WHERE bucket >= $1 AND bucket < $2
+       ON CONFLICT ("dstIp") DO NOTHING
+       RETURNING "dstIp"`,
+      [fromIso, toIso]
+    );
+    const r1h = await client.query(
+      `INSERT INTO flow_security_seen_dst ("dstIp")
+       SELECT DISTINCT "dstIp" FROM flow_agg_1h
+       WHERE bucket >= $1 AND bucket < $2
+       ON CONFLICT ("dstIp") DO NOTHING
+       RETURNING "dstIp"`,
+      [fromIso, toIso]
+    );
+    for (const r of [...r5m.rows, ...r1h.rows]) seenDstIps?.add(String(r.dstIp));
+    const complete = fromMs <= targetMs;
+    // Cursor + completion stamp in the SAME transaction as the inserts —
+    // atomic: a crash rolls the chunk back and the cursor with it.
+    await client.query(
+      complete
+        ? `UPDATE flow_security_seen_backfill SET "cursorBucket" = $1, "completedAt" = now(), "updatedAt" = now() WHERE id = 1`
+        : `UPDATE flow_security_seen_backfill SET "cursorBucket" = $1, "updatedAt" = now() WHERE id = 1`,
+      [fromIso]
+    );
+    await client.query('COMMIT');
+    seenBackfill = {
+      pending: !complete,
+      completedAt: complete ? new Date().toISOString() : state.completedAt,
+      cursorBucketMs: fromMs,
+    };
+    // eslint-disable-next-line no-console
+    console.log(`[flow-security] seen-set backfill chunk committed (${r5m.rows.length + r1h.rows.length} new dst IPs, cursor → ${fromIso}${complete ? ', coverage complete' : ''})`);
+    return complete;
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch { /* connection already unusable */ }
+    lastError = `seen-set backfill failed: ${(err as Error).message}`;
+    // eslint-disable-next-line no-console
+    console.error('[flow-security] seen-set backfill failed:', err);
+    throw new Error(lastError);
   } finally {
     client.release();
   }
@@ -446,10 +618,18 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
     if (isNew && alertable) await notifyFinding({ kind: 'new-destination', srcIp, dstIp, severity: 'warning', detail, context: { estBytes, countryCode: country, srcHostname: hostname }, deviceId });
   }
 
-  // Extend the seen-set with every destination in this window so later windows
-  // (and restarts' initial load) treat them as known.
-  const allDst = await pool.query(`SELECT DISTINCT "dstIp" FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2`, [fromIso, toIso]);
-  for (const r of allDst.rows) seenDstIps!.add(String(r.dstIp));
+  // Extend the persistent baseline with every destination in this window so
+  // later windows — and restarts' table load — treat them as known. INSERT …
+  // ON CONFLICT DO NOTHING keeps a retried beat idempotent; RETURNING feeds
+  // the in-memory cache without re-reading the table.
+  const extended = await pool.query(
+    `INSERT INTO flow_security_seen_dst ("dstIp")
+     SELECT DISTINCT "dstIp" FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2
+     ON CONFLICT ("dstIp") DO NOTHING
+     RETURNING "dstIp"`,
+    [fromIso, toIso]
+  );
+  for (const r of extended.rows) seenDstIps!.add(String(r.dstIp));
 }
 
 // ── Detector 2: horizontal port scans ───────────────────────────────────────
@@ -692,13 +872,25 @@ async function autoResolveAndPrune(): Promise<void> {
 
 // ── Beat ─────────────────────────────────────────────────────────────────────
 
-async function beat(): Promise<void> {
+/**
+ * Exported for unit testing (the beat is also wrapped in trackBeat by
+ * startFlowSecurityWorker and the worker trigger).
+ */
+export async function beat(): Promise<void> {
   if (busy) return; // previous beat still running — skip this tick
   busy = true;
   try {
     const values = await getEffectiveValues();
     await autoResolveAndPrune();
     if (values.flowSecurityEnabled !== true) return; // master switch off — no new detections
+
+    // Baseline gate BEFORE the nothing-new early return: the historical
+    // backfill must progress even on quiet systems (otherwise a fleet with no
+    // brand-new buckets would never finish covering its own history). A failed
+    // load/chunk THROWS — trackBeat records it on the worker row instead of
+    // the old silent skip that hid a permanently failing baseline.
+    await ensureSeenSet();
+    if (!(await runSeenSetBackfill())) return; // coverage pending — detectors suppressed, next beat continues
 
     const nowMs = Date.now();
     // Newest bucket START that closed at least one full rollup interval ago.
@@ -709,8 +901,6 @@ async function beat(): Promise<void> {
     const toMs = newestProcessableMs + BUCKET_MS; // exclusive end of the last one
     const fromIso = new Date(fromMs).toISOString();
     const toIso = new Date(toMs).toISOString();
-
-    if (!(await ensureSeenSet())) return; // seen-set unavailable — retry next beat
 
     await detectNewDestinations(fromIso, toIso);
     await detectPortScans(fromIso, toIso);

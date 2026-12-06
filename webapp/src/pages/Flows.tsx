@@ -912,6 +912,7 @@ export default function Flows() {
                 {securityWorker.enabled
                   ? `Flow worker active · last run ${formatDateTime(securityWorker.lastRunAt)} · ${formatNumber(securityWorker.seenDstCount)} known destinations`
                   : 'Flow worker disabled — enable “Flow security insights” in Settings → Flows.'}
+                {securityWorker.seenBackfill?.pending && <span> · backfilling history — new-destination detection suppressed until coverage completes</span>}
                 {securityWorker.lastError && <span className="text-danger-fg"> · last error: {securityWorker.lastError}</span>}
               </p>
             )}
