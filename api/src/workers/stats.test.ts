@@ -1,6 +1,9 @@
 jest.mock('../db', () => ({ pool: { connect: jest.fn(), query: jest.fn() } }));
 
-import { getWorkerRuntimes, initWorker, setWorkerSchedule, trackBeat } from './stats';
+import { getPostgresStats, getWorkerRuntimes, initWorker, setWorkerSchedule, trackBeat } from './stats';
+import { pool } from '../db';
+
+const mockPool = pool as unknown as { connect: jest.Mock; query: jest.Mock };
 
 const NAME = 'scheduleTrackingTest';
 
@@ -54,5 +57,32 @@ describe('next-run tracking (Workers page "Next planned execution")', () => {
 
   it('setWorkerSchedule for an unknown worker is a no-op', () => {
     expect(() => setWorkerSchedule('never-registered', 1000)).not.toThrow();
+  });
+});
+
+describe('getPostgresStats — long-running transactions panel query', () => {
+  beforeEach(() => {
+    mockPool.query.mockReset();
+    mockPool.query.mockResolvedValue({ rows: [] });
+  });
+
+  it('filters parallel query workers out of the long-running transaction list', async () => {
+    // PostgreSQL parallelized queries show up as several backends sharing the
+    // leader's xact_start/query_start — without a backend_type filter the panel
+    // triples every heavy query (observed on prod 2026-12-06: one seen-set
+    // baseline scan displayed as three "transactions").
+    await getPostgresStats();
+    const sqls = mockPool.query.mock.calls.map((c) => String(c[0]));
+    const longTx = sqls.find((s) => s.includes("xact_start > interval '1 minute'"));
+    expect(longTx).toBeDefined();
+    expect(longTx).toContain("backend_type = 'client backend'");
+  });
+
+  it('keeps the backend_type filter on the wait-events query', async () => {
+    await getPostgresStats();
+    const sqls = mockPool.query.mock.calls.map((c) => String(c[0]));
+    const waitEvents = sqls.find((s) => s.includes('wait_event'));
+    expect(waitEvents).toBeDefined();
+    expect(waitEvents).toContain("backend_type = 'client backend'");
   });
 });

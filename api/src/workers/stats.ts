@@ -344,7 +344,12 @@ export async function getPostgresStats(): Promise<PostgresStats> {
         AND state = 'active'
       GROUP BY 1, 2
       ORDER BY 3 DESC`),
-    // Long-running transactions (>60s)
+    // Long-running transactions (>60s). backend_type = 'client backend' hides
+    // PostgreSQL parallel query workers: they share the leader's xact_start/
+    // query_start, so without the filter every parallelized query shows up as
+    // several "transactions" (observed on prod 2026-12-06: one flow-security
+    // baseline scan displayed as three). The wait-events query above filters
+    // the same way.
     pool.query(`
       SELECT pid,
              usename,
@@ -354,6 +359,7 @@ export async function getPostgresStats(): Promise<PostgresStats> {
              left(query, 200) AS query
       FROM pg_stat_activity
       WHERE state IN ('idle in transaction', 'active')
+        AND backend_type = 'client backend'
         AND now() - xact_start > interval '1 minute'
         AND pid <> pg_backend_pid()
       ORDER BY transaction_duration_sec DESC
