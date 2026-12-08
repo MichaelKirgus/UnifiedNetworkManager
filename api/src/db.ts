@@ -606,8 +606,30 @@ async function initDbSteps(): Promise<void> {
       Class             text
     )`);
   await pool.query(`CREATE INDEX IF NOT EXISTS radpostauth_username_idx ON radpostauth (username)`);
-  // The worker scans for NEW rows each cycle — this is the hot path.
-  await pool.query(`CREATE INDEX IF NOT EXISTS radpostauth_authdate_idx ON radpostauth (id, authdate)`);
+  // Historical drift: radpostauth_authdate_idx used to be created on
+  // (id, authdate) — a name that promised the authdate-leading index the 24h
+  // counters and retention DELETE never got. CREATE INDEX IF NOT EXISTS never
+  // replaces a wrong index, so heal existing databases explicitly: rename the
+  // old-shape index to its honest name (gated on the exact old shape), then
+  // (re)create both indexes under their real names.
+  await pool.query(`
+    DO $$
+    DECLARE cols text[];
+    BEGIN
+      SELECT array_agg(a.attname::text ORDER BY k.ord) INTO cols
+      FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+      JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+      JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+      WHERE c.relname = 'radpostauth_authdate_idx';
+      IF cols = ARRAY['id', 'authdate']::text[] THEN
+        ALTER INDEX radpostauth_authdate_idx RENAME TO radpostauth_id_authdate_idx;
+      END IF;
+    END $$`);
+  // (id, authdate): the worker's NEW-row cursor scan path.
+  await pool.query(`CREATE INDEX IF NOT EXISTS radpostauth_id_authdate_idx ON radpostauth (id, authdate)`);
+  // authdate-LEADING: the 24h counters + retention DELETE range-scan authdate.
+  await pool.query(`CREATE INDEX IF NOT EXISTS radpostauth_authdate_idx ON radpostauth (authdate)`);
 
   // UNM's own RADIUS probe client (self-monitoring). FreeRADIUS silently DROPS
   // requests from source IPs not in clients.conf ("Ignoring request … from

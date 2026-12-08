@@ -345,7 +345,15 @@ export const radpostauth = pgTable(
     callingStationId: text('callingstationid'),
     authdate: timestamp('authdate', { withTimezone: true }).notNull(),
   },
-  (t) => [index('radpostauth_username_idx').on(t.username), index('radpostauth_authdate_idx').on(t.id, t.authdate)]
+  (t) => [
+    index('radpostauth_username_idx').on(t.username),
+    // Honest name for the (id, authdate) pair the bootstrap historically
+    // mislabeled radpostauth_authdate_idx.
+    index('radpostauth_id_authdate_idx').on(t.id, t.authdate),
+    // authdate-LEADING: the 24h accept/reject counters (routes/backups.ts)
+    // and the retention DELETE (workers/radiusMonitor.ts) range-scan authdate.
+    index('radpostauth_authdate_idx').on(t.authdate),
+  ]
 );
 
 // RADIUS failover — per-SLAVE monitoring snapshot. ONE row per replication
