@@ -648,6 +648,17 @@ async function initDbSteps(): Promise<void> {
       END IF;
     END $$`);
 
+  // The push path also created radpostauth WITHOUT the stock `Class` column
+  // and WITHOUT authdate's `default now()` — schema.ts diverged from the raw
+  // DDL above. Nothing in the live write path breaks today (the real postauth
+  // writer, the unmauthlog exec script, passes authdate explicitly and never
+  // touches Class; rlm_sql has no post-auth method binding on FreeRADIUS
+  // 3.2.x), but fresh installs and old ones must converge on one shape so
+  // restores and replication see a consistent table. Both statements are
+  // natively idempotent; bigserial-created tables already match.
+  await pool.query(`ALTER TABLE radpostauth ADD COLUMN IF NOT EXISTS class text`);
+  await pool.query(`ALTER TABLE radpostauth ALTER COLUMN authdate SET DEFAULT now()`);
+
   // UNM's own RADIUS probe client (self-monitoring). FreeRADIUS silently DROPS
   // requests from source IPs not in clients.conf ("Ignoring request … from
   // unknown client", no reply — verified), so a liveness check is only possible

@@ -348,7 +348,12 @@ export const radpostauth = pgTable(
     // names or every query fails with "column does not exist".
     calledStationId: text('calledstationid'),
     callingStationId: text('callingstationid'),
-    authdate: timestamp('authdate', { withTimezone: true }).notNull(),
+    authdate: timestamp('authdate', { withTimezone: true }).notNull().defaultNow(),
+    // Stock FreeRADIUS schema column (mods-config/sql/main/postgresql/
+    // schema.sql) and present in the raw DDL; UNM's own writer (the
+    // unmauthlog exec script) never touches it, but the declaration must
+    // match so fresh installs and old installs converge on one shape.
+    class: text('class'),
   },
   (t) => [
     index('radpostauth_username_idx').on(t.username),
