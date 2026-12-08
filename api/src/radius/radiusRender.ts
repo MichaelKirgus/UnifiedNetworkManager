@@ -7,7 +7,37 @@
  * which is where the security-critical sanitizers are.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
+
+const PEM_BLOCK_RE = /-----BEGIN ([A-Z ]+)-----([\s\S]*?)-----END \1-----/g;
+
+/**
+ * F5: strict validation for the radiusTrustedCaPem setting. The old render
+ * gate accepted any string containing "BEGIN CERTIFICATE" — garbage between
+ * the markers (or key material tacked onto a valid cert) rendered straight
+ * into trusted-ca.pem → ca/bundle.pem, and a single malformed member fails
+ * rlm_eap_tls instantiation, taking down EVERY EAP-TLS auth. Rules:
+ *  - every PEM block must be a CERTIFICATE block that parses as X.509 DER;
+ *  - every BEGIN must have a matching END (no truncated/unbalanced input);
+ *  - empty input is invalid here (callers treat "" as "unset" first).
+ */
+export function isValidTrustedCaPem(value: string): boolean {
+  const text = String(value ?? '').trim();
+  if (!text) return false;
+  let matched = 0;
+  for (const m of text.matchAll(PEM_BLOCK_RE)) {
+    matched += 1;
+    if (m[1].trim() !== 'CERTIFICATE') return false; // key blocks, CRLs, anything else
+    const der = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+    try {
+      new X509Certificate(der);
+    } catch {
+      return false; // garbage between the markers
+    }
+  }
+  const begins = (text.match(/-----BEGIN /g) ?? []).length;
+  return matched > 0 && matched === begins;
+}
 
 export interface ParsedDbUrl {
   host: string;

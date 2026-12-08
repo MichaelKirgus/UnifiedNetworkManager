@@ -4,6 +4,7 @@ import { parseCidrList } from './utils/ipClassification';
 import { parseTablePageSizeOptions } from './utils/pagination';
 import { systemSettings } from './db/schema';
 import { loadBuiltInProfiles, getBuiltInProfile, listBuiltInProfiles, profileKeys } from './profiles';
+import { isValidTrustedCaPem } from './radius/radiusRender';
 
 /**
  * Central registry of runtime-tunable system settings (the Settings page).
@@ -1716,6 +1717,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     category: 'RADIUS',
     default: '',
     envVar: 'UNM_RADIUS_TRUSTED_CA_PEM',
+    validate: (s) => {
+      // F5: empty = unset (the render gate skips). Otherwise the value must be
+      // pure certificate PEM — garbage or key material rendered into
+      // trusted-ca.pem lands in ca/bundle.pem and fails rlm_eap_tls
+      // instantiation, taking down EVERY EAP-TLS auth (see
+      // src/radius/trustedCaPem.test.ts). The render gate is the second layer.
+      if (!s.trim()) return;
+      if (!isValidTrustedCaPem(s)) {
+        throw new Error(
+          'radiusTrustedCaPem: value must be a PEM certificate (or empty) — no key material allowed',
+        );
+      }
+    },
     onChange: () => require('./radius/radiusConfig').writeRadiusConfig(),
     help:
       "Extra CA root certificates (PEM, one or more) the RADIUS server trusts for EAP-TLS client validation — on top of UNM's own CA. A RADIUS failover slave receives this automatically from its replication source (the primary's root); you can also paste a PEM here manually. Public certificate data only — no keys.",

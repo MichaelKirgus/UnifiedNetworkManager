@@ -8,7 +8,7 @@ import { getSecretFresh } from '../secretsProvider';
 import { getEffectiveValues } from '../systemSettings';
 // Pure renderers (no db/pg/uuid imports) — kept in radiusRender.ts so the
 // security-critical sanitizers are unit-testable without a live database.
-import { buildCaBundle, renderAuthLogScript, type ParsedDbUrl } from './radiusRender';
+import { buildCaBundle, isValidTrustedCaPem, renderAuthLogScript, type ParsedDbUrl } from './radiusRender';
 
 /**
  * Renders the FreeRADIUS config for the unm-radius sidecar (WiFi EAP-TLS) and
@@ -606,9 +606,22 @@ export async function renderRadiusConfig(): Promise<Record<string, string>> {
   // Extra/trusted CA roots (RADIUS failover: a slave gets its replication
   // source's root via the radius section). Public cert only — no keys ever.
   const trustedPem = String(v.radiusTrustedCaPem ?? '').trim();
-  if (trustedPem.includes('BEGIN CERTIFICATE')) {
-    files[TRUSTED_CA_FILE] =
-      '# Rendered by the UNM API from the radiusTrustedCaPem setting — do not edit.\n' + trustedPem + '\n';
+  if (trustedPem) {
+    if (isValidTrustedCaPem(trustedPem)) {
+      files[TRUSTED_CA_FILE] =
+        '# Rendered by the UNM API from the radiusTrustedCaPem setting — do not edit.\n' + trustedPem + '\n';
+    } else {
+      // F5: refuse to render garbage into the CA bundle — one malformed member
+      // fails rlm_eap_tls instantiation and takes down EVERY EAP-TLS auth.
+      // The settings API rejects bad values at the write boundary (the
+      // descriptor's validate hook); this gate also covers the replication
+      // path and env-var-sourced values, which bypass the API.
+      console.warn(
+        '[radius-config] radiusTrustedCaPem is not a valid certificate PEM (garbage block or key ' +
+          'material) — NOT rendering trusted-ca.pem; EAP-TLS client validation keeps using the ' +
+          'existing ca/bundle.pem contents',
+      );
+    }
   }
   return files;
 }
