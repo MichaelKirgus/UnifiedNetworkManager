@@ -34,6 +34,8 @@ import {
 import { MAILCOW_DEVICE_SUPPORT } from './deviceSupport';
 import { MailcowActionContext } from './actions';
 import { registry as actionRegistry } from './actions';
+import { MAILCOW_AUTOMATION_TEMPLATES } from './stackUpdateAction';
+import { getMailcowUpdateRows } from './updates';
 import { collectSecurityChecks } from './security';
 import { buildPlan, PlanningError } from './plan';
 import { PLUGIN_UUID, stateStore } from './stateStore';
@@ -62,12 +64,15 @@ const identity = resolvePluginIdentity({
   name: 'Mailcow Plugin',
   description:
     'mailcow-dockerized management — domains, mailboxes and aliases via the REST API, with fail2ban/DKIM/rspamd security checks and netfilter jail-log events.',
-  version: '0.3.0',
+  // 0.4.0 — stack updates: GitHub release feed detection (Updates page rows),
+  //        mailcow.stack.update action (detached update.sh over SSH), optional
+  //        'ssh' credential slot, updateScriptPath + sshPort options.
+  version: '0.4.0',
   vendors: ['mailcow'],
   // securityChecks: fail2ban (rate limiting), per-domain DKIM, rspamd spam-filter
   // state and SASL login activity over the REST API; netfilter jail log rows are
   // pushed to the shared firewall-events table.
-  capabilities: ['monitoring', 'inventory', 'configuration', 'planning', 'securityChecks'],
+  capabilities: ['monitoring', 'inventory', 'configuration', 'planning', 'securityChecks', 'updates'],
 });
 
 // --- Options --------------------------------------------------------------------
@@ -130,6 +135,23 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
     description:
       "Push mailcow's netfilter jail log (brute-force pre-ban warnings, failed logins and port scans) to the Firewall Events page.",
   },
+  {
+    key: 'updateScriptPath',
+    label: 'Update script path',
+    type: 'string' as const,
+    default: '',
+    description:
+      'Absolute path to the mailcow update.sh on the host (e.g. /opt/mailcow-dockerized/update.sh). Empty = auto-detect once per host (candidate dirs + bounded find) and cache the result. An explicitly set path always wins.',
+  },
+  {
+    key: 'sshPort',
+    label: 'SSH port',
+    type: 'integer' as const,
+    default: 22,
+    min: 1,
+    max: 65535,
+    description: 'SSH port used by the stack-update action (mailcow.stack.update) to reach the host.',
+  },
 ];
 
 // --- Metric descriptors -----------------------------------------------------------
@@ -177,9 +199,23 @@ const server = createPluginServer({
   discovery: {
     // Generic single-field bearer-key secret type — see secrets-provider.
     requiredSecretType: 'apiKeyNoSecret',
+    // Optional SSH slot — ONLY the stack-update action uses it (running the
+    // host's update.sh needs a root shell). Monitoring/CRUD work without it.
+    credentialSlots: [
+      {
+        name: 'ssh',
+        secretTypes: ['usernamePassword', 'sshKeyPair'],
+        required: false,
+        description:
+          'Optional — SSH login (must be root) used to run mailcow\'s update.sh for stack updates (mailcow.stack.update action + the Updates page apply button). Monitoring and API actions work without it.',
+      },
+    ],
     metrics: METRIC_DESCRIPTORS,
     options: PLUGIN_OPTIONS,
     actions: actionRegistry.listCatalog(),
+    // ITTT pre-fill: auto-apply mailcow stack updates (the built-in nightly
+    // template only matches app/docker-image rows, not our firmware row).
+    automationTemplates: MAILCOW_AUTOMATION_TEMPLATES,
     modules: actionRegistry.listModules(),
     iconUrl: '/icons/mailcow.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
@@ -400,6 +436,16 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
     metrics['system.swVersion'] = version;
 
     if (collectInventory) {
+      // Stack update detection — one GitHub release lookup per half-day
+      // fleet-wide (6 h cache in ./updates). A transport failure OMITS the key
+      // (wled precedent): a stored update row must survive a feed outage; an
+      // empty result is the authoritative "nothing newer".
+      try {
+        metrics['updates'] = await getMailcowUpdateRows(version);
+      } catch (e) {
+        logger.error(`Stack update detection failed for ${host}: ${errMsg(e)}`);
+      }
+
       // Fan out the three inventory reads in parallel — one slow list shouldn't
       // block the others, and a failure of any single list is non-fatal to health.
       const [domainsRes, mailboxesRes, aliasesRes] = await Promise.allSettled([getDomains(client), getMailboxes(client), getAliases(client)]);
@@ -618,7 +664,13 @@ app.post('/config', async (req, res) => {
   try {
     const client = buildClient(host, settings, key);
     (client as unknown as { defaults: { timeout: number } }).defaults.timeout = action.timeoutMs ?? timeoutMs;
-    const ctx: MailcowActionContext = { client };
+    const ctx: MailcowActionContext = {
+      client,
+      host,
+      settings,
+      credentials: (body.credentials as Record<string, unknown> | undefined) ?? undefined,
+      deviceId,
+    };
     const result = await action.execute(ctx, input);
     res.status(200).json({ success: result.success, result });
   } catch (err) {
