@@ -29,10 +29,19 @@ import {
   getDomains,
   getMailboxes,
 } from './client/mailcowClient';
+import { stackUpdateAction } from './stackUpdateAction';
 
 /** Executor context for one /config step — the API key is already bound into the client. */
 export interface MailcowActionContext {
   client: AxiosInstance;
+  /** Management address (host[:port]) — the stack-update action SSHes to the bare host. */
+  host: string;
+  /** Per-request plugin settings (x-unm-settings via readSettings) — sshPort, updateScriptPath. */
+  settings: Record<string, unknown>;
+  /** Raw credential bundle (primary secret + slots) from the request — the update action reads the 'ssh' slot. */
+  credentials?: Record<string, unknown>;
+  /** Device id — scopes state-store rows so DELETE /devices cascades them. */
+  deviceId?: string | null;
 }
 
 // --- small input helpers ------------------------------------------------------
@@ -571,4 +580,5 @@ export const registry = createRegistry<MailcowActionContext>([
   aliasCreateAction,
   aliasUpdateAction,
   aliasDeleteAction,
+  stackUpdateAction,
 ]);
