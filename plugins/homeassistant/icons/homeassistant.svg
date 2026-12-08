@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Home Assistant plugin icon: smart-home badge — house outline + assistant
+       dot. Flat 64x64, matching the sibling plugin icons (dark plate, single
+       accent, no external assets). -->
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="#1a1f2e"/>
+  <!-- house: roof apex + walls, one rounded outline -->
+  <path d="M32 10 L54 28 v22 a4 4 0 0 1 -4 4 H14 a4 4 0 0 1 -4 -4 V28 Z"
+        fill="none" stroke="#18bdf2" stroke-width="4" stroke-linejoin="round"/>
+  <!-- the assistant dot inside the home -->
+  <circle cx="32" cy="38" r="6" fill="#18bdf2"/>
+</svg>
