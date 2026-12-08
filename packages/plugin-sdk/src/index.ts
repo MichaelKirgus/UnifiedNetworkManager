@@ -132,3 +132,7 @@ export type { TlsIdentity, TlsIdentityOptions, TlsCertInfo } from './tlsIdentity
 // Client-only mTLS enrollment (services that present a leaf but never serve TLS). See clientMtls.ts.
 export { startClientMtls } from './clientMtls';
 export type { ClientMtlsHandle, ClientMtlsOptions } from './clientMtls';
+// Vendor-neutral firewall alias resolution: expand alias/address-list refs in
+// rule fields to their concrete members (case-insensitive, cycle/depth-capped).
+// Shared by the firewall plugins so every vendor resolves aliases the same way. See firewallAliases.ts.
+export * from './firewallAliases';
