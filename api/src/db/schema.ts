@@ -330,10 +330,15 @@ export const revokedSerials = pgTable('revoked_serials', {
 // the unsuccessful-login audit trail; the radiusMonitor worker turns fresh
 // rejects into notifications and prunes rows past the retention window.
 // `id` is a bigserial owned by FreeRADIUS (the API never inserts here).
+// The drizzle-push path creates the table WITHOUT that default (healed in the
+// db.ts bootstrap), so the declaration carries the identity explicitly: fresh
+// installs get radpostauth_id_seq from the start and rlm_sql's id-omitting
+// INSERTs work everywhere. BY DEFAULT (not ALWAYS): restores and replication
+// re-insert rows with explicit ids.
 export const radpostauth = pgTable(
   'radpostauth',
   {
-    id: bigint('id', { mode: 'number' }).primaryKey(),
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
     username: text('username').notNull(),
     pass: text('pass'),
     // "Access-Accept" or "Access-Reject" (%{reply:Packet-Type}).
