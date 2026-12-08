@@ -1,12 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, EyeOff, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2 } from 'lucide-react';
+import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { DialogShell } from '../components/DialogShell';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { CaInvitesPanel } from '../components/CaInvitesPanel';
 import { api, ApiError, CaStatus, CaKeyType, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
@@ -183,7 +184,7 @@ function P12PasswordPanel({ password }: { password: string }) {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <p className="mt-1.5 text-[10px] text-faint">The password is generated per download and only shown here — store it together with the .p12 file if you may need to re-import.</p>
+      <p className="mt-1.5 text-[10px] text-faint">This is the certificate's stable vault import password — the same one on every .p12 download. Reveal it any time from the password column (fresh 2FA, audited).</p>
     </div>
   );
 }
@@ -340,7 +341,12 @@ function WifiCertsSection() {
     );
   }
 
-  return <WifiCertsPanel radiusLoaded={radiusLoaded} onHide={() => persistForceShow(false)} />;
+  return (
+    <>
+      <WifiCertsPanel radiusLoaded={radiusLoaded} onHide={() => persistForceShow(false)} />
+      <CaInvitesPanel />
+    </>
+  );
 }
 
 /** The full EAP-TLS client-cert section body — CA chain health, enrollment form, table. */
@@ -546,6 +552,24 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
     },
   });
 
+  // P12 password reveal — separate permission (ca:passwords:read) + fresh 2FA,
+  // audited server-side on every reveal.
+  const canReadPasswords = can('ca:passwords:read');
+  const [revealedPw, setRevealedPw] = useState<{ serial: string; password: string } | null>(null);
+  const revealPassword = async (serial: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.caWifiPassword(serial);
+      setRevealedPw({ serial, password: res.password });
+    } catch (err) {
+      if (isReauthError(err)) setReauth({ label: 'Reveal P12 import password', retry: () => revealPassword(serial) });
+      else setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   // Template management dialog (create / edit). Templates are metadata only —
   // plain mutations, no plan workflow.
   const [templateDialog, setTemplateDialog] = useState<{ id?: string } | null>(null);
@@ -556,9 +580,10 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
     onSuccess: invalidateTemplates,
   });
 
+  const [rootFormat, setRootFormat] = useState<'pem' | 'cer' | 'p7b'>('pem');
   const downloadRoot = async () => {
     try {
-      saveBlob(await api.caRootBundle(), 'unm-ca-root.pem');
+      saveBlob(await api.caRootBundle(rootFormat), `unm-ca-root.${rootFormat}`);
     } catch (err) {
       alert((err as Error).message);
     }
@@ -619,6 +644,30 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
           <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-success-fg">issued</span>
         ),
     },
+    ...(canReadPasswords
+      ? [
+          {
+            header: 'Password',
+            key: 'passwordReveal',
+            width: 64,
+            sortable: false,
+            filterable: false,
+            excludeFromExport: true,
+            render: (row: WifiClientCert) =>
+              row.status !== 'revoked' ? (
+                <button
+                  type="button"
+                  aria-label={`Reveal P12 password for ${row.name}`}
+                  onClick={() => void revealPassword(row.serial)}
+                  title="Reveal the stored P12 import password (fresh 2FA + audited)"
+                  className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                >
+                  <Eye className="h-4 w-4" />
+                </button>
+              ) : null,
+          },
+        ]
+      : []),
     ...(canManage
       ? [
           {
@@ -646,6 +695,14 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
 
   return (
     <div className="space-y-3">
+      {revealedPw && (
+        <div className="rounded-md border p-2">
+          <P12PasswordPanel password={revealedPw.password} />
+          <button type="button" onClick={() => setRevealedPw(null)} className="mt-1 text-[10px] font-medium text-secondary hover:text-foreground">
+            Hide password
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {!radiusLoaded && (
@@ -662,9 +719,22 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
             <button type="button" onClick={() => setTemplatesOpen(true)} title="Reusable enrollment presets — fill the form with one click" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
               <KeyRound className="h-3.5 w-3.5" /> Templates{templates.length ? ` (${templates.length})` : ''}
             </button>
-            <button type="button" onClick={downloadRoot} className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
-              <Download className="h-3.5 w-3.5" /> Root bundle (PEM)
-            </button>
+            <div className="inline-flex items-center gap-1">
+              <select
+                value={rootFormat}
+                onChange={(e) => setRootFormat(e.target.value as 'pem' | 'cer' | 'p7b')}
+                aria-label="Root bundle format"
+                title="Root certificate format: PEM text, DER (.cer — Windows import dialog) or PKCS#7 (.p7b — RADIUS trust stores / mobile profiles)"
+                className="rounded-md border bg-background px-1.5 py-1.5 text-xs"
+              >
+                <option value="pem">PEM</option>
+                <option value="cer">DER (.cer)</option>
+                <option value="p7b">PKCS#7 (.p7b)</option>
+              </select>
+              <button type="button" onClick={downloadRoot} className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
+                <Download className="h-3.5 w-3.5" /> Root bundle
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => renewMutation.mutate()}
@@ -1656,7 +1726,7 @@ function RadiusDeleteButton({ id, label, onError }: { id: string; label: string;
 
 /** Add / edit dialog — IP + name + secret picker (same pattern as device forms).
  *  Submits through a system plan (radius.nas-client.create | .update). */
-function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusNasClient | null; secrets: Secret[]; onClose: () => void }) {
+export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusNasClient | null; secrets: Secret[]; onClose: () => void }) {
   const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
@@ -1728,6 +1798,7 @@ function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusN
             <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
             <button
               type="submit"
+              form="nas-client-form"
               disabled={!ip.trim() || busy || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
@@ -1739,6 +1810,7 @@ function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusN
         }
       >
         <form
+          id="nas-client-form"
           onSubmit={(e) => {
             e.preventDefault();
             void submit();
@@ -2061,7 +2133,7 @@ function RadiusProfileDeleteButton({ id, label, onError }: { id: string; label: 
 
 /** Add / edit dialog — cert serial picker + VLAN / static IP / session limits.
  *  Submits through a system plan (radius.profile.create | .update). */
-function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: RadiusUserProfile | null; wifiCerts: WifiClientCert[]; onClose: () => void }) {
+export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: RadiusUserProfile | null; wifiCerts: WifiClientCert[]; onClose: () => void }) {
   const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
@@ -2150,6 +2222,7 @@ function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: Rad
           <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
           <button
             type="submit"
+            form="radius-user-profile-form"
             disabled={!serial.trim() || busy || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
@@ -2161,6 +2234,7 @@ function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: Rad
       }
     >
       <form
+        id="radius-user-profile-form"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();

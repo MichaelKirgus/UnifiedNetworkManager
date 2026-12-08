@@ -145,7 +145,8 @@ permission.
 | `system:read` | View system status — workers, leader election, database health (Workers + Settings pages) |
 | `system:write` | Change runtime worker/HA settings (poll cadence, concurrency); also gates GeoIP DB refresh |
 | `ca:read` | View the certificate authority status and issued certificates — UNM's *own* PKI (`unm-ca`), distinct from device-facing `certificates:*` |
-| `ca:manage` | Manage the certificate authority (revoke/renew leaves) |
+| `ca:manage` | Manage the certificate authority (revoke/renew leaves; WiFi EAP-TLS enrollment invites) |
+| `ca:passwords:read` | Reveal stored .p12 import passwords for issued WiFi client certificates — every reveal requires a **fresh 2FA challenge** and is audit-logged (`ca_security_audit`) |
 | `instance:backup` | Back up, restore and replicate UNM's own configuration; also the gate for accepting inbound replication sync pushes (the presented token must carry it) |
 
 ## API route → permission map
@@ -205,7 +206,12 @@ read permission: `/networks(+suggestions)` → `networks:read`; `/hosts`,
 - Users: list → `users:read`; create → `users:create`; edit/status/delete →
   `users:write`; credential endpoints → [inline gate](#inline-gates-not-middleware-permissions).
 - Secrets & tokens: see [Inline gates](#inline-gates-not-middleware-permissions).
-- CA: status/certificates → `ca:read`; revoke/renew → `ca:manage`.
+- CA: status/certificates/root-bundle/audit trail → `ca:read`; revoke/renew
+  and enrollment-invite writes (create/resend/revoke) → `ca:manage`;
+  invite-link re-show → `ca:manage` + fresh 2FA; `.p12` password reveal →
+  `ca:passwords:read` + fresh 2FA (audit-logged). The end-user enrollment
+  portal (`/v1/public/enrollment/:token` + OTP/redeem) is **unauthenticated
+  by design** — single-use unguessable tokens, rate-limited; do not gate it.
 - Security/CVE: vulnerabilities/summary/**refresh** → `security:read`; `/security-events` GET → `security:read`; `/threat-intel` GET → `security:read`, source CRUD + **fetch** → `system:write`.
 - GeoIP: status → `flows:read`; **refresh → `system:write`**.
 - Settings & system: GETs → `system:read`; writes → `system:write`.

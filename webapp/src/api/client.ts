@@ -2974,6 +2974,51 @@ export interface CaEnrollResult {
 }
 
 /** One enrolled WiFi (EAP-TLS) client cert (GET /ca/wifi-certs). No key material. */
+/** One EAP-TLS enrollment invite (admin view — token fields never included). */
+export interface WifiCertInviteView {
+  id: string;
+  name: string;
+  serial: string;
+  /** Computed server-side: pending + past expiresAt reads as 'expired'. */
+  status: 'pending' | 'redeemed' | 'revoked' | 'expired';
+  createdAt: string;
+  expiresAt: string;
+  redeemedAt?: string | null;
+  redeemedIp?: string | null;
+  redeemedUserAgent?: string | null;
+  revokedAt?: string | null;
+  revokedReason?: string | null;
+  contactEmail?: string | null;
+  contactPhone?: string | null;
+  otpEnabled: boolean;
+  otpTarget?: string | null;
+  otpSends: number;
+  otpAttempts: number;
+  channelId?: string | null;
+  createdBy: string;
+}
+
+/** POST /ca/wifi-cert-invites + GET .../link response — raw token shown ONCE. */
+export interface WifiCertInviteCreateResult {
+  invite: WifiCertInviteView;
+  token: string;
+  url: string;
+}
+
+/** One row of GET /ca/audit (password reveals, invite lifecycle, portal redemptions). */
+export interface CaAuditEntry {
+  id: string;
+  tsMs: number;
+  actor: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  /** Raw JSON string (server does not parse it). */
+  detail?: string | null;
+  ip?: string | null;
+  userAgent?: string | null;
+}
+
 export interface WifiClientCert {
   name: string;
   cn: string;
@@ -5916,10 +5961,11 @@ export const api = {
     }
     return (await res.json()) as WifiP12Bundle;
   },
-  /** Download the CA root PEM for client trust stores / RADIUS servers. */
-  caRootBundle: async (): Promise<Blob> => {
+  /** Download the CA root certificate for client trust stores / RADIUS servers.
+   * format: 'pem' (default), 'cer' (DER — Windows import dialog) or 'p7b' (PKCS#7). */
+  caRootBundle: async (format: 'pem' | 'cer' | 'p7b' = 'pem'): Promise<Blob> => {
     const token = getToken();
-    const res = await fetch(`${BASE}/ca/root-bundle`, {
+    const res = await fetch(`${BASE}/ca/root-bundle?format=${format}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {
@@ -5928,6 +5974,36 @@ export const api = {
       throw new ApiError(message, res.status);
     }
     return res.blob();
+  },
+  /** Reveal the stored P12 import password (ca:passwords:read + fresh 2FA, audited). */
+  caWifiPassword: async (serial: string) =>
+    apiFetch<{ serial: string; cn: string; password: string }>(`/ca/wifi-certs/${encodeURIComponent(serial)}/password`),
+  /** EAP-TLS enrollment invites — single-use portal links for pre-enrolled certs. */
+  caWifiCertInvites: () => apiFetch<{ invites: WifiCertInviteView[] }>('/ca/wifi-cert-invites'),
+  caCreateWifiCertInvite: (body: {
+    serial: string;
+    name?: string;
+    contactEmail?: string;
+    contactPhone?: string;
+    otpEnabled?: boolean;
+    otpTarget?: string;
+    channelId?: string;
+    ttlHours?: number;
+  }) => apiFetch<WifiCertInviteCreateResult>('/ca/wifi-cert-invites', { method: 'POST', body: JSON.stringify(body) }),
+  /** Re-show a pending invite's URL (ca:manage + fresh 2FA). */
+  caWifiCertInviteLink: (id: string) =>
+    apiFetch<WifiCertInviteCreateResult>(`/ca/wifi-cert-invites/${encodeURIComponent(id)}/link`),
+  caResendWifiCertInvite: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/ca/wifi-cert-invites/${encodeURIComponent(id)}/resend`, { method: 'POST', body: '{}' }),
+  caRevokeWifiCertInvite: (id: string, reason?: string) =>
+    apiFetch<{ ok: boolean }>(`/ca/wifi-cert-invites/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify({ reason: reason ?? null }) }),
+  /** CA security audit trail (password reveals, invite lifecycle, portal redemptions). */
+  caAudit: (params?: { limit?: number; offset?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.limit !== undefined) q.set('limit', String(params.limit));
+    if (params?.offset !== undefined) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return apiFetch<{ entries: CaAuditEntry[] }>(`/ca/audit${qs ? `?${qs}` : ''}`);
   },
   // In-session 2FA re-validation (mint a fresh token without a full re-login).
   revalidateChallenge: () => apiFetch<RevalidateChallenge>('/auth/revalidate/challenge', { method: 'POST' }),

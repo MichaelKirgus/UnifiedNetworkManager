@@ -10726,8 +10726,9 @@ paths:
         Returns the full install bundle for a supplicant. Default (`format=pem`):
         certificate chain plus the decrypted PKCS#8 private key as one PEM file.
         `format=p12`: PKCS#12 (.p12) — what Windows/Android/iOS/macOS import
-        dialogs expect; JSON response with base64-encoded .p12 bytes and a freshly
-        generated random import password (returned once). Revoked certificates are
+        dialogs expect; JSON response with base64-encoded .p12 bytes and the
+        certificate's STABLE vault import password (generated + encrypted at the
+        first .p12 download, reused on later downloads). Revoked certificates are
         refused (409). Requires permission `ca:manage`.
       parameters:
         - name: serial
@@ -10752,7 +10753,7 @@ paths:
                 properties:
                   format: { type: string, enum: [p12] }
                   p12Base64: { type: string, description: Base64-encoded .p12 bytes }
-                  password: { type: string, description: Random import password (returned once) }
+                  password: { type: string, description: Stable vault import password for this certificate }
         '400':
           description: Invalid serial format or unknown format value
         '401':
@@ -10767,22 +10768,417 @@ paths:
   /ca/root-bundle:
     get:
       tags: [Certificate Authority]
-      summary: Download the CA root certificate (PEM)
+      summary: Download the CA root certificate (PEM / DER / PKCS#7)
       description: >-
-        The UNM CA's self-signed root PEM, for client trust stores and RADIUS/EAP
-        server configuration. Requires permission `ca:read`.
+        The UNM CA's self-signed root certificate, for client trust stores and
+        RADIUS/EAP server configuration. `format=pem` (default): PEM text
+        (unm-ca-root.pem). `format=cer`: DER binary (.cer — what the Windows
+        certificate import dialog expects). `format=p7b`: PKCS#7 DER (.p7b —
+        RADIUS server trust stores / mobile config profiles). Requires
+        permission `ca:read`.
+      parameters:
+        - name: format
+          in: query
+          required: false
+          schema: { type: string, enum: [pem, cer, p7b], default: pem }
+          description: Root certificate format — `pem` (default), `cer` (DER) or `p7b` (PKCS#7)
       responses:
         '200':
-          description: Root certificate PEM
+          description: Root certificate — PEM, DER (.cer) or PKCS#7 (.p7b) depending on format
           content:
             application/x-pem-file:
               schema: { type: string, format: binary }
+            application/x-x509-ca-cert:
+              schema: { type: string, format: binary }
+            application/x-pkcs7-certificates:
+              schema: { type: string, format: binary }
+        '400':
+          description: Unknown format value
         '401':
           description: Authentication required
         '403':
           description: Missing ca:read permission
+        '500':
+          description: Conversion to the requested format failed
         '503':
           description: Root certificate not available (CA not bootstrapped)
+
+  # CA security audit trail + EAP-TLS enrollment invites (admin side).
+
+  /ca/audit:
+    get:
+      tags: [Certificate Authority]
+      summary: List the CA security audit trail
+      description: >-
+        Newest-first audit rows for password reveals, invite lifecycle events and
+        portal redemptions (actor 'portal' for public-side events). Paging is
+        clamped server-side (limit 1..200, offset >= 0). Requires `ca:read`.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, default: 50, minimum: 1, maximum: 200 }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        '200':
+          description: Audit entries (newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        tsMs: { type: integer, description: Epoch milliseconds }
+                        actor: { type: string, description: "User sub, 'portal' or 'system'" }
+                        action: { type: string, example: password-reveal }
+                        targetType: { type: string, enum: [wifi-cert, invite] }
+                        targetId: { type: string }
+                        detail: { type: object, additionalProperties: true }
+                        ip: { type: string, nullable: true }
+                        userAgent: { type: string, nullable: true }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:read permission
+
+  /ca/wifi-certs/{serial}/password:
+    get:
+      tags: [Certificate Authority]
+      summary: Reveal the stored P12 import password
+      description: >-
+        Returns the certificate's stable vault import password (the one shown at
+        .p12 download time). Deliberately stricter than the download route: a
+        SEPARATE permission `ca:passwords:read` plus a FRESH in-session 2FA
+        revalidation (same middleware as the token endpoints), and every reveal
+        writes an audit row. 404 unknown serial; 409 revoked or not yet
+        downloaded (the password is created at the first .p12 download).
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string }
+          description: Hex serial number of the certificate (no 0x prefix)
+      responses:
+        '200':
+          description: The stored import password
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  serial: { type: string }
+                  cn: { type: string }
+                  password: { type: string }
+        '400':
+          description: Invalid serial format
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:passwords:read permission or stale 2FA
+        '404':
+          description: No WiFi client certificate with this serial
+        '409':
+          description: Certificate revoked, or no password stored yet
+
+  # EAP-TLS enrollment invites — single-use links for end users to download a
+  # PRE-ENROLLED certificate from the public portal (see /public/enrollment/*).
+  # Invite creation is NOT a cert mutation (pure metadata, like
+  # client-cert-templates), so it is not plan-gated; every mutation is audited.
+  # The raw token is returned ONCE at creation (and re-shown via the link route
+  # behind fresh 2FA); only its sha256 + an encrypted copy are stored.
+
+  /ca/wifi-cert-invites:
+    get:
+      tags: [Certificate Authority]
+      summary: List EAP-TLS enrollment invites
+      description: >-
+        All invites, newest first, with computed status (pending + past
+        expiresAt reads as 'expired'). Token fields are never included.
+        Requires `ca:read`.
+      responses:
+        '200':
+          description: Enrollment invites
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invites:
+                    type: array
+                    items: { $ref: '#/components/schemas/WifiCertInvite' }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:read permission
+    post:
+      tags: [Certificate Authority]
+      summary: Mint a single-use enrollment invite
+      description: >-
+        Creates an invite bound to an EXISTING WiFi client certificate serial
+        (the cert itself is enrolled beforehand through the normal plan-gated
+        ca.client-cert.enroll flow). Returns the raw token ONCE — only its
+        sha256 and an encrypted copy are stored. Requires `ca:manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serial]
+              properties:
+                serial: { type: string, description: Hex serial of the pre-enrolled certificate }
+                name: { type: string, maxLength: 120, description: Human label (defaults to the cert CN) }
+                contactEmail: { type: string, description: Optional contact email }
+                contactPhone: { type: string, description: Optional contact phone }
+                otpEnabled: { type: boolean, description: Require a 6-digit emailed code at redemption }
+                otpTarget: { type: string, description: OTP destination (defaults to contactEmail) }
+                channelId: { type: string, description: Notification channel for invite/OTP mail }
+                ttlHours: { type: integer, minimum: 1, maximum: 720, default: 72 }
+      responses:
+        '201':
+          description: Invite created — token returned once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invite: { $ref: '#/components/schemas/WifiCertInvite' }
+                  token: { type: string, description: Raw invite token (shown ONCE) }
+                  url: { type: string, description: Full public portal URL }
+        '400':
+          description: Invalid input (bad serial/ttl/name/email, unknown channel, OTP without target)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission
+        '404':
+          description: No WiFi client certificate with this serial
+
+  /ca/wifi-cert-invites/{id}/link:
+    get:
+      tags: [Certificate Authority]
+      summary: Re-show a pending invite's portal URL
+      description: >-
+        Re-displays the raw token/URL of a PENDING invite — handing out a
+        credential, so it requires `ca:manage` plus a FRESH in-session 2FA
+        revalidation, and writes an audit row. 409 for non-pending invites.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Invite with its raw token and URL
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invite: { $ref: '#/components/schemas/WifiCertInvite' }
+                  token: { type: string }
+                  url: { type: string }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission or stale 2FA
+        '404':
+          description: No invite with this id
+        '409':
+          description: Invite is not pending
+
+  /ca/wifi-cert-invites/{id}/resend:
+    post:
+      tags: [Certificate Authority]
+      summary: Re-email a pending invite's link
+      description: >-
+        Sends the invite URL through the invite's notification channel
+        (deliverCustomMessage — no rule matching). 409 when no channel is
+        configured or the invite is not pending. Requires `ca:manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Invite email sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission
+        '404':
+          description: No invite with this id
+        '409':
+          description: Invite not pending, or no notification channel configured
+        '502':
+          description: The channel delivery failed
+
+  /ca/wifi-cert-invites/{id}/revoke:
+    post:
+      tags: [Certificate Authority]
+      summary: Revoke an enrollment invite
+      description: >-
+        Blocks redemption of the invite. Does NOT revoke the certificate itself
+        (that stays a separate, plan-gated action). 409 for already-revoked or
+        already-redeemed invites. Requires `ca:manage`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: Invite revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission
+        '404':
+          description: No invite with this id
+        '409':
+          description: Invite already revoked or redeemed
+
+  # Public enrollment portal — NO session auth, mounted before the OpenApi
+  # validator, behind a dedicated per-IP limiter (~30 req/min). Documented for
+  # contract completeness; the validator never sees these requests. Unknown /
+  # revoked / redeemed tokens all get the same generic page (no enumeration).
+
+  /public/enrollment/{token}:
+    get:
+      tags: [Certificate Authority]
+      summary: Public enrollment page for an invite token
+      description: >-
+        Self-contained HTML page: install instructions, download button and
+        (when enabled) the OTP flow. 200 pending; 410 expired (explicit
+        message); 404 for unknown/revoked/redeemed (one generic page).
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{22}$' }
+      responses:
+        '200':
+          description: Enrollment page (text/html)
+          content:
+            text/html:
+              schema: { type: string }
+        '404':
+          description: Generic "link is no longer valid" page
+        '410':
+          description: Explicit "link has expired" page
+        '429':
+          description: Per-IP portal rate limit exceeded
+
+  /public/enrollment/{token}/otp/send:
+    post:
+      tags: [Certificate Authority]
+      summary: Email a 6-digit OTP code for an invite
+      description: >-
+        Sends a one-time code to the invite's OTP target via its notification
+        channel. Caps: 3 sends per invite (breach revokes it, reason
+        'otp-abuse'), 60s cooldown between sends, 10-minute code TTL. No auth;
+        per-IP limited.
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{22}$' }
+      responses:
+        '200':
+          description: Code sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '400':
+          description: Invite does not use OTP
+        '403':
+          description: Link disabled (send cap breached)
+        '404':
+          description: Unknown token
+        '409':
+          description: No delivery address / channel configured
+        '410':
+          description: Link expired
+        '429':
+          description: Cooldown or per-IP rate limit
+
+  /public/enrollment/{token}/redeem:
+    post:
+      tags: [Certificate Authority]
+      summary: Redeem an invite — single-use P12 download
+      description: >-
+        Verifies the token (and the OTP code when enabled), then returns the
+        pre-enrolled certificate as base64 PKCS#12 with its vault import
+        password. Atomic single-use claim: a second redemption gets 409.
+        No auth; per-IP limited.
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{22}$' }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string, description: 6-digit OTP code (when otpEnabled) }
+      responses:
+        '200':
+          description: P12 bundle + import password
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  p12Base64: { type: string }
+                  password: { type: string }
+                  fileName: { type: string, example: device-eaptls.p12 }
+        '400':
+          description: OTP code missing/expired
+        '403':
+          description: Incorrect OTP code, or link disabled (attempt cap)
+        '404':
+          description: Unknown/revoked token
+        '409':
+          description: Already redeemed, or certificate revoked
+        '410':
+          description: Link expired
+        '429':
+          description: Per-IP portal rate limit exceeded
 
   # Client-cert templates — reusable enrollment presets for EAP-TLS client
   # certificates. Pure metadata (no cert changes), so NOT plan-gated; using a
@@ -16680,6 +17076,30 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CaWifiClientCertView'
+
+    WifiCertInvite:
+      type: object
+      description: EAP-TLS enrollment invite (admin view — token fields never included)
+      properties:
+        id: { type: string }
+        name: { type: string }
+        serial: { type: string }
+        status: { type: string, enum: [pending, redeemed, revoked, expired], description: "Computed — pending + past expiresAt reads as 'expired'" }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        redeemedAt: { type: string, nullable: true, format: date-time }
+        redeemedIp: { type: string, nullable: true }
+        redeemedUserAgent: { type: string, nullable: true }
+        revokedAt: { type: string, nullable: true, format: date-time }
+        revokedReason: { type: string, nullable: true }
+        contactEmail: { type: string, nullable: true }
+        contactPhone: { type: string, nullable: true }
+        otpEnabled: { type: boolean }
+        otpTarget: { type: string, nullable: true }
+        otpSends: { type: integer }
+        otpAttempts: { type: integer }
+        channelId: { type: string, nullable: true }
+        createdBy: { type: string }
 
     CaClientCertTemplate:
       type: object

@@ -46,6 +46,8 @@ import notificationRulesRouter from './routes/notificationRules';
 import systemRouter from './routes/system';
 import settingsRouter from './routes/settings';
 import caRouter from './routes/ca';
+import caInvitesRouter from './routes/caInvites';
+import publicEnrollmentRouter from './routes/publicEnrollment';
 // RADIUS NAS clients (unm-radius sidecar) — self-defining /radius/nas-clients paths.
 import radiusRouter from './routes/radius';
 import countsRouter from './routes/counts';
@@ -299,6 +301,11 @@ async function main(): Promise<void> {
   // /plugin/* paths: plugins do repo CRUD here and NEVER touch the volume.
   api.use(internalFileRepoRouter);
 
+  // Public EAP-TLS enrollment portal (single-use invite links) — mounted
+  // BEFORE the OpenApi validator (undocumented paths 404 there); it has its
+  // own per-IP limiter and never requires a session.
+  api.use(publicEnrollmentRouter);
+
   api.use(
     OpenApiValidator.middleware({
       apiSpec: spec as never,
@@ -359,6 +366,8 @@ async function main(): Promise<void> {
   api.use(settingsRouter);
   // Certificate Authority management (/ca/status, /ca/certificates, /ca/revoke).
   api.use(caRouter);
+  // EAP-TLS enrollment invites — single-use portal links (F3 admin side).
+  api.use(caInvitesRouter);
   // RADIUS NAS clients (/radius/nas-clients) — the FreeRADIUS EAP-TLS allowlist.
   api.use(radiusRouter);
   // Aggregated nav-badge counts for the sidebar (permission-aware).

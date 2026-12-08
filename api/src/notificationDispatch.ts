@@ -453,3 +453,22 @@ export async function sendChannelTest(channelId: string): Promise<{ error: strin
   await recordDelivery(null, channelId, null, result.error ? 'failed' : 'sent', result.error);
   return result;
 }
+
+/**
+ * Thin exported wrapper for ONE-OFF custom messages (CA enrollment invites,
+ * OTP codes): no rule matching, no templating — just title/body handed to one
+ * channel, with the same delivery recording as sendChannelTest. Never throws;
+ * failures come back as { error } exactly like the internal path.
+ */
+export async function deliverCustomMessage(
+  channelId: string,
+  message: { title: string; body: string; severity?: string },
+): Promise<{ error: string | null }> {
+  const result = await deliverToChannel(channelId, {
+    severity: message.severity ?? 'info',
+    title: message.title,
+    body: message.body,
+  });
+  await recordDelivery(null, channelId, null, result.error ? 'failed' : 'sent', result.error);
+  return result;
+}

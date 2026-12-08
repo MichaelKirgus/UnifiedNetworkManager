@@ -179,4 +179,19 @@ describe('buildPkcs12', () => {
     const after = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('unm-p12-') && !before.includes(f));
     expect(after).toEqual([]);
   }, 30_000);
+
+  it('uses a caller-provided password instead of generating one (stable re-downloads)', async () => {
+    if (!HAS_OPENSSL) return;
+    const chainPem = `${fixture.leafPem.trimEnd()}\n${fixture.interPem.trimEnd()}\n`;
+    const bundle = await buildPkcs12(chainPem, fixture.keyPem, 'StablePw-2026-x');
+    expect(bundle.password).toBe('StablePw-2026-x');
+
+    const p12Path = path.join(fixture.dir, 'fixed-pw.p12');
+    fs.writeFileSync(p12Path, Buffer.from(bundle.p12Base64, 'base64'));
+    // The provided password opens the MAC-verified bag...
+    const info = p12Info(p12Path, 'StablePw-2026-x');
+    expect(info).toContain('CN=p12-test-client');
+    // ...and any other password fails the MAC check.
+    expect(() => p12Info(p12Path, 'WrongPw-2026-x')).toThrow();
+  }, 30_000);
 });
