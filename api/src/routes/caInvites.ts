@@ -32,11 +32,38 @@ import { ENROLLMENT_ROUTE_PREFIX } from './publicEnrollment';
 const router = Router();
 
 const SERIAL_RE = /^[0-9a-fA-F]{1,64}$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DEFAULT_TTL_HOURS = 72;
 const MIN_TTL_HOURS = 1;
 const MAX_TTL_HOURS = 720;
 const MAX_NAME_LEN = 120;
+
+/**
+ * Strips trailing '/' characters. Deliberately NOT a regex: `/\/+$/` against
+ * attacker-influenced input (the Origin header) backtracks quadratically —
+ * CodeQL js/polynomial-redos. This loop is linear.
+ */
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end--;
+  return value.slice(0, end);
+}
+
+/**
+ * Linear-time email shape check for contactEmail. Replaces the old
+ * `/^[^\s@]+@[^\s@]+\.[^\s@]+$/` regex, whose quantified character classes
+ * backtrack polynomially on hostile input (CodeQL js/polynomial-redos).
+ * Rules: no whitespace/control chars anywhere, exactly one '@', non-empty
+ * local part, domain of at least 2 chars containing a '.' that is neither
+ * the first nor the last character.
+ */
+function isValidContactEmail(value: string): boolean {
+  if (/\s/.test(value)) return false; // whitespace anywhere — single char class, linear, no quantifiers
+  const at = value.indexOf('@');
+  if (at <= 0 || at !== value.lastIndexOf('@')) return false; // exactly one '@', non-empty local part
+  const domain = value.slice(at + 1);
+  if (domain.length < 2 || domain[0] === '.' || domain[domain.length - 1] === '.') return false;
+  return domain.includes('.');
+}
 
 type WifiCertInviteRow = typeof wifiCertInvites.$inferSelect;
 
@@ -76,13 +103,13 @@ async function inviteBaseUrl(req: Request): Promise<string> {
   try {
     const configured = await getEffectiveSettingValue('caEnrollmentPublicBaseUrl');
     if (typeof configured === 'string' && configured.trim()) {
-      return configured.trim().replace(/\/+$/, '');
+      return stripTrailingSlashes(configured.trim());
     }
   } catch {
     /* settings unreadable — fall back to Origin */
   }
   const origin = req.get('origin');
-  return origin ? origin.replace(/\/+$/, '') : '';
+  return origin ? stripTrailingSlashes(origin) : '';
 }
 
 function actorOf(req: Request): string {
@@ -133,7 +160,7 @@ router.post(
 
     const contactEmail =
       body.contactEmail === undefined || body.contactEmail === null ? null : String(body.contactEmail).trim();
-    if (contactEmail && !EMAIL_RE.test(contactEmail)) {
+    if (contactEmail && !isValidContactEmail(contactEmail)) {
       res.status(400).json({ error: 'contactEmail must be a valid email address' });
       return;
     }
