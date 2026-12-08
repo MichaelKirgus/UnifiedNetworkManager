@@ -57,6 +57,9 @@ function validateFilter(filter: unknown): { ok: true; value: RuleFilter } | { ok
   for (const key of ['titleRegex', 'messageRegex'] as const) {
     if (f[key] === undefined || f[key] === null || f[key] === '') continue;
     if (typeof f[key] !== 'string') return { ok: false, error: `"filter.${key}" must be a string` };
+    // Cap the pattern length so a pathological (ReDoS-prone) regex cannot
+    // wedge the dispatch path against long notification titles/messages.
+    if (f[key].length > 200) return { ok: false, error: `"filter.${key}" must be at most 200 characters` };
     try {
       new RegExp(f[key] as string, 'i');
     } catch (e) {
