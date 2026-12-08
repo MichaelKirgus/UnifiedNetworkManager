@@ -632,6 +632,24 @@ export async function renderRadiusConfig(): Promise<Record<string, string>> {
  * actually changed. An empty render (radiusEnabled=false) is a no-op — the last
  * rendered files stay in place and the service simply isn't started by compose.
  */
+
+/**
+ * File modes mirroring radius/entrypoint.sh's chmod_if block — the shared
+ * render volume (/data/radius) must not be looser than the sidecar's own
+ * raddb tree. clients.conf carries NAS shared secrets and sql-unm.conf the
+ * DB password; under the API process umask those would land world-readable.
+ */
+const RENDERED_FILE_MODES: Record<string, number> = {
+  'clients.conf': 0o640,
+  'eap.conf': 0o640,
+  'exec-unm.conf': 0o640,
+  'sql-unm.conf': 0o640,
+  'site-eaptls.conf': 0o644,
+  'radius-user-profile.sh': 0o750,
+  'radius-auth-log.sh': 0o750,
+  [TRUSTED_CA_FILE]: 0o644, // public certificate data only
+};
+
 export async function writeRadiusConfig(): Promise<{ changed: boolean }> {
   const files = await renderRadiusConfig();
   if (Object.keys(files).length === 0) return { changed: false };
@@ -640,13 +658,20 @@ export async function writeRadiusConfig(): Promise<{ changed: boolean }> {
   let changed = false;
   for (const [name, content] of Object.entries(files)) {
     const dest = path.join(RADIUS_CONFIG_PATH, name);
-    if (fs.existsSync(dest) && fs.readFileSync(dest, 'utf8') === content) continue;
+    const mode = RENDERED_FILE_MODES[name];
+    if (fs.existsSync(dest) && fs.readFileSync(dest, 'utf8') === content) {
+      // Content unchanged — but the mode may predate the hardening (or have
+      // drifted); heal it so a re-render never leaves a loose file behind.
+      if (mode !== undefined) fs.chmodSync(dest, mode);
+      continue;
+    }
     const tmp = `${dest}.tmp`;
     fs.writeFileSync(tmp, content);
     fs.renameSync(tmp, dest);
-    // The entrypoint re-chowns everything on sync, but keep the script readable
-    // by freerad even before the first reload.
-    if (name === 'radius-user-profile.sh') fs.chmodSync(dest, 0o750);
+    // The entrypoint re-chowns its raddb copies on sync, but keep the
+    // rendered SOURCES as tight as those copies before the first reload
+    // (clients.conf carries NAS secrets, sql-unm.conf the DB password).
+    if (mode !== undefined) fs.chmodSync(dest, mode);
     changed = true;
   }
   // A cleared radiusTrustedCaPem must remove the rendered file so the entrypoint
