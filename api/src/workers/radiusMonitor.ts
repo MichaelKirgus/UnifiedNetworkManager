@@ -8,7 +8,7 @@ import { PROBE_USERNAME, probeRadius } from '../radius/probe';
 import { RADIUS_CONFIG_PATH } from '../radius/radiusConfig';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
-import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
+import { registerWorkerTrigger, unregisterWorkerTrigger, WorkerTriggerError } from './trigger';
 
 /**
  * RADIUS self-monitoring worker (leader-gated).
@@ -486,6 +486,11 @@ export function startRadiusMonitorWorker(): () => void {
   console.log('[radius-monitor] worker started (probe + auth-fail audit + slave monitoring + revocation mirror every 60s, leader-gated)');
 
   let stopped = false;
+  // Re-entrancy guard: a beat CAN outlast BEAT_MS (N slaves × 15s poll timeout,
+  // sequential, plus bounded retention batches). workers/trigger.ts: "workers
+  // are not re-entrant, and piling up copies of a slow beat is exactly what
+  // saturated prod once" — skip the tick instead of stacking beats.
+  let beatInFlight = false;
 
   const beat = async (): Promise<void> => {
     // No-op while RADIUS is off — the sidecar isn't running and there is no
@@ -519,15 +524,37 @@ export function startRadiusMonitorWorker(): () => void {
     }
   };
 
+  /** Runs one tracked beat — unless the previous one is still going (skip, never stack). */
+  const runBeat = async (): Promise<void> => {
+    if (beatInFlight) {
+      // eslint-disable-next-line no-console
+      console.warn('[radius-monitor] previous beat still running — skipping this cycle');
+      return;
+    }
+    beatInFlight = true;
+    try {
+      await trackBeat('radiusMonitor', beat);
+    } finally {
+      beatInFlight = false;
+    }
+  };
+
   const timer = setInterval(() => {
     if (stopped) return;
-    void trackBeat('radiusMonitor', beat).catch((err) => {
+    void runBeat().catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[radius-monitor] cycle failed:', err);
     });
   }, BEAT_MS);
 
-  registerWorkerTrigger('radiusMonitor', () => trackBeat('radiusMonitor', beat), BEAT_MS);
+  // Manual "Run now" while a scheduled beat is in flight: same non-re-entrancy
+  // contract as triggerWorker's own manual-vs-manual check → 409, not a pile-up.
+  registerWorkerTrigger('radiusMonitor', async () => {
+    if (beatInFlight) {
+      throw new WorkerTriggerError(409, 'a scheduled beat is already running — try again shortly');
+    }
+    await runBeat();
+  }, BEAT_MS);
 
   return () => {
     stopped = true;
