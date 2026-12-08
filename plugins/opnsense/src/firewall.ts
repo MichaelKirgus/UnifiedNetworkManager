@@ -10,12 +10,21 @@
  * unified shape so OPNsense rules can share a table with RouterOS rules on the
  * Firewall page. The API stores that shape verbatim (see api firewallRules
  * ingestion); vendor-specific leftovers go into `extra`.
+ *
+ * Alias resolution is delegated to the shared, vendor-neutral resolver in
+ * `@unm/plugin-sdk` (createAliasResolver) so OPNsense rules expand the same way
+ * every other vendor's do. OPNsense's interface-address aliases (`wanip`,
+ * `opt15ip`, …) are not returned by `alias/search_item`; they are synthesized
+ * from the appliance's interface list (see buildAliasDefsFromRows).
  */
 
 import type { AxiosInstance } from 'axios';
+import { createAliasResolver, pickString } from '@unm/plugin-sdk';
+import type { AliasDef, AliasResolver } from '@unm/plugin-sdk';
 import { OpnsenseApiResult } from './client/http';
 import { get } from './client/http';
 import { searchFilterRules, dNat, sourceNat, oneToOne, npt, searchAliases } from './client/firewall';
+import { getInterfacesInfo } from './client/interfaces';
 
 /** One unified firewall rule row as emitted into `metrics['firewallRules']`. */
 export interface FirewallRuleRow {
@@ -171,40 +180,136 @@ export async function fetchFilterRuleStats(client: AxiosInstance): Promise<Map<s
   return out;
 }
 
-/** Builds the alias-name → resolved-text map (comma-joined address list).
- * Paginated like the rule sets — an un-paginated search returns only OPNsense's
- * default page (~50 rows), silently dropping most aliases on busy appliances. */
-async function buildAliasMap(client: AxiosInstance): Promise<Map<string, string>> {
-  const map = new Map<string, string>();
-  try {
-    for (const row of await fetchAllRows((q) => searchAliases(client, q))) {
-      const name = str(row, 'name');
-      if (!name) continue;
-      // The alias body is `content` on modern appliances (older releases used
-      // `address`) — a comma-separated list of hosts/networks/ports/interface names.
-      const content = str(row, 'content') || str(row, 'address');
-      map.set(name.toLowerCase(), content);
+/** Maps an OPNsense alias `type` token onto the vendor-neutral AliasDef type.
+ * The resolver IGNORES `type` — this mapping is documentation only. */
+function aliasDefType(raw: string): AliasDef['type'] {
+  switch (raw) {
+    case 'host':
+      return 'hosts';
+    case 'network':
+    case 'networkgroup':
+      return 'networks';
+    case 'port':
+      return 'ports';
+    case 'urltable':
+    case 'url':
+    case 'urltable_json':
+      return 'urltable';
+    default:
+      return 'unknown'; // incl. OPNsense's `internal` and anything unrecognized
+  }
+}
+
+/** Pure: alias rows + interface names → AliasDef[] (incl. synthetic `<iface>ip`
+ * defs). Exported for tests.
+ *
+ * The alias body is `content` on modern appliances (older releases used
+ * `address`) — a newline-separated member list. Built-in aliases (bogons,
+ * wanip, …) often carry NO content at all; such rows register their name but
+ * produce no def, and the resolver passes those refs through unchanged (the
+ * prod-verified shape).
+ *
+ * Synthetic interface-address defs (Review Focus #1, prod-verified): OPNsense
+ * rules and port-forwards reference interface addresses as `<iface>ip`
+ * (`wanip`, `opt15ip`, …); these are NOT returned by `alias/search_item`
+ * (prod: `bogons`/`wanip` never resolve), and enrichment already resolves
+ * bare interface tokens to subnet + appliance-self hosts. A real alias with
+ * the same name always wins: its name is registered before the synthetic
+ * pass, and the resolver keeps the FIRST definition for a name. */
+export function buildAliasDefsFromRows(aliasRows: Record<string, unknown>[], interfaceNames: string[]): AliasDef[] {
+  const defs: AliasDef[] = [];
+  const names = new Set<string>();
+  for (const row of aliasRows) {
+    const name = str(row, 'name');
+    if (!name) continue;
+    names.add(name.toLowerCase()); // register even when content is empty — real wins
+    const content = str(row, 'content') || str(row, 'address');
+    if (!content) continue; // built-in / empty alias — resolver passes refs through
+    defs.push({
+      name,
+      members: content.split('\n').map((m) => m.trim()).filter(Boolean),
+      type: aliasDefType(str(row, 'type')),
+    });
+  }
+  for (const iface of interfaceNames) {
+    const n = iface.trim();
+    if (!n) continue;
+    const synth = `${n}ip`;
+    if (names.has(synth.toLowerCase())) continue; // real alias with that name wins
+    names.add(synth.toLowerCase());
+    defs.push({ name: synth, members: [n], type: 'networks' });
+  }
+  return defs;
+}
+
+/** Extracts interface names from an interfaces_info payload. Mirrors the
+ * ifEntries parsing in index.ts (recordset {rows:[…]}, bare array, or an
+ * object keyed by interface name). `identifier` is the field the appliance
+ * uses for the interface name (parseNetworkRows: "the identifier wins over
+ * any other name field"); the rest are fallbacks for other row shapes. */
+function interfaceNamesFromInfo(data: Record<string, unknown>): string[] {
+  const entries: Record<string, unknown>[] = [];
+  if (Array.isArray(data['rows'])) {
+    for (const e of data['rows'] as unknown[]) if (e && typeof e === 'object') entries.push(e as Record<string, unknown>);
+  } else if (Array.isArray(data)) {
+    for (const e of data as unknown[]) if (e && typeof e === 'object') entries.push(e as Record<string, unknown>);
+  } else {
+    for (const v of Object.values(data)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) entries.push(v as Record<string, unknown>);
     }
+  }
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const e of entries) {
+    const n = pickString(e, ['identifier', 'if_descr', 'interface', 'intf', 'if']);
+    if (!n) continue;
+    const key = n.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(n.trim());
+  }
+  return names;
+}
+
+/** Collects the alias defs for the resolver: all aliases (paginated, like the
+ * rule sets) + the appliance's interface names for the synthetic <iface>ip
+ * defs. Fully best-effort — a failing aliases OR interfaces endpoint yields
+ * [] for that half and the other half still resolves (real aliases resolve
+ * without interface names; synthetic defs never appear), never sinking the
+ * firewall snapshot. */
+async function buildAliasDefs(client: AxiosInstance): Promise<AliasDef[]> {
+  let aliasRows: Record<string, unknown>[] = [];
+  let interfaceNames: string[] = [];
+  try {
+    aliasRows = await fetchAllRows((q) => searchAliases(client, q));
   } catch {
     // best-effort — alias resolution is display-only context
   }
-  return map;
+  try {
+    const res = await getInterfacesInfo(client);
+    if (res.ok && res.data && typeof res.data === 'object') {
+      interfaceNames = interfaceNamesFromInfo(res.data as Record<string, unknown>);
+    }
+  } catch {
+    // best-effort — no interface names → no synthetic defs; real aliases still resolve
+  }
+  return buildAliasDefsFromRows(aliasRows, interfaceNames);
 }
 
-/** Resolves an alias name to its address text (lowercased lookup), else undefined. */
-function resolveAlias(aliases: Map<string, string>, value: string): string | undefined {
-  if (!value) return undefined;
-  // A rule may reference a single alias or a comma list of them — resolve each part.
-  const parts = value.split(',').map((p) => p.trim()).filter(Boolean);
-  const resolved = parts.map((p) => aliases.get(p.toLowerCase()) ?? p).join(', ');
-  return resolved === value ? undefined : resolved; // only report when it actually changed
-}
+/** Sets extra[key] to the resolved alias text — but only when resolution
+ * actually changed the value (unknown refs pass through unchanged), matching
+ * the old resolveAlias semantics so consumers never see no-op resolved* keys. */
+const setResolved = (extra: Record<string, unknown>, key: 'resolvedSource' | 'resolvedDest', value: string, resolver: AliasResolver): void => {
+  if (!value) return;
+  const resolved = resolver.resolveRef(value);
+  if (resolved !== value) extra[key] = resolved; // only when it actually changed (matches old semantics)
+};
 
 /** Maps one OPNsense filter-rule row onto the unified shape. */
-function mapFilterRule(
+export function mapFilterRule(
   row: Record<string, unknown>,
   position: number,
-  aliases: Map<string, string>,
+  resolver: AliasResolver,
   stats?: Map<string, { packets: number | null; bytes: number | null; states: number | null }>
 ): FirewallRuleRow | null {
   const uuid = str(row, 'uuid');
@@ -216,10 +321,8 @@ function mapFilterRule(
   for (const k of ['family', 'direction', 'log', 'tag', 'quick', 'state']) {
     if (row[k] !== undefined && row[k] !== '') extra[k] = row[k];
   }
-  const rs = resolveAlias(aliases, sourceIp);
-  if (rs) extra['resolvedSource'] = rs;
-  const rd = resolveAlias(aliases, destIp);
-  if (rd) extra['resolvedDest'] = rd;
+  setResolved(extra, 'resolvedSource', sourceIp, resolver);
+  setResolved(extra, 'resolvedDest', destIp, resolver);
   return {
     ruleType: 'filter',
     vendorRuleId: uuid,
@@ -242,16 +345,22 @@ function mapFilterRule(
 /** Maps one OPNsense DNAT (port-forward) row. This model uses FLAT dotted keys
  * (`source.network`, `destination.port`, …); the forwarded-to server is `target`
  * (+ hyphenated `local-port`). */
-function mapDnatRule(row: Record<string, unknown>, position: number): FirewallRuleRow | null {
+export function mapDnatRule(row: Record<string, unknown>, position: number, resolver: AliasResolver): FirewallRuleRow | null {
   const uuid = str(row, 'uuid');
   if (!uuid) return null;
   // Combine the network + address parts (either may be empty).
   const sourceIp = [str(row, 'source.network'), str(row, 'source.address')].filter(Boolean).join(' ');
   const destIp = [str(row, 'destination.network'), str(row, 'destination.address')].filter(Boolean).join(' ');
   const extra: Record<string, unknown> = { uuid };
+  setResolved(extra, 'resolvedSource', sourceIp, resolver);
+  setResolved(extra, 'resolvedDest', destIp, resolver);
   // The forwarded-to server (IP or alias) + its port — the heart of a port forward.
+  // Aliases (incl. synthetic <iface>ip) expand in place: 'opt15ip' → 'opt15'.
   const target = str(row, 'target');
-  if (target) extra['forwardTo'] = target;
+  if (target) {
+    const rt = resolver.resolveRef(target);
+    extra['forwardTo'] = rt !== target ? rt : target;
+  }
   const localPort = str(row, 'local-port');
   if (localPort) extra['forwardPort'] = localPort;
   return {
@@ -273,12 +382,16 @@ function mapDnatRule(row: Record<string, unknown>, position: number): FirewallRu
 }
 
 /** Maps one OPNsense source-NAT row (flat fields; uses `enabled`, not `disabled`). */
-function mapSourceNatRule(row: Record<string, unknown>, position: number): FirewallRuleRow | null {
+export function mapSourceNatRule(row: Record<string, unknown>, position: number, resolver: AliasResolver): FirewallRuleRow | null {
   const uuid = str(row, 'uuid');
   if (!uuid) return null;
   const extra: Record<string, unknown> = { uuid };
-  const target = str(row, 'target'); // the translated source address ('wanip'/'*' = auto/masquerade)
-  if (target) extra['snatAddress'] = target === '*' ? 'auto' : target;
+  setResolved(extra, 'resolvedSource', str(row, 'source_net'), resolver);
+  setResolved(extra, 'resolvedDest', str(row, 'destination_net'), resolver);
+  // The translated source address ('wanip'/'*' = auto/masquerade) — aliases
+  // (incl. synthetic <iface>ip) expand in place: 'wanip' → 'wan'.
+  const target = str(row, 'target');
+  if (target) extra['snatAddress'] = target === '*' ? 'auto' : resolver.resolveRef(target);
   return {
     ruleType: 'snat',
     vendorRuleId: uuid,
@@ -298,11 +411,13 @@ function mapSourceNatRule(row: Record<string, unknown>, position: number): Firew
 }
 
 /** Maps one OPNsense one-to-one NAT row (external IP ↔ internal host). */
-function mapOneToOneRule(row: Record<string, unknown>, position: number): FirewallRuleRow | null {
+export function mapOneToOneRule(row: Record<string, unknown>, position: number, resolver: AliasResolver): FirewallRuleRow | null {
   const uuid = str(row, 'uuid');
   if (!uuid) return null;
   const extra: Record<string, unknown> = { uuid };
   if (row['no_rdr'] !== undefined && row['no_rdr'] !== '') extra['noRdr'] = row['no_rdr'];
+  setResolved(extra, 'resolvedSource', str(row, 'external'), resolver);
+  setResolved(extra, 'resolvedDest', str(row, 'internal'), resolver);
   return {
     ruleType: 'one-to-one',
     vendorRuleId: uuid,
@@ -322,10 +437,12 @@ function mapOneToOneRule(row: Record<string, unknown>, position: number): Firewa
 }
 
 /** Maps one OPNsense NPT (IPv6 prefix translation) row. */
-function mapNptRule(row: Record<string, unknown>, position: number): FirewallRuleRow | null {
+export function mapNptRule(row: Record<string, unknown>, position: number, resolver: AliasResolver): FirewallRuleRow | null {
   const uuid = str(row, 'uuid');
   if (!uuid) return null;
   const extra: Record<string, unknown> = { uuid };
+  setResolved(extra, 'resolvedSource', str(row, 'external'), resolver);
+  setResolved(extra, 'resolvedDest', str(row, 'internal'), resolver);
   return {
     ruleType: 'npt',
     vendorRuleId: uuid,
@@ -356,7 +473,11 @@ export async function collectFirewallRules(
   client: AxiosInstance,
   stats?: Map<string, { packets: number | null; bytes: number | null; states: number | null }>
 ): Promise<FirewallRuleRow[]> {
-  const aliases = await buildAliasMap(client);
+  // Vendor-neutral alias resolution via the SDK resolver: real aliases (from
+  // alias/search_item) + synthetic <iface>ip defs (from interfaces_info).
+  // Both halves are best-effort — a failing endpoint degrades to pass-through,
+  // never sinks the snapshot (see buildAliasDefs).
+  const resolver = createAliasResolver(await buildAliasDefs(client));
 
   // Fetch all five rule sets in parallel; each is independent.
   const [filterRes, dnatRes, snatRes, o2oRes, nptRes] = await Promise.allSettled([
@@ -376,11 +497,11 @@ export async function collectFirewallRules(
     });
   };
 
-  pushSet(filterRes, (r, i) => mapFilterRule(r, i, aliases, stats));
-  pushSet(dnatRes, mapDnatRule);
-  pushSet(snatRes, mapSourceNatRule);
-  pushSet(o2oRes, mapOneToOneRule);
-  pushSet(nptRes, mapNptRule);
+  pushSet(filterRes, (r, i) => mapFilterRule(r, i, resolver, stats));
+  pushSet(dnatRes, (r, i) => mapDnatRule(r, i, resolver));
+  pushSet(snatRes, (r, i) => mapSourceNatRule(r, i, resolver));
+  pushSet(o2oRes, (r, i) => mapOneToOneRule(r, i, resolver));
+  pushSet(nptRes, (r, i) => mapNptRule(r, i, resolver));
 
   return rows;
 }
