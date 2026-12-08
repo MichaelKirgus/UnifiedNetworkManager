@@ -22,11 +22,13 @@ import { registerWorkerTrigger, unregisterWorkerTrigger, WorkerTriggerError } fr
  *      1812, has loaded its config, and recognizes UNM's source IP (FreeRADIUS
  *      silently drops requests from unknown clients). Consecutive failures
  *      escalate to a notification (warning after WARN_STREAK, critical after
- *      CRIT_STREAK); recovery resolves it. On the transition INTO critical with
- *      a TIMEOUT (requests dropped entirely — e.g. a stale client table left by
- *      a bad HUP), the worker also writes a restart marker into the shared
- *      render dir; the sidecar's entrypoint consumes it and gracefully restarts
- *      radiusd, which re-loads the correct on-disk config (auto-recovery).
+ *      CRIT_STREAK); recovery resolves it. While the probe is critical with a
+ *      TIMEOUT (requests dropped entirely — e.g. a stale client table left by
+ *      a bad HUP), the worker writes a restart marker into the shared render
+ *      dir — re-written at most every ~6 min so a sustained outage keeps asking
+ *      for restarts; the sidecar's entrypoint consumes it and gracefully
+ *      restarts radiusd, which re-loads the correct on-disk config
+ *      (auto-recovery).
  *      The latest outcome is stored in radius_monitor_state for GET /radius/status + the webapp.
  *   2. AUTH-FAIL AUDIT — rlm_sql writes one radpostauth row per completed auth
  *      attempt (ACCEPT and REJECT). This worker scans NEW rows past its cursor:
@@ -62,6 +64,13 @@ const WARN_STREAK = 3;
 const CRIT_STREAK = 6;
 /** Marker file consumed by the sidecar entrypoint → graceful radiusd restart. */
 const RADIUS_RESTART_MARKER = '.unm-restart-radius';
+/**
+ * Rate limit for the restart marker: while the probe STAYS critical the marker
+ * is re-written no more often than this ("at most one forced restart per ~6
+ * min" — 6 failed beats × BEAT_MS). Without it, a sustained outage gets exactly
+ * one restart request per escalation episode.
+ */
+const RESTART_MARKER_MIN_INTERVAL_MS = 6 * 60_000;
 /** A reject re-notifies only after this long — dedupe in between. */
 const AUTH_FAIL_REFIRE_MS = 15 * 60_000;
 /** Max radpostauth rows fetched per scan (a burst of failures must not stall the beat). */
@@ -73,6 +82,8 @@ const SLAVE_EVENT_LIMIT = 500;
 
 let failStreak = 0;
 let probeConditionOpen = false;
+/** When the restart marker was last written (0 = never; in-memory like failStreak — an API restart clears it, which is fine: the sidecar consumes whatever marker exists on boot). */
+let lastRestartMarkerAt = 0;
 /** username → last time a reject notification was emitted/refreshed. */
 const lastFailNotifyAt = new Map<string, number>();
 /** targetId → consecutive failed slave polls (in-memory, like failStreak). */
@@ -395,9 +406,19 @@ async function runProbe(): Promise<void> {
   // Auto-recovery channel (sidecar entrypoint): a TIMEOUT means radiusd is
   // dropping UNM's requests entirely — most often a stale/corrupt in-memory
   // client table left behind by a bad HUP reconfiguration (observed live). The
-  // on-disk config is correct, so a fresh full load fixes it. Written only on
-  // the transition INTO critical streak → at most one forced restart per ~6 min.
-  if (failStreak === CRIT_STREAK && result.outcome === 'timeout') {
+  // on-disk config is correct, so a fresh full load fixes it. The entrypoint
+  // consumes the marker once; while the probe STAYS critical the marker is
+  // re-written at most once per RESTART_MARKER_MIN_INTERVAL_MS. The old
+  // strict-equality gate only matched the transition INTO critical — during a
+  // sustained outage (failStreak 6, 7, 8…) the sidecar got ONE restart request.
+  if (
+    failStreak >= CRIT_STREAK &&
+    result.outcome === 'timeout' &&
+    Date.now() - lastRestartMarkerAt >= RESTART_MARKER_MIN_INTERVAL_MS
+  ) {
+    // Stamp at attempt time: a failed write (non-docker layout) is rate-limited
+    // too, so the warn below can't fire on every beat during an outage.
+    lastRestartMarkerAt = Date.now();
     try {
       fs.writeFileSync(path.join(RADIUS_CONFIG_PATH, RADIUS_RESTART_MARKER), new Date().toISOString());
       console.log('[radius-monitor] probe critical — requested sidecar restart via marker file');
