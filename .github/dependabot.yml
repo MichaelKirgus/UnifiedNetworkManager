@@ -3,6 +3,13 @@
 # The repo has NO npm workspaces: every package.json is installed independently
 # (see the CI install loops), so each directory needs its own entry. Adding a new
 # workspace means adding one more `npm` block here.
+#
+# Ignore policy: MAJOR-version bumps of core tooling are deliberate, repo-wide
+# decisions, not per-directory Dependabot PRs. typescript 7 is the native
+# (Go) rewrite and @types/node 26 would mismatch the Node 24 runtime (root
+# engines ">=24 <25"), so both are ignored at the semver-major level; routine
+# minor/patch updates still flow through the group below. The same applies to
+# the webapp build tools (vite, @vitejs/plugin-react, @dnd-kit/sortable).
 version: 2
 updates:
   # GitHub Actions — daily, because action SHAs are pinned in the workflows and
@@ -19,6 +26,12 @@ updates:
     directory: "/"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -28,6 +41,12 @@ updates:
     directory: "/api"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -37,6 +56,18 @@ updates:
     directory: "/webapp"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vite"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/plugin-react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@dnd-kit/sortable"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -46,6 +77,12 @@ updates:
     directory: "/mcp"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -55,6 +92,12 @@ updates:
     directory: "/packages/plugin-sdk"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -64,6 +107,12 @@ updates:
     directory: "/packages/snmp-client"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -73,6 +122,12 @@ updates:
     directory: "/packages/lancom-shared"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -82,6 +137,12 @@ updates:
     directory: "/packages/plugin-test-kit"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -91,6 +152,12 @@ updates:
     directory: "/plugins/basic-notifications"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -100,6 +167,12 @@ updates:
     directory: "/plugins/basic-auth"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -109,6 +182,12 @@ updates:
     directory: "/plugins/docker"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -118,6 +197,12 @@ updates:
     directory: "/plugins/fbox"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -127,6 +212,12 @@ updates:
     directory: "/plugins/file-repo"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -136,6 +227,12 @@ updates:
     directory: "/plugins/flow-collector"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -145,6 +242,12 @@ updates:
     directory: "/plugins/generic-http"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -154,6 +257,12 @@ updates:
     directory: "/plugins/generic-ntp"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -163,6 +272,12 @@ updates:
     directory: "/plugins/generic-snmp"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -172,6 +287,12 @@ updates:
     directory: "/plugins/generic-ssh"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -181,6 +302,12 @@ updates:
     directory: "/plugins/icmp"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -190,6 +317,12 @@ updates:
     directory: "/plugins/ix-truenas"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -199,6 +332,12 @@ updates:
     directory: "/plugins/lancom-lcos"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -208,6 +347,12 @@ updates:
     directory: "/plugins/lancom-lx"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -217,6 +362,12 @@ updates:
     directory: "/plugins/lancom-sx"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -226,6 +377,12 @@ updates:
     directory: "/plugins/mailcow"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -235,6 +392,12 @@ updates:
     directory: "/plugins/mikrotik-routeros"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -244,6 +407,12 @@ updates:
     directory: "/plugins/mikrotik-swos"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -253,6 +422,12 @@ updates:
     directory: "/plugins/openwrt"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -262,6 +437,12 @@ updates:
     directory: "/plugins/opnsense"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -271,6 +452,12 @@ updates:
     directory: "/plugins/secrets-provider"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -280,6 +467,12 @@ updates:
     directory: "/plugins/web-fetch"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
@@ -289,6 +482,12 @@ updates:
     directory: "/plugins/zabbix"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dependencies:
         # no dependency-type → groups production AND development deps together
