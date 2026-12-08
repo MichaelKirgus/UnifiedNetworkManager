@@ -114,6 +114,9 @@ function normalizeInput(input: RetentionPolicyInput): {
   if (input.namePattern !== undefined && input.namePattern !== null) {
     const p = String(input.namePattern).trim();
     if (!p) throw new RetentionError(400, 'namePattern must be a non-empty regex');
+    // Cap the pattern length so a pathological (ReDoS-prone) pattern cannot
+    // wedge the sweep worker against long file names.
+    if (p.length > 200) throw new RetentionError(400, 'namePattern must be at most 200 characters');
     try {
       // eslint-disable-next-line no-new
       new RegExp(p);
