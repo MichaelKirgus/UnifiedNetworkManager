@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, EyeOff, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Server, ShieldOff, Trash2 } from 'lucide-react';
+import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, EyeOff, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { PageTabs, type PageTab } from '../components/PageTabs';
 import { DialogShell } from '../components/DialogShell';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
@@ -133,6 +134,13 @@ const RADIUS_CAPABILITY = 'radius';
 
 /** localStorage key for "show the EAP-TLS client-cert section even without a radius plugin". */
 const WIFI_FORCE_SHOW_KEY = 'unm.wifiCerts.forceShow';
+
+/**
+ * Page tabs — one per view group (shared PageTabs design, same as Flows/Mail).
+ * The page used to stack all five sections in one long scroll; each now gets
+ * its own tab. Tab visibility mirrors each section's own gate (see Radius()).
+ */
+type RadiusTab = 'status' | 'slaves' | 'nas' | 'profiles' | 'certs';
 
 function readWifiForceShow(): boolean {
   try {
@@ -637,20 +645,18 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
   ];
 
   return (
-    <section className="mb-6 space-y-3">
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
-          <KeyRound className="h-4 w-4" /> Client certificates (EAP-TLS)
+        <div className="flex flex-wrap items-center gap-2">
           {!radiusLoaded && (
             <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">no RADIUS plugin</span>
           )}
-        </h2>
-        <div className="flex flex-wrap items-center gap-2">
           {!radiusLoaded && (
             <button type="button" onClick={onHide} title="Hide this section again — it reappears automatically when a RADIUS plugin is loaded" className="rounded-md border px-2.5 py-1 text-[10px] font-medium hover:bg-muted/40">
               Hide
             </button>
           )}
+        </div>
         {canManage && (
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => setTemplatesOpen(true)} title="Reusable enrollment presets — fill the form with one click" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
@@ -671,7 +677,6 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
             </button>
           </div>
         )}
-        </div>
       </div>
 
       {/* CA chain health — the guard that keeps issued certs valid. */}
@@ -872,7 +877,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
           />
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -1148,18 +1153,7 @@ function RadiusStatusSection() {
   );
 
   return (
-    <section className="mb-6 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
-          <Activity className="h-4 w-4" /> RADIUS server status
-        </h2>
-        {probe && probe.lastProbeAt && (
-          <span className="text-[10px] text-faint" title={probe.detail ?? undefined}>
-            last probe {formatDateTime(probe.lastProbeAt)}
-          </span>
-        )}
-      </div>
-
+    <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
         {probeChip}
         {!status?.enabled && (
@@ -1174,6 +1168,11 @@ function RadiusStatusSection() {
                 ? `Sidecar alive — answered with ${probe.packetType}. The EAP-only site rejects the plain test request, which is exactly what proves it is up and loaded its config.`
                 : probe.detail ?? 'Probe failing.'}
         </span>
+        {probe && probe.lastProbeAt && (
+          <span className="text-[10px] text-faint" title={probe.detail ?? undefined}>
+            last probe {formatDateTime(probe.lastProbeAt)}
+          </span>
+        )}
         <span className="ml-auto flex items-center gap-2 text-[10px] text-faint">
           last 24h: <span className="font-medium text-secondary">{status?.last24h.accepts ?? 0} accepted</span> ·{' '}
           <span className={status && status.last24h.rejects > 0 ? 'font-medium text-warning-fg' : 'text-secondary'}>{status?.last24h.rejects ?? 0} rejected</span>
@@ -1223,7 +1222,7 @@ function RadiusStatusSection() {
         autoRefresh={{ intervalMs: 30_000, queries: [table] }}
         emptyMessage={`No auth attempts logged yet${filter !== 'all' ? ` for this filter` : ''}.`}
       />
-    </section>
+    </div>
   );
 }
 
@@ -1333,17 +1332,12 @@ function RadiusSlavesSection() {
   ];
 
   return (
-    <section className="mb-6 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
-          <Server className="h-4 w-4" /> Failover slaves
-        </h2>
-        {slavesQuery.data && (
-          <span className="text-[10px] text-faint">
-            polled every 60s by the monitor worker · mirror of each slave's auth log (best-effort)
-          </span>
-        )}
-      </div>
+    <div className="space-y-3">
+      {slavesQuery.data && (
+        <p className="text-[10px] text-faint">
+          Polled every 60s by the monitor worker · mirror of each slave's auth log (best-effort).
+        </p>
+      )}
 
       {slaves.length === 0 ? (
         <div className="rounded-lg border p-3 text-[11px] text-secondary">
@@ -1403,7 +1397,7 @@ function RadiusSlavesSection() {
           })}
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -1516,20 +1510,19 @@ function RadiusNasClientsSection() {
   ];
 
   return (
-    <section className="mb-6 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
-          <KeyRound className="h-4 w-4" /> RADIUS NAS clients
+    <div className="space-y-3">
+      {(!radiusLoaded || canWrite) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {!radiusLoaded && (
             <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">no RADIUS plugin</span>
           )}
-        </h2>
-        {canWrite && (
-          <button type="button" onClick={() => setDialog({ mode: 'create' })} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
-            <Plus className="h-3.5 w-3.5" /> Add NAS client
-          </button>
-        )}
-      </div>
+          {canWrite && (
+            <button type="button" onClick={() => setDialog({ mode: 'create' })} className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+              <Plus className="h-3.5 w-3.5" /> Add NAS client
+            </button>
+          )}
+        </div>
+      )}
 
       <p className="text-[11px] text-faint">
         Access points and gateways allowed to send RADIUS requests (EAP-TLS) to the UNM RADIUS server. The shared secret is picked from your installed
@@ -1598,7 +1591,7 @@ function RadiusNasClientsSection() {
           />
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -1921,20 +1914,19 @@ function RadiusUserProfilesSection() {
   ];
 
   return (
-    <section className="mb-6 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
-          <Network className="h-4 w-4" /> RADIUS user profiles
+    <div className="space-y-3">
+      {(!radiusLoaded || canWrite) && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {!radiusLoaded && (
             <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">no RADIUS plugin</span>
           )}
-        </h2>
-        {canWrite && (
-          <button type="button" onClick={() => setDialog({ mode: 'create' })} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
-            <Plus className="h-3.5 w-3.5" /> Add profile
-          </button>
-        )}
-      </div>
+          {canWrite && (
+            <button type="button" onClick={() => setDialog({ mode: 'create' })} className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+              <Plus className="h-3.5 w-3.5" /> Add profile
+            </button>
+          )}
+        </div>
+      )}
 
       <p className="text-[11px] text-faint">
         Per-client RADIUS reply attributes for 802.1X / EAP-TLS sessions (WiFi and wired alike) — keyed by the client certificate's serial.
@@ -2003,7 +1995,7 @@ function RadiusUserProfilesSection() {
           />
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -2260,9 +2252,44 @@ function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: Rad
  * Serves 802.1X for WiFi EAP-TLS AND wired clients: server self-monitoring +
  * auth-fail audit trail, the NAS client allowlist, per-user reply profiles and
  * the CA-issued client certificates. Gated on radius:read (route guard); the
- * individual sections additionally respect radius:write / ca:manage.
+ * individual tabs additionally respect radius:write / ca:manage.
+ *
+ * Layout: shared PageTabs (same design as Flows/Mail) — one tab per view group
+ * instead of one long scroll. Tab visibility mirrors each section's own gate:
+ * Status/Failover slaves need a loaded 'radius' plugin; NAS clients / user
+ * profiles show when the plugin is loaded OR rows already exist; the certs tab
+ * always exists (WifiCertsSection falls back to a hint card without a plugin).
  */
 export default function Radius() {
+  const canRead = can('radius:read');
+  const [tab, setTab] = useState<RadiusTab>('status');
+
+  // Tab-visibility mirrors of the sections' own gates. The queries reuse the
+  // sections' query keys (['plugins'], ['radiusNasClients'],
+  // ['radiusUserProfiles']) — react-query dedupes identical keys, so these add
+  // no extra network traffic beyond what the sections already fetch.
+  const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins, staleTime: 5 * 60_000 });
+  const radiusLoaded = (pluginsQuery.data ?? []).some((p) => (p.capabilities ?? []).includes(RADIUS_CAPABILITY));
+  const nasClientsQuery = useQuery({ queryKey: ['radiusNasClients'], queryFn: () => api.radiusNasClients(), enabled: canRead });
+  const profilesQuery = useQuery({ queryKey: ['radiusUserProfiles'], queryFn: () => api.radiusUserProfiles(), enabled: canRead });
+
+  const tabs: Array<PageTab<RadiusTab>> = [];
+  if (radiusLoaded) {
+    tabs.push({ id: 'status', label: 'Status', icon: <Activity className="h-3.5 w-3.5" /> });
+    tabs.push({ id: 'slaves', label: 'Failover slaves', icon: <Server className="h-3.5 w-3.5" /> });
+  }
+  if (radiusLoaded || (nasClientsQuery.data ?? []).length > 0) {
+    tabs.push({ id: 'nas', label: 'NAS clients', icon: <Router className="h-3.5 w-3.5" />, count: (nasClientsQuery.data ?? []).length || null });
+  }
+  if (radiusLoaded || (profilesQuery.data ?? []).length > 0) {
+    tabs.push({ id: 'profiles', label: 'User profiles', icon: <Network className="h-3.5 w-3.5" />, count: (profilesQuery.data ?? []).length || null });
+  }
+  tabs.push({ id: 'certs', label: 'Client certificates', icon: <KeyRound className="h-3.5 w-3.5" /> });
+
+  // If the active tab's gate goes away (plugin unloaded, last row deleted),
+  // fall back to the first visible tab instead of rendering an empty pane.
+  const activeTab = tabs.some((t) => t.id === tab) ? tab : tabs[0].id;
+
   return (
     <Layout title="RADIUS">
       <p className="mb-4 text-xs text-muted-foreground">
@@ -2272,11 +2299,12 @@ export default function Radius() {
         certificates. Device TLS endpoints and SSH host keys live on the{' '}
         <a href="/certificates" className="font-medium text-primary underline-offset-2 hover:underline">Certificates</a> page.
       </p>
-      <RadiusStatusSection />
-      <RadiusSlavesSection />
-      <RadiusNasClientsSection />
-      <RadiusUserProfilesSection />
-      <WifiCertsSection />
+      <PageTabs tabs={tabs} value={activeTab} onChange={setTab} />
+      {activeTab === 'status' && <RadiusStatusSection />}
+      {activeTab === 'slaves' && <RadiusSlavesSection />}
+      {activeTab === 'nas' && <RadiusNasClientsSection />}
+      {activeTab === 'profiles' && <RadiusUserProfilesSection />}
+      {activeTab === 'certs' && <WifiCertsSection />}
     </Layout>
   );
 }
