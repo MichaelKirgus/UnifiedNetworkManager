@@ -23,7 +23,15 @@ import { enrollEapTlsClient, EnrollValidationError } from './enroll';
 import { encryptKeyPem } from './keyVault';
 import { registerLeaf } from './registry';
 
-/** Mirrors a successful CA revocation into revoked_serials (per-auth enforcement). */
+/**
+ * Mirrors a successful CA revocation into revoked_serials (per-auth enforcement).
+ *
+ * Fail-open ON PURPOSE: this runs AFTER the CA-side revoke succeeded, and a DB
+ * hiccup here must not turn an already-applied revocation into a failed plan
+ * step. The trade-off: a missed mirror row would let a revoked client keep
+ * authenticating — so ca/revokeReconcile.ts re-mirrors every revoked serial
+ * from the registries on each monitor beat (~60s), bounding the exposure.
+ */
 export async function recordRevokedSerial(serial: string, subject = ''): Promise<void> {
   try {
     await pool.query(

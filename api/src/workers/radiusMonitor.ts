@@ -1,5 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { reconcileRevokedSerials } from '../ca/revokeReconcile';
 import { pool } from '../db';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { emitNotification, resolveNotificationsByDedupeKeys } from '../notifications';
@@ -12,7 +13,7 @@ import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 /**
  * RADIUS self-monitoring worker (leader-gated).
  *
- * Three jobs on one coarse beat:
+ * Four jobs on one coarse beat:
  *   1. PROBE — UNM checks its own FreeRADIUS sidecar the same way a device is
  *      checked: every cycle it sends ONE test Access-Request from the internal
  *      probe client (radius_probe_client, rendered into clients.conf by the API)
@@ -43,6 +44,13 @@ import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
  *      mirror is best-effort: the slave's own radpostauth stays authoritative.
  *      Consecutive poll failures escalate like the local probe; recovery
  *      resolves. Mirrored rows are pruned with the same retention setting.
+ *   4. REVOCATION MIRROR — revoked_serials is the sidecar's ONLY per-auth
+ *      enforcement list (step-ca exposes no CRL/OCSP), and its writer
+ *      (ca/mutations.ts recordRevokedSerial) is deliberately fail-open: a
+ *      transient DB error during a revocation would otherwise leave a revoked
+ *      client authenticating forever. Every beat re-mirrors revoked serials
+ *      from wifi_client_certs + ca_certificates (insert-only), so drift
+ *      self-heals within one beat (~60s).
  *
  * The worker is a no-op while `radiusEnabled` is off — nothing to monitor.
  */
@@ -475,7 +483,7 @@ async function scanAuthLog(): Promise<void> {
 export function startRadiusMonitorWorker(): () => void {
   initWorker('radiusMonitor', LEADER_KEYS.radiusMonitor);
   // eslint-disable-next-line no-console
-  console.log('[radius-monitor] worker started (probe + auth-fail audit + slave monitoring every 60s, leader-gated)');
+  console.log('[radius-monitor] worker started (probe + auth-fail audit + slave monitoring + revocation mirror every 60s, leader-gated)');
 
   let stopped = false;
 
@@ -497,6 +505,17 @@ export function startRadiusMonitorWorker(): () => void {
     } catch (err) {
       // Slave monitoring is best-effort — it must never kill the probe cadence.
       console.error('[radius-monitor] slave polling failed:', err);
+    }
+    try {
+      // Job 4 — heal drift in the revoked_serials enforcement list (its writer
+      // is fail-open by design). Insert-only; a no-op in steady state.
+      const healed = await reconcileRevokedSerials();
+      if (healed > 0) {
+        console.warn(`[radius-monitor] healed ${healed} revoked serial(s) missing from the enforcement list (revoked_serials)`);
+      }
+    } catch (err) {
+      // Must never kill the probe cadence — the next beat retries.
+      console.error('[radius-monitor] revocation reconciliation failed:', err);
     }
   };
 
