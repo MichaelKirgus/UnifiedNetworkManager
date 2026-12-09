@@ -1,6 +1,6 @@
 # Firewall alias resolution — vendor-neutral design
 
-Date: 2026-12-08 · Status: draft (awaiting approval) · Scope: small–medium
+Date: 2026-12-08 · Status: approved (2026-12-08) · Scope: small–medium
 
 ## Intent & why
 
