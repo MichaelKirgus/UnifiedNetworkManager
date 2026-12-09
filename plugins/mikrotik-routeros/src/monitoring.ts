@@ -14,7 +14,8 @@
 
 import { createHash } from 'crypto';
 import type { MetricDescriptor, CertificateRow } from '@unm/plugin-sdk';
-import { CounterTracker, TtlCache, buildDeviceTimeInfo, collectDeviceCertificates, parseProbeTarget } from '@unm/plugin-sdk';
+import { CounterTracker, TtlCache, buildDeviceTimeInfo, collectDeviceCertificates, parseProbeTarget, createAliasResolver } from '@unm/plugin-sdk';
+import type { AliasDef, AliasResolver } from '@unm/plugin-sdk';
 import { RouterOsClient, rosNumber, rosString, parseCidr, parseSpeedBitsPerSec } from './routerosClient';
 
 export interface RouterOsOptions {
@@ -300,19 +301,50 @@ function deriveIpVersion(src: string, dst: string): 'v4' | 'v6' | 'both' {
   return 'both'; // mixed families in one rule
 }
 
-/** Expands a comma list of address-list names into name → contents entries. */
-function expandAddressLists(lists: Map<string, string[]>, raw: string | undefined): Record<string, string[]> {
-  if (!raw) return {};
-  const out: Record<string, string[]> = {};
-  for (const name of raw.split(',').map((n) => n.trim()).filter(Boolean)) {
-    const contents = lists.get(name);
-    if (contents) out[name] = contents; // unknown list → omitted (best-effort)
+/** Builds the vendor-neutral alias defs from /ip/firewall/address-list rows.
+ * Rows are grouped by lowercased `list` name (first-seen order) and each row's
+ * comma-separated `address` is split into members and CONCATENATED into one
+ * def — RouterOS allows the same list across multiple rows, and the old
+ * per-row map.set overwrite lost all but the last row's addresses. Rows
+ * without `list`/`address` are skipped; RouterOS lists are untyped, so no
+ * `type` field is emitted (the resolver ignores it anyway). */
+export function buildAddressListDefs(raw: unknown): AliasDef[] {
+  const defs: AliasDef[] = [];
+  const byName = new Map<string, AliasDef>(); // lowercased name → def (first-seen order)
+  if (!Array.isArray(raw)) return defs;
+  for (const row of raw) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const name = rosString(r, ['list']);
+    const address = rosString(r, ['address']);
+    if (!name || !address) continue;
+    const key = name.trim().toLowerCase();
+    let def = byName.get(key);
+    if (!def) {
+      def = { name, members: [] };
+      byName.set(key, def);
+      defs.push(def);
+    }
+    // `address` is a comma-separated list of IPs/CIDRs; trim + drop empties.
+    for (const member of address.split(',')) {
+      const m = member.trim();
+      if (m) def.members.push(m);
+    }
   }
-  return out;
+  return defs;
+}
+
+/** Sets extra[key] to the resolved alias text — only when resolution actually
+ * changed the value (unknown refs pass through unchanged), so consumers never
+ * see no-op resolved* keys. Mirrors the OPNsense adapter's setResolved. */
+function setResolved(extra: Record<string, unknown>, key: 'resolvedSource' | 'resolvedDest', value: string | undefined, resolver: AliasResolver | undefined): void {
+  if (!value || !resolver) return;
+  const resolved = resolver.resolveRef(value);
+  if (resolved !== value) extra[key] = resolved;
 }
 
 /** Maps one /ip/firewall/filter row onto the unified shape. */
-function parseFilterRule(row: Record<string, unknown>, position: number, addrLists?: Map<string, string[]>): RosFirewallRuleRow | null {
+export function parseFilterRule(row: Record<string, unknown>, position: number, resolver?: AliasResolver): RosFirewallRuleRow | null {
   const id = rosString(row, ['.id']);
   if (!id) return null;
   const extra: Record<string, unknown> = { chain: rosString(row, ['chain']) ?? '' };
@@ -320,12 +352,12 @@ function parseFilterRule(row: Record<string, unknown>, position: number, addrLis
     const v = rosString(row, [k]);
     if (v) extra[k] = v;
   }
-  // Expand referenced address lists to their contents — the Firewall page uses
-  // these for cross-device resolution (a list name alone is not intuitive).
-  const srcLists = expandAddressLists(addrLists ?? new Map(), rosString(row, ['src-address-list']));
-  if (Object.keys(srcLists).length > 0) extra['srcAddressLists'] = srcLists;
-  const dstLists = expandAddressLists(addrLists ?? new Map(), rosString(row, ['dst-address-list']));
-  if (Object.keys(dstLists).length > 0) extra['dstAddressLists'] = dstLists;
+  // Resolve referenced address lists to their contents via the shared SDK
+  // resolver — the Firewall page uses these for cross-device resolution (a
+  // list name alone is not intuitive). Unified resolvedSource/resolvedDest
+  // keys; unknown list names pass through inside the resolved text.
+  setResolved(extra, 'resolvedSource', rosString(row, ['src-address-list']), resolver);
+  setResolved(extra, 'resolvedDest', rosString(row, ['dst-address-list']), resolver);
   // Live hit counters — free in the same response; surfaced as first-class columns.
   const packets = rosNumber(row, ['packets']) ?? null;
   const bytes = rosNumber(row, ['bytes']) ?? null;
@@ -352,7 +384,7 @@ function parseFilterRule(row: Record<string, unknown>, position: number, addrLis
 }
 
 /** Maps one /ip/firewall/nat row (chain srcnat → snat, dstnat → dnat). */
-function parseNatRule(row: Record<string, unknown>, position: number, addrLists?: Map<string, string[]>): RosFirewallRuleRow | null {
+export function parseNatRule(row: Record<string, unknown>, position: number, resolver?: AliasResolver): RosFirewallRuleRow | null {
   const id = rosString(row, ['.id']);
   if (!id) return null;
   const chain = (rosString(row, ['chain']) ?? '').toLowerCase();
@@ -364,11 +396,9 @@ function parseNatRule(row: Record<string, unknown>, position: number, addrLists?
     const v = rosString(row, [k]);
     if (v) extra[k] = v;
   }
-  // NAT rules can also reference address lists — expand them the same way.
-  const srcLists = expandAddressLists(addrLists ?? new Map(), rosString(row, ['src-address-list']));
-  if (Object.keys(srcLists).length > 0) extra['srcAddressLists'] = srcLists;
-  const dstLists = expandAddressLists(addrLists ?? new Map(), rosString(row, ['dst-address-list']));
-  if (Object.keys(dstLists).length > 0) extra['dstAddressLists'] = dstLists;
+  // NAT rules can also reference address lists — resolve them the same way.
+  setResolved(extra, 'resolvedSource', rosString(row, ['src-address-list']), resolver);
+  setResolved(extra, 'resolvedDest', rosString(row, ['dst-address-list']), resolver);
   // Live hit counters — free in the same response; surfaced as first-class columns.
   const packets = rosNumber(row, ['packets']) ?? null;
   const bytes = rosNumber(row, ['bytes']) ?? null;
@@ -398,34 +428,18 @@ function parseNatRule(row: Record<string, unknown>, position: number, addrLists?
 function parseFirewallRules(
   filterRows: Record<string, unknown>[],
   natRows: Record<string, unknown>[],
-  addrLists?: Map<string, string[]>
+  resolver?: AliasResolver
 ): RosFirewallRuleRow[] {
   const out: RosFirewallRuleRow[] = [];
   filterRows.forEach((row, i) => {
-    const mapped = parseFilterRule(row, i, addrLists);
+    const mapped = parseFilterRule(row, i, resolver);
     if (mapped) out.push(mapped);
   });
   natRows.forEach((row, i) => {
-    const mapped = parseNatRule(row, i, addrLists);
+    const mapped = parseNatRule(row, i, resolver);
     if (mapped) out.push(mapped);
   });
   return out;
-}
-
-/** Builds the address-list name → contents map from /ip/firewall/address-list rows. */
-function buildAddressListMap(raw: unknown): Map<string, string[]> {
-  const map = new Map<string, string[]>();
-  if (!Array.isArray(raw)) return map;
-  for (const row of raw) {
-    if (!row || typeof row !== 'object') continue;
-    const r = row as Record<string, unknown>;
-    const name = rosString(r, ['list']);
-    const address = rosString(r, ['address']);
-    if (!name || !address) continue;
-    // `address` is a comma-separated list of IPs/CIDRs.
-    map.set(name, address.split(',').map((a) => a.trim()).filter(Boolean));
-  }
-  return map;
 }
 
 // --- Collection ---------------------------------------------------------------------
@@ -697,12 +711,13 @@ export async function collectSnapshot(client: RouterOsClient): Promise<RouterOsS
   const fwFilterRows = fwFilterRes.status === 'fulfilled' && Array.isArray(fwFilterRes.value) ? fwFilterRes.value : [];
   const fwNatRows = fwNatRes.status === 'fulfilled' && Array.isArray(fwNatRes.value) ? fwNatRes.value : [];
   // Address-list contents (best-effort — the table exists on every ROS version,
-  // but a failure must not sink the firewall snapshot).
-  const addrLists = buildAddressListMap(fwAddrListRes.status === 'fulfilled' ? fwAddrListRes.value : undefined);
+  // but a failure must not sink the firewall snapshot): a rejected fetch yields
+  // no defs, and the resolver then passes every list ref through unchanged.
+  const aliasResolver = createAliasResolver(buildAddressListDefs(fwAddrListRes.status === 'fulfilled' ? fwAddrListRes.value : undefined));
   snapshot.firewallRules = parseFirewallRules(
     fwFilterRows.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object'),
     fwNatRows.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object'),
-    addrLists
+    aliasResolver
   );
 
   // --- wireless clients (ROS 7 WiFi registration table; best-effort) ------------------

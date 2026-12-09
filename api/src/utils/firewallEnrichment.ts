@@ -67,6 +67,8 @@ export interface FirewallInventoryIndex {
   ifaceHosts: Map<string, Set<string>>;
   /** deviceId → the appliance's own host mac keys (hosts rows with source 'self'). */
   selfHosts: Map<string, Set<string>>;
+  /** hostname (lowercase) → set of MACs seen under that hostname (exact + case-insensitive token match). */
+  hostnameToMac: Map<string, Set<string>>;
 }
 
 /** Cap on matched hosts per address — a /16 LAN must not bloat the payload. */
@@ -218,6 +220,7 @@ export function buildFirewallInventoryIndex(
   const hosts = new Map<string, HostEntry>();
   const ifaceHosts = new Map<string, Set<string>>();
   const selfHosts = new Map<string, Set<string>>();
+  const hostnameToMac = new Map<string, Set<string>>();
   for (const r of hostRows) {
     const key = r.mac.toLowerCase();
     let h = hosts.get(key);
@@ -227,6 +230,17 @@ export function buildFirewallInventoryIndex(
     }
     if (r.ip !== '') h.ips.add(r.ip);
     if (!h.hostname && r.hostname) h.hostname = r.hostname;
+    if (r.hostname) {
+      // Hostname/FQDN alias members (OPNsense aliases often list bare hostnames)
+      // — exact + case-insensitive lookup keyed by lowercased hostname.
+      const hkey = r.hostname.toLowerCase();
+      let hset = hostnameToMac.get(hkey);
+      if (!hset) {
+        hset = new Set();
+        hostnameToMac.set(hkey, hset);
+      }
+      hset.add(key);
+    }
     if (!h.manufacturer && r.manufacturer) h.manufacturer = r.manufacturer;
     h.deviceIds.add(r.deviceId);
     // Per-interface host view — an interface-name token also matches the hosts
@@ -261,7 +275,7 @@ export function buildFirewallInventoryIndex(
     }
   }
 
-  return { subnets, ipToMac, ipParsed, hosts, ifaceSubnets, ifaceHosts, selfHosts };
+  return { subnets, ipToMac, ipParsed, hosts, ifaceSubnets, ifaceHosts, selfHosts, hostnameToMac };
 }
 
 // --- Resolution -----------------------------------------------------------------
@@ -293,6 +307,7 @@ export function enrichFirewallAddress(
   const unresolved: string[] = [];
   const ifaceTokens: string[] = []; // interface names that exist on the rule's device
   let selfRequested = false; // "(self)" — the appliance itself
+  const hostnameMacs = new Set<string>(); // MACs matched via hostname/FQDN tokens
 
   for (const token of splitTokens(value)) {
     if (token.includes('/')) {
@@ -341,6 +356,14 @@ export function enrichFirewallAddress(
           continue;
         }
       }
+      // Hostname/FQDN alias member (OPNsense aliases often list bare hostnames) —
+      // exact + case-insensitive match against the hosts inventory. Runs AFTER
+      // the interface-name check so a device's own interface name keeps priority.
+      const hn = index.hostnameToMac.get(lower);
+      if (hn) {
+        for (const m of hn) hostnameMacs.add(m);
+        continue; // token resolved — no longer unresolved
+      }
       unresolved.push(token); // alias name / interface group — not expandable here
     }
   }
@@ -364,6 +387,8 @@ export function enrichFirewallAddress(
     const sh = index.selfHosts.get(deviceId);
     if (sh) for (const m of sh) matchedMacs.add(m);
   }
+  // Hostname/FQDN tokens → every MAC seen under that hostname.
+  for (const m of hostnameMacs) matchedMacs.add(m);
   const cidrTokens = parseCidrTokens(value); // real subnets only — fe80::/10 & co. excluded
   if (cidrTokens.length > 0) {
     for (const [ip, macs] of index.ipToMac) {

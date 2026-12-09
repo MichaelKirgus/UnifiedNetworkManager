@@ -275,6 +275,33 @@ function handleOpnsense(req, res, user, body) {
           'limit-counters': { 'synfloods-detected': { total: 7 } },
         },
       });
+    // Firewall alias + rule search (Task 2: vendor-neutral alias resolution).
+    // Nested prod shape: `servers` is a networkgroup whose content references
+    // another alias (`critical_servers`) — the plugin's buildAliasDefs turns
+    // these into AliasDefs for the SDK resolver.
+    case '/api/firewall/alias/search_item':
+      return json(200, {
+        rows: [
+          { name: 'critical_servers', type: 'host', content: '10.0.0.1\n10.0.0.2' },
+          { name: 'servers', type: 'networkgroup', content: 'critical_servers\n10.0.0.9' },
+        ],
+        rowCount: 2,
+        total: 2,
+        current: 1,
+      });
+    // The brief names `filter/search_item`; the plugin's searchFilterRules()
+    // actually calls `filter/search_rule` — serve both so the fixture works
+    // for the real collection path (deviation recorded in the task report).
+    case '/api/firewall/filter/search_item':
+    case '/api/firewall/filter/search_rule':
+      return json(200, {
+        rows: [
+          { uuid: 'fixture-filter-1', source_net: 'servers', destination_net: 'any', action: 'pass', interface: 'lan', protocol: 'TCP', ipprotocol: 'inet', disabled: '0', description: 'fixture: TCP from servers alias' },
+        ],
+        rowCount: 1,
+        total: 1,
+        current: 1,
+      });
     default:
       return json(404, { error: 'not found' });
   }
