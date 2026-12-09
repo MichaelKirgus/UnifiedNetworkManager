@@ -17,6 +17,7 @@ Data sources are plain reads of `/proc`, `/sys` and standard tools (`iproute2`, 
 | Security checks | — | Read-only SSH checks: failed logins, file-integrity baselines, account/rate-limit findings. |
 | Interactive SSH console | — | Shell button on the device page (PTY over the same credential). |
 | SFTP file manager | — | Files tab: browse/upload/download/delete on the remote filesystem. |
+| Diagnostics | — | Run ping / port-check / traceroute / DNS check / route lookup / packet capture (tcpdump — mandatory BPF filter, hard caps, device temp file cleaned up on every exit path) from the host (v0.6.0). The device is the vantage point; results are typed and degrade gracefully when a tool is missing. |
 
 ## Credential slots
 
