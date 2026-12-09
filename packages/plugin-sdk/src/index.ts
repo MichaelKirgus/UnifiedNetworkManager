@@ -136,3 +136,25 @@ export type { ClientMtlsHandle, ClientMtlsOptions } from './clientMtls';
 // rule fields to their concrete members (case-insensitive, cycle/depth-capped).
 // Shared by the firewall plugins so every vendor resolves aliases the same way. See firewallAliases.ts.
 export * from './firewallAliases';
+// Device-originated network diagnostics (capability 'diagnostics'): request/
+// result contracts, default hard limits, the shared request validator + ping
+// parser, and the /discover descriptor shape. See diagnostics.ts.
+export { DEFAULT_DIAGNOSTIC_LIMITS, validateDiagnosticsRequest, parsePingOutput } from './diagnostics';
+export type {
+  DiagnosticsTestType,
+  DiagnosticsPingParams,
+  DiagnosticsPortCheckParams,
+  DiagnosticsTracerouteParams,
+  DiagnosticsDnsCheckParams,
+  DiagnosticsRouteLookupParams,
+  DiagnosticsCaptureParams,
+  DiagnosticsPingResult,
+  DiagnosticsPortCheckResult,
+  DiagnosticsTracerouteResult,
+  DiagnosticsTracerouteHop,
+  DiagnosticsDnsCheckResult,
+  DiagnosticsRouteLookupResult,
+  DiagnosticsCaptureSummary,
+  DiagnosticsCaptureResult,
+  PluginDiagnosticsDescriptor,
+} from './diagnostics';

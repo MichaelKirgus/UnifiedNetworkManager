@@ -25,6 +25,7 @@
     "@types/node": "^26.6.11",
     "@types/ssh2": "^1.15.6",
     "@types/ws": "^8.18.2",
+    "@typescript/typescript6": "^6.0.2",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.14",
     "typescript": "^7.0.2"

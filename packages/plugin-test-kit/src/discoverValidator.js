@@ -14,6 +14,7 @@ const CAPABILITIES = new Set([
   'ssh', 'filesystem', 'probe', 'sshConsole', 'updates', 'securityChecks',
   'quickActions', 'identityProvider', 'secretsProvider', 'fileRepo',
   'webFetch', 'inventorySync', 'logIngestion', 'radius', 'notificationSender',
+  'diagnostics',
 ]);
 
 const METRIC_TYPES = new Set(['number', 'string', 'boolean', 'enum']);
