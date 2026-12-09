@@ -132,3 +132,25 @@ export type { TlsIdentity, TlsIdentityOptions, TlsCertInfo } from './tlsIdentity
 // Client-only mTLS enrollment (services that present a leaf but never serve TLS). See clientMtls.ts.
 export { startClientMtls } from './clientMtls';
 export type { ClientMtlsHandle, ClientMtlsOptions } from './clientMtls';
+// Device-originated network diagnostics (capability 'diagnostics'): request/
+// result contracts, default hard limits, the shared request validator + ping
+// parser, and the /discover descriptor shape. See diagnostics.ts.
+export { DEFAULT_DIAGNOSTIC_LIMITS, validateDiagnosticsRequest, parsePingOutput } from './diagnostics';
+export type {
+  DiagnosticsTestType,
+  DiagnosticsPingParams,
+  DiagnosticsPortCheckParams,
+  DiagnosticsTracerouteParams,
+  DiagnosticsDnsCheckParams,
+  DiagnosticsRouteLookupParams,
+  DiagnosticsCaptureParams,
+  DiagnosticsPingResult,
+  DiagnosticsPortCheckResult,
+  DiagnosticsTracerouteResult,
+  DiagnosticsTracerouteHop,
+  DiagnosticsDnsCheckResult,
+  DiagnosticsRouteLookupResult,
+  DiagnosticsCaptureSummary,
+  DiagnosticsCaptureResult,
+  PluginDiagnosticsDescriptor,
+} from './diagnostics';
