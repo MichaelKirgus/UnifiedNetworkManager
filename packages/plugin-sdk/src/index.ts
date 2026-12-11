@@ -15,12 +15,6 @@ export type { PluginServerOptions, PluginServer, DiscoveryExtras } from './serve
 // primary discovery mechanism; no pre-configured endpoint list needed. See register.ts.
 export { startRegistration, registerWithApi } from './register';
 export type { RegisterOptions } from './register';
-// Interactive SSH console (capability 'sshConsole'): PTY sessions + pool (terminal.ts)
-// and the WebSocket bridge helper plugins pass to createPluginServer (consoleWs.ts).
-export { SshTerminalSession, SshTerminalConnection, createTerminalPool } from './terminal';
-export type { TerminalCredentials, TerminalPtyOptions, TerminalConnectionOptions, TerminalPool, TerminalPoolOptions } from './terminal';
-export { makeConsoleUpgrade } from './consoleWs';
-export type { ConsoleEndpointOptions, ConsoleUpgradeHandler } from './consoleWs';
 export { readSettings, readGlobalSettings, clampInt, hostFromAddress, pickString, pickNumber, pickBool, normalizeMac, resolveUserPass } from './settings';
 export type { UserPassCreds, ResolveUserPassResult } from './settings';
 // IP address math — the ONE place that parses IPv4/IPv6 literals and does CIDR
@@ -108,13 +102,13 @@ export { createPluginStateStore } from './stateStore';
 // Automation template advertisement (see automations.ts).
 export type { AutomationTemplate } from './automations';
 export type { PluginStateStore, PluginStateEntry, PluginStateRow, PluginStateStoreOptions } from './stateStore';
-// SSH access for plugins (shared transport + credential resolution). See ssh.ts.
-export { SshClient, createSshPool, resolveSshCredentials, resolveSlotFields, resolveRootSlotCredentials, wrapSudo, probePrivilege, shQuote, normalizeFingerprint, fingerprintMatches, computeFingerprint, normalizePrivateKey } from './ssh';
-export type { SshCredentials, SshClientOptions, ExecResult, SshPool, SshPoolOptions, SshFingerprint, SudoExecBackend, PrivilegeMode, PrivilegeProbe } from './ssh';
-export { SshError, SshAuthError, SshHostKeyError, SshTimeoutError } from './ssh';
-// SFTP file-system access for plugins (shared transport + path safety). See sftp.ts.
-export { SftpSession, createSftpPool, resolvePath, SftpPathError } from './sftp';
-export type { SftpCredentials, SftpSessionOptions, SftpPool, SftpPoolOptions, FsEntry, FsListResult, FsStat } from './sftp';// Certificate collection + chain validation for the Certificates page. See certificates.ts.
+// Pure SSH helpers (credential resolution, privilege wrapping, fingerprint + PEM
+// normalization). No ssh2 dependency, so the root entry loads without the optional
+// ssh2/ws peers. The ssh2-dependent client/pool lives at '@unm/plugin-sdk/ssh'.
+export { resolveSshCredentials, resolveSlotFields, resolveRootSlotCredentials, wrapSudo, probePrivilege, shQuote, normalizeFingerprint, fingerprintMatches, computeFingerprint, normalizePrivateKey } from './sshPrimitives';
+export { SshError, SshAuthError, SshHostKeyError, SshTimeoutError } from './sshPrimitives';
+export type { SshCredentials, ExecResult, SshFingerprint, SudoExecBackend, PrivilegeMode, PrivilegeProbe, ResolveSshOptions } from './sshPrimitives';
+// Certificate collection + chain validation for the Certificates page. See certificates.ts.
 export { parseCertificate, validateChain, probeTlsEndpoint, probeSshHostKey, collectDeviceCertificates, collectCertificatesForBaseUrl, parseProbeTarget } from './certificates';
 export type { CertificateInfo, RawCertificate, CertificateRow, TlsProbeOptions, TlsProbeResult, SshProbeOptions, SshProbeResult, DeviceCertOptions, ChainValidation } from './certificates';
 // Service-inventory contract for the Services page (see services.ts).

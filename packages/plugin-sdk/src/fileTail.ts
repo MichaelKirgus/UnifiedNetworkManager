@@ -43,7 +43,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { shQuote } from './ssh';
+import { shQuote } from './sshPrimitives';
 import type { PluginStateStore } from './stateStore';
 
 // ---------------------------------------------------------------------------

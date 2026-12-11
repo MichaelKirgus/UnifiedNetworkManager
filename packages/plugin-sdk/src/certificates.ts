@@ -30,8 +30,7 @@
 
 import tls from 'tls';
 import crypto from 'crypto';
-import { Client as Ssh2Client } from 'ssh2';
-import { computeFingerprint } from './ssh';
+import { computeFingerprint } from './sshPrimitives';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -545,6 +544,16 @@ export function probeSshHostKey(opts: SshProbeOptions): Promise<SshProbeResult |
   const host = opts.host;
   const port = opts.port ?? 22;
   const timeoutMs = opts.timeoutMs ?? 5_000;
+
+  // ssh2 is an optional peer dependency: require it lazily so this module can be
+  // imported from the SDK root entry even when ssh2 is not installed. A missing
+  // ssh2 degrades to a { error } result, exactly like an unreachable host.
+  let Ssh2Client: typeof import('ssh2').Client;
+  try {
+    Ssh2Client = require('ssh2').Client;
+  } catch {
+    return Promise.resolve({ error: 'ssh2 not installed — SSH host-key probing unavailable' });
+  }
 
   return new Promise((resolve) => {
     let settled = false;

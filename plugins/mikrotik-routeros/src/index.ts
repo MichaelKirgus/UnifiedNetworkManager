@@ -4,15 +4,11 @@ import {
   Health,
   PluginOptionDescriptor,
   SshCredentials,
-  createSftpPool,
-  createSshPool,
   clampInt,
   createPluginLogger,
   createPluginServer,
-  createTerminalPool,
   errorDescriptor,
   hostFromAddress,
-  makeConsoleUpgrade,
   modelFirmwareDescriptors,
   pickString,
   readSettings,
@@ -32,6 +28,12 @@ import {
   type QuickAction,
   type AutomationTemplate,
 } from '@unm/plugin-sdk';
+import {
+  createSftpPool,
+  createSshPool,
+  createTerminalPool,
+  makeConsoleUpgrade,
+} from '@unm/plugin-sdk/ssh';
 import { ROUTEROS_DEVICE_SUPPORT } from './deviceSupport';
 import { RouterOsAuthError, RouterOsClient } from './routerosClient';
 import { getAction, listCatalog, listModules } from './actions/registry';

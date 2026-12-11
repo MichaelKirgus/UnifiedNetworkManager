@@ -47,14 +47,14 @@ import {
   fingerprintMatches,
   computeFingerprint,
   normalizePrivateKey,
-} from './ssh';
+} from './sshPrimitives';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
 /** Normalized SSH credentials (re-exported for convenience — see ssh.ts). */
-export type SftpCredentials = import('./ssh').SshCredentials;
+export type SftpCredentials = import('./sshPrimitives').SshCredentials;
 
 /** One entry in a directory listing. */
 export interface FsEntry {
@@ -96,7 +96,7 @@ export interface SftpSessionOptions {
   /** Pinned host-key fingerprint — strict verification when set (see normalizeFingerprint). */
   hostKeyFingerprint?: string | null;
   /** Called once after a successful connect with the OBSERVED fingerprint. */
-  onHostKey?: (fingerprint: import('./ssh').SshFingerprint) => void;
+  onHostKey?: (fingerprint: import('./sshPrimitives').SshFingerprint) => void;
   /** Full host-key verifier override — takes precedence over hostKeyFingerprint
    *  (UNM certificate pinning via makeSshHostVerifier). Runs during the handshake,
    *  before any authentication message is sent. */

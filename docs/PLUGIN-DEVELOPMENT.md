@@ -74,7 +74,10 @@ self-registers independently. See the commented `icmp-site-a` example in
 
 ```bash
 cp -r plugins/_template plugins/my-plugin
-# edit: package.json (name), Dockerfile (folder name ×3), src/index.ts (UUID, name)
+# edit: package.json (name), Dockerfile (folder name in every COPY line), src/index.ts (UUID, name)
+# For SSH plugins (anything importing '@unm/plugin-sdk/ssh') also add BOTH
+# ssh2 and ws — see the commented block in plugins/_template/package.json
+# and the import rule in §2c.
 cd plugins/my-plugin && npm install --legacy-peer-deps && npx tsc --noEmit
 ```
 
@@ -126,6 +129,99 @@ Naming rules (enforced by review):
 - **Client names must match their transport.** A read-only SNMP collector is not
   a "client" (lancom-lx: `snmpCollector.ts` for the SNMP walk, `webapi.ts` for
   the real ubus web client).
+
+### 2b. Dependencies you declare
+
+`plugins/_template/package.json` already declares the **universal four** —
+every plugin in the repo carries exactly these and nothing more by default:
+
+| Dependency | Pin | Why |
+| --- | --- | --- |
+| `@unm/plugin-sdk` | `file:../../packages/plugin-sdk` | The SDK itself. `make build` re-copies a **slim** version (`package.json`, `dist/`, `src/`, `tsconfig.json`, plus a **prod-only `node_modules`** — runtime deps kept, devDeps stripped via `npm install --omit=dev`) into `node_modules/@unm/plugin-sdk`. Regardless of what the copy carries, **your plugin must declare every dependency it imports** — Node's walk-up resolution then finds them in your own tree. |
+| `express` | `^5.2.1` | The plugin's HTTP server (universal four). |
+| `cors` | `^2.8.5` | CORS for the plugin server (universal four). |
+| `bonjour-service` | `^1.2.1` | mDNS advertising for discovery (universal four). |
+
+Add only what your plugin actually imports:
+
+| Dependency | Pin | When |
+| --- | --- | --- |
+| `axios` | `^1.21.1` | When the plugin imports axios directly (its own outbound HTTP client). |
+| `ssh2` | `^1.16.0` | SSH-surface plugins — anything importing from `@unm/plugin-sdk/ssh` (§2c). |
+| `ws` | `^8.23.1` | **Also required by ANY `@unm/plugin-sdk/ssh` importer** — the `/ssh` barrel re-exports the console bridge, which statically imports `ws`, so every `/ssh` importer must declare `ssh2` **and** `ws` at runtime (console/terminal plugins are not a separate case). |
+
+`ssh2` and `ws` are **optional peerDependencies** of `@unm/plugin-sdk` — the
+root entry never loads them, so **non-SSH plugins never install them**. That is
+the whole point of the `/ssh` split: an SNMP/SNTP/HTTP plugin's `node_modules`
+stays free of SSH machinery. The template's `package.json` carries a commented
+block showing the exact lines to add.
+
+### 2c. The one import rule
+
+**SSH/console symbols → `@unm/plugin-sdk/ssh`; everything else →
+`@unm/plugin-sdk` root.**
+
+```ts
+import { resolveSshCredentials, shQuote } from '@unm/plugin-sdk';           // root — pure helpers
+import { SshClient, createSshPool, SftpSession } from '@unm/plugin-sdk/ssh'; // SSH surface
+```
+
+The SDK split moved the SSH *implementation* surface into the
+`@unm/plugin-sdk/ssh` subpath so the root entry stays loadable without
+`ssh2`/`ws` installed. Because the `/ssh` barrel statically loads the
+console-WS bridge (which imports `ws`), **any plugin importing
+`@unm/plugin-sdk/ssh` must declare both `ssh2` and `ws`** (§2b) — not just
+console/terminal plugins. The complete moved-vs-stayed list:
+
+**Moved to `@unm/plugin-sdk/ssh`** (import from the subpath):
+
+- `SshClient`, `createSshPool`, `SshPool`
+- `SftpSession`, `createSftpPool`, `resolvePath`, `SftpPathError`
+- `SshTerminalSession`, `SshTerminalConnection`, `createTerminalPool`, `TerminalPool`
+- `makeConsoleUpgrade`
+- …plus their option types (`SshClientOptions`, `SshPoolOptions`, …)
+
+**Stayed on the `@unm/plugin-sdk` root** (pure helpers — no `ssh2`/`ws` needed):
+
+- `ExecResult`, `SshCredentials`, `resolveSshPort`, `SshUpdatesOptions`
+- `SshError` family: `SshAuthError`, `SshHostKeyError`, `SshTimeoutError`
+- `resolveSshCredentials`, `dynamicSshHostVerifier`
+- `collectDeviceCertificates`, `parseProbeTarget`, `createPinningGuard`, `computeFingerprint`
+- `shQuote`, `collectGpuRows`
+
+### 2d. Dockerfile walkthrough (multi-stage — `plugins/_template/Dockerfile`)
+
+The template Dockerfile is already multi-stage; when you fork it, replace
+`_template` with your plugin's folder name in every COPY line (and adjust
+`EXPOSE` if needed). The build context is the **repo root**
+(`docker-compose.yml` uses `context: .`) so the shared SDK can be copied in
+alongside the plugin.
+
+**Build stage** (`node:24-alpine AS build`):
+
+1. Copy the SDK's `package.json`/`tsconfig.json`/`src/`, then
+   `npm install --legacy-peer-deps && npm run build && npm prune --omit=dev` —
+   the SDK's devDeps (~88 MB of typescript/jest/babel) never reach the image.
+2. Copy the plugin's `package*.json`/`tsconfig.json` and `npm install` (the
+   `file:` dep symlinks `@unm/plugin-sdk`), then **replace the symlink with a
+   real copy** of the built SDK — TypeScript fails type resolution through a
+   symlinked `file:` package, and `npm prune` later re-materializes the
+   symlink, so the copy is made twice (post-install and again post-prune/build).
+3. Copy `src/`, `npm run build`, `npm prune --omit=dev`, re-copy the SDK, then
+   smoke-test: `require()` the SDK and the built `dist/src/index.js`, failing
+   the build on `MODULE_NOT_FOUND`/`SyntaxError`.
+
+**Runtime stage** (`node:24-alpine`, slim):
+
+- Copy only what ships: the plugin's `dist/`, pruned `node_modules/`,
+  `package.json`, the SDK's `dist/` + `package.json`, plus `LICENSE.md`/`docs/`
+  static assets.
+- `WORKDIR /app/plugins/<name>`, `EXPOSE 4080`, non-root user (uid 1001),
+  `UNM_BUILD_TAG` baked in via `ARG`/`ENV`, the privdrop helper +
+  `unm-entrypoint.sh`, `CMD ["npm", "start"]`.
+
+The npm cache (~130 MB) and the SDK's devDeps never reach the runtime image —
+only the copies picked above do.
 
 ---
 
@@ -680,9 +776,19 @@ Samples are kept `LOG_RETENTION_DAYS` (default 7) and swept by the same retentio
 
 ```bash
 cd plugins/<your-plugin> && npx tsc --noEmit        # type-check
-# after ANY @unm/plugin-sdk edit: rebuild + refresh the file:-linked copies
-cd ../../packages/plugin-sdk && npm run build       # then re-run `make setup`/build or cp into each node_modules
+# after ANY @unm/plugin-sdk edit: rebuild the SDK, then re-copy it into the plugin
+cd ../../packages/plugin-sdk && npm run build
+cd ../.. && make build                              # re-copies the SLIM SDK (package.json,
+                                                    # dist/, src/, tsconfig.json + a
+                                                    # prod-only node_modules) into every
+                                                    # plugin's node_modules/@unm/plugin-sdk
 ```
+
+The SDK copy carries a **prod-only `node_modules`** (runtime deps kept via
+`npm install --omit=dev`, devDeps stripped — the same prune the Dockerfile SDK
+stage does), but a plugin must still declare every dependency it imports (§2b):
+Node's walk-up resolution finds them in the plugin's own tree, keeping the
+universal-four discipline explicit instead of leaning on the copy's deps.
 
 Then, from the repo root: `make build`, and for a live check
 `docker compose up -d --build <your-plugin> api` — confirm `/discover` returns

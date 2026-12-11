@@ -11,7 +11,7 @@
  * the pools themselves are keyed.
  */
 
-import { createSshPool } from '@unm/plugin-sdk';
+import { createSshPool } from '@unm/plugin-sdk/ssh';
 
 /** Process-wide SSH pool — one session per appliance, RE-USED across polls.
  *  Exported so the action registry (containers.logs.read) can reuse the SAME

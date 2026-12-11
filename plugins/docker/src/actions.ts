@@ -15,7 +15,8 @@
  * state is skipped, not failed — mirroring ix-truenas's app.* actions.
  */
 
-import { ActionDescriptor, ActionResult, INTENT_CONTAINERS_IMAGE_SET, createRegistry, createSshPool, pollUntil, resolveSshCredentials } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, INTENT_CONTAINERS_IMAGE_SET, createRegistry, pollUntil, resolveSshCredentials } from '@unm/plugin-sdk';
+import { createSshPool } from '@unm/plugin-sdk/ssh';
 import { DockerClientOptions, containerLogsRaw, demuxDockerStream, dockerDelete, dockerGet, dockerPost, dockerRequest, listComposeMembers, listContainers, listImages, pullImageStream } from './client';
 
 /** Executor context for one /config step — resolved client options + the raw

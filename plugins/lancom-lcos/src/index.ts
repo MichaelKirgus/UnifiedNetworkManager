@@ -6,11 +6,9 @@ import {
   clampInt,
   createPluginLogger,
   createPluginServer,
-  createTerminalPool,
   errorDescriptor,
   hostFromAddress,
   INVENTORY_INTERVAL_MS,
-  makeConsoleUpgrade,
   isTransientTransportError,
   quickActionHandler,
   buildWebUiUrl,
@@ -18,7 +16,6 @@ import {
   readSettings,
   resolvePluginIdentity,
   resolveSshCredentials,
-  createSftpPool,
   TtlCache,
   createPinningGuard,
   dynamicSshHostVerifier,
@@ -36,6 +33,11 @@ import {
   type QuickAction,
   type AutomationTemplate,
 } from '@unm/plugin-sdk';
+import {
+  createTerminalPool,
+  makeConsoleUpgrade,
+  createSftpPool,
+} from '@unm/plugin-sdk/ssh';
 import { LANCOM_LCOS_DEVICE_SUPPORT } from './deviceSupport';
 import { SnmpCredentials, buildSnmpCredentials } from '@unm/snmp-client';
 

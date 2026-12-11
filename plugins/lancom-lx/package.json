@@ -18,7 +18,8 @@
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
     "express": "^5.2.1",
-    "ws": "^8.23.1"
+    "ws": "^8.23.1",
+    "ssh2": "^1.16.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",

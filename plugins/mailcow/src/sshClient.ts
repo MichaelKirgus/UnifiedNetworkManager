@@ -12,7 +12,8 @@
  * 'ssh' credential slot) and are never logged.
  */
 
-import { createSshPool, dynamicSshHostVerifier } from '@unm/plugin-sdk';
+import { dynamicSshHostVerifier } from '@unm/plugin-sdk';
+import { createSshPool } from '@unm/plugin-sdk/ssh';
 import type { ExecResult, SshCredentials } from '@unm/plugin-sdk';
 
 /** Process-wide SSH pool (one session per host|port|username). */
