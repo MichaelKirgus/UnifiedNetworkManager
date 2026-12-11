@@ -6,6 +6,23 @@
   "description": "Shared SDK for UnifiedNetworkManager plugins: the full API<->plugin contract types plus runtime helpers (server factory with /healthz + /discover + mDNS, identity/multi-instance resolution, settings header parsing, metric descriptor factories, action registry + input validation, planning core, counter-rate tracker, TTL cache, internal API client).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./ssh": {
+      "types": "./dist/ssh.d.ts",
+      "default": "./dist/ssh.js"
+    }
+  },
+  "typesVersions": {
+    "*": {
+      "ssh": [
+        "dist/ssh.d.ts"
+      ]
+    }
+  },
   "scripts": {
     "build": "tsc",
     "test": "jest --passWithNoTests"
@@ -14,9 +31,19 @@
     "axios": "^1.21.1",
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
-    "express": "^5.3.0",
+    "express": "^5.3.0"
+  },
+  "peerDependencies": {
     "ssh2": "^1.16.0",
     "ws": "^8.23.1"
+  },
+  "peerDependenciesMeta": {
+    "ssh2": {
+      "optional": true
+    },
+    "ws": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
@@ -27,8 +54,10 @@
     "@types/ws": "^8.18.2",
     "@typescript/typescript6": "^6.0.2",
     "jest": "^30.5.2",
+    "ssh2": "^1.16.0",
     "ts-jest": "^29.4.14",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "ws": "^8.23.1"
   },
   "overrides": {
     "cross-spawn": "^7.1.1"

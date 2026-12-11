@@ -27,9 +27,7 @@ import {
   PluginOptionDescriptor,
   createPluginLogger,
   createPluginServer,
-  createTerminalPool,
   isTransientTransportError,
-  makeConsoleUpgrade,
   readSettings,
   resolvePluginIdentity,
   stateHandler,
@@ -47,6 +45,10 @@ import {
   quickActionHandler,
   buildWebUiUrl,
 } from '@unm/plugin-sdk';
+import {
+  createTerminalPool,
+  makeConsoleUpgrade,
+} from '@unm/plugin-sdk/ssh';
 import { OPENWRT_DEVICE_SUPPORT } from './deviceSupport';
 import type { CertificateRow, ProbeRequestBody, StateRequestBody, QuickAction } from '@unm/plugin-sdk';
 

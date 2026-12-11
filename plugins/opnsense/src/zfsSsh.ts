@@ -23,7 +23,8 @@
  *     cycle); the whole collection is a single exec() round-trip.
  */
 
-import { createSshPool, dynamicSshHostVerifier, resolveSshCredentials, resolveSshPort, SshError } from '@unm/plugin-sdk';
+import { dynamicSshHostVerifier, resolveSshCredentials, resolveSshPort, SshError } from '@unm/plugin-sdk';
+import { createSshPool } from '@unm/plugin-sdk/ssh';
 
 /** Process-wide SSH pool — one session per appliance, kept alive between polls. */
 const sshPool = createSshPool();

@@ -6,12 +6,10 @@ import {
   clampInt,
   createPluginLogger,
   createPluginServer,
-  createTerminalPool,
   errorDescriptor,
   extractMajorMinor,
   hostFromAddress,
   INVENTORY_INTERVAL_MS,
-  makeConsoleUpgrade,
   modelFirmwareDescriptors,
   readSettings,
   resolvePluginIdentity,
@@ -35,6 +33,10 @@ import {
   type QuickAction,
   type AutomationTemplate,
 } from '@unm/plugin-sdk';
+import {
+  createTerminalPool,
+  makeConsoleUpgrade,
+} from '@unm/plugin-sdk/ssh';
 import { LANCOM_LX_DEVICE_SUPPORT } from './deviceSupport';
 import { SnmpCredentials, buildSnmpCredentials } from '@unm/snmp-client';
 import { LcosOptions, getLcosInventory, readLcosClock, walkLcosCounters } from './snmpCollector';

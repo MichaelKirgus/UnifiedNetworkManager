@@ -25,8 +25,6 @@ import {
   isTransientTransportError,
   createPluginLogger,
   createPluginServer,
-  createTerminalPool,
-  makeConsoleUpgrade,
   readSettings,
   resolvePluginIdentity,
   probeHandler,
@@ -39,11 +37,15 @@ import {
   resolveSshCredentials,
   buildDeviceTimeInfo,
   ianaZoneToOffsetMinutes,
-  createSftpPool,
   collectAndPushFileTailLines,
   warnOnce,
   type QuickAction,
 } from '@unm/plugin-sdk';
+import {
+  createTerminalPool,
+  makeConsoleUpgrade,
+  createSftpPool,
+} from '@unm/plugin-sdk/ssh';
 import { GENERIC_SSH_DEVICE_SUPPORT } from './deviceSupport';
 import type { ProbeRequestBody, StateRequestBody } from '@unm/plugin-sdk';
 

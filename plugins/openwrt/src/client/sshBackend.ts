@@ -18,11 +18,14 @@
  */
 
 import {
-  createSshPool,
   dynamicSshHostVerifier,
   resolveSshCredentials,
 } from '@unm/plugin-sdk';
-import type { ExecResult, SshClient, SshCredentials } from '@unm/plugin-sdk';
+import {
+  createSshPool,
+} from '@unm/plugin-sdk/ssh';
+import type { ExecResult, SshCredentials } from '@unm/plugin-sdk';
+import type { SshClient } from '@unm/plugin-sdk/ssh';
 
 /** Process-wide SSH pool (one session per host|port|username). */
 const sshPool = createSshPool();

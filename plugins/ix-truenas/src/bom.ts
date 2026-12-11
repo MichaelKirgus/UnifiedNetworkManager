@@ -25,7 +25,8 @@
  * incrementally: an interrupted cycle keeps everything it already probed.
  */
 
-import { BOM_PROBE_SCRIPT, dynamicSshHostVerifier, parseBomOutput, resolveSshCredentials, SshAuthError, SshError, SshHostKeyError, type SshClient } from '@unm/plugin-sdk';
+import { BOM_PROBE_SCRIPT, dynamicSshHostVerifier, parseBomOutput, resolveSshCredentials, SshAuthError, SshError, SshHostKeyError } from '@unm/plugin-sdk';
+import { type SshClient } from '@unm/plugin-sdk/ssh';
 import { hostSshPort, sshPool } from './ssh';
 
 /** One installed package row as emitted into the `installedPackages` metric. */

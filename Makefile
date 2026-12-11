@@ -39,9 +39,15 @@ build:
 	@echo "Building @unm/lancom-shared..."
 	cd packages/lancom-shared && npm run build
 	@echo "Refreshing file:-linked copies in dependent plugins + api..."
+# The SDK copy KEEPS its prod (runtime) deps and drops only devDeps —
+# mirroring the Dockerfile SDK stage (install + prune). Plugins rely on
+# the SDK copy's own axios/bonjour-service/cors/express via walk-up
+# resolution, so a blanket node_modules strip breaks plugins that do not
+# declare those deps themselves.
 	for p in $(PLUGINS); do \
 	  rm -rf plugins/$$p/node_modules/@unm/plugin-sdk; \
 	  cp -r packages/plugin-sdk plugins/$$p/node_modules/@unm/plugin-sdk; \
+	  (cd plugins/$$p/node_modules/@unm/plugin-sdk && npm install --omit=dev --legacy-peer-deps --no-audit --no-fund >/dev/null) || exit 1; \
 	done
 	# SNMP-based plugins (depend on @unm/snmp-client) — derived from PLUGINS so a
 	# new snmp plugin only needs to be added to this one filter list.
@@ -55,7 +61,8 @@ build:
 	  cp -r packages/lancom-shared plugins/$$p/node_modules/@unm/lancom-shared; \
 	done
 	rm -rf api/node_modules/@unm/plugin-sdk; \
-	cp -r packages/plugin-sdk api/node_modules/@unm/plugin-sdk
+	cp -r packages/plugin-sdk api/node_modules/@unm/plugin-sdk; \
+	(cd api/node_modules/@unm/plugin-sdk && npm install --omit=dev --legacy-peer-deps --no-audit --no-fund >/dev/null) || exit 1
 	# POSIX sh (no arrays): PIDs are collected as a space-separated string and
 	# each one is waited on individually — a bare `wait` would return 0 if ANY
 	# job succeeded, silently hiding type errors in the other jobs.

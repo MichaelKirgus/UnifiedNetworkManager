@@ -24,7 +24,6 @@ import {
   buildWebUiUrl,
   type FilesystemRequestBody,
   type FilesystemResponseBody,
-  createSftpPool,
   textMetric,
   validateInput,
   PortRow,
@@ -32,8 +31,6 @@ import {
   StateRequestBody,
   ProbeRequestBody,
   resolveSshCredentials,
-  makeConsoleUpgrade,
-  createTerminalPool,
   createPinningGuard,
   dynamicSshHostVerifier,
   resolveHttpsPort,
@@ -48,12 +45,17 @@ import {
   isUpdateAvailable,
   type GpuRow,
   type SshCredentials,
-  type SshTerminalSession,
   type UpdateRow,
   type QuickAction,
   type AutomationTemplate,
   SshError,
 } from '@unm/plugin-sdk';
+import {
+  createSftpPool,
+  makeConsoleUpgrade,
+  createTerminalPool,
+  type SshTerminalSession,
+} from '@unm/plugin-sdk/ssh';
 import { IX_TRUENAS_DEVICE_SUPPORT } from './deviceSupport';
 import { TruenasClient, TruenasCredentials, TruenasRpcError, TruenasTransport } from './client/truenasClient';
 import {

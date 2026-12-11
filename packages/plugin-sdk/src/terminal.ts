@@ -58,14 +58,14 @@ import {
   fingerprintMatches,
   computeFingerprint,
   normalizePrivateKey,
-} from './ssh';
+} from './sshPrimitives';
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
 /** Normalized SSH credentials (re-exported for convenience — see ssh.ts). */
-export type TerminalCredentials = import('./ssh').SshCredentials;
+export type TerminalCredentials = import('./sshPrimitives').SshCredentials;
 
 /** PTY geometry + terminal type for one interactive session. */
 export interface TerminalPtyOptions {
@@ -86,7 +86,7 @@ export interface TerminalConnectionOptions {
   /** Pinned host-key fingerprint — strict verification when set. */
   hostKeyFingerprint?: string | null;
   /** Called once after a successful connect with the OBSERVED fingerprint. */
-  onHostKey?: (fingerprint: import('./ssh').SshFingerprint) => void;
+  onHostKey?: (fingerprint: import('./sshPrimitives').SshFingerprint) => void;
   /** Full host-key verifier override — takes precedence over hostKeyFingerprint
    *  (UNM certificate pinning via makeSshHostVerifier). Runs during the handshake,
    *  before any authentication message is sent. */

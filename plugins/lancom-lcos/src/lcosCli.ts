@@ -23,7 +23,7 @@
  * `cd Setup/...` all work through this driver; the pager advances with Enter.
  */
 
-import { SshTerminalSession, type TerminalPool } from '@unm/plugin-sdk';
+import { SshTerminalSession, type TerminalPool } from '@unm/plugin-sdk/ssh';
 import type { SshCredentials } from '@unm/plugin-sdk';
 
 /** One command's captured output (banner + echoes included — callers filter). */
