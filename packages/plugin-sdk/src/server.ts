@@ -140,6 +140,10 @@ export function buildDiscoverPayload(identity: PluginIdentity, extras?: Discover
     // Image build tag (CI-baked UNM_BUILD_TAG) — '' for local/dev builds; the
     // API persists it on the plugin row and the webapp shows it next to version.
     ...(identity.buildTag ? { buildTag: identity.buildTag } : {}),
+    // Diagnostics descriptor (capability 'diagnostics') — which device-originated
+    // test types the plugin supports + its hard limits; the API validates request
+    // params against these before forwarding. Absent when not served.
+    ...(identity.diagnostics ? { diagnostics: identity.diagnostics } : {}),
     ...(e.requiredSecretType !== undefined ? { requiredSecretType: e.requiredSecretType } : {}),
     ...(Array.isArray(e.requiredSecretTypes) && e.requiredSecretTypes.length > 0 ? { requiredSecretTypes: e.requiredSecretTypes } : {}),
     ...(e.metrics !== undefined ? { metrics: e.metrics } : {}),

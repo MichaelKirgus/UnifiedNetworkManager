@@ -149,6 +149,21 @@ permission.
 | `ca:passwords:read` | Reveal stored .p12 import passwords for issued WiFi client certificates — every reveal requires a **fresh 2FA challenge** and is audit-logged (`ca_security_audit`) |
 | `instance:backup` | Back up, restore and replicate UNM's own configuration; also the gate for accepting inbound replication sync pushes (the presented token must carry it) |
 
+### Network diagnostics
+
+Device-originated tests executed BY the managed device toward its own network
+(not config pushes). Neither permission is 2FA-gated — the 2FA gate is for
+operations that change device configuration — and both stay AI-callable via
+MCP by design. `diagnostics:capture` is the sensitive one (a capture can
+contain plaintext credentials), which is why it is a separate grant from
+`diagnostics:execute` and every capture is audit-logged as a `securityEvents`
+row.
+
+| Permission | Grants |
+|------------|--------|
+| `diagnostics:execute` | Run device-originated diagnostics (ping, port-check, traceroute, DNS check, route/ARP lookup) and view diagnostic history |
+| `diagnostics:capture` | Run packet captures on managed devices and download capture artifacts — **not** 2FA-gated by design; sensitive (captures can contain plaintext credentials), so it is a deliberate separate grant and audit-logged (`securityEvents`) |
+
 ## API route → permission map
 
 Condensed per area. Routes not listed here are either auth-only (no permission

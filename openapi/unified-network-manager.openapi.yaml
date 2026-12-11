@@ -35,6 +35,7 @@ tags:
   - name: System
   - name: Certificate Authority
   - name: Device Groups
+  - name: Diagnostics
 paths:
   /device-groups:
     get:
@@ -1273,6 +1274,538 @@ paths:
           description: Authentication required
         '403':
           description: Missing devices:write permission
+
+  /devices/{id}/diagnostics/ping:
+    post:
+      tags: [Diagnostics]
+      summary: Run a ping test from a device
+      description: >-
+        Runs an ICMP ping from the device itself (device-as-vantage) through
+        one of its diagnostics-capable plugin assignments. The optional
+        pluginId query param selects a specific assignment; omitted = the
+        first advertising assignment. Params are validated against the
+        plugin's advertised effective limits before forwarding — out-of-range
+        values are rejected, never clamped. Every attempt that resolved an
+        assignment is persisted as a run row (GET /diagnostics/runs); a
+        device-side failure passes through as HTTP 200 with the `error` field
+        set. Requires permission `diagnostics:execute`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: pluginId
+          required: false
+          schema: { type: string }
+          description: Plugin assignment to run through; omitted = the first assignment advertising the diagnostics capability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host]
+              properties:
+                host:
+                  type: string
+                  minLength: 1
+                  description: "Hostname or IP to ping — allowlisted charset [A-Za-z0-9._:@-[]] (command-injection guard)"
+                count:
+                  type: integer
+                  minimum: 1
+                  description: "Echo requests to send (default 4; capped by the plugin's advertised maxCount, default 20)"
+                timeoutMs:
+                  type: number
+                  exclusiveMinimum: 0
+                  description: "Total timeout in ms (default 30000; capped by the server's diagnosticTimeoutMs setting)"
+      responses:
+        '200':
+          description: Ping result (a device-side failure arrives here with the `error` field set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticPingResult'
+        '400':
+          description: Invalid params or plugin-rejected request — rejected run row persisted
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:execute permission
+        '404':
+          description: Device not found
+        '409':
+          description: No usable diagnostics assignment (no plugin advertises the capability or this test type, device has no management address, pluginId mismatch, or no credential source bound) or the device's in-flight run limit is already reached
+        '502':
+          description: Plugin unreachable — run row persisted with status 'error'
+        '504':
+          description: Diagnostics timed out — run row persisted with status 'timeout'
+
+  /devices/{id}/diagnostics/port-check:
+    post:
+      tags: [Diagnostics]
+      summary: Check a TCP/UDP port from a device
+      description: >-
+        Attempts a TCP connect (or UDP probe) from the device itself to
+        host:port, reporting whether the port is open and the connect
+        latency. Same assignment selection, limit validation, and run-row
+        persistence as the other diagnostics runs — a device-side failure
+        passes through as HTTP 200 with the `error` field set. Requires
+        permission `diagnostics:execute`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: pluginId
+          required: false
+          schema: { type: string }
+          description: Plugin assignment to run through; omitted = the first assignment advertising the diagnostics capability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, port]
+              properties:
+                host:
+                  type: string
+                  minLength: 1
+                  description: "Hostname or IP to probe — allowlisted charset [A-Za-z0-9._:@-[]] (command-injection guard)"
+                port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                  description: "Port to probe"
+                protocol:
+                  type: string
+                  enum: [tcp, udp]
+                  description: "Probe protocol (default tcp)"
+                timeoutMs:
+                  type: number
+                  exclusiveMinimum: 0
+                  description: "Connect timeout in ms (default 10000; capped by the server's diagnosticTimeoutMs setting)"
+      responses:
+        '200':
+          description: Port-check result (a device-side failure arrives here with the `error` field set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticPortCheckResult'
+        '400':
+          description: Invalid params or plugin-rejected request — rejected run row persisted
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:execute permission
+        '404':
+          description: Device not found
+        '409':
+          description: No usable diagnostics assignment (no plugin advertises the capability or this test type, device has no management address, pluginId mismatch, or no credential source bound) or the device's in-flight run limit is already reached
+        '502':
+          description: Plugin unreachable — run row persisted with status 'error'
+        '504':
+          description: Diagnostics timed out — run row persisted with status 'timeout'
+
+  /devices/{id}/diagnostics/traceroute:
+    post:
+      tags: [Diagnostics]
+      summary: Run a traceroute from a device
+      description: >-
+        Traces the network route from the device itself to the target,
+        returning one entry per hop — a null ip/rttMs marks a hop that timed
+        out (shown as `*` in terminals). Same assignment selection, limit
+        validation, and run-row persistence as the other diagnostics runs.
+        Requires permission `diagnostics:execute`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: pluginId
+          required: false
+          schema: { type: string }
+          description: Plugin assignment to run through; omitted = the first assignment advertising the diagnostics capability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target:
+                  type: string
+                  minLength: 1
+                  description: "Hostname or IP to trace — allowlisted charset [A-Za-z0-9._:@-[]] (command-injection guard)"
+                maxHops:
+                  type: integer
+                  minimum: 1
+                  description: "Maximum hops (default 30; capped by the plugin's advertised maxHops)"
+                timeoutMs:
+                  type: number
+                  exclusiveMinimum: 0
+                  description: "Total timeout in ms (default 60000; capped by the server's diagnosticTimeoutMs setting)"
+      responses:
+        '200':
+          description: Traceroute result (a device-side failure arrives here with the `error` field set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticTracerouteResult'
+        '400':
+          description: Invalid params or plugin-rejected request — rejected run row persisted
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:execute permission
+        '404':
+          description: Device not found
+        '409':
+          description: No usable diagnostics assignment (no plugin advertises the capability or this test type, device has no management address, pluginId mismatch, or no credential source bound) or the device's in-flight run limit is already reached
+        '502':
+          description: Plugin unreachable — run row persisted with status 'error'
+        '504':
+          description: Diagnostics timed out — run row persisted with status 'timeout'
+
+  /devices/{id}/diagnostics/dns-check:
+    post:
+      tags: [Diagnostics]
+      summary: Run a DNS lookup from a device
+      description: >-
+        Resolves a name from the device itself using its configured resolvers
+        (or the optional `server` override), returning the addresses found
+        and the servers queried. Same assignment selection, limit validation,
+        and run-row persistence as the other diagnostics runs. Requires
+        permission `diagnostics:execute`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: pluginId
+          required: false
+          schema: { type: string }
+          description: Plugin assignment to run through; omitted = the first assignment advertising the diagnostics capability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  description: "Hostname to resolve — allowlisted charset [A-Za-z0-9._:@-[]] (command-injection guard)"
+                server:
+                  type: string
+                  minLength: 1
+                  description: "Resolver to query (default: the device's configured resolvers) — allowlisted charset"
+                timeoutMs:
+                  type: number
+                  exclusiveMinimum: 0
+                  description: "Query timeout in ms (default 15000; capped by the server's diagnosticTimeoutMs setting)"
+      responses:
+        '200':
+          description: DNS-check result (a device-side failure arrives here with the `error` field set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticDnsCheckResult'
+        '400':
+          description: Invalid params or plugin-rejected request — rejected run row persisted
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:execute permission
+        '404':
+          description: Device not found
+        '409':
+          description: No usable diagnostics assignment (no plugin advertises the capability or this test type, device has no management address, pluginId mismatch, or no credential source bound) or the device's in-flight run limit is already reached
+        '502':
+          description: Plugin unreachable — run row persisted with status 'error'
+        '504':
+          description: Diagnostics timed out — run row persisted with status 'timeout'
+
+  /devices/{id}/diagnostics/route-lookup:
+    post:
+      tags: [Diagnostics]
+      summary: Look up a target's route (and ARP) from a device
+      description: >-
+        Reads the device's routing table — and optionally its ARP/neighbor
+        table — to report how the target is reached and which L2 address it
+        resolves to. Same assignment selection and run-row persistence as
+        the other diagnostics runs. Requires permission `diagnostics:execute`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: pluginId
+          required: false
+          schema: { type: string }
+          description: Plugin assignment to run through; omitted = the first assignment advertising the diagnostics capability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target:
+                  type: string
+                  minLength: 1
+                  description: "Hostname or IP to look up — allowlisted charset [A-Za-z0-9._:@-[]] (command-injection guard)"
+                arp:
+                  type: boolean
+                  description: "Also read the ARP/neighbor table for the target (default false)"
+      responses:
+        '200':
+          description: Route-lookup result (a device-side failure arrives here with the `error` field set)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticRouteLookupResult'
+        '400':
+          description: Invalid params or plugin-rejected request — rejected run row persisted
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:execute permission
+        '404':
+          description: Device not found
+        '409':
+          description: No usable diagnostics assignment (no plugin advertises the capability or this test type, device has no management address, pluginId mismatch, or no credential source bound) or the device's in-flight run limit is already reached
+        '502':
+          description: Plugin unreachable — run row persisted with status 'error'
+        '504':
+          description: Diagnostics timed out — run row persisted with status 'timeout'
+
+  /devices/{id}/diagnostics/capture:
+    post:
+      tags: [Diagnostics]
+      summary: Capture packets on a device (filtered, capped, artifact download)
+      description: >-
+        Starts a filtered packet capture on the device itself (tcpdump /
+        RouterOS sniffer). The `filter` is mandatory — a filterless request
+        is rejected with a persisted `rejected` row and nothing is forwarded.
+        Caps (duration/packets/bytes) are enforced at capture time: hitting a
+        cap ends the capture with `truncated: true` instead of failing it.
+        The pcap NEVER travels inline — it is stored as a file-repo artifact
+        and downloaded via GET /diagnostics/runs/{id}/artifact (the response
+        carries its `artifactId`). Captures are exclusive per device: a
+        second concurrent capture is rejected 409, never queued. Every
+        capture attempt that reaches the device is audited (securityEvents).
+        Requires permission `diagnostics:capture`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: pluginId
+          required: false
+          schema: { type: string }
+          description: Plugin assignment to run through; omitted = the first assignment advertising the diagnostics capability
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filter]
+              properties:
+                filter:
+                  type: string
+                  minLength: 1
+                  description: "BPF filter expression — mandatory; filterless captures are rejected. Trimmed before use"
+                interface:
+                  type: string
+                  minLength: 1
+                  description: "Interface to capture on (default: the plugin's default interface) — allowlisted charset"
+                durationMs:
+                  type: integer
+                  minimum: 1
+                  description: "Capture duration cap in ms (default 60000; capped by the plugin's advertised maxDurationMs)"
+                maxPackets:
+                  type: integer
+                  minimum: 1
+                  description: "Packet count cap (default: the plugin's advertised maxPackets, default 20000)"
+                maxBytes:
+                  type: number
+                  exclusiveMinimum: 0
+                  description: "Byte-size cap — deliberately NOT capped at validation time; an oversize maxBytes keeps the captured file and marks summary.truncated instead of failing"
+      responses:
+        '200':
+          description: Capture summary + artifact id (the pcap itself is never inline — download it via GET /diagnostics/runs/{id}/artifact)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [summary, artifactId]
+                properties:
+                  summary:
+                    $ref: '#/components/schemas/DiagnosticCaptureSummary'
+                  error:
+                    type: string
+                    description: Device-side failure text; absent on clean captures
+                  artifactId:
+                    type: [string, 'null']
+                    description: File-repo artifact id of the pcap; null when the capture produced no file (e.g. an error result)
+        '400':
+          description: Missing/blank filter or invalid params — rejected run row persisted, nothing forwarded
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:capture permission
+        '404':
+          description: Device not found
+        '409':
+          description: No usable diagnostics assignment (no plugin advertises the capability or this test type, device has no management address, pluginId mismatch, or no credential source bound), the device's in-flight run limit is already reached, or a capture is already running on this device — captures are exclusive, never queued
+        '502':
+          description: Plugin unreachable — run row persisted with status 'error'
+        '504':
+          description: Diagnostics timed out — run row persisted with status 'timeout'
+
+  /diagnostics/runs:
+    get:
+      tags: [Diagnostics]
+      summary: List diagnostics runs (history)
+      description: >-
+        Cross-device history of diagnostics runs, newest first, joined with
+        device names like the other inventory views. Device-level access
+        control applies: scoped callers only see rows for their in-scope
+        devices. Filters combine with AND; from/to window on startedAt. Rows
+        are retained for diagnosticRetentionDays (default 14) and then swept.
+        Requires permission `diagnostics:execute`.
+      parameters:
+        - in: query
+          name: deviceId
+          required: false
+          schema: { type: string }
+          description: Filter to one device
+        - in: query
+          name: testType
+          required: false
+          schema:
+            type: string
+            enum: [ping, port-check, traceroute, dns-check, route-lookup, capture]
+          description: Filter to one test type
+        - in: query
+          name: status
+          required: false
+          schema:
+            type: string
+            enum: [ok, error, timeout, rejected]
+          description: Filter to one run status
+        - in: query
+          name: from
+          required: false
+          schema: { type: string, format: date-time }
+          description: Inclusive window start on startedAt (ISO-8601)
+        - in: query
+          name: to
+          required: false
+          schema: { type: string, format: date-time }
+          description: Exclusive window end on startedAt (ISO-8601)
+        - in: query
+          name: page
+          required: false
+          schema: { type: integer, minimum: 1 }
+          description: Page number (1-based, default 1)
+        - in: query
+          name: pageSize
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200 }
+          description: Rows per page (default 50, clamped to 200 max)
+        - in: query
+          name: all
+          required: false
+          schema: { type: boolean }
+          description: "true = return every matching run in one envelope (page=1, pageSize=total)"
+      responses:
+        '200':
+          description: Paged run summaries, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticRunsPagedResponse'
+        '400':
+          description: Invalid filter or pagination value
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:execute permission
+
+  /diagnostics/runs/{id}:
+    get:
+      tags: [Diagnostics]
+      summary: Get one diagnostics run with its full result
+      description: >-
+        The full run row: the summary fields plus the validated `params`, the
+        structured `result` (null on error/rejected runs — the `error` field
+        carries the failure text) and `executedByName` when the executor was
+        a user account. Capture runs carry the capture summary as their
+        result; the pcap itself is only downloadable via the artifact route.
+        Device-level access control applies. Requires permission
+        `diagnostics:execute`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiagnosticRunDetail'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:execute permission
+        '404':
+          description: Run not found (or outside the caller's device scope)
+
+  /diagnostics/runs/{id}/artifact:
+    get:
+      tags: [Diagnostics]
+      summary: Download a capture's pcap artifact
+      description: >-
+        Streams the pcap file-repo artifact of a completed capture run with
+        `Content-Disposition: attachment` (application/octet-stream). Only
+        capture runs that produced a file have an artifact — every other run
+        (and a capture that stored nothing) answers 404. Viewing a capture is
+        capture-level sensitivity even though running the probes only needs
+        execute. Requires permission `diagnostics:capture`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The pcap's raw bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing diagnostics:capture permission
+        '404':
+          description: Run not found, or the run has no artifact (not a capture, or the capture produced no file)
 
   /devices/{id}/plugins:
     get:
@@ -17272,7 +17805,7 @@ components:
       properties:
         name: { type: string, description: Display name for the peer target }
         baseUrl: { type: string, description: "Peer API base URL (http/https; a trailing /v1 is tolerated)" }
-        token: { type: string, description: Peer API token carrying instance:backup on that instance }
+        token: { type: string, description: "Peer API token carrying instance:backup on that instance" }
         direction: { type: string, enum: [push, pull], default: push, description: push = send this instance's config to the peer; pull = fetch and merge the peer's config here }
         enabled: { type: boolean, default: true }
         intervalMinutes: { type: integer, minimum: 1, maximum: 1440, nullable: true, description: Scheduled sync cadence (null = manual only) }
@@ -17840,3 +18373,198 @@ components:
         description: { type: string, description: "One-line human description shown on the catalog card" }
         url: { type: string, description: "Feed URL" }
         format: { type: string, enum: [ip-list, domain-list], description: "Parser format for the feed" }
+
+    DiagnosticRunSummary:
+      type: object
+      description: >-
+        One diagnostics run row (GET /diagnostics/runs) — the persisted
+        diagnostic_runs record minus params/result (those ride on
+        DiagnosticRunDetail). Field names/types mirror the SDK contract in
+        packages/plugin-sdk/src/diagnostics.ts.
+      required: [id, deviceId, deviceName, pluginId, testType, status, startedAt]
+      properties:
+        id: { type: string, description: "Run id — GET /diagnostics/runs/{id}" }
+        deviceId: { type: string, description: "Device the run executed on (device-as-vantage)" }
+        deviceName: { type: [string, 'null'], description: "Display name of that device (joined at read time, like other inventory views); null when the device has been deleted — runs outlive devices (no FKs by repo convention), so the key is always present but may be null" }
+        pluginId: { type: string, description: "Plugin assignment the run was forwarded through" }
+        testType:
+          type: string
+          enum: [ping, port-check, traceroute, dns-check, route-lookup, capture]
+        status:
+          type: string
+          enum: [ok, error, timeout, rejected]
+          description: "ok = structured result returned; error = device/plugin-side failure (error text kept); timeout = the run timed out; rejected = the API rejected the request before forwarding (e.g. filterless capture)"
+        error: { type: string, description: "Failure text; absent on clean runs" }
+        startedAt: { type: string, format: date-time, description: "When the run started" }
+        finishedAt: { type: string, format: date-time, description: "When the run finished; absent while still running or when it never finished" }
+        durationMs: { type: integer, description: "Wall-clock duration in ms; absent when not measured" }
+        executedBy: { type: string, description: "Username or token label that triggered the run (audit)" }
+        artifactAvailable: { type: boolean, description: "true when a downloadable artifact exists (captures) — GET /diagnostics/runs/{id}/artifact" }
+
+    DiagnosticRunsPagedResponse:
+      type: object
+      description: Paged envelope for GET /diagnostics/runs — the same { rows, total, page, pageSize } shape the other list routes use.
+      required: [rows, total, page, pageSize]
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiagnosticRunSummary'
+          description: "The requested slice of run summaries (newest first)"
+        total: { type: integer, description: "Total matching rows over the filters" }
+        page: { type: integer, description: "Current 1-based page; equals 1 in all-mode" }
+        pageSize: { type: integer, description: "Rows per page; equals total in all-mode" }
+
+    DiagnosticRunDetail:
+      description: >-
+        One run with everything (GET /diagnostics/runs/{id}): the summary
+        fields plus the persisted params, the structured result, and the
+        executor's display name when known.
+      allOf:
+        - $ref: '#/components/schemas/DiagnosticRunSummary'
+        - type: object
+          required: [params, result]
+          properties:
+            params:
+              type: object
+              description: "The validated request params as persisted (per-type shape — see each run path's request body)"
+            result:
+              description: >-
+                Structured result matching the run's testType — capture runs
+                carry the DiagnosticCaptureSummary (the pcap is an artifact,
+                never inline). Null on error/rejected runs; the error field
+                carries the failure text.
+              anyOf:
+                - type: 'null'
+                - $ref: '#/components/schemas/DiagnosticPingResult'
+                - $ref: '#/components/schemas/DiagnosticPortCheckResult'
+                - $ref: '#/components/schemas/DiagnosticTracerouteResult'
+                - $ref: '#/components/schemas/DiagnosticDnsCheckResult'
+                - $ref: '#/components/schemas/DiagnosticRouteLookupResult'
+                - $ref: '#/components/schemas/DiagnosticCaptureSummary'
+            executedByName:
+              type: string
+              description: "Display name of the executing user; absent when executedBy was a token label or the user is gone"
+
+    DiagnosticPingResult:
+      type: object
+      description: "Result of a ping run — field-for-field the SDK's DiagnosticsPingResult (packages/plugin-sdk/src/diagnostics.ts)."
+      required: [reachable, avgMs, jitterMs, lossPercent, sent, received]
+      properties:
+        reachable: { type: boolean, description: "true when at least one reply came back (an exit-code-1 run with partial output is still a valid measurement)" }
+        avgMs: { type: [number, 'null'], description: "Mean RTT in ms; null when nothing replied" }
+        jitterMs: { type: [number, 'null'], description: "Population standard deviation of the RTT samples; null with fewer than 2 samples" }
+        lossPercent: { type: number, description: "Packet loss clamped to 0–100" }
+        sent: { type: integer, description: "Echo requests sent" }
+        received: { type: integer, description: "Replies received" }
+        error: { type: string, description: "Device-side failure text; absent on clean runs" }
+
+    DiagnosticPortCheckResult:
+      type: object
+      description: "Result of a port-check run — field-for-field the SDK's DiagnosticsPortCheckResult."
+      required: [host, port, protocol, open, latencyMs]
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        protocol: { type: string, enum: [tcp, udp] }
+        open: { type: boolean, description: "true when the TCP connect succeeded / the UDP probe got a reply" }
+        latencyMs: { type: [number, 'null'], description: "Connect latency in ms; null when the port never opened" }
+        error: { type: string, description: "Device-side failure text; absent on clean runs" }
+
+    DiagnosticTracerouteResult:
+      type: object
+      description: "Result of a traceroute run — field-for-field the SDK's DiagnosticsTracerouteResult (hop shape: DiagnosticsTracerouteHop)."
+      required: [target, completed, hops]
+      properties:
+        target: { type: string }
+        completed: { type: boolean, description: "true when the trace reached the target" }
+        hops:
+          type: array
+          items:
+            type: object
+            required: [hop, ip, rttMs]
+            properties:
+              hop: { type: integer, description: "Hop number (1-based)" }
+              ip: { type: [string, 'null'], description: "Hop IP; null when the hop timed out" }
+              rttMs:
+                type: [array, 'null']
+                items: { type: number }
+                minItems: 3
+                maxItems: 3
+                description: "[min, avg, max] RTT samples in ms; null when the hop timed out (`*` in terminals)"
+        error: { type: string, description: "Device-side failure text; absent on clean runs" }
+
+    DiagnosticDnsCheckResult:
+      type: object
+      description: "Result of a dns-check run — field-for-field the SDK's DiagnosticsDnsCheckResult."
+      required: [name, addresses, serversUsed, latencyMs]
+      properties:
+        name: { type: string, description: "The resolved name" }
+        addresses:
+          type: array
+          items: { type: string }
+          description: "Addresses found (A/AAAA), in resolver order"
+        serversUsed:
+          type: array
+          items: { type: string }
+          description: "Resolvers actually queried (the configured ones or the `server` override)"
+        latencyMs: { type: [number, 'null'], description: "Query latency in ms; null when nothing resolved" }
+        error: { type: string, description: "Device-side failure text; absent on clean runs" }
+
+    DiagnosticRouteLookupResult:
+      type: object
+      description: "Result of a route-lookup run — field-for-field the SDK's DiagnosticsRouteLookupResult."
+      required: [target, route, arp]
+      properties:
+        target: { type: string }
+        route:
+          type: [object, 'null']
+          description: "Best route to the target from the device's routing table; null when nothing matches"
+          properties:
+            interface: { type: string }
+            gateway: { type: string }
+            source: { type: string }
+        arp:
+          type: array
+          description: "ARP/neighbor entries for the target (empty when arp was not requested or nothing matched)"
+          items:
+            type: object
+            required: [ip, mac]
+            properties:
+              ip: { type: string }
+              mac: { type: [string, 'null'], description: "L2 address; null when unresolved" }
+              interface: { type: string }
+        error: { type: string, description: "Device-side failure text; absent on clean runs" }
+
+    DiagnosticCaptureSummary:
+      type: object
+      description: >-
+        Capture result WITHOUT pcapBase64 — the SDK's DiagnosticsCaptureSummary
+        verbatim (the pcap never travels inline; it is a file-repo artifact
+        downloaded via GET /diagnostics/runs/{id}/artifact). Computed
+        plugin-side from the pcap it just made.
+      required: [packetCount, byteCount, durationMs, filter, truncated, topTalkers, protocols]
+      properties:
+        packetCount: { type: integer, description: "Packets captured" }
+        byteCount: { type: integer, description: "Captured bytes" }
+        durationMs: { type: integer, description: "Capture duration in ms" }
+        filter: { type: string, description: "BPF filter the capture ran with (trimmed)" }
+        truncated: { type: boolean, description: "true when a hard cap (duration/packets/bytes) ended the capture early — the file is kept, not failed" }
+        topTalkers:
+          type: array
+          items:
+            type: object
+            required: [ip, count]
+            properties:
+              ip: { type: string }
+              count: { type: integer }
+          description: "Most-seen source/destination IPs with packet counts"
+        protocols:
+          type: array
+          items:
+            type: object
+            required: [proto, count]
+            properties:
+              proto: { type: string }
+              count: { type: integer }
+          description: "Protocol mix by packet count"

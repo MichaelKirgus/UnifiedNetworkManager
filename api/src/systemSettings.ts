@@ -388,6 +388,35 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'How long the open-notification badge count is cached per user (and visibility-prefs set). The sidebar polls every 30 s; with this at 5 s only the first poll of each window hits the database. New notifications appear in the badge at most this late. 0 = count every request.',
   },
 
+  // Device-originated network diagnostics — tests executed BY the managed
+  // device toward its own network (ping, port-check, traceroute, DNS check,
+  // route lookup, capture); the broker enforces these at run time.
+  {
+    key: 'diagnosticTimeoutMs',
+    label: 'Diagnostic run timeout',
+    type: 'integer',
+    category: 'Diagnostics',
+    unit: 'ms',
+    min: 0,
+    max: 600_000,
+    default: 0,
+    envVar: 'DIAGNOSTIC_TIMEOUT_MS',
+    help:
+      'Upper bound on how long a device-originated diagnostic run may take before it is marked timed out. 0 (default) = use the per-type built-in caps declared by the plugin SDK (e.g. traceroute 60 s, capture 60 s); a positive value overrides those with this single cap — the SDK per-type hard limits still apply on top.',
+  },
+  {
+    key: 'diagnosticMaxConcurrentPerDevice',
+    label: 'Max concurrent diagnostics per device',
+    type: 'integer',
+    category: 'Diagnostics',
+    min: 1,
+    max: 16,
+    default: 2,
+    envVar: 'DIAGNOSTIC_MAX_CONCURRENT_PER_DEVICE',
+    help:
+      'How many diagnostic runs a single device may have in flight at the same time — the diagnostics broker will not start more than this many runs per device concurrently. Lower it on slow appliances; each in-flight run occupies a device-side worker.',
+  },
+
   // Data retention.
   {
     key: 'logRetentionDays',
@@ -440,6 +469,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     envVar: 'SECURITY_EVENT_RETENTION_DAYS',
     help:
       'How many days of ingested syslog security events are kept before the hourly retention sweep deletes them. Devices forward their logs to the syslog-collector plugin (UDP/TCP 514); raise this if you want a longer audit trail for automation log triggers and future threat-intel matching.',
+  },
+  {
+    key: 'diagnosticRetentionDays',
+    label: 'Diagnostic run retention',
+    type: 'integer',
+    category: 'Retention',
+    unit: 'days',
+    min: 1,
+    max: 365,
+    default: 14,
+    envVar: 'DIAGNOSTIC_RETENTION_DAYS',
+    help:
+      'How many days of device-originated diagnostic run records (diagnostic_runs) are kept before the hourly retention sweep deletes them. Longer windows give better before/after comparisons after a change; the rows are small (no payloads beyond the result JSON), so the cost of a longer window is low.',
   },
   {
     key: 'syslogSenderIpAttribution',

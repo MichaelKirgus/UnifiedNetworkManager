@@ -65,6 +65,7 @@ export const LEADER_KEYS = {
   dnsSecurity: 9030,
   syslogSilence: 9031,
   flowSilence: 9032,
+  diagnosticsRetention: 9033,
 } as const;
 
 /**

@@ -25,6 +25,7 @@ export default {
         // non-empty → floor is 'warning' ("answers SSH but yields no /proc data"). Only a
         // MISSING credential yields critical. Assert the real contract, not an idealized one.
         expectDeadHealth: 'warning',
+        execLog: ssh.requests, // T9b/T9c: rejection paths must record NO device exec
         extraChecks: async ({ rec }) => {
           const cmds = ssh.requests.join('\n');
           rec.check('X', 'mock received the privilege probe (id -u)', /(^|\n)id -u/.test(cmds), `execs=${ssh.requests.length}`);

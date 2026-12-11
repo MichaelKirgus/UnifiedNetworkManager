@@ -1,10 +1,10 @@
 /**
- * @unm/plugin-test-kit — standardized contract suite (tests T1–T8).
+ * @unm/plugin-test-kit — standardized contract suite (tests T1–T9).
  *
  * Runs against ANY built plugin, capability-driven: every plugin gets the full
  * baseline (healthz, /discover validation, settings robustness, monitoring
  * happy-path + dead-target handling); plugins advertising configuration/planning/
- * probe/deviceState get their endpoint contracts checked too. A per-plugin
+ * probe/deviceState/diagnostics get their endpoint contracts checked too. A per-plugin
  * config (plugins/<name>/test/config.mjs) supplies the mock target for T4 and
  * optional extra assertions; without one, only the transport-agnostic tests run.
  */
@@ -62,6 +62,9 @@ function monitoringBody({ address, settings = {}, credentials = {}, collectInven
  *   - settingsForDead?: object      settings for the dead-target poll
  *   - expectDeadHealth?: 'critical'|'warning'|'unknown'  default: not ok
  *   - extraChecks?: async (ctx) => void   plugin-specific assertions (use ctx.check/…)
+ *   - execLog?: string[]                  optional device-exec log (e.g. the SSH mock's
+ *                                         `requests`) — T9b/T9c assert the rejection
+ *                                         paths appended nothing to it
  */
 export async function runContractSuite({ url, config = {} }) {
   const rec = new CheckRecorder();
@@ -228,6 +231,83 @@ export async function runContractSuite({ url, config = {} }) {
     }
   } else {
     rec.skip('T8', 'probe contract', "no 'probe' capability");
+  }
+
+  // ── T9: diagnostics contract (capability-gated) ─────────────────────────────
+  // Device-originated network tests. T9a runs a real ping against the kit's mock
+  // appliance — the canned `ping -c` answer must survive the plugin's full
+  // exec → parse pipeline (the SDK's parsePingOutput is the real consumer).
+  // T9b/T9c pin the pre-SSH rejection contract: 4xx with a JSON error string,
+  // and — when the plugin's config exposes an exec log — that the rejection
+  // recorded NO device exec. T9d pins unknown-type handling (clean 4xx, no
+  // crash). Every call is bounded; nothing here can hang the suite.
+  if (caps.includes('diagnostics')) {
+    const base = config.monitoringAddress ?? '127.0.0.1';
+    const creds = config.credentials ?? {};
+    const settingsHeader = config.settings ? JSON.stringify(config.settings) : undefined;
+    const execLog = Array.isArray(config.execLog) ? config.execLog : null;
+
+    // T9a — ping happy path: 200 + the SDK's DiagnosticsPingResult shape.
+    try {
+      const r = await callPlugin(url, 'POST', '/diagnostics/ping', {
+        body: { managementAddress: base, credentials: creds, host: '127.0.0.1' },
+        headers: settingsHeader ? { 'x-unm-settings': settingsHeader } : {},
+        timeoutMs: 30_000,
+      });
+      const j = r.json ?? {};
+      rec.check('T9a', 'POST /diagnostics/ping → 200 JSON result', r.status === 200 && !!r.json, `got ${r.status}: ${r.text.slice(0, 200)}`);
+      rec.check('T9a', 'ping result carries reachable/lossPercent/sent/received', typeof j.reachable === 'boolean' && typeof j.lossPercent === 'number' && typeof j.sent === 'number' && typeof j.received === 'number', JSON.stringify(j).slice(0, 300));
+      // The kit's mock answers every ping with all packets received — a plugin
+      // that did not really run + parse the command would answer reachable:false.
+      rec.check('T9a', 'mock ping parsed: reachable, received ≥ 1, loss in [0,100]', j.reachable === true && j.received >= 1 && j.lossPercent >= 0 && j.lossPercent <= 100, JSON.stringify(j).slice(0, 300));
+    } catch (err) {
+      rec.fail('T9a', 'diagnostics ping contract', err.message);
+    }
+
+    // T9b — invalid ping (missing host): 4xx JSON error, never reaches SSH.
+    try {
+      const before = execLog ? execLog.length : -1;
+      const r = await callPlugin(url, 'POST', '/diagnostics/ping', { body: {}, timeoutMs: 15_000 });
+      rec.check('T9b', 'POST /diagnostics/ping {} → 4xx with JSON error string', r.status >= 400 && r.status < 500 && typeof r.json?.error === 'string' && r.json.error.length > 0, `got ${r.status}: ${r.text.slice(0, 200)}`);
+      if (execLog) {
+        rec.check('T9b', 'rejected ping recorded no device exec', execLog.length === before, `execs ${before} → ${execLog.length}`);
+      } else {
+        rec.skip('T9b', 'rejected ping recorded no device exec', 'no config.execLog wired for this plugin');
+      }
+    } catch (err) {
+      rec.fail('T9b', 'diagnostics ping rejection contract', err.message);
+    }
+
+    // T9c — traceroute without credentials: 4xx mentioning credentials, never
+    // reaches SSH. managementAddress IS included so the request gets past the
+    // address guard — the CREDENTIALS guard is what must fire.
+    try {
+      const before = execLog ? execLog.length : -1;
+      const r = await callPlugin(url, 'POST', '/diagnostics/traceroute', {
+        body: { managementAddress: base, target: '8.8.8.8' },
+        timeoutMs: 15_000,
+      });
+      rec.check('T9c', 'POST /diagnostics/traceroute w/o credentials → 4xx mentioning credentials', r.status >= 400 && r.status < 500 && /credentials/i.test(String(r.json?.error ?? '')), `got ${r.status}: ${r.text.slice(0, 200)}`);
+      if (execLog) {
+        rec.check('T9c', 'credential-less traceroute recorded no device exec', execLog.length === before, `execs ${before} → ${execLog.length}`);
+      } else {
+        rec.skip('T9c', 'credential-less traceroute recorded no device exec', 'no config.execLog wired for this plugin');
+      }
+    } catch (err) {
+      rec.fail('T9c', 'diagnostics traceroute rejection contract', err.message);
+    }
+
+    // T9d — unknown diagnostics type: clean 4xx, plugin still alive after.
+    try {
+      const r = await callPlugin(url, 'POST', '/diagnostics/bogus', { body: {}, timeoutMs: 15_000 });
+      rec.check('T9d', 'POST /diagnostics/bogus → 4xx (unknown type, no crash)', r.status >= 400 && r.status < 500, `got ${r.status}: ${r.text.slice(0, 200)}`);
+      const hz = await callPlugin(url, 'GET', '/healthz');
+      rec.check('T9d', 'plugin still healthy after unknown diagnostics type', hz.status === 200, `got ${hz.status}`);
+    } catch (err) {
+      rec.fail('T9d', 'diagnostics unknown-type contract', err.message);
+    }
+  } else {
+    rec.skip('T9', 'diagnostics contract', "no 'diagnostics' capability");
   }
 
   // ── Plugin-specific extra checks ───────────────────────────────────────────

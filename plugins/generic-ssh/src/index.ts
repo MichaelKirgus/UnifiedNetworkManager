@@ -60,6 +60,7 @@ import { getAction } from './actions/registry';
 import { PREFLIGHT_RESOLVERS } from './actions/networkIntents';
 import type { ActionContext } from './actions/types';
 import { buildGenericSshState } from './state';
+import { registerDiagnosticsRoutes } from './diagnostics/routes';
 
 // Base UUID + shared state store live in ./stateStore so the monitoring path and
 // the security actions both bind to the SAME instance-scoped effective uuid.
@@ -114,7 +115,18 @@ const identity = resolvePluginIdentity({
   // 0.5.2 — SDK fix: package-manager update checks now run with LC_ALL=C; apt
   // localizes its output with the host locale, so a de_DE box printed
   // "[aktualisierbar von: …]" and the parser silently returned zero updates.
-  version: '0.5.3',
+  // 0.6.0 — Device-originated network diagnostics (capability 'diagnostics'):
+  // six new POST routes — /diagnostics/ping, /diagnostics/port-check,
+  // /diagnostics/traceroute, /diagnostics/dns-check, /diagnostics/route-lookup
+  // and /diagnostics/capture — run the tests FROM the managed host (the device
+  // is the vantage point) over the same pooled SSH session. Command values ride
+  // the SDK request validator's injection allowlist PLUS shQuote at build time;
+  // device-side failures (missing tool, timeout, non-zero exit) answer 200 with
+  // an `error` field in the typed result, transport failures (SSH connect
+  // refused) 502, validation/credential problems 400 before any SSH call.
+  // Capture writes a device temp pcap, fetches it over SFTP, and always deletes
+  // it — the pcap only leaves as the internal, capped `pcapBase64` field.
+  version: '0.6.0',
   vendors: ['linux'],
   // monitoring + inventory: two-tier cadence collection over SSH (live metrics
   // every poll; interfaces/ARP/routes/filesystems/disks at the 15-min interval).
@@ -129,7 +141,16 @@ const identity = resolvePluginIdentity({
   //          package manager) for the cross-device Updates page; applying is a plan.
   // securityChecks: per-appliance security checks (file integrity, failed logins,
   //                 active rate limiting, account hygiene) → Security page.
-  capabilities: ['monitoring', 'inventory', 'ssh', 'filesystem', 'probe', 'sshConsole', 'configuration', 'planning', 'updates', 'securityChecks'],
+  // diagnostics: POST /diagnostics/<type> — device-originated network tests
+  //              (ping / port-check / traceroute / DNS check / route lookup /
+  //              packet capture); the device is the vantage point, results are
+  //              typed SDK shapes.
+  capabilities: ['monitoring', 'inventory', 'ssh', 'filesystem', 'probe', 'sshConsole', 'configuration', 'planning', 'updates', 'securityChecks', 'diagnostics'],
+  // Diagnostics descriptor (capability 'diagnostics'): which test types this
+  // plugin serves + the limits the API validates against. Limits are pure
+  // defaults — the API may override them per its own config; the plugin's
+  // runtime re-enforces the capture caps regardless (Task 3).
+  diagnostics: { types: ['ping', 'port-check', 'traceroute', 'dns-check', 'route-lookup', 'capture'] },
 });
 
 // Persistent file-integrity baselines live in UNM's database (plugin state store),
@@ -1033,6 +1054,35 @@ app.post('/state', stateHandler(async (body: StateRequestBody, req) => {
 
   return buildGenericSshState(backend);
 }, 'generic-ssh-plugin'));
+
+// ---------------------------------------------------------------------------
+// POST /diagnostics/<type> — device-originated network diagnostics (capability
+// 'diagnostics'). The device is the vantage point: ping / port-check /
+// traceroute / dns-check / route-lookup / capture run over the pooled SSH
+// session and answer the SDK's typed result shapes. Device-side failures
+// (missing tool, timeout, non-zero exit) are 200 with `error` in the result;
+// transport failures are 502; validation/credential problems are 400 before
+// any SSH call. Capture additionally fetches the captured pcap over SFTP (the
+// same pool POST /filesystem uses) and deletes the device temp file on every
+// exit path — the pcap only ever leaves as the internal `pcapBase64` field.
+// ---------------------------------------------------------------------------
+registerDiagnosticsRoutes(app, {
+  backendFor: (host, port, credentials, settings) => backendFor(host, port, credentials, settings),
+  settingsFor: (req) => readSettings(req, PLUGIN_OPTIONS),
+  // Capture's pcap fetch: same SDK SFTP pool POST /filesystem uses (the pool
+  // keys host|port|root, so a root-'/' session is shared with Storage-page
+  // sessions browsing the full tree; closeAll is already covered by the
+  // SIGTERM/SIGINT handlers registered with the pool above).
+  sftpFor: async (host, port, credentials) => {
+    const sshCreds = resolveSshCredentials(credentials);
+    if (!sshCreds) return undefined;
+    return fsSftpPool.get(host, port, sshCreds, {
+      root: '/',
+      timeoutMs: 60_000,
+      hostKeyVerifier: dynamicSshHostVerifier(host, port),
+    });
+  },
+});
 
 // --- Startup --------------------------------------------------------------------
 

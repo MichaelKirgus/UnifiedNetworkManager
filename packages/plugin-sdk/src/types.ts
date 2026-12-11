@@ -145,6 +145,16 @@ export const CAPABILITIES = [
   // another catalog entry here or another plugin with this capability; no API
   // or webapp changes needed. See NotificationChannelDescriptor + NotifyRequestBody.
   'notificationSender',
+  // Runs device-originated network diagnostics (ping, port-check, traceroute,
+  // dns-check, route-lookup, capture) FROM the managed device — the device is
+  // the vantage point — and serves POST /diagnostics/<type>. The plugin's
+  // /discover carries a `diagnostics` descriptor block
+  // (PluginDiagnosticsDescriptor) advertising which test types it supports and
+  // its hard limits; the API validates request params against those limits
+  // before forwarding. Credentials ride the assignment's existing credential
+  // slots (e.g. 'ssh') — a diagnostics run needs the same device access as an
+  // interactive session, nothing new. See diagnostics.ts.
+  'diagnostics',
 ] as const;
 export type PluginCapability = (typeof CAPABILITIES)[number];
 
