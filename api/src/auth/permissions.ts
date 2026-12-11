@@ -109,6 +109,15 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // their own permission instead of riding on devices:read. Gates both the
   // global /logs page and the per-device Logs section in DeviceDetail.
   'logs:read': 'View plugin log entries (device and global)',
+  // Device-originated network diagnostics (Plan 2) — tests executed BY the
+  // managed device toward its own network. Split in two: `diagnostics:execute`
+  // is the everyday operational grant; `diagnostics:capture` is separate
+  // because a packet capture can contain plaintext credentials. Neither is
+  // 2FA-gated (neither changes device config) and both stay AI-callable via
+  // MCP by design — capture sensitivity is handled by the separate grant +
+  // the securityEvents audit row (Plan 2 Task 4).
+  'diagnostics:execute': 'Run device-originated diagnostics (ping, port-check, traceroute, DNS check, route/ARP lookup) and view diagnostic history',
+  'diagnostics:capture': 'Run packet captures on managed devices and download capture artifacts',
   // Notification center — bell badge, dropdown panel and the full Notifications
   // page with filters. Acknowledging/closing is a read-level action (it only
   // affects the user's own view state); changing per-user visibility settings

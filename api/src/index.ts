@@ -37,6 +37,9 @@ import threatIntelRouter from './routes/threatIntel';
 // DNS query events (/dns-queries) — read view of the per-query log pushed via
 // POST /plugin/dns-queries (OPNsense unbound qstats); feeds the Security page.
 import dnsQueriesRouter from './routes/dnsQueries';
+// Device diagnostics (/devices/:id/diagnostics/*, /diagnostics/runs*) — runs
+// from the managed device via its diagnostics-capable plugin assignment.
+import { diagnosticsRouter } from './routes/diagnostics';
 import topologyRouter from './routes/topology';
 import logsRouter from './routes/logs';
 import notificationsRouter from './routes/notifications';
@@ -69,6 +72,7 @@ import { startPlanSchedulerWorker } from './workers/planScheduler';
 import { startLogRulesWorker } from './workers/logRules';
 import { startLogRuleFeedsWorker } from './workers/logRuleFeeds';
 import { startLogRetentionWorker } from './workers/logRetention';
+import { startDiagnosticRetentionWorker } from './workers/diagnosticRetention';
 import { startFileRepoRetentionWorker } from './workers/fileRepoRetention';
 import { startPluginMetricsWorker } from './workers/pluginMetrics';
 import { startNtpReferencesWorker } from './workers/ntpReferences';
@@ -395,6 +399,11 @@ async function main(): Promise<void> {
   // DNS query events (/dns-queries) — windowed read view of the per-query log
   // (OPNsense unbound qstats); aggregates + top blocked domains for the UI.
   api.use(dnsQueriesRouter);
+  // Device diagnostics (/devices/:id/diagnostics/*) — ping / port-check /
+  // traceroute / dns-check / route-lookup run from the device itself through
+  // its diagnostics-capable plugin assignment; broker in deviceDiagnostics.ts.
+  // Capture artifacts + run history (GET /diagnostics/runs*) are included.
+  api.use(diagnosticsRouter());
 
   // OpenAPI validation error handler.
   api.use(
@@ -462,6 +471,9 @@ async function main(): Promise<void> {
       const stopLogs = startLogRetentionWorker();
       return () => stopLogs();
     }).then((stop) => workerStops.push(stop));
+    // Diagnostics run-history retention: deletes diagnostic_runs rows past
+    // diagnosticRetentionDays (default 14) together with their pcap artifacts.
+    void runAsLeader(LEADER_KEYS.diagnosticsRetention, 'diagnostics-retention', () => startDiagnosticRetentionWorker()).then((stop) => workerStops.push(stop));
     void runAsLeader(LEADER_KEYS.telemetryRetention, 'telemetryRetention', () => startTelemetryRetentionWorker()).then((stop) => workerStops.push(stop));
     // Firewall event-log retention (append-only log pushed via /plugin/firewall-events).
     void runAsLeader(LEADER_KEYS.firewallEventRetention, 'firewallEventRetention', () => startFirewallEventRetentionWorker()).then((stop) => workerStops.push(stop));

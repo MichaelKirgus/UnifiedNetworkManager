@@ -13,6 +13,7 @@ import type {
   SupportIntentGrant,
 } from '../types/deviceSupport';
 import { CredentialSlotDescriptor, normalizeCredentialSlots } from '../types/credentialSlots';
+import type { PluginDiagnosticsDescriptor } from '@unm/plugin-sdk';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
 import { setWorkerSchedule, trackBeat } from '../workers/stats';
@@ -39,6 +40,10 @@ export interface PluginIdentity {
   buildTag?: string;
   /** Metric descriptors declared by the plugin (drives webapp visualization). */
   metrics?: unknown[];
+  /** Diagnostics descriptor declared by a capability-'diagnostics' plugin —
+   * which device-originated tests it can run and with which per-type limits
+   * (cached verbatim in plugins.diagnosticsDescriptor). */
+  diagnostics?: PluginDiagnosticsDescriptor;
   /** Option descriptors declared by the plugin (drives the settings form + API-side persistence/validation). */
   options?: PluginOptionDescriptor[];
   /** Action catalog declared by the plugin (drives plan creation in the webapp). */
@@ -398,6 +403,7 @@ interface RawDiscover {
   authType?: unknown;
   buildTag?: unknown;
   metrics?: unknown;
+  diagnostics?: unknown;
   options?: unknown;
   actions?: unknown;
   quickActions?: unknown;
@@ -431,6 +437,13 @@ export function normalizeDiscoverPayload(raw: RawDiscover, sourceEndpoint: strin
     authType: typeof raw.authType === 'string' ? raw.authType : 'none',
     buildTag: typeof raw.buildTag === 'string' && raw.buildTag.trim() !== '' ? raw.buildTag : undefined,
     metrics: Array.isArray(raw.metrics) ? raw.metrics : undefined,
+    // Diagnostics descriptor — passed through as-is (the SDK's
+    // validateDiagnosticsRequest gates it at execution time; discovery only
+    // caches what the plugin advertises). Absent/non-object = no capability.
+    diagnostics:
+      raw.diagnostics && typeof raw.diagnostics === 'object'
+        ? (raw.diagnostics as PluginDiagnosticsDescriptor)
+        : undefined,
     // Standard scheduling options are injected for every plugin so the
     // Workers/Plugins settings UIs can tune per-plugin poll windows.
     options: withStandardOptions(Array.isArray(raw.options) ? (raw.options as PluginOptionDescriptor[]) : undefined),
@@ -507,6 +520,10 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
   // wipes descriptors set by the HTTP polling path. Same guard for options.
   const hasMetrics = Array.isArray(identity.metrics) && identity.metrics.length > 0;
   const metricDescriptors = hasMetrics ? JSON.stringify(identity.metrics) : null;
+  // Diagnostics descriptor: same guard — only overwrite when this discovery
+  // source actually carries one (the mDNS TXT path does not), so a
+  // diagnostics-less upsert never wipes the cached descriptor.
+  const diagnosticsDescriptor = identity.diagnostics ? JSON.stringify(identity.diagnostics) : null;
   const hasOptions = Array.isArray(identity.options) && identity.options.length > 0;
   const optionDescriptors = hasOptions ? JSON.stringify(identity.options) : null;
   // Same guard: only overwrite the stored catalog when this discovery source
@@ -562,6 +579,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
         endpoint: identity.endpoint,
         authType: identity.authType,
         ...(hasMetrics ? { metricDescriptors } : {}),
+        ...(identity.diagnostics ? { diagnosticsDescriptor } : {}),
         ...(hasOptions ? { optionDescriptors } : {}),
         ...(hasActions ? { actionDescriptors } : {}),
         ...(hasQuickActions ? { quickActions: quickActionsJson } : {}),
@@ -587,6 +605,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       endpoint: identity.endpoint,
       authType: identity.authType,
       metricDescriptors,
+      diagnosticsDescriptor,
       optionDescriptors,
       actionDescriptors,
       quickActions: quickActionsJson,

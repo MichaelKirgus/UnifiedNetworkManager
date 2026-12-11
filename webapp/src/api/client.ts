@@ -4627,6 +4627,209 @@ function cveQuerySuffix(params?: CveListParams): string {
   return s ? `?${s}` : '';
 }
 
+// --- Device diagnostics (device-as-vantage network troubleshooting) -----------
+// Type mirrors of the Task 1 OpenAPI components / the SDK contract in
+// packages/plugin-sdk/src/diagnostics.ts — identical shapes in both files.
+// (Fetch helpers + UI arrive with the webapp plan; the API layer landed first.)
+
+/** One diagnostics run row (GET /diagnostics/runs) — the persisted run record
+ *  minus params/result (those ride on the detail response). */
+export interface DiagnosticRunSummary {
+  id: string;
+  /** Device the run executed on (device-as-vantage). */
+  deviceId: string;
+  /** Display name of that device (joined at read time). Null when the device
+   *  has been deleted — runs outlive devices (no FKs by repo convention), so
+   *  the key is always present but may be null. */
+  deviceName: string | null;
+  /** Plugin assignment the run was forwarded through. */
+  pluginId: string;
+  testType: 'ping' | 'port-check' | 'traceroute' | 'dns-check' | 'route-lookup' | 'capture';
+  /** ok = structured result returned; error = device/plugin-side failure;
+   *  timeout = the run timed out; rejected = the API rejected the request
+   *  before forwarding. */
+  status: 'ok' | 'error' | 'timeout' | 'rejected';
+  /** Failure text; absent on clean runs. */
+  error?: string;
+  startedAt: string;
+  /** Absent while still running or when it never finished. */
+  finishedAt?: string;
+  /** Wall-clock duration in ms; absent when not measured. */
+  durationMs?: number;
+  /** Username or token label that triggered the run (audit). */
+  executedBy?: string;
+  /** True when a downloadable artifact exists (captures). */
+  artifactAvailable?: boolean;
+}
+
+/** Result of a ping run — the SDK's DiagnosticsPingResult. */
+export interface DiagnosticPingResult {
+  /** True when at least one reply came back. */
+  reachable: boolean;
+  /** Mean RTT in ms; null when nothing replied. */
+  avgMs: number | null;
+  /** Population std deviation of the RTT samples; null with fewer than 2 samples. */
+  jitterMs: number | null;
+  /** Packet loss clamped to 0–100. */
+  lossPercent: number;
+  sent: number;
+  received: number;
+  /** Device-side failure text; absent on clean runs. */
+  error?: string;
+}
+
+/** Result of a port-check run — the SDK's DiagnosticsPortCheckResult. */
+export interface DiagnosticPortCheckResult {
+  host: string;
+  port: number;
+  protocol: 'tcp' | 'udp';
+  /** True when the TCP connect succeeded / the UDP probe got a reply. */
+  open: boolean;
+  /** Connect latency in ms; null when the port never opened. */
+  latencyMs: number | null;
+  error?: string;
+}
+
+/** One traceroute hop — the SDK's DiagnosticsTracerouteHop. */
+export interface DiagnosticTracerouteHop {
+  /** Hop number (1-based). */
+  hop: number;
+  /** Hop IP; null when the hop timed out. */
+  ip: string | null;
+  /** [min, avg, max] RTT samples in ms; null when the hop timed out (`*` in terminals). */
+  rttMs: [number, number, number] | null;
+}
+
+/** Result of a traceroute run — the SDK's DiagnosticsTracerouteResult. */
+export interface DiagnosticTracerouteResult {
+  target: string;
+  /** True when the trace reached the target. */
+  completed: boolean;
+  hops: DiagnosticTracerouteHop[];
+  error?: string;
+}
+
+/** Result of a dns-check run — the SDK's DiagnosticsDnsCheckResult. */
+export interface DiagnosticDnsCheckResult {
+  /** The resolved name. */
+  name: string;
+  /** Addresses found (A/AAAA), in resolver order. */
+  addresses: string[];
+  /** Resolvers actually queried (configured ones or the `server` override). */
+  serversUsed: string[];
+  /** Query latency in ms; null when nothing resolved. */
+  latencyMs: number | null;
+  error?: string;
+}
+
+/** Best route to a target from the device's routing table. */
+export interface DiagnosticRouteEntry {
+  interface?: string;
+  gateway?: string;
+  source?: string;
+}
+
+/** One ARP/neighbor entry for a route-lookup target. */
+export interface DiagnosticArpEntry {
+  ip: string;
+  /** L2 address; null when unresolved. */
+  mac: string | null;
+  interface?: string;
+}
+
+/** Result of a route-lookup run — the SDK's DiagnosticsRouteLookupResult. */
+export interface DiagnosticRouteLookupResult {
+  target: string;
+  /** Null when nothing in the routing table matches. */
+  route: DiagnosticRouteEntry | null;
+  /** ARP/neighbor entries for the target (empty when arp was not requested). */
+  arp: DiagnosticArpEntry[];
+  error?: string;
+}
+
+/** Request body of a capture run — the SDK's DiagnosticsCaptureParams (the
+ *  OpenAPI capture request body). The BPF filter is MANDATORY (filterless
+ *  captures are rejected 400); an oversize maxBytes is deliberately not
+ *  capped at validation time — the plugin keeps the file and marks
+ *  summary.truncated instead of failing. */
+export interface DiagnosticCaptureParams {
+  /** BPF filter expression — mandatory; trimmed before use. */
+  filter: string;
+  interface?: string;
+  /** Default 60000; capped by the plugin's advertised maxDurationMs. */
+  durationMs?: number;
+  /** Default: the plugin's advertised maxPackets (default 20000). */
+  maxPackets?: number;
+  maxBytes?: number;
+}
+
+/** Capture result WITHOUT the pcap — the OpenAPI DiagnosticCaptureSummary
+ *  component / the SDK's DiagnosticsCaptureSummary verbatim. The pcap never
+ *  travels inline; it is a file-repo artifact downloaded via
+ *  GET /diagnostics/runs/{id}/artifact. */
+export interface DiagnosticCaptureSummary {
+  /** Packets captured. */
+  packetCount: number;
+  /** Captured bytes. */
+  byteCount: number;
+  /** Capture duration in ms. */
+  durationMs: number;
+  /** BPF filter the capture ran with (trimmed). */
+  filter: string;
+  /** True when a hard cap (duration/packets/bytes) ended the capture early —
+   *  the file is kept, not failed. */
+  truncated: boolean;
+  /** Most-seen source/destination IPs with packet counts. */
+  topTalkers: { ip: string; count: number }[];
+  /** Protocol mix by packet count. */
+  protocols: { proto: string; count: number }[];
+}
+
+/** 200 body of POST /devices/{id}/diagnostics/capture — the capture summary
+ *  plus the artifact id (null when the capture produced no file). */
+export interface DiagnosticCaptureResponse {
+  summary: DiagnosticCaptureSummary;
+  /** Set when the device-side capture failed (passes through as 200). */
+  error?: string;
+  artifactId: string | null;
+}
+
+/** Paged envelope for GET /diagnostics/runs — the same { rows, total, page,
+ *  pageSize } shape the other list routes use (consumed by useServerTable). */
+export interface DiagnosticRunsPagedResponse {
+  /** The requested slice of run summaries (newest first). */
+  rows: DiagnosticRunSummary[];
+  /** Total matching rows over the filters. */
+  total: number;
+  /** Current 1-based page; equals 1 in all-mode. */
+  page: number;
+  /** Rows per page; equals total in all-mode. */
+  pageSize: number;
+}
+
+/** One run with everything (GET /diagnostics/runs/{id}): the summary fields
+ *  plus the persisted params, the structured result, and the executor's
+ *  display name when known. */
+export interface DiagnosticRunDetail extends DiagnosticRunSummary {
+  /** The validated request params as persisted (per-type shape — see each
+   *  run path's request body). */
+  params: Record<string, unknown>;
+  /** Structured result matching the run's testType — capture runs carry the
+   *  DiagnosticCaptureSummary (the pcap is an artifact, never inline). Null
+   *  on error/rejected runs; the error field carries the failure text. */
+  result:
+    | DiagnosticPingResult
+    | DiagnosticPortCheckResult
+    | DiagnosticTracerouteResult
+    | DiagnosticDnsCheckResult
+    | DiagnosticRouteLookupResult
+    | DiagnosticCaptureSummary
+    | null;
+  /** Display name of the executing user; absent when executedBy was a token
+   *  label or the user is gone. */
+  executedByName?: string;
+}
+
 export const api = {
   /** Stack identity (name/version/build tag) for the sidebar brand block. */
   info: () => apiFetch<StackInfo>('/info'),

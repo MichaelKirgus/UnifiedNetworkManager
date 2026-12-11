@@ -458,6 +458,14 @@ export const plugins = pgTable('plugins', {
   // Drives the webapp's visualization (gauge/plot/text/table) without any
   // webapp code changes per plugin.
   metricDescriptors: text('metricDescriptors'),
+  // Diagnostics descriptor declared by a capability-'diagnostics' plugin in
+  // /discover (JSON of PluginDiagnosticsDescriptor: { types: string[],
+  // limits?: Record<type, Record<string, number>> } — see
+  // packages/plugin-sdk/src/diagnostics.ts). Tells the API which
+  // device-originated tests (ping, port-check, traceroute, dns-check,
+  // route-lookup, capture) the plugin can run on its devices and with which
+  // per-type limits. NULL = plugin advertises no diagnostics capability.
+  diagnosticsDescriptor: text('diagnosticsDescriptor'),
   // Option descriptors declared by the plugin in /discover (JSON array of
   // PluginOptionDescriptor). The API persists user-set values for these in
   // `plugin_settings` and validates them; the webapp renders a generic form.
@@ -914,6 +922,59 @@ export const securityEvents = pgTable(
       idxSecurityEventsDeviceTsMs: index('idx_security_events_device_ts_ms').on(table.deviceId, table.tsMs),
       // Epoch-ms index for the retention sweep (DELETE WHERE tsMs < cutoff).
       idxSecurityEventsTsMs: index('idx_security_events_ts_ms').on(table.tsMs),
+    };
+  }
+);
+
+// One device-originated diagnostic run (ping / port-check / traceroute /
+// dns-check / route-lookup / capture) — a test executed BY the managed device
+// toward its own network, not a config push. Written by the diagnostics
+// broker (Plan 2 Task 3): a row is inserted when a run is accepted, then
+// updated with the device's result when it reports back. Retention is bounded
+// by DIAGNOSTIC_RETENTION_DAYS. Plain indexed text columns, NO foreign keys
+// (house style): device/plugin deletions must never cascade away the audit
+// trail of a run that already happened.
+export const diagnosticRuns = pgTable(
+  'diagnostic_runs',
+  {
+    id: text('id').primaryKey(),
+    // Device the test runs ON (the appliance executing it) — plain text, no FK.
+    deviceId: text('deviceId').notNull(),
+    // Plugin assignment that executes the test on the device — plain text, no FK.
+    pluginId: text('pluginId').notNull(),
+    // One of the PluginDiagnosticsDescriptor types: ping | port-check |
+    // traceroute | dns-check | route-lookup | capture.
+    testType: text('testType').notNull(),
+    // The validated request params (shape per testType — see
+    // packages/plugin-sdk/src/diagnostics.ts). Written once at accept time.
+    params: jsonb('params').notNull(),
+    // ok | error | timeout | rejected — 'rejected' = validation refused it
+    // (bad target, over-limit params), so no device round-trip happened.
+    status: text('status').notNull(),
+    // Parsed result payload (shape per testType); NULL until the run finishes.
+    result: jsonb('result'),
+    // Error message for status 'error'/'timeout'; NULL otherwise.
+    error: text('error'),
+    // File-repository file id of the capture artifact (capture runs only);
+    // NULL for every other test type.
+    artifactFileId: text('artifactFileId'),
+    // Who asked for the run (user id, or an automation/plan reference).
+    executedBy: text('executedBy'),
+    // ISO-8601 — when the run was accepted (row insert time).
+    startedAt: text('startedAt').notNull(),
+    // ISO-8601 — when the device's result arrived; NULL while running.
+    finishedAt: text('finishedAt'),
+    // finishedAt - startedAt in ms; NULL while running or when unknown.
+    durationMs: integer('durationMs'),
+  },
+  (table) => {
+    return {
+      // Per-device timeline (DeviceDetail diagnostics history).
+      idxDiagnosticRunsDeviceStarted: index('idx_diagnostic_runs_device_started')
+        .on(table.deviceId, table.startedAt),
+      // Per-type timeline (fleet-wide "how do tracers look" views + stats).
+      idxDiagnosticRunsTypeStarted: index('idx_diagnostic_runs_type_started')
+        .on(table.testType, table.startedAt),
     };
   }
 );

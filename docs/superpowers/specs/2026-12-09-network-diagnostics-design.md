@@ -237,16 +237,48 @@ Two new permissions in `docs/PERMISSIONS.md` (~58 → ~60):
   shapes where possible — the object-stripping fix `14c2303` is not yet on
   prod).
 
-### 6. Webapp (minimal v1)
+### 6. Webapp (v1) — dual-surface (decision C, user 2026-12-09)
 
-- New top-level **Diagnostics** page using the shared `PageTabs` component:
-  - **Run** tab: device picker (filtered to devices whose plugin advertises
-    `diagnostics` + supported types), test-type form with params, live result
-    panel (structured JSON rendered readably), capture summary + pcap download
-    button.
-  - **History** tab: `DataTable` over `GET /diagnostics/runs` with filters.
-- Webapp type mirrors in `webapp/src/api/client.ts` updated in the same
-  change (repo rule); gate with `tsc --noEmit` in both api/ and webapp/.
+Two surfaces sharing one renderer set: runs happen where the problem is,
+audit lives top-level.
+
+- **Device-embedded "Diagnostics" section on `DeviceDetail`** — the primary
+  run entry:
+  - Capability-gated: shown only when an assigned plugin advertises
+    `diagnostics` (same pattern as the `sshConsole` / `filesystem` sections
+    in `DeviceDetail.tsx`).
+  - Test-type picker restricted to the types the device's plugin advertises
+    (from the `/discover` descriptor); per-type forms default params from the
+    advertised limits.
+  - Live result panel renders per type, readable — ping: summary + loss +
+    RTT min/avg/max; port-check: open/closed + latency; traceroute: hop
+    table; dns-check: answer table + latency; route-lookup: route/ARP
+    tables; capture: summary + packet/byte counts + pcap download button
+    (`GET /diagnostics/runs/{id}/artifact`). Errors show the error text;
+    never raw JSON.
+  - In-flight runs show the form busy (the API per-device in-flight guard
+    rejects concurrent runs — surface that message cleanly).
+  - "Recent runs" link opens the history page pre-filtered to this device.
+- **Top-level "Diagnostics" history page** — cross-device audit/comparison:
+  - `DataTable` over `GET /diagnostics/runs` with filters: device, test
+    type, status, time range; columns: device, type, status, duration,
+    started, executed-by; row click → run detail (full result, same
+    readable renderer) + artifact download for captures.
+  - Single table page — no `PageTabs` (the original Run tab moved to
+    DeviceDetail; history is the page's only concern).
+- Shared result-renderer components under `webapp/src/components/` used by
+  both surfaces; webapp type mirrors in `webapp/src/api/client.ts` updated
+  in the same change (repo rule); gate with `tsc --noEmit` in both api/ and
+  webapp/.
+- Permissions: run affordances gated on `diagnostics:execute`, capture on
+  `diagnostics:capture` — UI hides/disables; the server stays the authority.
+
+**Approaches:** A. Top-level page only (original minimal v1) — one
+destination, but every run starts with hunting the device picker; rejected
+as sole surface. B. Device-embedded only — meets you where the problem is
+but orphans history/audit. C. Both — device section as primary entry
+reusing the existing capability-gated `DeviceDetail` pattern, top-level
+history for cross-device audit. **User picked C (2026-12-09).**
 
 ### 7. Docs & contract tests
 
@@ -267,7 +299,8 @@ Two new permissions in `docs/PERMISSIONS.md` (~58 → ~60):
 3. API routes + schema + permissions + settings + retention.
 4. mikrotik-routeros → opnsense → openwrt → ix-truenas → lancom-lcos /
    lancom-lx (tests only; no capture).
-5. Webapp page.
+5. Webapp: device-embedded diagnostics section (DeviceDetail) + top-level
+   history page (decision C, §6).
 6. Docs (PERMISSIONS.md, plugin READMEs, MCP.md if tool guidance is needed).
 
 Each step independently testable; commits atomic per repo convention
