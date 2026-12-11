@@ -14,7 +14,7 @@
   "dependencies": {
     "@simplewebauthn/server": "^14.1.0",
     "@unm/plugin-sdk": "file:../packages/plugin-sdk",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "bcryptjs": "^3.0.3",
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
@@ -29,7 +29,7 @@
     "maxmind": "^5.1.1",
     "otplib": "^13.6.0",
     "pg": "^8.23.1",
-    "tar": "^8.0.4",
+    "tar": "^8.1.5",
     "unzipper": "^0.12.5",
     "uuid": "^14.0.3",
     "ws": "^8.23.1",
