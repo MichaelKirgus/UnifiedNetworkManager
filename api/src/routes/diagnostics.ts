@@ -84,7 +84,7 @@ export async function artifactDownloadHandler(req: Request, res: Response): Prom
     });
   } catch (err) {
     // eslint-disable-next-line no-console
-    console.error(`[diagnostics] artifact download for run ${req.params.id} failed:`, err);
+    console.error('[diagnostics] artifact download failed', { runId: req.params.id, err });
     res.status(500).json({ error: 'Internal server error' });
   }
 }
@@ -303,7 +303,7 @@ export async function runDetailHandler(req: Request, res: Response): Promise<voi
     });
   } catch (err) {
     // eslint-disable-next-line no-console
-    console.error(`[diagnostics] run detail for ${req.params.id} failed:`, err);
+    console.error('[diagnostics] run detail failed', { runId: req.params.id, err });
     res.status(500).json({ error: 'Internal server error' });
   }
 }
@@ -350,7 +350,7 @@ export function diagnosticsRouter(): Router {
             return;
           }
           // eslint-disable-next-line no-console
-          console.error(`[diagnostics] ${testType} run on device ${req.params.id} failed:`, err);
+          console.error('[diagnostics] probe run failed', { testType, deviceId: req.params.id, err });
           res.status(500).json({ error: 'Internal server error' });
         }
       }
@@ -400,7 +400,7 @@ export function diagnosticsRouter(): Router {
           return;
         }
         // eslint-disable-next-line no-console
-        console.error(`[diagnostics] capture run on device ${req.params.id} failed:`, err);
+        console.error('[diagnostics] capture run failed', { deviceId: req.params.id, err });
         res.status(500).json({ error: 'Internal server error' });
       }
     }

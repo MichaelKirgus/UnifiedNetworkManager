@@ -61,7 +61,7 @@ export async function sweepExpiredDiagnosticRuns(): Promise<void> {
         // stalling is worse than a stray blob (fileRepo's contract treats
         // orphaned blobs as harmless, and its deletes are idempotent).
         // eslint-disable-next-line no-console
-        console.error(`[diagnostics-retention] artifact ${fileId} deletion failed:`, err);
+        console.error('[diagnostics-retention] artifact deletion failed', { fileId, err });
       }
     }
 

@@ -601,7 +601,7 @@ export async function runDeviceDiagnostic(input: DeviceDiagnosticInput): Promise
           // its audit. Degrade to artifactFileId null (the 200 still carries the
           // summary) and log loudly for ops.
           // eslint-disable-next-line no-console
-          console.error(`[diagnostics] capture artifact upload failed for device ${deviceId} (run ${runId}):`, err);
+          console.error('[diagnostics] capture artifact upload failed', { deviceId, runId, err });
         }
       }
     }
