@@ -3604,6 +3604,8 @@ export interface Plugin {
   credentialSlots?: CredentialSlotDescriptor[] | null;
   /** Device support metadata — license/help/docs + supported-device matrix (null = not advertised). */
   deviceSupport?: DeviceSupport | null;
+  /** Diagnostics descriptor (capability 'diagnostics') — cached verbatim from /discover; null when the plugin advertises none or has not been discovered. Drives the DeviceDetail diagnostics picker. */
+  diagnosticsDescriptor?: PluginDiagnosticsDescriptor | null;
   /** Channel catalog of a notification-sender plugin (null for non-senders). */
   notificationChannels?: NotificationChannelDescriptor[] | null;
   /** Number of metric descriptors declared in /discover (how many metrics it can emit); null when unknown. */
@@ -4632,6 +4634,32 @@ function cveQuerySuffix(params?: CveListParams): string {
 // packages/plugin-sdk/src/diagnostics.ts — identical shapes in both files.
 // (Fetch helpers + UI arrive with the webapp plan; the API layer landed first.)
 
+/** The six device-originated diagnostics test types — the SDK's DiagnosticsTestType verbatim. */
+export type DiagnosticsTestType = 'ping' | 'port-check' | 'traceroute' | 'dns-check' | 'route-lookup' | 'capture';
+
+/**
+ * Default hard limits per test type — the SDK's DEFAULT_DIAGNOSTIC_LIMITS
+ * verbatim. Plugins advertise (possibly stricter or looser) values in the
+ * `limits` block of their /discover `diagnostics` descriptor; the API
+ * validates request params against the EFFECTIVE limits before forwarding.
+ * `defaultTimeoutMs` is the timeout applied when a request omits one — it is
+ * not a cap.
+ */
+export const DEFAULT_DIAGNOSTIC_LIMITS: Record<DiagnosticsTestType, { maxCount?: number; maxHops?: number; maxPort?: number; maxDurationMs?: number; maxPackets?: number; maxBytes?: number; defaultTimeoutMs: number }> = {
+  ping: { maxCount: 20, defaultTimeoutMs: 30000 },
+  'port-check': { maxPort: 65535, defaultTimeoutMs: 10000 },
+  traceroute: { maxHops: 30, defaultTimeoutMs: 60000 },
+  'dns-check': { defaultTimeoutMs: 15000 },
+  'route-lookup': { defaultTimeoutMs: 10000 },
+  capture: { maxDurationMs: 60000, maxPackets: 20000, maxBytes: 10485760, defaultTimeoutMs: 60000 },
+};
+
+/** The /discover diagnostics descriptor — the SDK's PluginDiagnosticsDescriptor verbatim; cached per plugin in `Plugin.diagnosticsDescriptor`. */
+export interface PluginDiagnosticsDescriptor {
+  types: DiagnosticsTestType[];
+  limits?: Partial<Record<DiagnosticsTestType, Partial<typeof DEFAULT_DIAGNOSTIC_LIMITS[DiagnosticsTestType]>>>;
+}
+
 /** One diagnostics run row (GET /diagnostics/runs) — the persisted run record
  *  minus params/result (those ride on the detail response). */
 export interface DiagnosticRunSummary {
@@ -4746,6 +4774,11 @@ export interface DiagnosticRouteLookupResult {
   arp: DiagnosticArpEntry[];
   error?: string;
 }
+
+/** The five non-capture probe results — the 200 body of POST
+ *  /devices/{id}/diagnostics/{testType}. Capture runs return
+ *  DiagnosticCaptureResponse instead (summary + artifact id, no inline pcap). */
+export type DiagnosticProbeResult = DiagnosticPingResult | DiagnosticPortCheckResult | DiagnosticTracerouteResult | DiagnosticDnsCheckResult | DiagnosticRouteLookupResult;
 
 /** Request body of a capture run — the SDK's DiagnosticsCaptureParams (the
  *  OpenAPI capture request body). The BPF filter is MANDATORY (filterless
@@ -5461,6 +5494,79 @@ export const api = {
   setFileRetentionPolicy: (fileId: string, policyId: string | null) => apiFetch<{ file: RepoFileEntry }>(`/files/${encodeURIComponent(fileId)}/retention`, { method: 'PATCH', body: JSON.stringify({ policyId }) }),
   /** Runs the retention sweep now (same code path as the hourly worker). */
   runRetentionSweep: () => apiFetch<RetentionSweepResult>('/files/retention/sweep', { method: 'POST' }),
+  // --- Device diagnostics (webapp plan) --------------------------------------
+  /** Run a non-capture diagnostics test (ping / port-check / traceroute /
+   *  dns-check / route-lookup) on a device via its diagnostics-capable plugin.
+   *  `body` carries the per-type request params; the API validates them against
+   *  the plugin's advertised limits before forwarding. `pluginId` (amendment
+   *  R-T2) pins WHICH diagnostics-capable plugin serves the run — the UI's
+   *  explicit choice is authoritative; the backend only falls back to the
+   *  first capable plugin when it is absent. Defined-only, like the other
+   *  query params here. */
+  runProbe: (
+    deviceId: string,
+    testType: Exclude<DiagnosticsTestType, 'capture'>,
+    body: Record<string, unknown>,
+    pluginId?: string,
+  ) =>
+    apiFetch<DiagnosticProbeResult>(
+      `/devices/${encodeURIComponent(deviceId)}/diagnostics/${testType}${pluginId !== undefined ? `?pluginId=${encodeURIComponent(pluginId)}` : ''}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  /** Run a packet capture on a device — the BPF `filter` is mandatory (a
+   *  filterless capture is rejected 400). Returns the summary + artifact id;
+   *  the pcap itself is a file-repo artifact fetched via
+   *  downloadDiagnosticArtifact. `pluginId` pins the serving plugin as in
+   *  runProbe (defined-only). */
+  runCapture: (deviceId: string, body: DiagnosticCaptureParams, pluginId?: string) =>
+    apiFetch<DiagnosticCaptureResponse>(
+      `/devices/${encodeURIComponent(deviceId)}/diagnostics/capture${pluginId !== undefined ? `?pluginId=${encodeURIComponent(pluginId)}` : ''}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  /** Paged run history (newest first), filterable by device / test type /
+   *  status / time window. Only DEFINED params ride the query string —
+   *  undefined ones are omitted so the server defaults apply. */
+  listDiagnosticRuns: (params: { deviceId?: string; testType?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number; all?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params.deviceId) qs.set('deviceId', params.deviceId);
+    if (params.testType) qs.set('testType', params.testType);
+    if (params.status) qs.set('status', params.status);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    // Numbers: !== undefined (not truthiness) — an explicit 0 must not be
+    // silently dropped; the server rejects it with a 400 the caller can see.
+    if (params.page !== undefined) qs.set('page', String(params.page));
+    if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+    // Unpaginated "All" view — the server drops LIMIT/OFFSET and reports one
+    // page (mirrors unifiedLogs; parsePagination accepts the real boolean).
+    if (params.all) qs.set('all', 'true');
+    const s = qs.toString();
+    return apiFetch<DiagnosticRunsPagedResponse>(`/diagnostics/runs${s ? `?${s}` : ''}`);
+  },
+  /** One run with everything: summary fields + persisted params + structured
+   *  result (capture runs carry the DiagnosticCaptureSummary; the pcap is an
+   *  artifact, never inline). */
+  getDiagnosticRun: (id: string) => apiFetch<DiagnosticRunDetail>(`/diagnostics/runs/${encodeURIComponent(id)}`),
+  /** Downloads a capture run's pcap artifact as a Blob (authed — the API
+   *  records a usage row; 404 when the run has no artifact). */
+  downloadDiagnosticArtifact: async (runId: string): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(`${BASE}/diagnostics/runs/${encodeURIComponent(runId)}/artifact`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `API error ${res.status}`;
+      try { const b = await res.json(); if (b?.error) message = b.error; } catch { /* keep generic */ }
+      throw new ApiError(message, res.status);
+    }
+    return res.blob();
+  },
   // --- Backup / restore / replication ---------------------------------------
   /** Section keys, presets and excluded-table info for the backup UI. */
   backupMeta: () => apiFetch<BackupMeta>('/backups/meta'),
