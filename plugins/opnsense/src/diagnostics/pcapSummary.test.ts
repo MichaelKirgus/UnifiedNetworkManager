@@ -231,6 +231,35 @@ describe('summarizePcap — linktypes', () => {
     expect(s.topTalkers).toEqual([{ ip: '10.9.9.9', count: 1 }])
   })
 
+  it('does not read past a runt VLAN-tagged record truncated at the buffer boundary', () => {
+    // [eth hdr: 0x8100][TCI …] with NO inner ethertype — the peel step must
+    // stop at the record boundary instead of reading past it. The record is
+    // the last in the file, so an unbounded peel read runs off the buffer end
+    // (snaplen-truncated captures on VLAN interfaces hit exactly this shape).
+    for (const tail of [2, 3]) {
+      const runt = ethFrame(0x8100, Buffer.alloc(tail, 0x64))
+      const pcap = pcapFile(1, [rec(runt)]) // record ends exactly at the buffer end
+      expect(() => summarizePcap(pcap)).not.toThrow()
+      const s = summarizePcap(pcap)
+      expect(s.packetCount).toBe(1)
+      expect(s.byteCount).toBe(runt.length)
+      expect(s.topTalkers).toEqual([])
+      expect(s.protocols).toEqual([])
+    }
+  })
+
+  it('counts a runt VLAN record without attributing it and still parses the next record', () => {
+    // Mid-buffer variant: the runt record's peel must not consume the next
+    // record's header bytes as an ethertype.
+    const runt = ethFrame(0x8100, Buffer.from([0x00, 0x64])) // no inner ethertype
+    const good = ethFrame(0x0800, ipv4Packet(v4('10.0.0.7'), v4('10.0.0.8'), 6))
+    const s = summarizePcap(pcapFile(1, [rec(runt), rec(good)]))
+    expect(s.packetCount).toBe(2)
+    expect(s.byteCount).toBe(runt.length + good.length)
+    expect(s.topTalkers).toEqual([{ ip: '10.0.0.7', count: 1 }])
+    expect(s.protocols).toEqual([{ proto: 'tcp', count: 1 }])
+  })
+
   it('parses RAW IP frames (linktype 12), v4 and v6', () => {
     const v4f = ipv4Packet(v4('172.16.0.1'), v4('172.16.0.2'), 17)
     const v6f = ipv6Packet(

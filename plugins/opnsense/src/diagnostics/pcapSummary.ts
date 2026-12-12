@@ -148,7 +148,12 @@ function parseFrame(
       let off = start + 12
       if (end - off < 2) return null
       let ethertype = bytes.readUInt16BE(off)
-      while (VLAN_TPIDS.has(ethertype) && end - off >= 4) {
+      // Each peel step consumes TCI (2) + the next ethertype (2), so require 6
+      // bytes from the current ethertype position: the follow-up read must stay
+      // inside the record. A runt VLAN frame (snaplen truncation, truncated
+      // final record) then falls through unattributed instead of reading past
+      // the record/buffer (RangeError) or consuming the next record's bytes.
+      while (VLAN_TPIDS.has(ethertype) && end - off >= 6) {
         off += 4 // TCI (2) + next ethertype (2)
         ethertype = bytes.readUInt16BE(off)
       }
