@@ -31,6 +31,8 @@ import Certificates from './pages/Certificates';
 import Radius from './pages/Radius';
 import RoutesPage from './pages/Routes';
 import Logs from './pages/Logs';
+import Diagnostics from './pages/Diagnostics';
+import DiagnosticRunDetail from './pages/DiagnosticRunDetail';
 import Notifications from './pages/Notifications';
 import Wifi from './pages/Wifi';
 import Storage from './pages/Storage';
@@ -95,6 +97,11 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/firewall', permission: 'firewall:read' },
   // Firewall event log (blocked/allowed traffic) — same read perm as the rules page.
   { path: '/firewall-events', permission: 'firewall:read' },
+  // Diagnostics run history + per-run audit detail (list/detail gated on
+  // diagnostics:execute; the capture-artifact download additionally requires
+  // diagnostics:capture, enforced in-page and server-side).
+  { path: '/diagnostics', permission: 'diagnostics:execute' },
+  { path: '/diagnostics/runs/:runId', permission: 'diagnostics:execute' },
   { path: '/certificates', permission: 'certificates:read' },
   // RADIUS server (unm-radius sidecar) — self-monitoring probe, auth-fail audit
   // trail, NAS client allowlist, per-user reply profiles + EAP-TLS client certs.
@@ -222,6 +229,11 @@ export default function App() {
       <Route path="/firewall" element={<Page permission="firewall:read"><Firewall /></Page>} />
       {/* Firewall event log — which traffic is allowed and which is blocked. */}
       <Route path="/firewall-events" element={<Page permission="firewall:read"><FirewallEvents /></Page>} />
+      {/* Diagnostics run history (AI/human audit trail) + per-run detail. List/detail
+          gated on diagnostics:execute; the capture-artifact download additionally
+          requires diagnostics:capture (enforced in-page and server-side). */}
+      <Route path="/diagnostics" element={<Page permission="diagnostics:execute"><Diagnostics /></Page>} />
+      <Route path="/diagnostics/runs/:runId" element={<Page permission="diagnostics:execute"><DiagnosticRunDetail /></Page>} />
       <Route path="/certificates" element={<Page permission="certificates:read"><Certificates /></Page>} />
       <Route path="/radius" element={<Page permission="radius:read"><Radius /></Page>} />
       <Route path="/routes" element={<Page permission="routes:read"><RoutesPage /></Page>} />

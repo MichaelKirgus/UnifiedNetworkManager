@@ -26,6 +26,7 @@ import {
   ShieldHalf,
   ShieldCheck,
   Radar,
+  Stethoscope,
   FileKey2,
   Globe,
   Globe2,
@@ -90,6 +91,9 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/firewall', label: 'Firewall', icon: ShieldHalf, requiresPermission: 'firewall:read' },
   // Firewall event log — which traffic is allowed and which is blocked.
   { to: '/firewall-events', label: 'Firewall Events', icon: Radar, requiresPermission: 'firewall:read' },
+  // Diagnostics run history — the AI/human audit trail over all probe/capture
+  // runs, and the download point for capture pcaps.
+  { to: '/diagnostics', label: 'Diagnostics', icon: Stethoscope, requiresPermission: 'diagnostics:execute' },
   // TLS certs + SSH host keys across devices (expiry/chain validation). The
   // badge counts endpoints that are NOT healthy right now — expired leaf or
   // issuer, chain-invalid, or presenting a different key than trusted.

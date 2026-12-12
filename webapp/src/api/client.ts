@@ -5532,7 +5532,7 @@ export const api = {
   /** Paged run history (newest first), filterable by device / test type /
    *  status / time window. Only DEFINED params ride the query string —
    *  undefined ones are omitted so the server defaults apply. */
-  listDiagnosticRuns: (params: { deviceId?: string; testType?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number }) => {
+  listDiagnosticRuns: (params: { deviceId?: string; testType?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number; all?: boolean }) => {
     const qs = new URLSearchParams();
     if (params.deviceId) qs.set('deviceId', params.deviceId);
     if (params.testType) qs.set('testType', params.testType);
@@ -5543,6 +5543,9 @@ export const api = {
     // silently dropped; the server rejects it with a 400 the caller can see.
     if (params.page !== undefined) qs.set('page', String(params.page));
     if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+    // Unpaginated "All" view — the server drops LIMIT/OFFSET and reports one
+    // page (mirrors unifiedLogs; parsePagination accepts the real boolean).
+    if (params.all) qs.set('all', 'true');
     const s = qs.toString();
     return apiFetch<DiagnosticRunsPagedResponse>(`/diagnostics/runs${s ? `?${s}` : ''}`);
   },
