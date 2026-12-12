@@ -44,6 +44,15 @@ direction (FRR monitoring precedent).
   free-form `filter` string is translated from a tcpdump subset (`host`, `port`,
   `tcp|udp|icmp|icmp6`, `ip|ip6|arp`, `not`, joined by `and`/`&&`); anything else gets a
   400 listing the supported grammar.
+- **capture truncated semantics (R-T4b, ruled 2026-12-12):** `summary.truncated` is true
+  only when (a) the byte cap bites — the pcap exceeds `maxBytes` (the full capture is
+  still returned), or (b) the duration budget stopped the job before natural completion.
+  A capture that ran to its configured packet count (firmware `tcpdump -c` exit) is
+  complete as configured and is NOT flagged truncated — this is the shipped generic-ssh
+  semantics (PR #227/#230) the web UI is built against; flagging count-cap completion
+  would degenerate the flag on OPNsense, where count-limited capture is the normal
+  completion path. OpenAPI's "terminated the capture early" wording is read as
+  "before the requested capture completed" — no spec change needed.
 - **route-lookup:** ARP/NDP entries only; `route: null` (OPNsense has no kernel-route
   query API; `routes/routes` is a staged-config surface, not a lookup).
 
