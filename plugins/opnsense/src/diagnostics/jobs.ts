@@ -22,6 +22,11 @@
  *     to 502, and wrapping them here would disguise connectivity loss as a
  *     device-side failure.
  *
+ * The failure/payload helpers (jobFailure, bodySummary, extractRows) are
+ * exported for the Task 3 synchronous runners in probes.ts — the sync
+ * controllers answer {result:'ok', response} on the same set/ endpoint and
+ * share this error contract.
+ *
  * Exact live envelope details (the search_jobs wrapper shape, failure
  * payloads) are confirmed against a live appliance in Task 6; the parsing
  * below accepts the shapes the firmware references and this repo's existing
@@ -86,7 +91,7 @@ function collectMessages(data: unknown): string[] {
 }
 
 /** Compact body excerpt for error messages when the device sent no message. */
-function bodySummary(data: unknown): string {
+export function bodySummary(data: unknown): string {
   if (data === undefined || data === null || data === '') return 'empty response body'
   try {
     const s = JSON.stringify(data)
@@ -96,7 +101,7 @@ function bodySummary(data: unknown): string {
   }
 }
 
-function jobFailure(operation: string, result: OpnsenseApiResult<unknown>): JobError {
+export function jobFailure(operation: string, result: OpnsenseApiResult<unknown>): JobError {
   const messages = collectMessages(result.data)
   const detail = messages.length > 0 ? messages.join('; ') : `${bodySummary(result.data)} (HTTP ${result.status})`
   return new JobError(`OPNsense ${operation} failed: ${detail}`)
@@ -110,7 +115,7 @@ function jobFailure(operation: string, result: OpnsenseApiResult<unknown>): JobE
  * bare array. Anything else throws: a silently empty list would spin the
  * caller's poll until its deadline and report a misleading timeout.
  */
-function extractRows(data: unknown): Record<string, unknown>[] | undefined {
+export function extractRows(data: unknown): Record<string, unknown>[] | undefined {
   if (Array.isArray(data)) return data.filter(isRecord)
   if (isRecord(data)) {
     if (Array.isArray(data.rows)) return data.rows.filter(isRecord)

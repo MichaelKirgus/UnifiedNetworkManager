@@ -1,10 +1,15 @@
 /**
- * Unit tests for the ping runner (probes.ts → runPing).
+ * Unit tests for the diagnostics probe runners (probes.ts).
+ *
+ * runPing (Task 2) drives the firmware's persistent ping job; the Task 3
+ * synchronous runners (runPortCheck, runTraceroute, runDnsCheck,
+ * runRouteLookup) are one-shot POST set/ calls whose `response` field carries
+ * the firmware script's JSON payload — no job lifecycle involved.
  *
  * No appliance, no network: the axios client is faked (frrRest.test.ts recipe)
- * with a scripted set/start/stop/remove/search_jobs sequence, and every call
- * is recorded so the exact flow (set → start → search×N → stop → remove) can
- * be asserted. Fixtures are hand-built from the firmware references:
+ * with a scripted call sequence, and every call is recorded (including the
+ * per-request axios config, so the fixed call timeouts 15s/30s/10s can be
+ * asserted). Fixtures are hand-built from the firmware references:
  *   - references/PingController.php — envelopes for set/start/stop/remove/search;
  *   - references/scripts_interfaces_ping.py — job rows (settings + id + status
  *     + merged stats: send/received/loss/min/avg/max/std-dev) and the loss
@@ -18,7 +23,7 @@
  * hundred ms of real time instead of 30s.
  */
 import type { AxiosInstance } from 'axios';
-import { runPing } from './probes';
+import { runPing, runPortCheck, runTraceroute, runDnsCheck, runRouteLookup } from './probes';
 import { JobError } from './jobs';
 
 const UUID = 'job-uuid-1';
@@ -378,6 +383,578 @@ describe('runPing — host validation', () => {
   it('rejects a whitespace-only host', async () => {
     const dev = makeDevice();
     await expect(runPing(dev.client, { host: '   ' })).rejects.toThrow(/host/);
+    expect(dev.calls).toHaveLength(0);
+  });
+});
+
+// =================================================================================================
+// Task 3 — synchronous runners (port-check, traceroute, dns-check, route-lookup)
+//
+// Same fake-axios recipe, but the recorder also captures the per-request
+// axios config so the fixed call timeouts can be asserted. Fixtures are
+// script-derived from the firmware references (exact live shapes are confirmed
+// in Task 6):
+//   - references/PortprobeController.php + scripts_interfaces_portprobe.py:
+//     POST portprobe/set/ → {result:'ok', response:{message?, payload}}; the
+//     message carries nc's stderr (FreeBSD contrib/netcat/netcat.c:
+//     "Connection to %s %s port [%s/%s] succeeded!" on success; warn() appends
+//     ": <strerror>" on failure). The script appends -z (scan mode) when
+//     showtext != '1' and always passes -v, so the success marker appears in
+//     both modes.
+//   - references/TracerouteController.php + scripts_interfaces_traceroute.py:
+//     POST traceroute/set/ → {result:'ok', response:{rows:[{ttl, AS, host,
+//     address, probes}], error?, notice?}}. The row fixtures below were
+//     produced by running the script's own parsing loop over simulated
+//     FreeBSD traceroute output (star lines with < 3 tokens are dropped by
+//     the script itself; multi-responder continuation lines reuse the
+//     previous ttl).
+//   - references/DnsDiagnosticsController.php + query_dns.py:
+//     POST dns_diagnostics/set/ → {result:'ok', response:{<TYPE>:{answers,
+//     query_time, server}, error_message?}}; types without answers are
+//     omitted; query_time/server come from the dig ADDITIONAL-section stats.
+//   - src/opnsenseClient.ts ARP/NDP docblocks: search_arp/search_ndp →
+//     {total, rowCount, current, rows:[{mac, ip, intf, manufacturer, ...}]}.
+// =================================================================================================
+
+interface SyncCall {
+  method: 'get' | 'post';
+  path: string;
+  body?: unknown;
+  /** Per-request axios config — carries {timeout} for the fixed call budgets. */
+  config?: Record<string, unknown>;
+}
+
+interface SyncDeviceScript {
+  /** Scripted response bodies keyed by full endpoint path. */
+  routes?: Record<string, Body>;
+  /** Endpoints whose call rejects with this error (transport failure). */
+  throws?: Record<string, Error>;
+}
+
+function makeSyncDevice(script: SyncDeviceScript = {}): { client: AxiosInstance; calls: SyncCall[] } {
+  const calls: SyncCall[] = [];
+  const serve = (method: 'get' | 'post', path: string, body?: unknown, config?: Record<string, unknown>): Body => {
+    calls.push({ method, path, body, config });
+    const err = script.throws?.[path];
+    if (err !== undefined) throw err;
+    return script.routes?.[path] ?? { status: 404, data: {} }; // unknown endpoint (old firmware)
+  };
+  const client = {
+    post: async (path: string, body?: unknown, config?: Record<string, unknown>) =>
+      serve('post', path, body, config),
+    get: async (path: string, _cfg?: unknown, config?: Record<string, unknown>) => serve('get', path, undefined, config),
+  } as unknown as AxiosInstance;
+  return { client, calls };
+}
+
+const PORTPROBE_SET = '/api/diagnostics/portprobe/set/';
+
+/** The {result:'ok', response} envelope the sync controllers return (no uuid — the probe ran inline). */
+const syncOk = (response: unknown): Body => ok({ result: 'ok', response });
+
+// nc strings as the firmware script captures them (stderr → `message`):
+const NC_SUCCEEDED = 'Connection to 198.51.100.1 80 port [tcp/http] succeeded!';
+const NC_REFUSED = 'nc: connect to 198.51.100.7 port 25 (tcp) failed: Connection refused';
+const NC_TIMED_OUT = 'nc: connect to 10.255.255.1 port 443 (tcp) failed: Operation timed out';
+
+describe('runPortCheck — scan mapping', () => {
+  it('posts the TCP scan settings with the fixed 15s call timeout and maps success to open', async () => {
+    const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: syncOk({ message: NC_SUCCEEDED, payload: '' }) } });
+    const result = await runPortCheck(dev.client, { host: '198.51.100.1', port: 80 });
+
+    expect(result).toEqual({ host: '198.51.100.1', port: 80, protocol: 'tcp', open: true, latencyMs: null });
+    // showtext: 0 keeps the firmware script in -z scan mode (it appends -z
+    // when showtext != '1'); showtext: 1 would make nc sit in interactive
+    // readwrite for the full -w 10 on every OPEN port (netcat.c readwrite()
+    // polls with the -w timeout). Deviation from the brief, noted in the task
+    // report; Task 6 confirms live.
+    expect(dev.calls).toEqual([
+      {
+        method: 'post',
+        path: PORTPROBE_SET,
+        body: { portprobe: { settings: { hostname: '198.51.100.1', port: 80, ipproto: 'inet', showtext: 0 } } },
+        config: { timeout: 15_000 },
+      },
+    ]);
+  });
+
+  it('selects inet6 for an IPv6 literal target', async () => {
+    const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: syncOk({ message: NC_SUCCEEDED, payload: '' }) } });
+    await runPortCheck(dev.client, { host: '2001:db8::1', port: 443 });
+    expect(dev.calls[0]?.body).toEqual({
+      portprobe: { settings: { hostname: '2001:db8::1', port: 443, ipproto: 'inet6', showtext: 0 } },
+    });
+  });
+
+  it('matches the success marker case-insensitively', async () => {
+    const dev = makeSyncDevice({
+      routes: { [PORTPROBE_SET]: syncOk({ message: 'Connection to web 80 port [tcp/http] SUCCEEDED!', payload: '' }) },
+    });
+    const result = await runPortCheck(dev.client, { host: 'web', port: 80 });
+    expect(result.open).toBe(true);
+  });
+
+  it('maps connection refused to open:false with NO error (a definitive negative)', async () => {
+    const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: syncOk({ message: NC_REFUSED, payload: '' }) } });
+    const result = await runPortCheck(dev.client, { host: '198.51.100.7', port: 25 });
+    expect(result).toEqual({ host: '198.51.100.7', port: 25, protocol: 'tcp', open: false, latencyMs: null });
+    expect(result.error).toBeUndefined();
+  });
+
+  it('maps a timed-out connect to open:false WITH error (indeterminate)', async () => {
+    const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: syncOk({ message: NC_TIMED_OUT, payload: '' }) } });
+    const result = await runPortCheck(dev.client, { host: '10.255.255.1', port: 443 });
+    expect(result.open).toBe(false);
+    // The device's own words, not a generic 'timed out' — more informative
+    // and consistent with the unrecognised-text path below.
+    expect(result.error).toBe(NC_TIMED_OUT);
+  });
+
+  it('surfaces unrecognised device text as open:false + error instead of guessing', async () => {
+    const dev = makeSyncDevice({
+      routes: { [PORTPROBE_SET]: syncOk({ message: 'nc: getaddrinfo: Name or service not known', payload: '' }) },
+    });
+    const result = await runPortCheck(dev.client, { host: 'no-such-host.invalid', port: 80 });
+    expect(result.open).toBe(false);
+    expect(result.error).toBe('nc: getaddrinfo: Name or service not known');
+  });
+});
+
+describe('runPortCheck — protocol defence (R-T3: the firmware portprobe is TCP-only)', () => {
+  it('answers udp with an honest typed error and makes no device call', async () => {
+    const dev = makeSyncDevice();
+    const result = await runPortCheck(dev.client, { host: '198.51.100.1', port: 53, protocol: 'udp' });
+    expect(result).toEqual({
+      host: '198.51.100.1',
+      port: 53,
+      protocol: 'udp',
+      open: false,
+      latencyMs: null,
+      error: 'OPNsense portprobe is TCP-only',
+    });
+    expect(dev.calls).toHaveLength(0);
+  });
+
+  it('rejects an empty host or invalid port before any device call', async () => {
+    const dev = makeSyncDevice();
+    await expect(runPortCheck(dev.client, { host: '  ', port: 80 })).rejects.toThrow(JobError);
+    await expect(runPortCheck(dev.client, { host: '198.51.100.1', port: 0 })).rejects.toThrow(JobError);
+    await expect(runPortCheck(dev.client, { host: '198.51.100.1', port: 70_000 })).rejects.toThrow(JobError);
+    expect(dev.calls).toHaveLength(0);
+  });
+});
+
+describe('runPortCheck — device/transport failures', () => {
+  it('folds a {result:failed} validation failure into a JobError', async () => {
+    const dev = makeSyncDevice({
+      routes: { [PORTPROBE_SET]: ok({ result: 'failed', messages: ['port: this field is required'] }) },
+    });
+    await expect(runPortCheck(dev.client, { host: '198.51.100.1', port: 80 })).rejects.toThrow(
+      /port: this field is required/,
+    );
+  });
+
+  it('folds a non-2xx into a JobError', async () => {
+    const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: { status: 401, data: {} } } });
+    await expect(runPortCheck(dev.client, { host: '198.51.100.1', port: 80 })).rejects.toThrow(/portprobe set failed/);
+  });
+
+  it('fails loudly when the success envelope carries no script payload (json_decode null)', async () => {
+    const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: ok({ result: 'ok', response: '' }) } });
+    await expect(runPortCheck(dev.client, { host: '198.51.100.1', port: 80 })).rejects.toThrow(/no script payload/);
+  });
+
+  it('fails loudly when the probe result carries no nc message', async () => {
+    const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: syncOk({ payload: '' }) } });
+    await expect(runPortCheck(dev.client, { host: '198.51.100.1', port: 80 })).rejects.toThrow(
+      /unrecognisable probe result/,
+    );
+  });
+
+  it('propagates transport errors unchanged (routes map them to 502)', async () => {
+    const boom = new Error('socket hang up');
+    const dev = makeSyncDevice({ throws: { [PORTPROBE_SET]: boom } });
+    await expect(runPortCheck(dev.client, { host: '198.51.100.1', port: 80 })).rejects.toBe(boom);
+  });
+});
+
+const TRACEROUTE_SET = '/api/diagnostics/traceroute/set/';
+
+/**
+ * Rows produced by running the firmware script's own parsing loop
+ * (references/scripts_interfaces_traceroute.py) over simulated FreeBSD
+ * traceroute output — see the task report. Hop 3 is a two-responder hop: the
+ * continuation line reuses ttl '3'; the '!X' annotation rides along in probes
+ * and must be ignored by the ms-token rule.
+ */
+const TRACEROUTE_ROWS = [
+  { ttl: '1', AS: 'AS0', host: '192.168.1.1', address: '192.168.1.1', probes: '0.512 ms' },
+  { ttl: '2', AS: 'AS1234', host: '203.0.113.1', address: '203.0.113.1', probes: '12.345 ms' },
+  { ttl: '3', AS: 'AS5678', host: 'router0.example.net', address: '198.51.100.2', probes: '15.678 ms !X' },
+  { ttl: '3', AS: 'AS5678', host: 'router0-alt.example.net', address: '198.51.100.3', probes: '16.012 ms' },
+];
+
+describe('runTraceroute', () => {
+  it('posts the UDP trace settings with the fixed 30s call timeout and maps rows to hops', async () => {
+    const dev = makeSyncDevice({ routes: { [TRACEROUTE_SET]: syncOk({ rows: TRACEROUTE_ROWS }) } });
+    const result = await runTraceroute(dev.client, { target: 'example.com' });
+
+    expect(result).toEqual({
+      target: 'example.com',
+      completed: true,
+      hops: [
+        { hop: 1, ip: '192.168.1.1', rttMs: [0.512, 0.512, 0.512] },
+        { hop: 2, ip: '203.0.113.1', rttMs: [12.345, 12.345, 12.345] },
+        // !X annotation ignored by the ms-token rule; address wins over host
+        { hop: 3, ip: '198.51.100.2', rttMs: [15.678, 15.678, 15.678] },
+        { hop: 3, ip: '198.51.100.3', rttMs: [16.012, 16.012, 16.012] },
+      ],
+    });
+    // maxHops/timeoutMs are accepted but not forwarded — the firmware model
+    // has no max-hops or timeout field (documented limitation).
+    expect(dev.calls).toEqual([
+      {
+        method: 'post',
+        path: TRACEROUTE_SET,
+        body: { traceroute: { settings: { hostname: 'example.com', ipproto: 'inet', protocol: 'udp' } } },
+        config: { timeout: 30_000 },
+      },
+    ]);
+  });
+
+  it('selects inet6 for an IPv6 literal target', async () => {
+    const dev = makeSyncDevice({ routes: { [TRACEROUTE_SET]: syncOk({ rows: [TRACEROUTE_ROWS[0]!] }) } });
+    await runTraceroute(dev.client, { target: '2001:db8::1' });
+    expect(dev.calls[0]?.body).toEqual({
+      traceroute: { settings: { hostname: '2001:db8::1', ipproto: 'inet6', protocol: 'udp' } },
+    });
+  });
+
+  it('maps a timeout-reached response to completed:false with the device error', async () => {
+    // The script kills traceroute at its own 20s budget and reports the
+    // partial rows plus error:'timeout reached'. notice always carries the
+    // run header (FreeBSD prints it to stderr) and is dropped, never mapped
+    // to error.
+    const dev = makeSyncDevice({
+      routes: {
+        [TRACEROUTE_SET]: syncOk({
+          rows: [TRACEROUTE_ROWS[0]!],
+          error: 'timeout reached',
+          notice: 'traceroute to example.com (93.184.216.34), 30 hops max, 60 byte packets',
+        }),
+      },
+    });
+    const result = await runTraceroute(dev.client, { target: 'example.com' });
+    expect(result).toEqual({
+      target: 'example.com',
+      completed: false,
+      hops: [{ hop: 1, ip: '192.168.1.1', rttMs: [0.512, 0.512, 0.512] }],
+      error: 'timeout reached',
+    });
+  });
+
+  it('maps multi-probe rows to the generic-ssh rttMs triples (2 samples → [t0,t1,t1], 3 → [t0,t1,t2])', async () => {
+    const dev = makeSyncDevice({
+      routes: {
+        [TRACEROUTE_SET]: syncOk({
+          rows: [
+            { ttl: '1', AS: 'AS0', host: 'gw.example.net', address: '192.168.1.1', probes: '2.5 ms 3.75 ms' },
+            { ttl: '2', AS: 'AS1234', host: '203.0.113.1', address: '203.0.113.1', probes: '1.1 ms 2.2 ms 3.3 ms' },
+          ],
+        }),
+      },
+    });
+    const result = await runTraceroute(dev.client, { target: 'example.com' });
+    expect(result.hops.map((h) => h.rttMs)).toEqual([[2.5, 3.75, 3.75], [1.1, 2.2, 3.3]]);
+  });
+
+  it('maps star probes to a timed-out hop (ip null, rttMs null — generic-ssh rule)', async () => {
+    // With -q > 1 an all-star hop reaches the script as host '*' + probes
+    // '*'; no ms samples → generic-ssh parseTracerouteHop returns null/null.
+    const dev = makeSyncDevice({
+      routes: { [TRACEROUTE_SET]: syncOk({ rows: [{ ttl: '4', AS: '', host: '*', address: '', probes: '*' }] }) },
+    });
+    const result = await runTraceroute(dev.client, { target: 'example.com' });
+    expect(result).toEqual({ target: 'example.com', completed: true, hops: [{ hop: 4, ip: null, rttMs: null }] });
+  });
+
+  it('reports completed:false for an empty trace with no error', async () => {
+    const dev = makeSyncDevice({
+      routes: { [TRACEROUTE_SET]: syncOk({ rows: [], notice: 'traceroute to example.com, 30 hops max' }) },
+    });
+    const result = await runTraceroute(dev.client, { target: 'example.com' });
+    expect(result).toEqual({ target: 'example.com', completed: false, hops: [] });
+  });
+
+  it('fails loudly when the response carries no rows array', async () => {
+    const dev = makeSyncDevice({
+      routes: { [TRACEROUTE_SET]: syncOk({ error: 'traceroute: unknown host example.com' }) },
+    });
+    await expect(runTraceroute(dev.client, { target: 'example.com' })).rejects.toThrow(/unrecognisable/);
+  });
+
+  it('fails loudly when a row carries no parsable ttl', async () => {
+    const dev = makeSyncDevice({
+      routes: { [TRACEROUTE_SET]: syncOk({ rows: [{ ttl: 'one', host: 'x', address: '', probes: '1 ms' }] }) },
+    });
+    await expect(runTraceroute(dev.client, { target: 'example.com' })).rejects.toThrow(JobError);
+  });
+
+  it('rejects an empty target before any device call', async () => {
+    const dev = makeSyncDevice();
+    await expect(runTraceroute(dev.client, { target: ' ' })).rejects.toThrow(JobError);
+    expect(dev.calls).toHaveLength(0);
+  });
+});
+
+const DNS_SET = '/api/diagnostics/dns_diagnostics/set/';
+
+/**
+ * Script-derived from references/query_dns.py: for a hostname it runs drill
+ * per type (A,AAAA,MX,TXT) and records {answers, query_time, server} per type
+ * — the type key is emitted ONLY when that type returned answers, query_time
+ * comes from the ADDITIONAL section ("3 msec") and server from "SERVER:"
+ * ("127.0.0.1#53(127.0.0.1)"). CNAME lines ride along in the ANSWER section
+ * of an A query, so the address extractor must filter on the type column.
+ * On any drill stderr the script records error_message and breaks the loop —
+ * types answered before the failure are still present.
+ */
+const DNS_RESPONSE = {
+  A: {
+    answers: [
+      'example.com. 3600 IN CNAME example.com.cdn.example.net.',
+      'example.com.cdn.example.net. 30 IN A 93.184.216.34',
+      'example.com.cdn.example.net. 30 IN A 93.184.216.35',
+    ],
+    query_time: '3 msec',
+    server: '127.0.0.1#53(127.0.0.1)',
+  },
+  AAAA: {
+    answers: ['example.com.cdn.example.net. 30 IN AAAA 2001:db8::1'],
+    query_time: '4 msec',
+    server: '127.0.0.1#53(127.0.0.1)',
+  },
+};
+
+describe('runDnsCheck', () => {
+  it('posts the query settings with the fixed 10s call timeout and maps answers, servers and latency', async () => {
+    const dev = makeSyncDevice({ routes: { [DNS_SET]: syncOk(DNS_RESPONSE) } });
+    const result = await runDnsCheck(dev.client, { name: 'example.com' });
+
+    expect(result).toEqual({
+      name: 'example.com',
+      // CNAME line skipped (type-column filter); A then AAAA in response order
+      addresses: ['93.184.216.34', '93.184.216.35', '2001:db8::1'],
+      serversUsed: ['127.0.0.1#53(127.0.0.1)'],
+      latencyMs: 3,
+    });
+    // No server given → empty string = the appliance's system resolver.
+    expect(dev.calls).toEqual([
+      {
+        method: 'post',
+        path: DNS_SET,
+        body: { dns: { settings: { hostname: 'example.com', server: '' } } },
+        config: { timeout: 10_000 },
+      },
+    ]);
+  });
+
+  it('forwards an explicit server and keeps serversUsed deduped in response order', async () => {
+    const dev = makeSyncDevice({
+      routes: {
+        [DNS_SET]: syncOk({
+          A: {
+            answers: ['example.com. 30 IN A 93.184.216.34'],
+            query_time: '1 msec',
+            server: '192.0.2.53#53(192.0.2.53)',
+          },
+          AAAA: {
+            answers: ['example.com. 30 IN AAAA 2001:db8::1'],
+            query_time: '2 msec',
+            server: '192.0.2.54#53(192.0.2.54)',
+          },
+        }),
+      },
+    });
+    const result = await runDnsCheck(dev.client, { name: 'example.com', server: '192.0.2.53' });
+    expect(dev.calls[0]?.body).toEqual({ dns: { settings: { hostname: 'example.com', server: '192.0.2.53' } } });
+    expect(result.serversUsed).toEqual(['192.0.2.53#53(192.0.2.53)', '192.0.2.54#53(192.0.2.54)']);
+    // First parseable query_time wins (A answered first).
+    expect(result.latencyMs).toBe(1);
+  });
+
+  it('maps error_message to error while keeping the answers parsed before it', async () => {
+    const dev = makeSyncDevice({
+      routes: {
+        [DNS_SET]: syncOk({
+          A: {
+            answers: ['example.com. 30 IN A 93.184.216.34'],
+            query_time: '1 msec',
+            server: '127.0.0.1#53(127.0.0.1)',
+          },
+          error_message: 'drill: could not reach server',
+        }),
+      },
+    });
+    const result = await runDnsCheck(dev.client, { name: 'example.com' });
+    expect(result).toEqual({
+      name: 'example.com',
+      addresses: ['93.184.216.34'],
+      serversUsed: ['127.0.0.1#53(127.0.0.1)'],
+      latencyMs: 1,
+      error: 'drill: could not reach server',
+    });
+  });
+
+  it('returns an honest empty result for a response with no A/AAAA answers and no error', async () => {
+    // NXDOMAIN: drill prints no ANSWER section and nothing on stderr, so
+    // query_dns.py answers {} — no fake failure, just no addresses.
+    const dev = makeSyncDevice({ routes: { [DNS_SET]: syncOk({}) } });
+    const result = await runDnsCheck(dev.client, { name: 'nx.invalid' });
+    expect(result).toEqual({ name: 'nx.invalid', addresses: [], serversUsed: [], latencyMs: null });
+  });
+
+  it('does not treat MX/TXT answers as addresses', async () => {
+    const dev = makeSyncDevice({
+      routes: {
+        [DNS_SET]: syncOk({
+          MX: {
+            answers: ['example.com. 3600 IN MX 10 mail.example.com.'],
+            query_time: '2 msec',
+            server: '127.0.0.1#53(127.0.0.1)',
+          },
+          TXT: {
+            answers: ['example.com. 3600 IN TXT "v=spf1 -all"'],
+            query_time: '2 msec',
+            server: '127.0.0.1#53(127.0.0.1)',
+          },
+        }),
+      },
+    });
+    const result = await runDnsCheck(dev.client, { name: 'example.com' });
+    expect(result.addresses).toEqual([]);
+    expect(result.serversUsed).toEqual(['127.0.0.1#53(127.0.0.1)']);
+    expect(result.latencyMs).toBe(2);
+  });
+
+  it('rounds a fractional query_time to whole milliseconds', async () => {
+    const dev = makeSyncDevice({
+      routes: {
+        [DNS_SET]: syncOk({
+          A: {
+            answers: ['example.com. 30 IN A 93.184.216.34'],
+            query_time: '2.7 msec',
+            server: '127.0.0.1#53(127.0.0.1)',
+          },
+        }),
+      },
+    });
+    const result = await runDnsCheck(dev.client, { name: 'example.com' });
+    expect(result.latencyMs).toBe(3);
+  });
+
+  it('fails loudly when the response carries keys that are not type objects', async () => {
+    const dev = makeSyncDevice({ routes: { [DNS_SET]: syncOk({ unexpected: 'shape' }) } });
+    await expect(runDnsCheck(dev.client, { name: 'example.com' })).rejects.toThrow(/unrecognisable/);
+  });
+
+  it('rejects an empty name before any device call', async () => {
+    const dev = makeSyncDevice();
+    await expect(runDnsCheck(dev.client, { name: ' ' })).rejects.toThrow(JobError);
+    expect(dev.calls).toHaveLength(0);
+  });
+});
+
+const SEARCH_ARP = '/api/diagnostics/interface/search_arp/';
+const SEARCH_NDP = '/api/diagnostics/interface/search_ndp/';
+
+/**
+ * search_arp/search_ndp envelope (src/opnsenseClient.ts docblocks):
+ * { total, rowCount, current, rows: [{ mac, ip, intf, manufacturer,
+ * intf_description, ... }] } — the row interface key is `intf`, and the web
+ * UI uses the POST "search" endpoints (GET /getArp returns 403).
+ */
+const ARP_ROWS = {
+  total: 2,
+  rowCount: 2,
+  current: 2,
+  rows: [
+    { mac: 'aa:bb:cc:dd:ee:ff', ip: '192.168.1.1', intf: 'igb1', manufacturer: '', intf_description: 'LAN' },
+    { mac: '00:11:22:33:44:55', ip: '192.168.1.50', intf: 'igb1', manufacturer: '', intf_description: 'LAN' },
+  ],
+};
+const NDP_ROWS = {
+  total: 1,
+  rowCount: 1,
+  current: 1,
+  rows: [{ mac: 'aa:bb:cc:dd:ee:ff', ip: 'fe80::1', intf: 'igb1', manufacturer: '', intf_description: 'LAN' }],
+};
+
+describe('runRouteLookup', () => {
+  it('looks up the ARP table for an IPv4 target and maps rows to {ip, mac, interface}', async () => {
+    const dev = makeSyncDevice({ routes: { [SEARCH_ARP]: ok(ARP_ROWS) } });
+    const result = await runRouteLookup(dev.client, { target: '192.168.1.1' });
+
+    expect(result).toEqual({
+      target: '192.168.1.1',
+      route: null, // no kernel-route REST API — documented limitation
+      arp: [
+        { ip: '192.168.1.1', mac: 'aa:bb:cc:dd:ee:ff', interface: 'igb1' },
+        { ip: '192.168.1.50', mac: '00:11:22:33:44:55', interface: 'igb1' },
+      ],
+    });
+    // The whole table is returned (entries carry their own ip); the client
+    // helper posts an empty query with no timeout override (default 10s).
+    expect(dev.calls).toEqual([{ method: 'post', path: SEARCH_ARP, body: {}, config: {} }]);
+  });
+
+  it('looks up the NDP table for an IPv6 target', async () => {
+    const dev = makeSyncDevice({ routes: { [SEARCH_NDP]: ok(NDP_ROWS) } });
+    const result = await runRouteLookup(dev.client, { target: 'fe80::1' });
+    expect(result.route).toBeNull();
+    expect(result.arp).toEqual([{ ip: 'fe80::1', mac: 'aa:bb:cc:dd:ee:ff', interface: 'igb1' }]);
+    expect(dev.calls.map((c) => c.path)).toEqual([SEARCH_NDP]);
+  });
+
+  it('skips the lookup entirely when arp === false', async () => {
+    const dev = makeSyncDevice({ routes: { [SEARCH_ARP]: ok(ARP_ROWS) } });
+    const result = await runRouteLookup(dev.client, { target: '192.168.1.1', arp: false });
+    expect(result).toEqual({ target: '192.168.1.1', route: null, arp: [] });
+    expect(dev.calls).toHaveLength(0);
+  });
+
+  it('maps a missing MAC (incomplete entry) to null and omits a missing interface', async () => {
+    const dev = makeSyncDevice({
+      routes: { [SEARCH_ARP]: ok({ total: 1, rowCount: 1, current: 1, rows: [{ mac: '', ip: '192.168.1.99' }] }) },
+    });
+    const result = await runRouteLookup(dev.client, { target: '192.168.1.99' });
+    expect(result.arp).toEqual([{ ip: '192.168.1.99', mac: null }]);
+  });
+
+  it('returns a device failure as an error field (the 200 path), not a throw', async () => {
+    const dev = makeSyncDevice({
+      routes: { [SEARCH_ARP]: { status: 403, data: { messages: ['not privileged'] } } },
+    });
+    const result = await runRouteLookup(dev.client, { target: '192.168.1.1' });
+    expect(result.route).toBeNull();
+    expect(result.arp).toEqual([]);
+    expect(result.error).toMatch(/search_arp failed/);
+  });
+
+  it('fails loudly when the 200 envelope carries no rows', async () => {
+    const dev = makeSyncDevice({ routes: { [SEARCH_ARP]: ok({ unexpected: true }) } });
+    await expect(runRouteLookup(dev.client, { target: '192.168.1.1' })).rejects.toThrow(/unrecognisable/);
+  });
+
+  it('propagates transport errors unchanged (routes map them to 502)', async () => {
+    const boom = new Error('socket hang up');
+    const dev = makeSyncDevice({ throws: { [SEARCH_ARP]: boom } });
+    await expect(runRouteLookup(dev.client, { target: '192.168.1.1' })).rejects.toBe(boom);
+  });
+
+  it('rejects an empty target before any device call', async () => {
+    const dev = makeSyncDevice();
+    await expect(runRouteLookup(dev.client, { target: '' })).rejects.toThrow(JobError);
     expect(dev.calls).toHaveLength(0);
   });
 });
