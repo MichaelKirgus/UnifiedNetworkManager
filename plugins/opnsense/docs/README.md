@@ -64,8 +64,13 @@ Documented limitations (firmware-bound, by design):
   a supported tcpdump subset**: `host <addr>`, `port <n>` (1–65535), bare
   `tcp|udp|icmp|icmp6` or `ip|ip6|arp`, `not <port|protocol>`, joined with
   `and` / `&&`. Anything outside the grammar is a 400 carrying the supported
-  grammar — no silent drops. On a cap hit (duration window, packet count, or
-  byte size) the capture is kept and flagged `summary.truncated: true`.
+  grammar — no silent drops. **Truncation semantics (R-T4b,**
+  `docs/superpowers/specs/2026-12-12-opnsense-diagnostics-design.md`, § *capture
+  truncated semantics* **):** `summary.truncated: true` only when the duration
+  budget stops the job before natural completion, or the byte cap bites (pcap
+  larger than `maxBytes` — the full capture is still returned, flagged). A
+  capture that ran to its configured packet count (`tcpdump -c` exit) is
+  complete as configured and is **not** flagged truncated.
 - **Route-lookup answers with the appliance's ARP/NDP neighbor tables only** —
   OPNsense exposes no kernel-route REST API, so the result's `route` is always
   `null`.
