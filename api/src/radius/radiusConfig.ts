@@ -50,15 +50,18 @@ import { buildCaBundle, isValidTrustedCaPem, renderAuthLogScript, type ParsedDbU
 export const RADIUS_CONFIG_PATH = process.env.UNM_RADIUS_CONFIG_PATH ?? '/data/radius';
 
 /** The raddb path the eap instance validates client certs against (entrypoint-synced).
- *  A BUNDLE: local UNM CA root + replicated trusted roots (RADIUS failover slaves
- *  trust their replication source's CA — see buildCaBundle in radiusRender.ts).
+ *  A BUNDLE: local UNM CA root + intermediate + replicated trusted roots (RADIUS
+ *  failover slaves trust their replication source's CA — see buildCaBundle in
+ *  radiusRender.ts). Client certs chain through the intermediate, so it must be
+ *  in the bundle even for leaf-only supplicants.
  *  ALWAYS exists on disk NON-EMPTY (the entrypoint seeds it with the self-signed
  *  RADIUS server cert as a placeholder before any real CA has bootstrapped)
  *  because FR3 fails parse on a missing ca_file and rlm_eap_tls refuses to
  *  instantiate an empty one. */
 const CA_BUNDLE_IN_RADD = '/etc/freeradius/3.0/ca/bundle.pem';
 /** Rendered file carrying the extra/trusted CA roots from the `radiusTrustedCaPem`
- *  setting; the entrypoint merges it with the local root into CA_BUNDLE_IN_RADD. */
+ *  setting; the entrypoint merges it with the local root + intermediate into
+ *  CA_BUNDLE_IN_RADD. */
 const TRUSTED_CA_FILE = 'trusted-ca.pem';
 /** Where the entrypoint persists the self-signed RADIUS server cert/key. */
 const SERVER_CERT = '/var/lib/unm-radius/server.crt';
@@ -226,8 +229,9 @@ function renderEapConf(): string {
     '    tls {',
     `        certificate_file = ${SERVER_CERT}`,
     `        private_key_file = ${SERVER_KEY}`,
-    // Bundle (local root + replicated trusted roots) — the entrypoint assembles
-    // it from /data/ca/root_ca.crt + rendered trusted-ca.pem and ALWAYS leaves a
+    // Bundle (local root + intermediate + replicated trusted roots) — the
+    // entrypoint assembles it from /data/ca/root_ca.crt +
+    // /data/ca/intermediate_ca.crt + rendered trusted-ca.pem and ALWAYS leaves a
     // NON-EMPTY file in place: FR3 fails config parse on a MISSING ca_file and
     // rlm_eap_tls refuses to instantiate an EMPTY one ("no certificate or crl
     // found") — both verified live. Before any CA exists the entrypoint seeds it

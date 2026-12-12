@@ -117,11 +117,14 @@ function pemCertificates(pem: string): string[] {
 
 /**
  * Builds the CA trust bundle for EAP-TLS client-cert validation (FreeRADIUS
- * `ca_file`). Concatenates the local UNM CA root (when bootstrapped) with the
- * replicated/extra trusted roots from the `radiusTrustedCaPem` setting,
+ * `ca_file`). Concatenates the local UNM CA root and intermediate (when
+ * bootstrapped — client certs chain THROUGH the intermediate, and a leaf-only
+ * supplicant does not send it mid-handshake, so the bundle must carry it) with
+ * the replicated/extra trusted roots from the `radiusTrustedCaPem` setting,
  * de-duplicated by SHA-256 of the normalized PEM block — so a slave that also
  * happens to run its own step-ca never carries the same cert twice, and order
- * is stable (local root first). Returns '' when nothing is trustable.
+ * is stable (local chain first — root, then intermediate — then trusted roots).
+ * Returns '' when nothing is trustable.
  * NOTE: the rendered eap.conf still points ca_file at the bundle unconditionally
  * and FreeRADIUS 3.x is strict about it — a MISSING file breaks config parse AND
  * fresh loads, and an EMPTY file fails rlm_eap_tls SSL-context instantiation
@@ -130,10 +133,10 @@ function pemCertificates(pem: string): string[] {
  * return something, else the self-signed RADIUS server cert as a placeholder that
  * trusts no real client until a root lands (see radius/entrypoint.sh).
  */
-export function buildCaBundle(localRootPem: string | null, trustedCaPem: string): string {
+export function buildCaBundle(localRootPem: string | null, localIntermediatePem: string | null, trustedCaPem: string): string {
   const seen = new Set<string>();
   const blocks: string[] = [];
-  for (const pem of [localRootPem ?? '', trustedCaPem ?? '']) {
+  for (const pem of [localRootPem ?? '', localIntermediatePem ?? '', trustedCaPem ?? '']) {
     for (const block of pemCertificates(pem)) {
       // Fingerprint the NORMALIZED form so line-wrapping differences don't defeat dedup.
       const fp = createHash('sha256').update(block.replace(/\s+/g, ' ')).digest('hex');

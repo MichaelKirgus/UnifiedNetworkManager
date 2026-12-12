@@ -34,9 +34,14 @@ Plus, outside the tables:
   the slave's `radiusTrustedCaPem` setting (only when it actually changed, so a
   primary CA re-key follows automatically). The slave's radius sidecar renders
   it to `trusted-ca.pem`, builds `ca/bundle.pem` from it (plus its own local
-  root, if any), and points the EAP-TLS module's `ca_file` at that bundle — so
-  a slave **without its own step-ca** still validates client certs issued by
-  the primary's CA.
+  root + intermediate, if any), and points the EAP-TLS module's `ca_file` at
+  that bundle — so a slave **without its own step-ca** still validates client
+  certs issued by the primary's CA.
+  Caveat: only the primary's ROOT is replicated — its intermediate is not.
+  Client certs chain through that intermediate, so a leaf-only supplicant is
+  rejected by the slave until the primary's `intermediate_ca.crt` is also pasted
+  into the slave's `radiusTrustedCaPem` (a primary re-key overwrites that
+  setting, so re-paste after any CA re-key).
 
 Deliberately **not** replicated: `radpostauth` (live accounting logs),
 `radius_db_credentials` (each instance has its own least-privilege DB role) and

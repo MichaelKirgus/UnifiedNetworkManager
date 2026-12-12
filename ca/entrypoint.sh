@@ -92,6 +92,15 @@ cp "$PKI_DIR/root_ca.crt" "$CFG_DIR/root_ca.crt"
 # The UNM API runs unprivileged (uid 1001); make this PUBLIC cert world-readable
 # so it can read its mTLS trust anchor regardless of who created the file.
 chmod 644 "$CFG_DIR/root_ca.crt"
+# The PUBLIC intermediate cert is mirrored the same way: every UNM-issued WiFi
+# client cert chains THROUGH it, and a leaf-only EAP-TLS supplicant does not
+# send it mid-handshake — without it in the RADIUS trust bundle the chain
+# cannot build ("unable to get local issuer certificate" → every client
+# rejected at the TLS layer). Certificate only, never the key. Re-copied on
+# every boot AND after every renewal below, so the shared volume always
+# converges with /pki (the radius sidecar's mtime watch hot-applies it).
+cp "$PKI_DIR/intermediate_ca.crt" "$CFG_DIR/intermediate_ca.crt"
+chmod 644 "$CFG_DIR/intermediate_ca.crt"
 
 # --- 2. Default ca.json (only if the API has not rendered one yet) ------------
 if [ ! -f "$CA_JSON" ]; then
@@ -235,6 +244,11 @@ TPL
   # Atomic replace (same filesystem), then SIGHUP so step-ca re-reads its cert.
   mv "$RENEW_WORK/new_intermediate.crt" "$PKI_DIR/intermediate_ca.crt"
   chmod 600 "$PKI_DIR/intermediate_ca.crt"
+  # Re-mirror the renewed PUBLIC cert into the shared volume so consumers (the
+  # RADIUS trust bundle) converge on the new intermediate immediately — the
+  # sidecar's mtime watch rebuilds bundle.pem without a restart.
+  cp "$PKI_DIR/intermediate_ca.crt" "$CFG_DIR/intermediate_ca.crt"
+  chmod 644 "$CFG_DIR/intermediate_ca.crt"
   rm -f "$RENEW_TRIGGER"
   log "intermediate renewed — now valid until $(openssl x509 -in "$PKI_DIR/intermediate_ca.crt" -noout -enddate | cut -d= -f2)"
   kill -HUP "$STEPCA_PID" 2>/dev/null || true

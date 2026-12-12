@@ -20,14 +20,16 @@
 #                                                       check + per-user reply attributes)
 #        radius-auth-log.sh     -> raddb/radius-auth-log.sh      (post-auth audit:
 #                                                       one radpostauth row per attempt)
-#        trusted-ca.pem         -> merged into raddb/ca/bundle.pem with the local
-#                                   root (RADIUS failover slaves trust their
-#                                   replication source's CA — see sync_config)
+#        trusted-ca.pem         -> merged into raddb/ca/bundle.pem with the
+#                                   local root + intermediate (RADIUS failover
+#                                   slaves trust their replication source's CA
+#                                   — see sync_config)
 #      Files are COPIED (not symlinked) so freerad's ownership stays correct no
 #      matter who wrote the source. A fresh volume still boots: missing files are
 #      skipped and the package defaults remain in place.
-#   2. Keep root_ca.crt in sync from the CA shared volume (/data/ca, read-only)
-#      into the raddb — EAP-TLS validates client certs against UNM's own CA.
+#   2. Keep root_ca.crt + intermediate_ca.crt in sync from the CA shared volume
+#      (/data/ca, read-only) into the raddb — EAP-TLS validates client certs
+#      against UNM's own CA (they chain through the intermediate).
 #   3. Generate a self-signed RADIUS server cert/key on first boot (persisted on
 #      /var/lib/unm-radius so container recreation keeps the same identity). The
 #      API renders eap.conf to point at these paths.
@@ -106,7 +108,9 @@ chmod 644 "$CERTDIR/server.crt"
 sync_config() {
   # CA trust for EAP-TLS client validation (public certs only — no keys ever
   # leave /pki). The eap instance's ca_file points at a BUNDLE: the local UNM
-  # root (when bootstrapped) + the replicated/trusted roots the API renders into
+  # root + intermediate (when bootstrapped — client certs chain THROUGH the
+  # intermediate and a leaf-only supplicant does not send it mid-handshake) +
+  # the replicated/trusted roots the API renders into
   # $CFG/trusted-ca.pem from its radiusTrustedCaPem setting — that is what makes
   # a RADIUS failover slave trust client certs issued by its replication source's
   # CA. The stock raddb has no ca/ dir (it uses certs/) — create it so the
@@ -119,6 +123,7 @@ sync_config() {
   local bundle_tmp="$RADD/ca/bundle.pem.tmp"
   : > "$bundle_tmp"
   if [ -f "$CA_CFG/root_ca.crt" ]; then cat "$CA_CFG/root_ca.crt" >> "$bundle_tmp"; fi
+  if [ -f "$CA_CFG/intermediate_ca.crt" ]; then cat "$CA_CFG/intermediate_ca.crt" >> "$bundle_tmp"; fi
   if [ -f "$CFG/trusted-ca.pem" ]; then cat "$CFG/trusted-ca.pem" >> "$bundle_tmp"; fi
   # ALWAYS leave a NON-EMPTY bundle file in place. The rendered eap.conf
   # references ca_file unconditionally, and FreeRADIUS 3.x is strict about it:
@@ -223,6 +228,7 @@ signature() {
     [ -f "$CFG/$f" ] && out="$out $(stat -c %Y "$CFG/$f")"
   done
   [ -f "$CA_CFG/root_ca.crt" ] && out="$out $(stat -c %Y "$CA_CFG/root_ca.crt")"
+  [ -f "$CA_CFG/intermediate_ca.crt" ] && out="$out $(stat -c %Y "$CA_CFG/intermediate_ca.crt")"
   echo "$out"
 }
 
