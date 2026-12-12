@@ -5498,25 +5498,37 @@ export const api = {
   /** Run a non-capture diagnostics test (ping / port-check / traceroute /
    *  dns-check / route-lookup) on a device via its diagnostics-capable plugin.
    *  `body` carries the per-type request params; the API validates them against
-   *  the plugin's advertised limits before forwarding. */
+   *  the plugin's advertised limits before forwarding. `pluginId` (amendment
+   *  R-T2) pins WHICH diagnostics-capable plugin serves the run — the UI's
+   *  explicit choice is authoritative; the backend only falls back to the
+   *  first capable plugin when it is absent. Defined-only, like the other
+   *  query params here. */
   runProbe: (
     deviceId: string,
     testType: Exclude<DiagnosticsTestType, 'capture'>,
     body: Record<string, unknown>,
+    pluginId?: string,
   ) =>
-    apiFetch<DiagnosticProbeResult>(`/devices/${encodeURIComponent(deviceId)}/diagnostics/${testType}`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    apiFetch<DiagnosticProbeResult>(
+      `/devices/${encodeURIComponent(deviceId)}/diagnostics/${testType}${pluginId !== undefined ? `?pluginId=${encodeURIComponent(pluginId)}` : ''}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
   /** Run a packet capture on a device — the BPF `filter` is mandatory (a
    *  filterless capture is rejected 400). Returns the summary + artifact id;
    *  the pcap itself is a file-repo artifact fetched via
-   *  downloadDiagnosticArtifact. */
-  runCapture: (deviceId: string, body: DiagnosticCaptureParams) =>
-    apiFetch<DiagnosticCaptureResponse>(`/devices/${encodeURIComponent(deviceId)}/diagnostics/capture`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+   *  downloadDiagnosticArtifact. `pluginId` pins the serving plugin as in
+   *  runProbe (defined-only). */
+  runCapture: (deviceId: string, body: DiagnosticCaptureParams, pluginId?: string) =>
+    apiFetch<DiagnosticCaptureResponse>(
+      `/devices/${encodeURIComponent(deviceId)}/diagnostics/capture${pluginId !== undefined ? `?pluginId=${encodeURIComponent(pluginId)}` : ''}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
   /** Paged run history (newest first), filterable by device / test type /
    *  status / time window. Only DEFINED params ride the query string —
    *  undefined ones are omitted so the server defaults apply. */

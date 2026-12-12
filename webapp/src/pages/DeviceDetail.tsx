@@ -15,6 +15,8 @@ import { MetricView } from '../components/MetricView';
 import { OptionForm } from '../components/OptionForm';
 import { DeviceIcon } from '../components/DeviceIcon';
 import { PluginAssignmentBuilder } from '../components/PluginAssignmentBuilder';
+import DeviceDiagnosticsSection from '../components/DeviceDiagnosticsSection';
+import { findDiagnosticsPlugin } from '../components/diagnostics/params';
 import { api, DeviceAddress, LogEntry, DevicePluginAssignmentInput, MetricDescriptor, Plugin } from '../api/client';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
@@ -306,6 +308,16 @@ export default function DeviceDetail() {
   const hasFilesystem = filesystemAssignment !== null;
   /** True while the root file-browser dialog is open. */
   const [filesOpen, setFilesOpen] = useState(false);
+
+  // --- Network diagnostics (capability 'diagnostics') -------------------------
+  // Same resolution as console/filesystem: the first assignment whose plugin
+  // advertises 'diagnostics' (pluginCapabilities first, Plugin.capabilities
+  // fallback). The pluginId rides along so every run pins the serving plugin
+  // explicitly (amendment R-T2) rather than relying on the backend default.
+  const diagnosticsPlugin = useMemo(
+    () => findDiagnosticsPlugin(assignments, pluginsQuery.data),
+    [assignments, pluginsQuery.data],
+  );
 
   // Static descriptors (from /discover) as a fallback for plugins that have
   // not reported live descriptors yet. Needs plugins:read (API-gated).
@@ -712,6 +724,17 @@ export default function DeviceDetail() {
           </table>
         )}
       </section>
+
+      {/* --- Network diagnostics (capability-gated; the section renders its own
+           titled <section> matching the markup above and returns null without
+           diagnostics:execute) --------------------------------------------- */}
+      {diagnosticsPlugin && (
+        <DeviceDiagnosticsSection
+          deviceId={deviceId as string}
+          pluginId={diagnosticsPlugin.pluginId}
+          descriptor={diagnosticsPlugin.descriptor}
+        />
+      )}
 
       {/* --- IP addresses (primary + secondaries) -------------------------- */}
       <section className="mb-8 rounded-md border border-border bg-card p-4 shadow-sm">
