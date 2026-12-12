@@ -3604,6 +3604,8 @@ export interface Plugin {
   credentialSlots?: CredentialSlotDescriptor[] | null;
   /** Device support metadata — license/help/docs + supported-device matrix (null = not advertised). */
   deviceSupport?: DeviceSupport | null;
+  /** Diagnostics descriptor (capability 'diagnostics') — cached verbatim from /discover; null when the plugin advertises none or has not been discovered. Drives the DeviceDetail diagnostics picker. */
+  diagnosticsDescriptor?: PluginDiagnosticsDescriptor | null;
   /** Channel catalog of a notification-sender plugin (null for non-senders). */
   notificationChannels?: NotificationChannelDescriptor[] | null;
   /** Number of metric descriptors declared in /discover (how many metrics it can emit); null when unknown. */
@@ -4631,6 +4633,32 @@ function cveQuerySuffix(params?: CveListParams): string {
 // Type mirrors of the Task 1 OpenAPI components / the SDK contract in
 // packages/plugin-sdk/src/diagnostics.ts — identical shapes in both files.
 // (Fetch helpers + UI arrive with the webapp plan; the API layer landed first.)
+
+/** The six device-originated diagnostics test types — the SDK's DiagnosticsTestType verbatim. */
+export type DiagnosticsTestType = 'ping' | 'port-check' | 'traceroute' | 'dns-check' | 'route-lookup' | 'capture';
+
+/**
+ * Default hard limits per test type — the SDK's DEFAULT_DIAGNOSTIC_LIMITS
+ * verbatim. Plugins advertise (possibly stricter or looser) values in the
+ * `limits` block of their /discover `diagnostics` descriptor; the API
+ * validates request params against the EFFECTIVE limits before forwarding.
+ * `defaultTimeoutMs` is the timeout applied when a request omits one — it is
+ * not a cap.
+ */
+export const DEFAULT_DIAGNOSTIC_LIMITS: Record<DiagnosticsTestType, { maxCount?: number; maxHops?: number; maxPort?: number; maxDurationMs?: number; maxPackets?: number; maxBytes?: number; defaultTimeoutMs: number }> = {
+  ping: { maxCount: 20, defaultTimeoutMs: 30000 },
+  'port-check': { maxPort: 65535, defaultTimeoutMs: 10000 },
+  traceroute: { maxHops: 30, defaultTimeoutMs: 60000 },
+  'dns-check': { defaultTimeoutMs: 15000 },
+  'route-lookup': { defaultTimeoutMs: 10000 },
+  capture: { maxDurationMs: 60000, maxPackets: 20000, maxBytes: 10485760, defaultTimeoutMs: 60000 },
+};
+
+/** The /discover diagnostics descriptor — the SDK's PluginDiagnosticsDescriptor verbatim; cached per plugin in `Plugin.diagnosticsDescriptor`. */
+export interface PluginDiagnosticsDescriptor {
+  types: DiagnosticsTestType[];
+  limits?: Partial<Record<DiagnosticsTestType, Partial<typeof DEFAULT_DIAGNOSTIC_LIMITS[DiagnosticsTestType]>>>;
+}
 
 /** One diagnostics run row (GET /diagnostics/runs) — the persisted run record
  *  minus params/result (those ride on the detail response). */

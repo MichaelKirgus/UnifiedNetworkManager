@@ -17071,6 +17071,12 @@ components:
             - $ref: '#/components/schemas/DeviceSupport'
           nullable: true
           description: "Plugin metadata + supported-device matrix advertised in /discover (license, help URL, built-in docs path, capability/intent grants gated on detected features, bound credential slots and firmware ranges); null when the plugin advertises none"
+        diagnosticsDescriptor:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/PluginDiagnosticsDescriptor'
+          nullable: true
+          description: "Diagnostics descriptor cached verbatim from the plugin's /discover response — which device-originated tests it can run and with which per-type limits. Null when the plugin advertises no 'diagnostics' capability or has not been discovered yet."
 
     DeviceSupport:
       type: object
@@ -18373,6 +18379,49 @@ components:
         description: { type: string, description: "One-line human description shown on the catalog card" }
         url: { type: string, description: "Feed URL" }
         format: { type: string, enum: [ip-list, domain-list], description: "Parser format for the feed" }
+
+    PluginDiagnosticsDescriptor:
+      type: object
+      description: >-
+        Diagnostics descriptor (capability 'diagnostics') — the SDK's
+        PluginDiagnosticsDescriptor, cached verbatim in
+        plugins.diagnosticsDescriptor from a capability-'diagnostics'
+        plugin's /discover response. Field names/shapes mirror
+        packages/plugin-sdk/src/diagnostics.ts.
+      required: [types]
+      properties:
+        types:
+          type: array
+          items:
+            type: string
+            enum: [ping, port-check, traceroute, dns-check, route-lookup, capture]
+          description: "Device-originated test types the plugin can run — drives the webapp's test-type picker"
+        limits:
+          type: object
+          nullable: true
+          description: "Per-type hard caps keyed by test type; absent keys fall back to the SDK defaults (DEFAULT_DIAGNOSTIC_LIMITS)"
+          properties:
+            ping: { $ref: '#/components/schemas/DiagnosticsTypeLimits' }
+            port-check: { $ref: '#/components/schemas/DiagnosticsTypeLimits' }
+            traceroute: { $ref: '#/components/schemas/DiagnosticsTypeLimits' }
+            dns-check: { $ref: '#/components/schemas/DiagnosticsTypeLimits' }
+            route-lookup: { $ref: '#/components/schemas/DiagnosticsTypeLimits' }
+            capture: { $ref: '#/components/schemas/DiagnosticsTypeLimits' }
+
+    DiagnosticsTypeLimits:
+      type: object
+      description: >-
+        Partial per-type hard caps for ONE diagnostics test type — the SDK's
+        DEFAULT_DIAGNOSTIC_LIMITS[DiagnosticsTestType] shape with every key
+        optional; absent keys fall back to the SDK defaults.
+      properties:
+        maxCount: { type: integer, description: "ping: max ICMP echoes per run (SDK default 20)" }
+        maxHops: { type: integer, description: "traceroute: max hops (SDK default 30)" }
+        maxPort: { type: integer, description: "port-check: max port number (SDK default 65535)" }
+        maxDurationMs: { type: integer, description: "capture: max capture duration in ms (SDK default 60000)" }
+        maxPackets: { type: integer, description: "capture: max packets (SDK default 20000)" }
+        maxBytes: { type: integer, description: "capture: max captured bytes (SDK default 10485760)" }
+        defaultTimeoutMs: { type: integer, description: "Timeout applied when a request omits one — not a cap (SDK defaults vary per type, 10000–60000)" }
 
     DiagnosticRunSummary:
       type: object

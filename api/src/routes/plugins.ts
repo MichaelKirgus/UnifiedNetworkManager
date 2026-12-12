@@ -69,6 +69,17 @@ function serializePlugin(row: any) {
     deviceModels,
     credentialSlots: parseCredentialSlots(row.credentialSlots),
     deviceSupport: parseDeviceSupport(row.deviceSupport),
+    // Diagnostics descriptor (capability 'diagnostics') — cached verbatim from
+    // /discover; drives the webapp's test-type picker + form limits.
+    diagnosticsDescriptor: (() => {
+      if (typeof row.diagnosticsDescriptor !== 'string' || row.diagnosticsDescriptor.length === 0) return null;
+      try {
+        const parsed = JSON.parse(row.diagnosticsDescriptor);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    })(),
     // Notification channel catalog (capability 'notificationSender') — the webapp's
     // channel-creation form renders fields from it. Null for non-sender plugins.
     notificationChannels: (() => {
