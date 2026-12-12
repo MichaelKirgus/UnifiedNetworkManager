@@ -1,0 +1,78 @@
+  pool: DATA01
+ state: DEGRADED
+status: One or more devices have been removed.
+	Sufficient replicas exist for the pool to continue functioning in a
+	degraded state.
+action: Online the device using zpool online' or replace the device with
+	'zpool replace'.
+  scan: scrub repaired 0B in 14:39:23 with 0 errors on Tue Nov  4 21:12:45 2025
+expand: expanded raidz3-1 copied 28.2T in 1 days 14:57:33, on Wed Jan 15 02:05:07 2025
+config:
+
+	NAME                                                            STATE     READ WRITE CKSUM
+	DATA01                                                          DEGRADED     0     0     0
+	  raidz3-0                                                      ONLINE       0     0     0
+	    /dev/disk/by-partuuid/388b0564-52e6-4f3e-ab37-3d717738b1ef  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/5f17572c-cb4d-4481-8fd6-b0087edbde75  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/21ae1772-19a0-45b8-8371-816fc0c30dcd  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/7aa3b693-e2d8-4c51-b6b6-2bf78f83966a  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/f88b3455-c02d-4c6f-8fc3-f64714d3bb46  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/f62b70d6-f02c-4b04-9c3e-4db06828a755  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/30a64d2d-e582-4a12-b1f2-64105e3693ac  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/c196a426-47c9-4e7b-ae4c-5f860fe77583  ONLINE       0     0     0
+	  raidz3-1                                                      ONLINE       0     0     0
+	    /dev/disk/by-partuuid/1981b69d-4113-44e5-8ca0-3b2ad0ea2df8  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/6b382db5-2102-4984-9015-04c829f52f6f  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/f5456952-7100-4b43-a4b0-18099fd91062  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/bc7266a9-a46f-40e8-9cee-c470af3b53ef  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/3552d2d9-fe85-45e9-976d-d7de06a75f90  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/55519b54-d70b-4dee-87e5-efd5923f10d4  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/33ed2f6e-fa39-4836-8517-4a98aadb6b9b  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/c1d76696-8cfd-47da-add4-0b24e84b1c4e  ONLINE       0     0     0
+	  raidz3-2                                                      DEGRADED     0     0     0
+	    /dev/disk/by-partuuid/afb047db-92c7-4b87-a2d1-95711ff1259c  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/a5436439-8554-4188-9f1d-75860001f3c2  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/9d1e7046-122c-492d-9294-56314e98be6b  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/aafa8d72-ab38-443e-82f0-3415e06d2d7f  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/c18adebf-543d-4e35-aba6-4dfaa65a4a5a  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/f3640f45-9254-40e4-a214-4aab13941906  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/77ce7c7e-4a99-422e-b1b2-4715f60fe7b0  ONLINE       0     0     0
+	    18321890912693855095                                        REMOVED      0     0     0  was /dev/disk/by-partuuid/83c4ffe0-1e62-4ed7-8af4-72a5cab8bd22
+
+errors: No known data errors
+
+  pool: VIRTUALIZATION01
+ state: ONLINE
+status: Some supported and requested features are not enabled on the pool.
+	The pool can still be used, but some features are unavailable.
+action: Enable all features using 'zpool upgrade'. Once this is done,
+	the pool may no longer be accessible by software that does not support
+	the features. See zpool-features(7) for details.
+  scan: scrub repaired 0B in 01:44:58 with 0 errors on Sat Aug  1 04:39:59 2026
+config:
+
+	NAME                                                            STATE     READ WRITE CKSUM
+	VIRTUALIZATION01                                                ONLINE       0     0     0
+	  mirror-0                                                      ONLINE       0     0     0
+	    /dev/disk/by-partuuid/cf0e4bba-6523-40e7-b210-df65cee575b3  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/a11a73d8-1c42-4964-80b3-5829ef0eec88  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/a610453d-afee-459a-b53c-4089548c1da3  ONLINE       0     0     0
+	  mirror-1                                                      ONLINE       0     0     0
+	    /dev/disk/by-partuuid/b1b6bcd7-ceab-4ff5-91fe-fd75c249e6ef  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/ecdee48d-b0af-4bae-8f54-a5d51c3cdd02  ONLINE       0     0     0
+	    /dev/disk/by-partuuid/0f1ffc3d-24e1-4c70-b506-03a10b383c0f  ONLINE       0     0     0
+
+errors: No known data errors
+
+  pool: boot-pool
+ state: ONLINE
+  scan: scrub repaired 0B in 00:05:03 with 0 errors on Thu Dec 10 03:50:11 2026
+config:
+
+	NAME            STATE     READ WRITE CKSUM
+	boot-pool       ONLINE       0     0     0
+	  mirror-0      ONLINE       0     0     0
+	    /dev/sdw3   ONLINE       0     0     0
+	    /dev/sdad3  ONLINE       0     0     0
+
+errors: No known data errors

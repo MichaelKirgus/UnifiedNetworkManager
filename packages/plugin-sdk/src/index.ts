@@ -152,3 +152,17 @@ export type {
   DiagnosticsCaptureResult,
   PluginDiagnosticsDescriptor,
 } from './diagnostics';
+// Filesystem-agnostic storage I/O & cache contract (pure /proc parsers + disk
+// rate math; pluggable per-filesystem backends — ZFS today, ext4/XFS/Ceph
+// later). No exec lives here; plugins own collection. See storageIo.ts and
+// docs/superpowers/specs/2026-12-12-truenas-storage-io-design.md.
+export {
+  parseDiskstats,
+  parseProcStatCpu,
+  parseMemAvailable,
+  diskIoDelta,
+  createDiskRateState,
+  diskRates,
+  evictStaleDiskState,
+} from './storageIo';
+export type { DiskCounters, DiskIoRow, CpuTimes, DiskRateState } from './storageIo';
