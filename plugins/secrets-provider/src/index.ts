@@ -119,6 +119,12 @@ export const SECRET_TYPES: SecretType[] = [
     fields: [{ name: 'psk', label: 'Pre-Shared Key (hex)', input: 'password', secret: true, required: true }],
   },
   {
+    type: 'wireguardPsk',
+    label: 'WireGuard Pre-Shared Key',
+    generatable: true,
+    fields: [{ name: 'psk', label: 'Pre-Shared Key (base64)', input: 'password', secret: true, required: true }],
+  },
+  {
     type: 'openvpnProfile',
     label: 'OpenVPN Certificate Bundle (CA + cert + key)',
     generatable: true,

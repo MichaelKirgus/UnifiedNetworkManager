@@ -2,14 +2,26 @@ import * as wg from '../client/wireguard';
 import { ActionDescriptor } from './types';
 
 /**
- * WireGuard actions. Key pairs are NOT generated here — they are provisioned by
- * the secrets provider and arrive in `ctx.credentials` under a namespace named
- * after the plan's secretRef (e.g. credentials['keyA'] = { publicKey, privateKey }).
- * Actions reference that namespace via `input.credentialRef`, so the same action
- * works for whichever endpoint's key material was injected. This is what makes
- * the multi-device tunnel intent possible: each side's peer step receives the
- * REMOTE side's public key as a resolved credential at execution time (the
+ * WireGuard actions. Key material is NOT generated here — it is provisioned by
+ * the secrets provider and arrives in `ctx.credentials` under a namespace named
+ * after the plan's secretRef (e.g. credentials['keyA'] = { publicKey, privateKey },
+ * credentials['psk'] = { psk }). Actions reference those namespaces via
+ * `input.credentialRef` / `input.pskRef`, so the same action works for whichever
+ * endpoint's material was injected. This is what makes the multi-device tunnel
+ * intent possible: each side's peer step receives the REMOTE side's public key
+ * and the SHARED pre-shared key as resolved credentials at execution time (the
  * plugin never sees key values during planning).
+ *
+ * Field names + body shape follow OPNsense's authoritative models:
+ *   - server: Server.xml — name, pubkey, privkey, port, tunneladdress, enabled.
+ *     `instance` is an AutoNumberField the appliance assigns (the wgN interface
+ *     number), so it is deliberately never sent.
+ *   - peer:   Client.xml — enabled, name, pubkey, psk, tunneladdress (the
+ *     AllowedIPs list), serveraddress/serverport (the remote endpoint), keepalive.
+ *     `server` carries the parent server uuid and is read by the
+ *     add_client_builder endpoint to link the peer.
+ * The client wraps these objects in the model-name keys OPNsense's addBase /
+ * setBase require ({ server: {...} } / { configbuilder: {...} }).
  */
 
 function dataOf(res: { ok: boolean; status: number; data: unknown }): Record<string, unknown> | undefined {
@@ -20,6 +32,16 @@ function dataOf(res: { ok: boolean; status: number; data: unknown }): Record<str
 function keypairOf(ctx: { credentials: Record<string, unknown> }, ref: string): { publicKey?: string; privateKey?: string } | undefined {
   const v = ctx.credentials[ref];
   return v && typeof v === 'object' ? (v as { publicKey?: string; privateKey?: string }) : undefined;
+}
+
+/** Reads a provisioned pre-shared key from the step credentials by ref name. */
+function pskOf(ctx: { credentials: Record<string, unknown> }, ref: string): string | undefined {
+  const v = ctx.credentials[ref];
+  if (v && typeof v === 'object') {
+    const psk = (v as { psk?: unknown }).psk;
+    if (typeof psk === 'string' && psk.length > 0) return psk;
+  }
+  return undefined;
 }
 
 export const wireguardActions: ActionDescriptor[] = [
@@ -49,21 +71,35 @@ export const wireguardActions: ActionDescriptor[] = [
       return { success: res.ok, details: dataOf(res) ?? {} };
     },
   },
+  {
+    id: 'wireguard.tunnel.verify',
+    label: 'Read WireGuard runtime state (handshakes)',
+    description:
+      'Reads the live WireGuard service state (per-peer handshake age, transfers, status) via service/show. Use after a tunnel plan to confirm the peers actually handshook — gateway/dpinger status is NOT authoritative for tunnels.',
+    module: 'WireGuard',
+    riskLevel: 'read',
+    deviceCount: 1,
+    inputSchema: {},
+    execute: async (ctx) => {
+      const res = await wg.getServiceShow(ctx.client);
+      return { success: res.ok, details: dataOf(res) ?? {} };
+    },
+  },
 
   // --- Server ------------------------------------------------------------------
 
   {
     id: 'wireguard.server.set',
-    label: 'Create/update WireGuard server (staged)',
+    label: 'Create WireGuard server (staged)',
     module: 'WireGuard',
     riskLevel: 'write',
     staged: true,
     deviceCount: 1,
     inputSchema: {
       name: { type: 'string', required: true },
-      interface: { type: 'string', description: 'Interface to bind (e.g. wan)' },
-      listenPort: { type: 'number' },
-      subnet: { type: 'string', description: 'Tunnel subnet, e.g. 10.255.0.0/24' },
+      /** This endpoint's tunnel IP with prefix, e.g. '10.255.0.1/30' or 'fd42:1:1:9::1/127'. */
+      tunnelAddress: { type: 'string', required: true },
+      listenPort: { type: 'number', min: 1, max: 65535, default: 51820 },
       /** Namespace in step credentials holding THIS endpoint's keypair (default 'self'). */
       credentialRef: { type: 'string', default: 'self' },
     },
@@ -73,18 +109,20 @@ export const wireguardActions: ActionDescriptor[] = [
       if (!keys?.publicKey || !keys.privateKey) {
         return { success: false, error: `No WireGuard keypair found under credentials["${ref}"] — the plan must provision one for this step` };
       }
+      // OPNsense Server.xml fields. `instance` is deliberately omitted — it is an
+      // AutoNumberField the appliance assigns; sending a value would fight it.
       const server: Record<string, unknown> = {
         name: String(input.name),
-        interface: input.interface !== undefined ? String(input.interface) : 'wan',
-        listenPort: typeof input.listenPort === 'number' ? input.listenPort : 51820,
-        subnet: input.subnet !== undefined ? String(input.subnet) : '',
-        publicKey: keys.publicKey,
-        privateKey: keys.privateKey,
+        pubkey: keys.publicKey,
+        privkey: keys.privateKey,
+        port: typeof input.listenPort === 'number' ? input.listenPort : 51820,
+        tunneladdress: String(input.tunnelAddress),
+        enabled: '1',
       };
       const res = await wg.addServer(ctx.client, server);
       const d = dataOf(res);
       // Surface the created uuid so a later peer step can bind to it via
-      // output-ref substitution (${steps[N].result.uuid}).
+      // output-ref substitution (${steps[N].result.details.uuid}).
       return { success: res.ok, applied: false, details: { ...(d ?? {}), uuid: typeof d?.['uuid'] === 'string' ? (d['uuid'] as string) : undefined } };
     },
   },
@@ -113,13 +151,19 @@ export const wireguardActions: ActionDescriptor[] = [
     deviceCount: 1,
     inputSchema: {
       name: { type: 'string', required: true },
-      /** The REMOTE endpoint's public address (e.g. its WAN IP). */
-      endpoint: { type: 'string', required: true },
-      allowedSubnets: { type: 'array', items: { type: 'string' }, description: 'CIDRs this peer may reach, e.g. ["10.255.0.0/24"]' },
+      /** The REMOTE endpoint's public host (e.g. its WAN IP or hostname). */
+      endpointHost: { type: 'string', required: true },
+      /** The REMOTE endpoint's port (the remote server's listen port). */
+      endpointPort: { type: 'number', min: 1, max: 65535 },
+      /** CIDRs this peer may reach — OPNsense 'tunneladdress' (AllowedIPs). Defaults to route-everything when empty. */
+      allowedSubnets: { type: 'array', items: { type: 'string' } },
       /** Namespace in step credentials holding the REMOTE endpoint's keypair (its publicKey is used). */
       credentialRef: { type: 'string', required: true },
-      /** Optional uuid of the local server this peer belongs to (from a prior server.set step on the same device). */
-      serverUuid: { type: 'string' },
+      /** Namespace in step credentials holding the shared pre-shared key (optional but recommended). */
+      pskRef: { type: 'string' },
+      /** uuid of the LOCAL server this peer belongs to (links via configbuilder.server). */
+      serverUuid: { type: 'string', required: true },
+      keepalive: { type: 'number', min: 1, max: 65535 },
     },
     execute: async (ctx, input) => {
       const ref = String(input.credentialRef);
@@ -127,15 +171,33 @@ export const wireguardActions: ActionDescriptor[] = [
       if (!keys?.publicKey) {
         return { success: false, error: `No public key found under credentials["${ref}"] — the plan must provision the remote endpoint's keypair for this step` };
       }
-      const peer: Record<string, unknown> = {
-        name: String(input.name),
-        publicKey: keys.publicKey,
-        endpoint: String(input.endpoint),
-        allowedSubnets: Array.isArray(input.allowedSubnets) ? (input.allowedSubnets as string[]).join(',') : '',
-      };
-      if (typeof input.serverUuid === 'string' && input.serverUuid.length > 0) {
-        peer['server_uuid'] = input.serverUuid;
+      // Optional shared pre-shared key (WireGuard PSK, base64). When the plan
+      // provisions one, BOTH sides write the identical value — a mismatch makes
+      // the handshake fail forever with no error surfaced anywhere, so the two
+      // sides must never diverge.
+      let psk: string | undefined;
+      if (typeof input.pskRef === 'string' && input.pskRef.length > 0) {
+        const p = pskOf(ctx, input.pskRef);
+        if (!p) {
+          return { success: false, error: `No pre-shared key found under credentials["${input.pskRef}"] — the plan must provision one for this step` };
+        }
+        psk = p;
       }
+      // OPNsense Client.xml fields. 'tunneladdress' carries the AllowedIPs list;
+      // 'server' links the parent server uuid (read by add_client_builder).
+      const provided = Array.isArray(input.allowedSubnets) ? (input.allowedSubnets as string[]).filter((s) => typeof s === 'string' && s.length > 0) : [];
+      const allowed = provided.length > 0 ? provided : ['0.0.0.0/0', '::/0'];
+      const peer: Record<string, unknown> = {
+        enabled: '1',
+        name: String(input.name),
+        pubkey: keys.publicKey,
+        tunneladdress: allowed,
+        serveraddress: String(input.endpointHost),
+        server: String(input.serverUuid),
+      };
+      if (typeof input.endpointPort === 'number') peer['serverport'] = input.endpointPort;
+      if (psk) peer['psk'] = psk;
+      if (typeof input.keepalive === 'number') peer['keepalive'] = input.keepalive;
       const res = await wg.addPeer(ctx.client, peer);
       return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
     },
