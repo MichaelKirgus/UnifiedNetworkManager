@@ -68,4 +68,23 @@ describe('radpostauth index set (schema.ts <-> db.ts bootstrap)', () => {
     // …and only when the existing index really is (id, authdate).
     expect(dbSrc).toMatch(/\['id',\s*'authdate'\]/);
   });
+
+  it('heal survives the additive schema sync having created the target index first', () => {
+    // ensureSchemaBootstrapped() runs BEFORE initDb() and ensures indexes by
+    // NAME only: on an upgraded DB it creates radpostauth_id_authdate_idx
+    // (fresh name from schema.ts) while the misnamed (id, authdate) index
+    // keeps its old name. Renaming into an occupied name fails with 42P07 and
+    // crash-loops every boot (observed in the field on v0.23.0). The heal
+    // must check the target's shape and DROP the redundant duplicate instead.
+    expect(dbSrc).toMatch(/WHERE c\.relname = 'radpostauth_id_authdate_idx'/);
+    expect(dbSrc).toMatch(/DROP INDEX radpostauth_authdate_idx/);
+    // The rename branch stays gated on BOTH the old shape and a free target.
+    expect(dbSrc).toMatch(
+      /IF target_cols IS NULL THEN\s+ALTER INDEX radpostauth_authdate_idx RENAME TO radpostauth_id_authdate_idx/
+    );
+    // …and the duplicate-drop only when the target carries the same shape.
+    expect(dbSrc).toMatch(
+      /ELSIF target_cols = ARRAY\['id',\s*'authdate'\]::text\[\] THEN\s+DROP INDEX radpostauth_authdate_idx/
+    );
+  });
 });
