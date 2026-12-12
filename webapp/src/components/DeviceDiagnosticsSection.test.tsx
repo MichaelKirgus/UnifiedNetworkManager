@@ -12,13 +12,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
   const apiMock = {
     runProbe: vi.fn(),
     runCapture: vi.fn(),
+    listDiagnosticRuns: vi.fn(),
+    downloadDiagnosticArtifact: vi.fn(),
+    // Kept only so the download test can assert the repo-file route is
+    // NEVER used for capture artifacts (amendment R-T3).
     downloadRepoFile: vi.fn(),
   };
   return { ...actual, api: apiMock, ApiError: actual.ApiError };
@@ -29,12 +33,15 @@ import { ApiError, api } from '../api/client';
 import type {
   DiagnosticCaptureSummary,
   DiagnosticPingResult,
+  DiagnosticRunSummary,
   PluginDiagnosticsDescriptor,
 } from '../api/client';
 
 const apiMock = api as unknown as {
   runProbe: ReturnType<typeof vi.fn>;
   runCapture: ReturnType<typeof vi.fn>;
+  listDiagnosticRuns: ReturnType<typeof vi.fn>;
+  downloadDiagnosticArtifact: ReturnType<typeof vi.fn>;
   downloadRepoFile: ReturnType<typeof vi.fn>;
 };
 
@@ -65,6 +72,35 @@ const CAPTURE_SUMMARY: DiagnosticCaptureSummary = {
   topTalkers: [],
   protocols: [],
 };
+
+/** The newest capture run as GET /diagnostics/runs returns it (newest
+ *  first). The download path re-fetches the run to resolve the run id the
+ *  artifact endpoint is scoped to (amendment R-T3). */
+const CAPTURE_RUN: DiagnosticRunSummary = {
+  id: 'run-9',
+  deviceId: 'dev-1',
+  deviceName: null,
+  pluginId: 'plugin-1',
+  testType: 'capture',
+  status: 'ok',
+  startedAt: '2026-12-12T13:00:00.000Z',
+  finishedAt: '2026-12-12T13:00:05.000Z',
+  durationMs: 5000,
+  artifactAvailable: true,
+};
+
+beforeAll(() => {
+  // jsdom lacks Blob-URL management; the artifact download only needs the
+  // hooks to exist (same spirit as the ResizeObserver polyfill in
+  // Groups.test.tsx). Which helper gets called is what the tests assert.
+  URL.createObjectURL = vi.fn(() => 'blob:mock');
+  URL.revokeObjectURL = vi.fn();
+  // The programmatic <a>.click() of the blob download would trip jsdom's
+  // "not implemented: navigation" error; user-event dispatches real events
+  // (never .click()), so stubbing the inherited method only silences the
+  // download anchor — the API-call assertions are the contract under test.
+  vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(() => {});
+});
 
 function setPermissions(perms: string[]) {
   localStorage.setItem('unm:permissions', JSON.stringify(perms));
@@ -165,6 +201,15 @@ describe('DeviceDiagnosticsSection', () => {
   it('6. runs a capture and offers the artifact download when an artifact exists', async () => {
     const user = userEvent.setup();
     apiMock.runCapture.mockResolvedValue({ summary: CAPTURE_SUMMARY, artifactId: 'f-1' });
+    // R-T3: the artifact download resolves via the run history — newest
+    // capture run for this device, then its run-scoped artifact endpoint.
+    apiMock.listDiagnosticRuns.mockResolvedValue({
+      rows: [CAPTURE_RUN],
+      total: 1,
+      page: 1,
+      pageSize: 1,
+    });
+    apiMock.downloadDiagnosticArtifact.mockResolvedValue(new Blob(['pcap-bytes']));
     renderSection();
     await user.selectOptions(screen.getByLabelText('Test type'), 'capture');
     await user.type(screen.getByLabelText('Filter (BPF)'), 'tcp port 80');
@@ -175,6 +220,36 @@ describe('DeviceDiagnosticsSection', () => {
     // Summary panel + download button.
     expect(await screen.findByText('Download pcap')).toBeInTheDocument();
     expect(screen.getByText('42')).toBeInTheDocument();
+    // The download must resolve the run id via the run-history endpoint and
+    // download THAT run's artifact (gated diagnostics:capture) — never the
+    // files:read-gated repo-file route.
+    await user.click(screen.getByRole('button', { name: 'Download pcap' }));
+    await waitFor(() =>
+      expect(apiMock.listDiagnosticRuns).toHaveBeenCalledWith({
+        deviceId: 'dev-1',
+        testType: 'capture',
+        pageSize: 1,
+      }),
+    );
+    await waitFor(() => expect(apiMock.downloadDiagnosticArtifact).toHaveBeenCalledWith('run-9'));
+    expect(apiMock.downloadRepoFile).not.toHaveBeenCalled();
+  });
+
+  it('6c. surfaces an error when the run lookup finds no capture run', async () => {
+    const user = userEvent.setup();
+    apiMock.runCapture.mockResolvedValue({ summary: CAPTURE_SUMMARY, artifactId: 'f-1' });
+    apiMock.listDiagnosticRuns.mockResolvedValue({ rows: [], total: 0, page: 1, pageSize: 1 });
+    renderSection();
+    await user.selectOptions(screen.getByLabelText('Test type'), 'capture');
+    await user.type(screen.getByLabelText('Filter (BPF)'), 'tcp port 80');
+    await user.click(screen.getByRole('button', { name: 'Run test' }));
+    await user.click(await screen.findByRole('button', { name: 'Download pcap' }));
+    expect(
+      await screen.findByText(
+        'No capture run found for this device — the artifact may no longer be available.',
+      ),
+    ).toBeInTheDocument();
+    expect(apiMock.downloadDiagnosticArtifact).not.toHaveBeenCalled();
   });
 
   it('6b. omits the download button when the capture has no artifact', async () => {

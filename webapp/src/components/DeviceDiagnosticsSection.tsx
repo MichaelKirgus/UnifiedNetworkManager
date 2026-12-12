@@ -227,6 +227,7 @@ export default function DeviceDiagnosticsSection({
 
   const [lastRun, setLastRun] = useState<LastRun | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
 
   const mutation = useMutation({
     mutationFn: async ({ testType, values }: RunVars) => {
@@ -270,24 +271,38 @@ export default function DeviceDiagnosticsSection({
     mutation.mutate({ testType: activeType, values: params });
   }
 
-  /** The capture artifact is a file-repo file (the capture response carries
-   *  its file id, not a run id), so it downloads via downloadRepoFile — the
-   *  same blob-download pattern the Files page uses. */
+  /** The capture-200 response carries the artifact's FILE-repo id, but the
+   *  download endpoint is RUN-scoped (GET /diagnostics/runs/{id}/artifact,
+   *  gated diagnostics:capture — the same permission that shows the button),
+   *  so re-fetch the newest capture run for this device and download that
+   *  run's artifact (amendment R-T3). Captures are exclusive per device (the
+   *  API 409s concurrent runs) and the run row is persisted before the 200
+   *  returns, so the newest capture run IS the just-completed capture. */
   async function handleDownload() {
-    if (!lastRun?.artifactId) return;
+    if (!lastRun?.artifactId || downloading) return;
+    setDownloading(true);
     setDownloadError(null);
     try {
-      const blob = await api.downloadRepoFile(lastRun.artifactId);
+      const page = await api.listDiagnosticRuns({ deviceId, testType: 'capture', pageSize: 1 });
+      const runId = page?.rows?.[0]?.id;
+      if (!runId) {
+        throw new Error(
+          'No capture run found for this device — the artifact may no longer be available.',
+        );
+      }
+      const blob = await api.downloadDiagnosticArtifact(runId);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `diagnostic-${lastRun.artifactId}.pcap`;
+      a.download = `diagnostic-${runId}.pcap`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'Failed to download the artifact.');
+    } finally {
+      setDownloading(false);
     }
   }
 
