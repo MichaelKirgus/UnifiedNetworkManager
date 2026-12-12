@@ -4775,6 +4775,11 @@ export interface DiagnosticRouteLookupResult {
   error?: string;
 }
 
+/** The five non-capture probe results — the 200 body of POST
+ *  /devices/{id}/diagnostics/{testType}. Capture runs return
+ *  DiagnosticCaptureResponse instead (summary + artifact id, no inline pcap). */
+export type DiagnosticProbeResult = DiagnosticPingResult | DiagnosticPortCheckResult | DiagnosticTracerouteResult | DiagnosticDnsCheckResult | DiagnosticRouteLookupResult;
+
 /** Request body of a capture run — the SDK's DiagnosticsCaptureParams (the
  *  OpenAPI capture request body). The BPF filter is MANDATORY (filterless
  *  captures are rejected 400); an oversize maxBytes is deliberately not
@@ -5489,6 +5494,64 @@ export const api = {
   setFileRetentionPolicy: (fileId: string, policyId: string | null) => apiFetch<{ file: RepoFileEntry }>(`/files/${encodeURIComponent(fileId)}/retention`, { method: 'PATCH', body: JSON.stringify({ policyId }) }),
   /** Runs the retention sweep now (same code path as the hourly worker). */
   runRetentionSweep: () => apiFetch<RetentionSweepResult>('/files/retention/sweep', { method: 'POST' }),
+  // --- Device diagnostics (webapp plan) --------------------------------------
+  /** Run a non-capture diagnostics test (ping / port-check / traceroute /
+   *  dns-check / route-lookup) on a device via its diagnostics-capable plugin.
+   *  `body` carries the per-type request params; the API validates them against
+   *  the plugin's advertised limits before forwarding. */
+  runProbe: (
+    deviceId: string,
+    testType: Exclude<DiagnosticsTestType, 'capture'>,
+    body: Record<string, unknown>,
+  ) =>
+    apiFetch<DiagnosticProbeResult>(`/devices/${encodeURIComponent(deviceId)}/diagnostics/${testType}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Run a packet capture on a device — the BPF `filter` is mandatory (a
+   *  filterless capture is rejected 400). Returns the summary + artifact id;
+   *  the pcap itself is a file-repo artifact fetched via
+   *  downloadDiagnosticArtifact. */
+  runCapture: (deviceId: string, body: DiagnosticCaptureParams) =>
+    apiFetch<DiagnosticCaptureResponse>(`/devices/${encodeURIComponent(deviceId)}/diagnostics/capture`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Paged run history (newest first), filterable by device / test type /
+   *  status / time window. Only DEFINED params ride the query string —
+   *  undefined ones are omitted so the server defaults apply. */
+  listDiagnosticRuns: (params: { deviceId?: string; testType?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number }) => {
+    const qs = new URLSearchParams();
+    if (params.deviceId) qs.set('deviceId', params.deviceId);
+    if (params.testType) qs.set('testType', params.testType);
+    if (params.status) qs.set('status', params.status);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    // Numbers: !== undefined (not truthiness) — an explicit 0 must not be
+    // silently dropped; the server rejects it with a 400 the caller can see.
+    if (params.page !== undefined) qs.set('page', String(params.page));
+    if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
+    const s = qs.toString();
+    return apiFetch<DiagnosticRunsPagedResponse>(`/diagnostics/runs${s ? `?${s}` : ''}`);
+  },
+  /** One run with everything: summary fields + persisted params + structured
+   *  result (capture runs carry the DiagnosticCaptureSummary; the pcap is an
+   *  artifact, never inline). */
+  getDiagnosticRun: (id: string) => apiFetch<DiagnosticRunDetail>(`/diagnostics/runs/${encodeURIComponent(id)}`),
+  /** Downloads a capture run's pcap artifact as a Blob (authed — the API
+   *  records a usage row; 404 when the run has no artifact). */
+  downloadDiagnosticArtifact: async (runId: string): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(`${BASE}/diagnostics/runs/${encodeURIComponent(runId)}/artifact`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `API error ${res.status}`;
+      try { const b = await res.json(); if (b?.error) message = b.error; } catch { /* keep generic */ }
+      throw new ApiError(message, res.status);
+    }
+    return res.blob();
+  },
   // --- Backup / restore / replication ---------------------------------------
   /** Section keys, presets and excluded-table info for the backup UI. */
   backupMeta: () => apiFetch<BackupMeta>('/backups/meta'),
