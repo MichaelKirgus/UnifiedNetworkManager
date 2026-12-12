@@ -17,6 +17,7 @@ storage inventory and security checks.
 | Firmware + package updates | — | Live status from the appliance's own update engine; minor point releases and major upgrades applied through OPNsense's update jobs. |
 | ZFS storage inventory | **SSH slot bound** AND appliance runs ZFS | Pools, datasets, zvols, scrub state, snapshots, per-disk health. The OPNsense API exposes no ZFS listing — only the mounted-root overview (`system_disk`). Without this slot you still get the mounted-filesystem rows. |
 | Security checks | **SSH slot bound** | File-integrity baselines, failed-login scans, rate-limit/account checks over SSH at inventory cadence. Read-only commands. |
+| Network diagnostics | — | Device-originated network tests — `ping`, `port-check`, `traceroute`, `dns-check`, `route-lookup`, packet **capture** — via `POST /diagnostics/<type>`; the appliance is the vantage point and every run is a typed result the API persists. All OPNsense REST — no SSH slot required. See *Network diagnostics* below. |
 
 ## Credential slots
 
@@ -35,6 +36,46 @@ through two different paths depending on the appliance's firmware line:
 - **OPNsense ≤ 26.4** — SSH config upsert (the REST assignment endpoints are not
   available on these releases). A bound `ssh` slot is required; without it the intents
   are reported as *not effective* for that device in UNM's support matrix.
+
+## Network diagnostics
+
+`POST /diagnostics/<type>` serves six device-originated tests — `ping`,
+`port-check`, `traceroute`, `dns-check`, `route-lookup` and packet `capture` —
+with the appliance as the vantage point. Every run is a typed SDK result the
+API's diagnostics broker persists; a diagnostic that ran but failed on the
+device answers 200 with `error` set, validation/credential problems answer 400
+before any device call, and transport failures answer 502. Ping and capture
+ride the firmware's job lifecycle (the job is always stopped and removed on
+every exit path); the sync probes ride the portprobe / traceroute /
+dns_diagnostics controllers. Everything is OPNsense REST — no SSH slot
+required.
+
+Documented limitations (firmware-bound, by design):
+
+- **Port-check is TCP-only.** The firmware portprobe runs `nc` without UDP; a
+  `udp` request is rejected with 400 before any device call — never probed as
+  TCP and reported as a UDP result. `latencyMs` is always `null`: `nc` reports
+  no timing.
+- **Traceroute `maxHops` / `timeoutMs` are accepted but not device-controllable.**
+  The firmware script fixes its own probe budget (it kills the trace at 20 s);
+  the parameters pass validation and are ignored.
+- **Capture requires an explicit interface** (the firmware model has no
+  default — a filterless wildcard capture is never allowed) **and a filter from
+  a supported tcpdump subset**: `host <addr>`, `port <n>` (1–65535), bare
+  `tcp|udp|icmp|icmp6` or `ip|ip6|arp`, `not <port|protocol>`, joined with
+  `and` / `&&`. Anything outside the grammar is a 400 carrying the supported
+  grammar — no silent drops. **Truncation semantics (R-T4b,**
+  `docs/superpowers/specs/2026-12-12-opnsense-diagnostics-design.md`, § *capture
+  truncated semantics* **):** `summary.truncated: true` only when the duration
+  budget stops the job before natural completion, or the byte cap bites (pcap
+  larger than `maxBytes` — the full capture is still returned, flagged). A
+  capture that ran to its configured packet count (`tcpdump -c` exit) is
+  complete as configured and is **not** flagged truncated.
+- **Route-lookup answers with the appliance's ARP/NDP neighbor tables only** —
+  OPNsense exposes no kernel-route REST API, so the result's `route` is always
+  `null`.
+- **DNS check is a forward lookup** (A/AAAA/MX/TXT via `drill`); an IP-literal
+  input returns PTR-style answers that contribute no addresses.
 
 ## Supported firmware lines
 

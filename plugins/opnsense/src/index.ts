@@ -73,6 +73,7 @@ import { decideUpdateSearch, DEFAULT_UPDATE_CHECK_INTERVAL_SEC, type UpdateSearc
 import { collectServices } from './services';
 import { collectZfsViaSsh } from './zfsSsh';
 import { collectSecurityChecks, DEFAULT_WATCHED_FILES, type SecuritySettings } from './security';
+import { registerOpnsenseDiagnosticsRoutes } from './diagnostics/routes';
 import { getAction, listModules } from './actions/registry';
 import { ActionContext, ActionResult, StepCredentials, validateInput } from './actions/types';
 import { buildPlan, PlanningError, PlanRequest, listCatalog } from './plan';
@@ -177,7 +178,16 @@ const identity = resolvePluginIdentity({
   // peer (warning) plus "all BGP sessions down" (critical — on a gateway that
   // usually means the WAN default route is gone). A box running FRR with NEITHER
   // OSPF nor BGP configured stays silent; the legacy SSH fallback remains OSPF-only.
-  version: '0.11.0',
+  // 0.12.0 — Network diagnostics join the capability surface: POST
+  // /diagnostics/<type> serves ping, port-check, traceroute, dns-check,
+  // route-lookup and packet capture with the appliance as the vantage point —
+  // every run is a typed SDK result the API's diagnostics broker persists.
+  // Capture rides the packet_capture job API end to end (set/start/search/
+  // stop/download/remove; the summary's truncated flag is set on cap or
+  // deadline stops); the sync probes ride the ping / portprobe / traceroute /
+  // dns_diagnostics controllers; route lookup reads the ARP/NDP tables.
+  // Everything is OPNsense REST — no SSH slot required.
+  version: '0.12.0',
   vendors: ['opnsense'],
   // 'planning' advertises the /plan endpoint (multi-device intents) so the API
   // can offer bulk rollout + tunnel provisioning flows in the webapp.
@@ -187,7 +197,17 @@ const identity = resolvePluginIdentity({
   // no ZFS listing) — only used when an `ssh` credential slot is bound.
   // securityChecks: per-appliance security checks over the same ssh slot (file
   // integrity, failed logins, active rate limiting, account hygiene).
-  capabilities: ['monitoring', 'configuration', 'inventory', 'planning', 'deviceState', 'ssh', 'updates', 'quickActions', 'securityChecks'],
+  // diagnostics: POST /diagnostics/<type> — device-originated network tests
+  //              (ping / port-check / traceroute / DNS check / route lookup /
+  //              packet capture); the device is the vantage point, results are
+  //              typed SDK shapes. Everything rides the OPNsense REST API —
+  //              no SSH slot required.
+  capabilities: ['monitoring', 'configuration', 'inventory', 'planning', 'deviceState', 'ssh', 'updates', 'quickActions', 'securityChecks', 'diagnostics'],
+  // Diagnostics descriptor (capability 'diagnostics'): which test types this
+  // plugin serves. Limits are pure defaults — no limits block here; the API
+  // may override them per its own config, and the plugin's runtime
+  // re-enforces the capture caps regardless (see diagnostics/capture.ts).
+  diagnostics: { types: ['ping', 'port-check', 'traceroute', 'dns-check', 'route-lookup', 'capture'] },
 });
 
 /**
@@ -3002,6 +3022,30 @@ app.get('/inventory', async (req, res) => {
       error: (err as Error).message,
     });
   }
+});
+
+/**
+ * POST /diagnostics/<type> — device-originated network diagnostics: ping,
+ * port-check, traceroute, dns-check, route-lookup, capture. The API's
+ * diagnostics broker calls these with the same envelope as /monitoring
+ * (managementAddress + decrypted credentials + injected settings); the route
+ * layer validates before any device call and maps device-side failures to
+ * 200 with a typed error — see ./diagnostics/routes.ts.
+ */
+registerOpnsenseDiagnosticsRoutes(app, {
+  // The exact POST /monitoring client-creation path: transport/ports come
+  // from the injected settings and the certificate-pinning guard runs BEFORE
+  // any credentials are transmitted (a pinning failure surfaces as 502).
+  clientFor: async (managementAddress, credentials, options) => {
+    const req = options?.req;
+    const settings: Record<string, unknown> = req ? readSettings(req, PLUGIN_OPTIONS) : {};
+    const transport = transportOf(settings);
+    const ports = portsOf(settings);
+    if (req) {
+      await assertPinned(req, managementAddress, transport, ports);
+    }
+    return createClient(managementAddress, credentials, transport, ports);
+  },
 });
 
 /**
