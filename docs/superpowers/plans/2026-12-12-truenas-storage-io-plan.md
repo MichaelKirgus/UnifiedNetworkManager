@@ -182,11 +182,11 @@ export function storageIoDescriptors(): MetricDescriptor[];
 
 The plugin has NO jest infra today (only `test/config.mjs` for the contract kit). Copy the shelly plugin's setup (repo's most complete), adapted to this repo's TS7/ts-jest-TS6 ruling (see SDK `jest.config.js` comments + the `jest/ts-jest-ts6.js` wrapper pattern).
 
-- [ ] **Step 1: Add devDeps** `jest`, `ts-jest`, `@types/jest` (versions matching the shelly plugin's lockfile — check it first; the repo builds with TS7 and routes ts-jest through the TS6 wrapper). Then `npm install` inside the plugin.
-- [ ] **Step 2: Inspect the lockfile diff** — must be test deps + version bumps ONLY (npm re-resolves the tree; if unrelated sections churn, revert and reinstall more surgically).
-- [ ] **Step 3: Create `jest.config.js`** — ts-jest preset, node env, roots `<rootDir>/src` + `<rootDir>/test`, the TS6 transform wrapper if the SDK's applies here (copy what shelly does).
-- [ ] **Step 4: Verify** — write one trivial test (`test/sanity.test.ts`: `expect(1+1).toBe(2)`), run `npm test` → PASS. Keep the sanity test (it guards the infra).
-- [ ] **Step 5: Commit** (gated).
+- [x] **Step 1: Add devDeps** `jest`, `ts-jest`, `@types/jest` (versions matching the shelly plugin's lockfile — check it first; the repo builds with TS7 and routes ts-jest through the TS6 wrapper). Then `npm install` inside the plugin. — DONE: jest ^30.5.2, ts-jest ^29.4.14, @types/jest ^30.0.0, @typescript/typescript6 ^6.0.2. CORRECTION: shelly's jest.config.js is plain ts-jest and its suite is BROKEN under TS7 (9/9 suites fail — verified 2026-12-12); the SDK's `jest/ts-jest-ts6.js` wrapper + transform pattern is the proven one and was copied instead. Install required `--legacy-peer-deps` (repo-wide convention: every plugin Dockerfile + ci.yml use it; no ts-jest 29.x peer accepts TS7).
+- [x] **Step 2: Inspect the lockfile diff** — must be test deps + version bumps ONLY (npm re-resolves the tree; if unrelated sections churn, revert and reinstall more surgically). — FINDING: the committed lockfile was STALE at HEAD (drizzle-orm era, 69 packages, did not match package.json — express/axios/ssh2/ws absent from it). The Dockerfile uses `npm install` (never `npm ci`), so it never broke builds. Post-install the lockfile is consistent with package.json + the new test deps (520 added incl. jest/babel tree; 62 stale entries dropped).
+- [x] **Step 3: Create `jest.config.js`** — ts-jest preset, node env, roots `<rootDir>/src` + `<rootDir>/test`, the TS6 transform wrapper if the SDK's applies here (copy what shelly does). — DONE: SDK wrapper pattern (shelly's does not work here), wrapper copied to `jest/ts-jest-ts6.js`.
+- [x] **Step 4: Verify** — write one trivial test (`test/sanity.test.ts`: `expect(1+1).toBe(2)`), run `npm test` → PASS. Keep the sanity test (it guards the infra). — DONE: sanity test also asserts `@unm/plugin-sdk` dist exports resolve under jest (parseDiskstats + storageIoDescriptors). `npm run build` (tsc 7) still clean.
+- [x] **Step 5: Commit** (gated).
 
 ---
 
