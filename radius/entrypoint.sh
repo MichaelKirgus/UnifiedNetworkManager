@@ -48,6 +48,41 @@ BIN=/usr/sbin/freeradius
 
 log() { echo "[unm-radius] $*"; }
 
+# --- 0. Optional macvlan default gateway --------------------------------------
+# Docker does NOT add a default route to macvlan interfaces — without one the
+# container can only reach its own VLAN subnet. Every other UNM service installs
+# it via scripts/docker-entrypoint.sh; this image runs its own entrypoint (radiusd
+# needs root to chown the raddb and to signal itself), so it does the same here.
+# RADIUS NAS requests arrive from OTHER subnets (the access points), so the reply
+# path needs this default route — without it the sidecar answers same-subnet probes
+# but silently drops every cross-subnet Access-Response (the firewall then shows
+# one-way NO_TRAFFIC:SINGLE states). Best-effort: never block startup, and safe
+# under `set -e` (the ip pipeline ends in cut, which always exits 0). Mirrors
+# scripts/docker-entrypoint.sh step 1.
+if [ -n "${UNM_DEFAULT_GATEWAY:-}" ]; then
+  IFACE="${UNM_GW_IFACE:-}"
+  if [ -z "$IFACE" ]; then
+    for d in /sys/class/net/*; do
+      n=${d##*/}
+      [ "$n" = "lo" ] && continue
+      ip4=$(ip -4 addr show dev "$n" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1)
+      [ -z "$ip4" ] && continue
+      case "$ip4" in
+        172.1[6-9].*|172.[23][0-9].*) continue ;; # Docker bridge range — not the VLAN interface
+      esac
+      IFACE="$n"
+      break
+    done
+  fi
+  if [ -z "$IFACE" ]; then
+    log "UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY} set but no suitable interface found (set UNM_GW_IFACE to force one) — skipping default route"
+  elif ip route replace default via "$UNM_DEFAULT_GATEWAY" dev "$IFACE" >/dev/null 2>&1; then
+    log "default route: via ${UNM_DEFAULT_GATEWAY} on ${IFACE}"
+  else
+    log "WARN: could not set default gateway (needs CAP_NET_ADMIN) — continuing without it"
+  fi
+fi
+
 # --- 1. Server cert/key (self-signed, persisted) ------------------------------
 mkdir -p "$CERTDIR"
 if [ ! -f "$CERTDIR/server.crt" ] || [ ! -f "$CERTDIR/server.key" ]; then
