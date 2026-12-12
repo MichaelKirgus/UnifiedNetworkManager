@@ -39,6 +39,17 @@ const pingUnreachable: DiagnosticPingResult = {
   received: 0,
 };
 
+// Asymmetric counts: mirrors `ping` but lossy (4 sent / 0 received) — pins
+// the value order of the "Sent / received" field (sent first, per the label).
+const pingLossy: DiagnosticPingResult = {
+  reachable: false,
+  avgMs: null,
+  jitterMs: null,
+  lossPercent: 100,
+  sent: 4,
+  received: 0,
+};
+
 const portCheck: DiagnosticPortCheckResult = {
   host: '10.0.0.1',
   port: 443,
@@ -95,6 +106,14 @@ describe('DiagnosticResult — ping panel', () => {
     render(<DiagnosticResult testType="ping" result={pingUnreachable} />);
     expect(screen.getByText(/not reachable/i)).toBeInTheDocument();
     expect(screen.getByText('100%')).toBeInTheDocument();
+  });
+
+  it('renders the sent/received values in label order on a lossy run (4 sent, 0 received)', () => {
+    render(<DiagnosticResult testType="ping" result={pingLossy} />);
+    const label = screen.getByText('Sent / received');
+    const value = label.closest('div')?.querySelector('dd');
+    expect(value?.textContent).toBe('4/0');
+    expect(screen.queryByText('0/4')).not.toBeInTheDocument();
   });
 });
 

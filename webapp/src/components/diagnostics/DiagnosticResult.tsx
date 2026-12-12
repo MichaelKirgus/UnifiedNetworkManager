@@ -59,7 +59,7 @@ function PingPanel({ result }: { result: DiagnosticPingResult }) {
           <span className="text-danger-fg">Not reachable</span>
         )}
       </Field>
-      <Field label="Sent / received">{`${result.received}/${result.sent}`}</Field>
+      <Field label="Sent / received">{`${result.sent}/${result.received}`}</Field>
       <Field label="Avg">{formatLatencyMs(result.avgMs)}</Field>
       <Field label="Jitter">{formatLatencyMs(result.jitterMs)}</Field>
       <Field label="Loss">{`${result.lossPercent}%`}</Field>
