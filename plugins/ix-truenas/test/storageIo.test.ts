@@ -17,9 +17,10 @@ import {
   resolvePoolDisks,
   createStorageIoTrackers,
   collectStorageIoSnapshot,
+  storageIoEmission,
   type ZfsPoolDetail,
 } from '../src/storageIo';
-import { diskRates, type DiskCounters } from '@unm/plugin-sdk';
+import { diskRates, type DiskCounters, type FsIoSnapshot } from '@unm/plugin-sdk';
 
 const FIX = (name: string): string => readFileSync(join(__dirname, 'fixtures', 'storageio', name), 'utf8');
 
@@ -402,6 +403,87 @@ describe('collectStorageIoSnapshot', () => {
     const snap = await collectStorageIoSnapshot(exec, trackers, T0);
     expect(snap.volumes).toEqual([{ name: 'GHOST', readBps: null, writeBps: null }]);
     expect(snap.disks).toEqual([]); // no members resolvable → no disk rows
+  });
+});
+
+// ---------------------------------------------------------------------------
+// storageIoEmission — the pure emission-decision helper (Task 6)
+// ---------------------------------------------------------------------------
+
+describe('storageIoEmission', () => {
+  const fmt = (b: number): string => `${b}B`;
+  const snap: FsIoSnapshot & { zfs: Map<string, ZfsPoolDetail> } = {
+    collectedAt: '2026-12-12T00:00:00.000Z',
+    disks: [
+      { name: 'sda', readBps: 1024, writeBps: null, readIops: 12.34, writeIops: null, avgWaitMs: 1.234, utilPct: 4.567 },
+    ],
+    volumes: [{ name: 'DATA01', readBps: 2048, writeBps: null }],
+    cache: { kind: 'zfs', sizeBytes: 1000, maxBytes: 2000, hitRatio: 0.98765 },
+    system: { iowaitPct: 12.345, memAvailableBytes: 5 },
+    zfs: new Map([['DATA01', { readErrors: 1, writeErrors: 0, checksumErrors: 2, dataErrors: 3, scrub: 'scrub repaired 0B', memberPaths: [] }]]),
+  };
+
+  it('option off → the three empty tables and NOTHING else (authoritative wipe)', () => {
+    const out = storageIoEmission(snap, { collectStorageIo: false, sshAvailable: true }, fmt);
+    expect(out).toEqual({ 'storage.io.disks': [], 'storage.io.volumes': [], 'storage.io.zfs': [] });
+  });
+
+  it('option on, no SSH → {} (silent no-op)', () => {
+    expect(storageIoEmission(snap, { collectStorageIo: true, sshAvailable: false }, fmt)).toEqual({});
+  });
+
+  it('snapshot null (failure) → {} (omit, never wipe)', () => {
+    expect(storageIoEmission(null, { collectStorageIo: true, sshAvailable: true }, fmt)).toEqual({});
+  });
+
+  it('snapshot with cache → all six keys, hitRatio scaled to 0–100, cells formatted', () => {
+    const out = storageIoEmission(snap, { collectStorageIo: true, sshAvailable: true }, fmt);
+    expect(Object.keys(out).sort()).toEqual([
+      'storage.io.cacheHitRatio',
+      'storage.io.cacheSize',
+      'storage.io.disks',
+      'storage.io.volumes',
+      'storage.io.zfs',
+      'system.iowaitPct',
+    ]);
+    expect(out['storage.io.cacheHitRatio']).toBe(98.8); // 0.98765 → 98.765 → 1 decimal
+    expect(out['storage.io.cacheSize']).toBe(1000);
+    expect(out['system.iowaitPct']).toBe(12.3);
+    expect(out['storage.io.disks']).toEqual([
+      {
+        'Disk': 'sda',
+        'Read': '1024B/s',
+        'Write': '—',
+        'Read IOPS': '12.3',
+        'Write IOPS': '—',
+        'Wait ms': '1.23',
+        'Util %': '4.6',
+      },
+    ]);
+    expect(out['storage.io.volumes']).toEqual([{ 'Volume': 'DATA01', 'Read': '2048B/s', 'Write': '—' }]);
+    expect(out['storage.io.zfs']).toEqual([
+      { 'Pool': 'DATA01', 'Read errors': 1, 'Write errors': 0, 'Checksum errors': 2, 'Data errors': 3, 'Scrub': 'scrub repaired 0B' },
+    ]);
+  });
+
+  it('no cache + null iowait → tables only; conditional keys omitted', () => {
+    const snap2: FsIoSnapshot & { zfs: Map<string, ZfsPoolDetail> } = {
+      ...snap,
+      cache: undefined,
+      system: { iowaitPct: null, memAvailableBytes: null },
+    };
+    const out = storageIoEmission(snap2, { collectStorageIo: true, sshAvailable: true }, fmt);
+    expect(Object.keys(out).sort()).toEqual(['storage.io.disks', 'storage.io.volumes', 'storage.io.zfs']);
+  });
+
+  it('cache present but hitRatio null (first sample) → cacheSize only, no hitRatio key', () => {
+    const snap3: FsIoSnapshot & { zfs: Map<string, ZfsPoolDetail> } = {
+      ...snap,
+      cache: { kind: 'zfs', sizeBytes: 1000, maxBytes: 2000, hitRatio: null },
+    };
+    const out = storageIoEmission(snap3, { collectStorageIo: true, sshAvailable: true }, fmt);
+    expect(out['storage.io.cacheSize']).toBe(1000);
+    expect('storage.io.cacheHitRatio' in out).toBe(false);
   });
 });
 

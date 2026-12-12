@@ -43,6 +43,7 @@ import {
   buildDeviceTimeInfo,
   collectGpuRows,
   isUpdateAvailable,
+  storageIoDescriptors,
   type GpuRow,
   type SshCredentials,
   type UpdateRow,
@@ -84,6 +85,7 @@ import {
 } from './enrichment';
 import { ensureBom, getBomRows } from './bom';
 import { hostSshPort, setHostSshPort, sshPool } from './ssh';
+import { collectStorageIoSnapshot, createStorageIoTrackers, storageIoEmission } from './storageIo';
 import { alertDedupeKey, bootPoolName, PREFLIGHT_RESOLVERS, queryBootEnvs, registry as actionRegistry, type BootEnvRow, TruenasActionContext } from './actions';
 import { collectServices } from './services';
 import { buildTruenasState } from './state';
@@ -456,6 +458,14 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
       "Enumerate GPUs (NVIDIA / AMD / Intel, incl. enabled iGPUs) via the appliance's own PCI inventory and read live counters over SSH when a slot is bound. Disable on GPU-less appliances to skip the probe entirely.",
   },
   {
+    key: 'collectStorageIo',
+    label: 'Collect storage I/O & cache metrics',
+    type: 'boolean' as const,
+    default: true,
+    description:
+      'Sample per-disk read/write throughput, IOPS, latency, ARC cache stats and iowait over SSH on every metrics poll. Requires a bound SSH secret — without one this is a no-op. Disable on large systems or when SSH probe traffic is unwanted.',
+  },
+  {
     key: 'collectContainerPackages',
     label: 'Collect container software inventory (BOM)',
     type: 'boolean' as const,
@@ -520,6 +530,9 @@ function buildMetricDescriptors(): MetricDescriptor[] {
     textMetric('system.model', 'Model', { group: 'System', intervalMs: INVENTORY_INTERVAL_MS }),
     textMetric('system.serialNumber', 'Serial Number', { group: 'System', intervalMs: INVENTORY_INTERVAL_MS }),
     { key: 'system.uptime', label: 'Uptime', type: 'number', visualization: 'text', unit: 's', format: 'duration', group: 'System', intervalMs: INVENTORY_INTERVAL_MS },
+    // Storage I/O & cache trend (storage.io.* + system.iowaitPct) — emitted
+    // per poll when collectStorageIo is on and an SSH slot is bound.
+    ...storageIoDescriptors(),
   ];
 }
 
@@ -2190,6 +2203,10 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   // GPU collection toggle — off = no device.get_gpus RPC, no SSH vendor-tool
   // probe, key omitted entirely (no wipe) so GPU-less stacks stay clean.
   const collectGpus = settings.collectGpus !== false;
+  const collectStorageIo = settings.collectStorageIo !== false;
+  // Storage I/O trend collector: slot-only SSH credentials (never the UI's
+  // password — an admin may not have shell access at all). null → silent no-op.
+  const storageIoCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
   // Window-based scheduling: the API sends collectInventory=false on metrics-only
   // polls. The health trio (system.info / pool.query / alert.list) ALWAYS runs so
   // device status stays live; the slow inventory RPCs + their metric keys are
@@ -2247,7 +2264,7 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   // before error handling. The last three are best-effort extras (networks
   // inventory + static routes + board serial/model) — their failure does NOT
   // count toward health.
-  const [sysInfoRes, poolsRes, alertsRes, ifacesRes, dmiRes, staticRoutesRes, datasetsRes, disksRes, datastoreRes, bootDisksRes, appsRes, dockerNetsRes, appImagesRes, vmsRes, updateAvailRes, updateConfigRes, bootStateRes, bootEnvsRes, gpusRes] = await Promise.allSettled([
+  const [sysInfoRes, poolsRes, alertsRes, ifacesRes, dmiRes, staticRoutesRes, datasetsRes, disksRes, datastoreRes, bootDisksRes, appsRes, dockerNetsRes, appImagesRes, vmsRes, updateAvailRes, updateConfigRes, bootStateRes, bootEnvsRes, gpusRes, storageIoRes] = await Promise.allSettled([
     client.call<Record<string, unknown>>('system.info', [], creds),
     client.call<Record<string, unknown>[]>('pool.query', [], creds),
     client.call<Record<string, unknown>[]>('alert.list', [], creds),
@@ -2318,6 +2335,26 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     // option is off — no RPC traffic at all. Missing method on older releases →
     // key omitted (no wipe).
     collectInventory && collectGpus ? client.call<Record<string, unknown>[]>('device.get_gpus', [], creds) : Promise.resolve(undefined),
+    // Storage I/O & cache trend (collectStorageIo): ONE read-only SSH call per
+    // poll — runs on EVERY poll (it is a trend, not inventory). Membership is
+    // resolved on-device by the collector script, so no ordering constraint
+    // against poolsRes/disksRes exists. Rejection is best-effort: the poll
+    // omits the storage-io keys instead of failing (see storageIoEmission).
+    collectStorageIo && storageIoCreds
+      ? (async () => {
+          const c = await sshPool.get(host, hostSshPort(host), storageIoCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+          return collectStorageIoSnapshot(
+            async (cmd) => {
+              const r = await c.exec(cmd, storageIoCreds, 10_000);
+              // Empty stdout = broken session/script — reject so the poll OMITS
+              // the storage-io keys instead of wiping good data with empties.
+              if (!r.stdout.trim()) throw new Error('storage-io collector returned empty output');
+              return r.stdout;
+            },
+            createStorageIoTrackers(true, host),
+          );
+        })()
+      : Promise.resolve(undefined),
   ]);
 
   // Shares-page live sessions (best-effort — never count toward health). The
@@ -3130,6 +3167,17 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     logger.warn(`Monitoring poll for ${host} returned health=${health}${firstError ? ` (${firstError})` : ''}`, { deviceId, context: { host } });
   }
 
+  // --- Storage I/O & cache trend (collectStorageIo option) ------------------
+  // Best-effort: rejection / SSH failure omits every storage-io key for this
+  // poll (never wipes); option OFF emits the three empty tables (authoritative
+  // wipe); no bound SSH secret → silent no-op. The pure decision lives in
+  // src/storageIo.ts (unit-tested); index.ts only owns the SSH transport.
+  const storageIoSnapshot = storageIoRes.status === 'fulfilled' ? storageIoRes.value ?? null : null;
+  if (storageIoRes.status === 'rejected') {
+    console.warn(`[storage-io] collection failed for ${host}: ${errMsg(storageIoRes.reason)}`);
+  }
+  Object.assign(metrics, storageIoEmission(storageIoSnapshot, { collectStorageIo, sshAvailable: Boolean(storageIoCreds) }, formatBytes));
+
   res.status(200).json({
     deviceId: deviceId ?? null,
     collectedAt: new Date().toISOString(),
@@ -3183,6 +3231,10 @@ function descriptorsFromMetrics(metrics: Record<string, unknown>): MetricDescrip
       rows: rows.map((r) => String(r['name'] ?? '')),
       group: 'Storage',
     });
+  }
+  // Storage I/O & cache trend — descriptors only for keys this poll emitted.
+  for (const d of storageIoDescriptors()) {
+    if (d.key in metrics) out.push(d);
   }
   if (Array.isArray(metrics['routes']) && (metrics['routes'] as unknown[]).length > 0) {
     out.push({
@@ -3518,7 +3570,7 @@ app.post('/state', stateHandler(async (body: StateRequestBody, req) => {
 //     absent for that cycle; the webapp shows "—" until then.
 // Unknown keys are ignored; an empty/absent list means "the default set".
 // ---------------------------------------------------------------------------
-const PROBE_KEYS = new Set(['containerStats', 'containerStates', 'vmStates', 'vmStats', 'deviceTime']);
+const PROBE_KEYS = new Set(['containerStats', 'containerStates', 'vmStates', 'vmStats', 'deviceTime', 'storageIo']);
 
 app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
   const settings = readSettings(req, PLUGIN_OPTIONS);
@@ -3575,7 +3627,7 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
     }
   }
 
-  const [stats, states, startedAt, vmStates, vmStats, deviceTime] = await Promise.all([
+  const [stats, states, startedAt, vmStates, vmStats, deviceTime, storageIo] = await Promise.all([
     wanted.has('containerStats') ? collectProbeStats(host, sshCreds, logFn) : Promise.resolve(null),
     wanted.has('containerStates') ? collectProbeStates(host, sshCreds, logFn, nameSel) : Promise.resolve(null),
     // Real start times — ONLY for the selected names (the webapp's fast
@@ -3593,6 +3645,21 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
     wanted.has('deviceTime') ? (async () => {
       const c = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
       return c.exec('date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S%z', sshCreds);
+    })() : Promise.resolve(null),
+    // 'storageIo' — the live deep-dive snapshot: ONE read-only SSH call, SAME
+    // collector script as the trend path, but on the SEPARATE 'probe' tracker
+    // registry so probe cycles never move the trend baselines. Rates are null
+    // on the first probe cycle and meaningful from the second (1–5 s cadence).
+    wanted.has('storageIo') ? (async () => {
+      const c = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+      return collectStorageIoSnapshot(
+        async (cmd) => {
+          const r = await c.exec(cmd, sshCreds, 10_000);
+          if (!r.stdout.trim()) throw new Error('storage-io collector returned empty output');
+          return r.stdout;
+        },
+        createStorageIoTrackers(false, host),
+      );
     })() : Promise.resolve(null),
   ]);
 
@@ -3640,6 +3707,20 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
     const localIso = deviceTime && typeof deviceTime.stdout === 'string' ? deviceTime.stdout.trim().replace(/\s+$/, '') : '';
     if (!localIso) throw new Error('SSH date probe returned no data');
     metrics['system.deviceTime'] = buildDeviceTimeInfo(localIso, null) ?? { localIso };
+  }
+  if (wanted.has('storageIo')) {
+    // null = SSH failure → 502 (webapp keeps last good data). Raw numbers —
+    // the deep-dive UI formats. The zfs detail Map serialises as an array
+    // ({pool, ...detail} rows); memberPaths ride along for the resolved view.
+    if (!storageIo) throw new Error('SSH storage-io probe returned no data');
+    metrics['storageIo'] = {
+      collectedAt: storageIo.collectedAt,
+      disks: storageIo.disks,
+      volumes: storageIo.volumes,
+      ...(storageIo.cache ? { cache: storageIo.cache } : {}),
+      system: storageIo.system,
+      zfs: [...storageIo.zfs.entries()].map(([pool, detail]) => ({ pool, ...detail })),
+    };
   }
 
   return { collectedAt: new Date().toISOString(), metrics };

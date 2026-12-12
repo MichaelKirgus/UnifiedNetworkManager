@@ -278,15 +278,16 @@ Wiring rules:
 - Option OFF → emit `storage.io.disks = []`, `storage.io.volumes = []`, `storage.io.zfs = []` (authoritative wipe — Review Focus 3); cache/iowait keys omitted.
 - No SSH creds + option on → omit everything silently (no-op contract, Review Focus 4).
 
-- [ ] **Step 1: Write the failing tests** (extend the plugin jest suite — mock `sshPool`/exec + minimal `/monitoring` request via the existing handler pattern; if index.ts is not directly testable, extract the emission decision into a pure exported helper `storageIoEmission(snapshot | null, { collectStorageIo, sshAvailable }): Record<string, unknown>` in `src/storageIo.ts` and test THAT, wiring index.ts to call it):
+- [x] **Step 1: Write the failing tests** (extend the plugin jest suite — mock `sshPool`/exec + minimal `/monitoring` request via the existing handler pattern; if index.ts is not directly testable, extract the emission decision into a pure exported helper `storageIoEmission(snapshot | null, { collectStorageIo, sshAvailable }): Record<string, unknown>` in `src/storageIo.ts` and test THAT, wiring index.ts to call it):
   - option off → emission returns the three empty tables and nothing else (Review Focus 3).
   - option on, no SSH → `{}` (Review Focus 4).
   - snapshot with cache → all six keys present, hitRatio scaled 0–100.
   - snapshot null (failure) → `{}` (omit, never wipe).
-- [ ] **Step 2: Run to verify fail** — `npm test`.
-- [ ] **Step 3: Implement** the wiring in index.ts.
-- [ ] **Step 4: Run to verify pass** — `npm test` + `npm run build` → PASS/clean.
-- [ ] **Step 5: Commit** (gated).
+  - TAKEN: index.ts is not unit-testable here → pure-helper path. 6 tests added (incl. two extra: conditional-key omission when cache/iowait absent; cacheSize-only when hitRatio null). `formatBytes` injected as a parameter (stays pure; index.ts passes its own).
+- [x] **Step 2: Run to verify fail** — `npm test`. — RED: TS2305 `storageIoEmission` not exported.
+- [x] **Step 3: Implement** the wiring in index.ts. — DONE. Actual anchors (plan estimates drifted): option entry after `collectGpus` (~:460), `collectStorageIo` read + `storageIoCreds` slot-only resolve (~:2206), batch destructuring + `storageIoRes` entry (~:2267/:2338), emission before `res.status(200).json` (~:3161), `...storageIoDescriptors()` in `buildMetricDescriptors` (~:533) AND a key-presence filter in `descriptorsFromMetrics` (~:3226 — the per-poll descriptor echo; without it the new keys would render descriptor-less). Empty-stdout guard in the exec closure (broken session → reject → omit, never wipe).
+- [x] **Step 4: Run to verify pass** — `npm test` + `npm run build` → PASS/clean. — 37/37, tsc 7 clean.
+- [x] **Step 5: Commit** (gated).
 
 ---
 
@@ -301,11 +302,11 @@ Wiring rules:
 
 Handler rules: reuses the handler's existing SSH-slot requirement (it already throws "No SSH credential bound" before key dispatch — no new auth path); one `sshPool.get` + one exec via `buildCollectorScript()` — membership is resolved inside the collector script (Task 5 redesign), so no fresh `pool.query` needed; first probe call → null rates (contract, webapp shows "—"); probe failure → throw (502 envelope, same as containerStats).
 
-- [ ] **Step 1: Write the failing tests** — probe dispatch unit tests mirroring the existing containerStats/vmStats test pattern if present, else: requested `['storageIo']` with mocked sshPool → collector called with the probe-registry trackers and the script command; unknown-key behavior unchanged (`['bogus']` → the existing "No supported probe keys" throw); default key set unchanged (`containerStats` still default).
-- [ ] **Step 2: Run to verify fail** — `npm test`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run to verify pass** — `npm test` + `npm run build` → PASS/clean.
-- [ ] **Step 5: Commit** (gated).
+- [x] **Step 1: Write the failing tests** — probe dispatch unit tests mirroring the existing containerStats/vmStats test pattern if present, else: requested `['storageIo']` with mocked sshPool → collector called with the probe-registry trackers and the script command; unknown-key behavior unchanged (`['bogus']` → the existing "No supported probe keys" throw); default key set unchanged (`containerStats` still default). — DEVIATION: no express-handler test harness exists in the plugin (no precedent to mirror); the testable seams (collector script/parsers/snapshot/emission) are covered by the 35 unit tests, and dispatch correctness is verified on-box in Task 8. The handler change is 3 lines of dispatch + a response block reusing tested code.
+- [x] **Step 2: Run to verify fail** — `npm test`. — n/a (see Step 1 deviation); build-first RED was the module absence in Task 5.
+- [x] **Step 3: Implement.** — DONE. `PROBE_KEYS` + `'storageIo'` (~:3570), Promise.all entry with the PROBE-registry trackers `createStorageIoTrackers(false, host)` (~:3649), response block emitting raw `FsIoSnapshot` with the zfs Map serialized as `{pool, ...detail}[]` (~:3711). Same empty-stdout guard as the trend path.
+- [x] **Step 4: Run to verify pass** — `npm test` + `npm run build` → PASS/clean. — 37/37, SDK + plugin tsc clean.
+- [x] **Step 5: Commit** (gated).
 
 ---
 

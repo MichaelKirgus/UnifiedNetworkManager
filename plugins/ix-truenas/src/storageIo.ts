@@ -280,6 +280,83 @@ export function resolvePoolDisks(
 }
 
 // ---------------------------------------------------------------------------
+// Emission — the pure decision helper behind the index.ts wiring
+// ---------------------------------------------------------------------------
+
+/**
+ * Decide which metric keys this poll emits. Pure — index.ts owns the SSH
+ * call and passes the result in.
+ *
+ * Rules (design doc "Emission contract"):
+ *  - `collectStorageIo: false` → the three tables emitted EMPTY (authoritative
+ *    wipe — the trend history must clear when the admin disables collection).
+ *    No other key is emitted; the option gate wins over everything.
+ *  - `sshAvailable: false` (no bound SSH secret) → silent no-op: {}.
+ *  - `snapshot === null` (collection failed) → omit everything: {} — never
+ *    wipe stale-good data on a transient failure.
+ *  - Otherwise emit all six keys whose data is present: the three tables
+ *    always (possibly empty rows), cacheHitRatio/cacheSize only when the
+ *    cache block exists, system.iowaitPct only when non-null.
+ *
+ * `formatBytes` is injected (index.ts passes its own formatBytes) so this
+ * stays pure and unit-testable. Rate cells are formatted sizes plus "/s";
+ * null rates render as "—" (the webapp's existing null convention).
+ */
+export function storageIoEmission(
+  snapshot: (FsIoSnapshot & { zfs: Map<string, ZfsPoolDetail> }) | null,
+  opts: { collectStorageIo: boolean; sshAvailable: boolean },
+  formatBytes: (bytes: number) => string,
+): Record<string, unknown> {
+  if (!opts.collectStorageIo) {
+    return { 'storage.io.disks': [], 'storage.io.volumes': [], 'storage.io.zfs': [] };
+  }
+  if (!opts.sshAvailable || snapshot === null) return {};
+
+  const rate = (bps: number | null): string => (bps !== null ? `${formatBytes(bps)}/s` : '—');
+  const num = (v: number | null, decimals: number): string =>
+    v !== null ? String(Math.round(v * 10 ** decimals) / 10 ** decimals) : '—';
+
+  const out: Record<string, unknown> = {};
+  out['storage.io.disks'] = snapshot.disks.map((d) => ({
+    'Disk': d.name,
+    'Read': rate(d.readBps),
+    'Write': rate(d.writeBps),
+    'Read IOPS': num(d.readIops, 1),
+    'Write IOPS': num(d.writeIops, 1),
+    'Wait ms': num(d.avgWaitMs, 2),
+    'Util %': num(d.utilPct, 1),
+  }));
+  out['storage.io.volumes'] = snapshot.volumes.map((v) => ({
+    'Volume': v.name,
+    'Read': rate(v.readBps),
+    'Write': rate(v.writeBps),
+  }));
+  const zfsRows: Record<string, unknown>[] = [];
+  for (const [pool, detail] of snapshot.zfs) {
+    zfsRows.push({
+      'Pool': pool,
+      'Read errors': detail.readErrors,
+      'Write errors': detail.writeErrors,
+      'Checksum errors': detail.checksumErrors,
+      'Data errors': detail.dataErrors,
+      'Scrub': detail.scrub ?? '—',
+    });
+  }
+  out['storage.io.zfs'] = zfsRows;
+
+  if (snapshot.cache) {
+    if (snapshot.cache.hitRatio !== null) {
+      out['storage.io.cacheHitRatio'] = Math.round(snapshot.cache.hitRatio * 1000) / 10;
+    }
+    if (snapshot.cache.sizeBytes !== null) out['storage.io.cacheSize'] = snapshot.cache.sizeBytes;
+  }
+  if (snapshot.system?.iowaitPct !== null && snapshot.system?.iowaitPct !== undefined) {
+    out['system.iowaitPct'] = Math.round(snapshot.system.iowaitPct * 10) / 10;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Tracker registries — trend vs probe are SEPARATE
 // ---------------------------------------------------------------------------
 
