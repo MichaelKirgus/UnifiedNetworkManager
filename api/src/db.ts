@@ -612,9 +612,19 @@ async function initDbSteps(): Promise<void> {
   // replaces a wrong index, so heal existing databases explicitly: rename the
   // old-shape index to its honest name (gated on the exact old shape), then
   // (re)create both indexes under their real names.
+  // The rename target can already be OCCUPIED: ensureSchemaBootstrapped()
+  // runs BEFORE initDb() and its additive sync ensures indexes by NAME only —
+  // on an upgraded database it creates radpostauth_id_authdate_idx (the fresh
+  // name from schema.ts) while the misnamed (id, authdate) index keeps its
+  // old name. Renaming into an occupied name fails with 42P07 and takes the
+  // whole boot down (observed in the field on v0.23.0: crash loop on every
+  // restart). So: if the target name is already taken by an index with the
+  // SAME shape, the old index is a redundant duplicate — DROP it instead of
+  // renaming; the CREATE INDEX IF NOT EXISTS below then creates the
+  // authdate-leading index under its promised name.
   await pool.query(`
     DO $$
-    DECLARE cols text[];
+    DECLARE cols text[]; target_cols text[];
     BEGIN
       SELECT array_agg(a.attname::text ORDER BY k.ord) INTO cols
       FROM pg_index i
@@ -623,7 +633,17 @@ async function initDbSteps(): Promise<void> {
       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
       WHERE c.relname = 'radpostauth_authdate_idx';
       IF cols = ARRAY['id', 'authdate']::text[] THEN
-        ALTER INDEX radpostauth_authdate_idx RENAME TO radpostauth_id_authdate_idx;
+        SELECT array_agg(a.attname::text ORDER BY k.ord) INTO target_cols
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+        WHERE c.relname = 'radpostauth_id_authdate_idx';
+        IF target_cols IS NULL THEN
+          ALTER INDEX radpostauth_authdate_idx RENAME TO radpostauth_id_authdate_idx;
+        ELSIF target_cols = ARRAY['id', 'authdate']::text[] THEN
+          DROP INDEX radpostauth_authdate_idx;
+        END IF;
       END IF;
     END $$`);
   // (id, authdate): the worker's NEW-row cursor scan path.
