@@ -87,6 +87,14 @@ services:
   unm-radius:
     environment:
       - TZ=${TZ:-UTC}
+      # macvlan default route — the sidecar must answer NAS requests from OTHER
+      # subnets (the APs). The entrypoint installs it (radius/entrypoint.sh step
+      # 0); Docker adds no default route to macvlan interfaces on its own.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+    # `ip route replace` needs CAP_NET_ADMIN, which Docker's default cap set drops.
+    # Without it the entrypoint logs a WARN and continues without the route.
+    cap_add:
+      - NET_ADMIN
     volumes:
       - ${UNM_RADIUS_CONFIG_VOLUME:-unm-radius-cfg}:/data/radius
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca:ro

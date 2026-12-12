@@ -75,7 +75,7 @@ The recommended layout is **same-origin**: one public hostname serves the webapp
 
 ## Dedicated management VLAN (macvlan deployment)
 
-For production you typically want every UNM container to be a first-class citizen of a dedicated management VLAN instead of hiding behind Docker's NAT bridge. All images built from this repository ship with an entrypoint wrapper (`scripts/docker-entrypoint.sh`) that installs a default route when the optional environment variable **`UNM_DEFAULT_GATEWAY`** is set — it is already wired into every service in `docker-compose.dev.yml`, and empty/unset means pure passthrough, so normal bridge deployments are unaffected.
+For production you typically want every UNM container to be a first-class citizen of a dedicated management VLAN instead of hiding behind Docker's NAT bridge. All images built from this repository install a default route when the optional environment variable **`UNM_DEFAULT_GATEWAY`** is set — it is already wired into every service in `docker-compose.dev.yml`, and empty/unset means pure passthrough, so normal bridge deployments are unaffected. Most images get this through a shared entrypoint wrapper (`scripts/docker-entrypoint.sh`); the **RADIUS sidecar** is the exception — it runs its own supervisor (`radius/entrypoint.sh`, which needs root to chown the raddb and to signal radiusd), so it performs the same gateway step inline. Because it must answer NAS requests that arrive from *other* subnets (the access points), that route is load-bearing there rather than optional — see the note below.
 
 1. Create the macvlan network once on the host (parent = your management NIC):
    ```bash
@@ -99,6 +99,7 @@ Notes:
 - **Service-name URLs keep working.** Docker's embedded DNS resolves names of containers sharing a user-defined network, macvlan included — so `ADVERTISED_ENDPOINT=http://file-repo-plugin:4080`, `UNM_API_URL=http://api:3000/v1` and the ACME directory default need no changes. Just don't mix service names and VLAN IPs for the same endpoint: plugin mTLS leaf certs get their SAN from the host of `ADVERTISED_ENDPOINT`, so URL and certificate must match.
 - **Inter-container traffic transits the physical segment** on macvlan — expected for a management stack, but it shows up on the wire.
 - The wrapper never blocks startup: if no suitable interface is found or the route cannot be written (missing `CAP_NET_ADMIN`), it logs to stderr and continues. `UNM_GW_IFACE` forces the interface instead of auto-detect (which skips `lo` and Docker's 172.16/12 bridge range).
+- **RADIUS sidecar (`unm-radius`).** It runs its own entrypoint instead of the shared wrapper (radiusd needs root), but installs the same default route inline. Because it is a *responder* to NAS requests from other subnets (the access points), the route is not optional there — without it the sidecar answers same-subnet health probes yet silently drops every cross-subnet Access-Response, and the firewall shows one-way `NO_TRAFFIC:SINGLE` states. Its compose service therefore sets `UNM_DEFAULT_GATEWAY` **and** `cap_add: NET_ADMIN`, and the image installs `iproute2` for the `ip` command.
 
 ## Unprivileged containers
 
@@ -121,7 +122,7 @@ Environment variables (all wired into every service in `docker-compose.dev.yml`;
 Notes:
 - **Existing volumes.** If you upgrade a running deployment, your data volumes are still root-owned — on first boot after the switch the wrapper chowns them once (that's what `UNM_CHOWN_PATHS` is for). For large stores, stop the stack and pre-chown instead: `chown -R 1001:1001 /var/lib/docker/volumes/<unm-stack>_filerepo-plugin/_data`, then set `UNM_SKIP_CHOWN=1`.
 - **Shared CA volume.** `/data/ca` is shared between the API (writes `ca.json`) and the CA container (`step`, uid 1000, owns its state DB). It is group-writable for gid 1001 with setgid in the CA image — no runtime chown needed or wanted there.
-- **No extra capabilities.** The ICMP plugin's `ping` works unprivileged (busybox uses SOCK_DGRAM ICMP sockets); nothing in the stack needs `NET_ADMIN` except the optional macvlan default-route step, which degrades gracefully without it.
+- **No extra capabilities (with one exception).** The ICMP plugin's `ping` works unprivileged (busybox uses SOCK_DGRAM ICMP sockets); nothing in the stack needs `NET_ADMIN` except the optional macvlan default-route step, which degrades gracefully without it. The RADIUS sidecar is the one service that declares `cap_add: NET_ADMIN` explicitly, because its cross-subnet reply path depends on that route.
 
 ## Scaling & HA
 

@@ -40,6 +40,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         postgresql-client \
         openssl \
         procps \
+        # iproute2 — the `ip` command the entrypoint's optional macvlan
+        # default-route step (UNM_DEFAULT_GATEWAY) runs; debian:slim ships none.
+        iproute2 \
     && rm -rf /var/lib/apt/lists/*
 
 # The shared volume is rendered by the UNM API (uid/gid 1001). Pre-create it so
