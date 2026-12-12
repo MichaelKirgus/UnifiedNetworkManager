@@ -240,7 +240,7 @@ export async function collectStorageIoSnapshot(
 
 Collection logic inside `collectStorageIoSnapshot`: run script once → parse sections → `parseDiskstats` → `parseZpoolStatus` → `resolvePoolDisks` (devpaths + sysblock) → FILTER diskstats rows to whole disks that are members of any pool (drop everything else incl. partitions and virtual devices; Review Focus 6) → `diskRates` (trend trackers) → volumes = per-pool sums of member read/write Bps → arcstats (if section non-empty) → `cacheStats` → iowait via the trackers' `CounterTracker` (toBitsPerSec false) → memAvailable → `fsDetail = { zfs: ... }` for the descriptor table. A pool whose members cannot be resolved contributes an empty volume row set (not an error).
 
-- [ ] **Step 1: Write the failing tests** (read fixture files from `test/fixtures/storageio/`):
+- [x] **Step 1: Write the failing tests** (read fixture files from `test/fixtures/storageio/`):
   - `buildCollectorScript` — contains the SEVEN section markers; contains the arcstats path-probe fallback; contains the `readlink -f` DEVPATHS loop; contains NO write commands (assert no `>` / `rm` / `zpool` subcommands other than `status`… i.e. grep the script for forbidden verbs).
   - `parseCollectorOutput` — synthetic sectioned text → all seven fields; empty ARCSTATS section → `arcstats: null`.
   - `parseZpoolStatus` — fixture → per-pool error counts (DATA01/VIRTUALIZATION01/boot-pool); a pool with `errors: No known data errors` → zeros; scrub line parsed; memberPaths collected per pool — including DATA01's by-partuuid paths and its REMOVED line (numeric id, no `/dev/` path) skipped without throwing; boot-pool memberPaths = `/dev/sdw3`, `/dev/sdad3`.
@@ -248,10 +248,10 @@ Collection logic inside `collectStorageIoSnapshot`: run script once → parse se
   - Disk filtering — fixture diskstats containing member `sdw` + non-member `zd240`/`sdw1`/`sr0` → snapshot disks contain exactly the resolved whole-disk members (Review Focus 6).
   - `collectStorageIoSnapshot` with a fake exec returning fixture sections — first call: rates null; second call with advanced diskstats: rates non-null, volumes = sums of resolved members; arcstats section empty → `cache` absent but disks/system present (Review Focus 5).
   - Tracker separation — `createStorageIoTrackers(true)` and `(false)` return disjoint registries; sampling the probe tracker does not change the trend tracker's baselines.
-- [ ] **Step 2: Run to verify fail** — `npm test` in the plugin.
-- [ ] **Step 3: Implement** `src/storageIo.ts` (index.ts untouched — no helper moves); rebuild SDK copy refresh if needed (`file:` link — SDK was already built in Tasks 2–3; re-copy if tsc complains).
-- [ ] **Step 4: Run to verify pass** — `npm test` → PASS; `npm run build` → clean.
-- [ ] **Step 5: Commit** (gated).
+- [x] **Step 2: Run to verify fail** — `npm test` in the plugin. — RED: `Cannot find module '../src/storageIo'`.
+- [x] **Step 3: Implement** `src/storageIo.ts` (index.ts untouched — no helper moves); rebuild SDK copy refresh if needed (`file:` link — SDK was already built in Tasks 2–3; re-copy if tsc complains). — DONE, SDK untouched. Refinements vs the plan sketch: (a) `collectStorageIoSnapshot(exec, trackers, now?)` — injectable `now` for deterministic tests; (b) `createStorageIoTrackers(trend, hostKey?)` — the plan said "registry keyed by host" but the sketch signature had no host param; without it two hosts sharing device name `sda` would corrupt each other's baselines in one plugin process; (c) iowait rides ONE CounterTracker (`toBitsPerSec: false`) with keys `iowait`+`total` sampled at the same `now` → pct = rate/rate×100; (d) a pool with zero resolvable members still gets a volume row with null rates (visible pool, no data — not an error).
+- [x] **Step 4: Run to verify pass** — `npm test` → PASS; `npm run build` → clean. — 31/31 (29 storageIo + 2 sanity), tsc 7 clean. One test-side fix: the two-call snapshot test initially fed identical arcstats both cycles (zero Δ → null ratio was CORRECT behavior; the test was wrong).
+- [x] **Step 5: Commit** (gated).
 
 ---
 
