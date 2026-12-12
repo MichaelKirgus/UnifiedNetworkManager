@@ -29,14 +29,18 @@ export function searchServers(client: AxiosInstance, query?: Record<string, unkn
   return get(client, '/api/wireguard/server/search_server', query);
 }
 
-/** POST /api/wireguard/server/add_server — add a server (staged). Body: the server object. */
+/**
+ * POST /api/wireguard/server/add_server — add a server (staged).
+ * OPNsense's addBase() reads the body from POST[post_field], where post_field is
+ * the model name ('server'), so the object must be nested: { server: {…} }.
+ */
 export function addServer(client: AxiosInstance, server: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, '/api/wireguard/server/add_server', server);
+  return post(client, '/api/wireguard/server/add_server', { server });
 }
 
-/** POST /api/wireguard/server/set_server/$uuid — update a server (staged). Body: the server object. */
+/** POST /api/wireguard/server/set_server/$uuid — update a server (staged). Body: { server: {…} }. */
 export function setServer(client: AxiosInstance, uuid: string, server: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/server/set_server/${encodeURIComponent(uuid)}`, server);
+  return post(client, `/api/wireguard/server/set_server/${encodeURIComponent(uuid)}`, { server });
 }
 
 /** POST /api/wireguard/server/del_server/$uuid — delete a server (staged). */
@@ -66,14 +70,18 @@ export function searchPeers(client: AxiosInstance, query?: Record<string, unknow
   return get(client, '/api/wireguard/client/search_client', query);
 }
 
-/** POST /api/wireguard/client/add_client_builder — add a peer (staged). Body: the peer object. */
+/**
+ * POST /api/wireguard/client/add_client_builder — add a peer (staged).
+ * The builder endpoint reads POST['configbuilder'] and links the new peer to
+ * configbuilder.server (a server uuid), so the peer object is nested there.
+ */
 export function addPeer(client: AxiosInstance, peer: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, '/api/wireguard/client/add_client_builder', peer);
+  return post(client, '/api/wireguard/client/add_client_builder', { configbuilder: peer });
 }
 
-/** POST /api/wireguard/client/set_client/$uuid — update a peer (staged). Body: the peer object. */
+/** POST /api/wireguard/client/set_client/$uuid — update a peer (staged). Body: { client: {…} }. */
 export function setPeer(client: AxiosInstance, uuid: string, peer: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/client/set_client/${encodeURIComponent(uuid)}`, peer);
+  return post(client, `/api/wireguard/client/set_client/${encodeURIComponent(uuid)}`, { client: peer });
 }
 
 /** POST /api/wireguard/client/del_client/$uuid — delete a peer (staged). */

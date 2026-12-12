@@ -1,4 +1,4 @@
-import { appendSettleAndRefresh, finalizePlan, PlanningError } from '@unm/plugin-sdk';
+import { appendSettleAndRefresh, finalizePlan, PlanningError, SYSTEM_STEP_WAIT } from '@unm/plugin-sdk';
 import type { Plan, PlanDevice as SdkPlanDevice, PlanRequest as SdkPlanRequest, PlanStep, ProvisionRequest, InputSchema, RiskLevel } from '@unm/plugin-sdk';
 import * as dnsClient from './client/dns';
 import * as dhcpClient from './client/dhcp';
@@ -106,69 +106,198 @@ function str(input: Record<string, unknown>, key: string): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
+/**
+ * OPNsense model names must match /^([0-9a-zA-Z._\-]){1,64}$/u (server + peer).
+ * Fold anything outside that charset to '_' and clamp to 64 chars so generated
+ * labels never trip server-side validation.
+ */
+function opnsenseName(label: string): string {
+  const cleaned = label.replace(/[^0-9a-zA-Z._-]/g, '_').slice(0, 64);
+  return cleaned.length > 0 ? cleaned : 'tunnel';
+}
+
+/**
+ * How long a tunnel plan waits (per side) before reading back runtime state. A
+ * WireGuard handshake completes in seconds once both ends are configured; this
+ * gives a freshly-reloaded service time to establish before `service/show` is
+ * polled, so a healthy tunnel is not misreported as "never handshook".
+ */
+const TUNNEL_SETTLE_MS = 15_000;
+
+/**
+ * Validation gate — the check the GWST02 outage proved we need. A two-sided
+ * tunnel is only healthy when BOTH endpoints write the SAME pre-shared key: a
+ * mismatched PSK makes the handshake fail forever without surfacing any error
+ * anywhere (and dpinger still calls the gateway "Online"). This rejects any plan
+ * whose peer steps would not all reference one shared PSK namespace, so a
+ * divergent tunnel can never be created. Returns a list of issues (empty = OK).
+ */
+export function checkSharedPsk(steps: Omit<PlanStep, 'stepIndex'>[]): string[] {
+  const peers = steps.filter((s) => s.actionId === 'wireguard.peer.add');
+  if (peers.length === 0) return ['no peer steps — a two-sided tunnel needs a peer on each endpoint'];
+  const issues: string[] = [];
+  const refs: string[] = [];
+  for (const p of peers) {
+    const input = p.input as Record<string, unknown>;
+    const ref = input.pskRef;
+    if (typeof ref !== 'string' || ref.length === 0) {
+      issues.push(`peer "${String(input.name ?? '?')}" has no pskRef — that side would get no PSK and never handshake`);
+      refs.push('');
+    } else {
+      refs.push(ref);
+    }
+  }
+  const distinct = [...new Set(refs.filter((r) => r.length > 0))];
+  if (distinct.length > 1) issues.push(`peer steps reference different PSK namespaces (${distinct.join(', ')}) — the two sides would diverge`);
+  return issues;
+}
+
 const WIREGUARD_TUNNEL: IntentDescriptor = {
   id: 'wireguard.tunnel.create',
   label: 'Create WireGuard tunnel between two firewalls',
   description:
-    'Provisions one key pair per endpoint (via the secrets provider), creates a server on each side, adds the peer with the REMOTE public key + endpoint address on both sides, then reloads the wireguard service. Both endpoints must be reachable at their management addresses.',
+    'Provisions one key pair per endpoint plus ONE shared pre-shared key (all via the secrets provider), creates a server on each side, then adds the peer on each side carrying the REMOTE public key, the endpoint address and the shared PSK, and reloads the wireguard service on both. Because a single PSK is written to both peers, a mismatch is structurally impossible — a mismatched PSK makes a WireGuard handshake fail forever without surfacing any error.',
   module: 'WireGuard',
   riskLevel: 'write',
   deviceCount: 2,
   inputSchema: {
     name: { type: 'string', required: true, description: 'Tunnel/server name (same on both sides)' },
-    subnet: { type: 'string', required: true, description: 'Tunnel subnet, e.g. 10.255.0.0/24' },
+    tunnelAddressA: { type: 'string', required: true, description: 'Device A tunnel IP with prefix, e.g. 10.255.0.1/30 or fd42:1:1:9::1/127' },
+    tunnelAddressB: { type: 'string', required: true, description: 'Device B tunnel IP with prefix, e.g. 10.255.0.2/30 or fd42:1:1:9::2/127' },
     listenPort: { type: 'number', min: 1, max: 65535, default: 51820 },
-    interfaceA: { type: 'string', description: 'Bind interface on device A (default wan)' },
-    interfaceB: { type: 'string', description: 'Bind interface on device B (default wan)' },
-    allowedSubnets: { type: 'array', items: { type: 'string' }, description: 'CIDRs each side may reach through the tunnel (applied to both peers unless overridden)' },
+    endpointA: { type: 'string', description: 'Device A public endpoint host (default: its management address)' },
+    endpointB: { type: 'string', description: 'Device B public endpoint host (default: its management address)' },
+    allowedSubnets: { type: 'array', items: { type: 'string' }, description: 'CIDRs each side may reach through the tunnel (applied to both peers unless overridden; defaults to 0.0.0.0/0 + ::/0)' },
     allowedSubnetsA: { type: 'array', items: { type: 'string' }, description: 'Override: subnets reachable THROUGH device A (advertised on B\'s peer entry)' },
     allowedSubnetsB: { type: 'array', items: { type: 'string' }, description: 'Override: subnets reachable THROUGH device B (advertised on A\'s peer entry)' },
+    keepalive: { type: 'number', min: 1, max: 65535, description: 'Keepalive interval in seconds (optional; keeps NAT mappings alive behind dynamic WANs)' },
   },
   provision: () => [
     { ref: 'keyA', type: 'wireguardKeyPair', label: 'WireGuard key pair — endpoint A' },
     { ref: 'keyB', type: 'wireguardKeyPair', label: 'WireGuard key pair — endpoint B' },
+    { ref: 'psk', type: 'wireguardPsk', label: 'WireGuard pre-shared key (shared by both peers)' },
   ],
   buildSteps: (inputs, devices) => {
     const [a, b] = devices;
-    const name = str(inputs, 'name')!;
-    const subnet = str(inputs, 'subnet')!;
+    const name = opnsenseName(str(inputs, 'name')!);
+    const tunnelA = str(inputs, 'tunnelAddressA')!;
+    const tunnelB = str(inputs, 'tunnelAddressB')!;
     const listenPort = typeof inputs.listenPort === 'number' ? inputs.listenPort : 51820;
+    // Endpoints default to the management address but can be overridden (e.g. a WAN VIP).
+    const endpointA = str(inputs, 'endpointA') ?? a.managementAddress;
+    const endpointB = str(inputs, 'endpointB') ?? b.managementAddress;
     const defaultSubnets = Array.isArray(inputs.allowedSubnets) ? (inputs.allowedSubnets as string[]) : [];
     // Subnets advertised on the REMOTE side's peer entry: what you can reach THROUGH that remote.
     const throughA = Array.isArray(inputs.allowedSubnetsA) ? (inputs.allowedSubnetsA as string[]) : defaultSubnets;
     const throughB = Array.isArray(inputs.allowedSubnetsB) ? (inputs.allowedSubnetsB as string[]) : defaultSubnets;
+    const keepalive = typeof inputs.keepalive === 'number' ? inputs.keepalive : undefined;
 
-    // Step layout: 0=A.server, 1=B.server, 2=A.peer(dep 0), 3=B.peer(dep 1), 4=A.reconf(dep 2), 5=B.reconf(dep 3)
-    return [
+    // Step layout: 0=A.server, 1=B.server, 2=A.peer(dep 0), 3=B.peer(dep 1), 4=A.reconf(dep 2), 5=B.reconf(dep 3),
+    //              6=A.wait(dep 4), 7=A.verify(dep 6), 8=B.wait(dep 5), 9=B.verify(dep 8)
+    const steps: Omit<PlanStep, 'stepIndex'>[] = [
       {
         deviceId: a.deviceId,
         actionId: 'wireguard.server.set',
-        input: { name, subnet, listenPort, interface: str(inputs, 'interfaceA') ?? 'wan', credentialRef: 'keyA' },
+        input: { name, tunnelAddress: tunnelA, listenPort, credentialRef: 'keyA' },
         secretRefs: ['keyA'],
       },
       {
         deviceId: b.deviceId,
         actionId: 'wireguard.server.set',
-        input: { name, subnet, listenPort, interface: str(inputs, 'interfaceB') ?? 'wan', credentialRef: 'keyB' },
+        input: { name, tunnelAddress: tunnelB, listenPort, credentialRef: 'keyB' },
         secretRefs: ['keyB'],
       },
       {
         deviceId: a.deviceId,
         actionId: 'wireguard.peer.add',
-        input: { name: `${name}-to-${b.managementAddress}`, endpoint: b.managementAddress, allowedSubnets: throughB, credentialRef: 'keyB', serverUuid: '${steps[0].result.details.uuid}' },
+        input: { name: opnsenseName(`${name}-to-B`), endpointHost: endpointB, endpointPort: listenPort, allowedSubnets: throughB, credentialRef: 'keyB', pskRef: 'psk', serverUuid: '${steps[0].result.details.uuid}', ...(keepalive !== undefined ? { keepalive } : {}) },
         dependsOn: [0],
-        secretRefs: ['keyB'],
+        secretRefs: ['keyB', 'psk'],
       },
       {
         deviceId: b.deviceId,
         actionId: 'wireguard.peer.add',
-        input: { name: `${name}-to-${a.managementAddress}`, endpoint: a.managementAddress, allowedSubnets: throughA, credentialRef: 'keyA', serverUuid: '${steps[1].result.details.uuid}' },
+        input: { name: opnsenseName(`${name}-to-A`), endpointHost: endpointA, endpointPort: listenPort, allowedSubnets: throughA, credentialRef: 'keyA', pskRef: 'psk', serverUuid: '${steps[1].result.details.uuid}', ...(keepalive !== undefined ? { keepalive } : {}) },
         dependsOn: [1],
-        secretRefs: ['keyA'],
+        secretRefs: ['keyA', 'psk'],
       },
       { deviceId: a.deviceId, actionId: 'wireguard.service.reconfigure', input: {}, dependsOn: [2] },
       { deviceId: b.deviceId, actionId: 'wireguard.service.reconfigure', input: {}, dependsOn: [3] },
+      // --- Settle + handshake-verify tail (per side) --------------------------------
+      // Gateway/dpinger status is NOT authoritative for tunnels: the GWST02 outage
+      // had three dead tunnels dpinger still reported "Online". A mismatched PSK or
+      // unreachable endpoint shows up HERE as "never handshook" instead. Both tail
+      // steps are bestEffort — a slow/unreachable device must not fail an otherwise
+      // successful write; the verify result is informational either way.
+      { deviceId: a.deviceId, actionId: SYSTEM_STEP_WAIT, input: { ms: TUNNEL_SETTLE_MS }, dependsOn: [4], bestEffort: true },
+      { deviceId: a.deviceId, actionId: 'wireguard.tunnel.verify', input: {}, dependsOn: [6], bestEffort: true },
+      { deviceId: b.deviceId, actionId: SYSTEM_STEP_WAIT, input: { ms: TUNNEL_SETTLE_MS }, dependsOn: [5], bestEffort: true },
+      { deviceId: b.deviceId, actionId: 'wireguard.tunnel.verify', input: {}, dependsOn: [8], bestEffort: true },
     ];
+    // Validation gate: reject a plan whose peers would not all share one PSK.
+    const pskIssues = checkSharedPsk(steps);
+    if (pskIssues.length > 0) {
+      throw new PlanningError(`WireGuard tunnel plan rejected — the two endpoints would not share one PSK: ${pskIssues.join('; ')}`);
+    }
+    return steps;
+  },
+};
+
+// --- Canonical tunnel abstraction -------------------------------------------------
+//
+// `tunnel.create` is the type-agnostic entry point: the caller picks a tunnel
+// technology via the `tunnelType` input, and the matching kind below supplies the
+// secret provisioning + step building. WireGuard is the first kind; IPsec and any
+// future tunnel type slot in here without touching the canonical intent, the
+// validation, or the execution plumbing. Plugins implement a compatible subset of
+// the canonical intents (see packages/plugin-sdk/src/intents.ts + docs/INTENTS.md).
+
+interface TunnelKind {
+  /** Secret provisioning for this tunnel type (called with the intent inputs). */
+  provision: (inputs: Record<string, unknown>) => ProvisionRequest[];
+  /** Step building for this tunnel type. */
+  buildSteps: (inputs: Record<string, unknown>, devices: PlanDevice[]) => Omit<PlanStep, 'stepIndex'>[];
+}
+
+const TUNNEL_KINDS: Record<string, TunnelKind> = {
+  wireguard: { provision: WIREGUARD_TUNNEL.provision, buildSteps: WIREGUARD_TUNNEL.buildSteps },
+  // ipsec: { provision: IPSEC_TUNNEL.provision, buildSteps: IPSEC_TUNNEL.buildSteps },
+};
+
+const TUNNEL_CREATE: IntentDescriptor = {
+  id: 'tunnel.create',
+  label: 'Create site-to-site tunnel between two firewalls',
+  description:
+    'Creates a site-to-site tunnel between two firewalls. Choose the tunnel type; keys/secrets are provisioned automatically by the secrets provider and written identically to both sides. Currently supports WireGuard; IPsec and other types become available as they are implemented.',
+  module: 'Tunnels',
+  riskLevel: 'write',
+  deviceCount: 2,
+  inputSchema: {
+    tunnelType: { type: 'string', required: true, enum: ['wireguard'], description: 'Tunnel technology (more types appear as they are implemented)' },
+    name: { type: 'string', required: true, description: 'Tunnel name (same on both sides)' },
+    tunnelAddressA: { type: 'string', description: 'WireGuard: device A tunnel IP with prefix, e.g. 10.255.0.1/30' },
+    tunnelAddressB: { type: 'string', description: 'WireGuard: device B tunnel IP with prefix, e.g. 10.255.0.2/30' },
+    listenPort: { type: 'number', min: 1, max: 65535, default: 51820, description: 'WireGuard: UDP listen port on both sides' },
+    endpointA: { type: 'string', description: 'Device A public endpoint host (default: its management address)' },
+    endpointB: { type: 'string', description: 'Device B public endpoint host (default: its management address)' },
+    allowedSubnets: { type: 'array', items: { type: 'string' }, description: 'CIDRs each side may reach through the tunnel' },
+    allowedSubnetsA: { type: 'array', items: { type: 'string' }, description: 'Override: subnets reachable THROUGH device A' },
+    allowedSubnetsB: { type: 'array', items: { type: 'string' }, description: 'Override: subnets reachable THROUGH device B' },
+    keepalive: { type: 'number', min: 1, max: 65535, description: 'WireGuard: keepalive interval in seconds (optional)' },
+  },
+  provision: (inputs) => {
+    const kind = TUNNEL_KINDS[String(inputs.tunnelType)];
+    if (!kind) {
+      throw new PlanningError(`Unknown tunnel type "${String(inputs.tunnelType)}". Available: ${Object.keys(TUNNEL_KINDS).join(', ')}`);
+    }
+    return kind.provision(inputs);
+  },
+  buildSteps: (inputs, devices) => {
+    const kind = TUNNEL_KINDS[String(inputs.tunnelType)];
+    if (!kind) {
+      throw new PlanningError(`Unknown tunnel type "${String(inputs.tunnelType)}". Available: ${Object.keys(TUNNEL_KINDS).join(', ')}`);
+    }
+    return kind.buildSteps(inputs, devices);
   },
 };
 
@@ -286,7 +415,7 @@ const BACK_ROUTE: IntentDescriptor = {
   },
 };
 
-export const MULTI_DEVICE_INTENTS: IntentDescriptor[] = [WIREGUARD_TUNNEL, IPSEC_TUNNEL, OPENVPN_SITESITE, BACK_ROUTE];
+export const MULTI_DEVICE_INTENTS: IntentDescriptor[] = [TUNNEL_CREATE, WIREGUARD_TUNNEL, IPSEC_TUNNEL, OPENVPN_SITESITE, BACK_ROUTE];
 
 const intentById = new Map(MULTI_DEVICE_INTENTS.map((i) => [i.id, i]));
 
