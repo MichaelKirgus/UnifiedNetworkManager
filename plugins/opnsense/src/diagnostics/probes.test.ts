@@ -371,6 +371,39 @@ describe('runPing — failure paths', () => {
   });
 });
 
+// --- R-T2: cleanup must never mask the primary outcome ----------------------------------------------
+
+describe('runPing — R-T2 cleanup discipline', () => {
+  it('remove failure inside finally keeps the ping result and warns', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const dev = makeDevice({ remove: { status: 500, data: { messages: ['remove exploded'] } } });
+      const result = await runPing(dev.client, { host: HOST, count: 4 });
+      // The primary result stands even though the finally cleanup failed.
+      expect(result).toMatchObject({ reachable: true, sent: 4, received: 4, lossPercent: 0 });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain('remove exploded');
+      expect(paths(dev)).toContain(`/api/diagnostics/ping/remove/${UUID}`);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('remove failure does not mask a primary JobError either', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const dev = makeDevice({
+        start: ok({ status: 'failed', status_msg: 'already active (pids: 42)' }),
+        remove: { status: 500, data: {} },
+      });
+      await expect(runPing(dev.client, { host: HOST })).rejects.toThrow(/already active \(pids: 42\)/);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 // --- Host validation (defence in depth) ------------------------------------------------------
 
 describe('runPing — host validation', () => {

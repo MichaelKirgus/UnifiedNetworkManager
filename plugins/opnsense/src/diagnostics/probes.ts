@@ -193,7 +193,16 @@ export async function runPing(
     return mapPingResult(completed ?? lastRow, count)
   } finally {
     // Job hygiene: a leaked job = persistent ping load on the appliance.
-    await jobs.remove(CONTROLLER, uuid)
+    // R-T2: cleanup must never mask the primary outcome — a failing remove
+    // surfaces as a warning and the ping result/error stands (the capture
+    // runner's finally follows the same discipline).
+    try {
+      await jobs.remove(CONTROLLER, uuid)
+    } catch (err) {
+      console.warn(
+        `[opnsense] ping job ${uuid} cleanup failed: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
   }
 }
 
