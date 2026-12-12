@@ -159,14 +159,14 @@ export function storageIoDescriptors(): MetricDescriptor[];
 
 (Use the SDK's `gaugeMetric`/`tableMetric` factories; check `MetricDescriptor.format` accepts `bytes` before setting it — if not, omit `format` and keep `unit: 'bytes'`.)
 
-- [ ] **Step 1: Write the failing tests**:
+- [x] **Step 1: Write the failing tests**:
   - `parseArcstats` — fixture bytes → `hits`/`misses`/`size`/`c` present as numbers; garbage lines skipped.
   - `cacheStats` — first call → `hitRatio` null but `sizeBytes`/`maxBytes` set; second call after hits/misses advanced → hitRatio = Δhits/(Δhits+Δmisses); `c: 0` → `maxBytes` null; arc missing `size` → returns null (Review Focus 5).
   - `storageIoDescriptors` — 6 entries, keys exactly the table above, groups correct.
-- [ ] **Step 2: Run to verify fail** — `npx jest storageIo`.
-- [ ] **Step 3: Implement** + rebuild SDK (`npm run build`).
-- [ ] **Step 4: Run to verify pass** — full SDK suite `npx jest` → PASS (no regressions in diagnostics/sshSurface/etc.).
-- [ ] **Step 5: Commit** (gated).
+- [x] **Step 2: Run to verify fail** — `npx jest storageIo`.
+- [x] **Step 3: Implement** + rebuild SDK (`npm run build`).
+- [x] **Step 4: Run to verify pass** — full SDK suite `npx jest` → PASS (no regressions in diagnostics/sshSurface/etc.).
+- [x] **Step 5: Commit** (gated).
 
 ---
 

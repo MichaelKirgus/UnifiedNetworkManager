@@ -17,6 +17,10 @@ import {
   createDiskRateState,
   diskRates,
   evictStaleDiskState,
+  parseArcstats,
+  createCacheRateState,
+  cacheStats,
+  storageIoDescriptors,
   DiskCounters,
 } from './storageIo';
 
@@ -246,5 +250,173 @@ describe('evictStaleDiskState', () => {
     state.lastAt = 1000;
     evictStaleDiskState(state, 1000 + 2 * 60 * 60 * 1000);
     expect(state.prev.size).toBe(1);
+  });
+});
+
+// --- ZFS kstat (arcstats) fixtures ------------------------------------------
+// Verbatim subset of the production capture (plugins/ix-truenas/test/fixtures/
+// storageio/arcstats.txt): the 2-line kstat header, every key the parser
+// surfaces, and a type-3 row (memory_available_bytes) proving the type column
+// is NOT a filter. Junk lines appended below the real data.
+const ARC_FIXTURE = [
+  '24 1 0x01 147 39984 14385044262 10349008414457940',
+  'name                            type data',
+  'hits                            4    138646616206',
+  'iohits                          4    15366118',
+  'misses                          4    1027837589',
+  'c                               4    214748364800',
+  'c_min                           4    16903843584',
+  'c_max                           4    214748364800',
+  'size                            4    209664603096',
+  'l2_size                         4    0',
+  'l2_hits                         4    0',
+  'l2_misses                       4    0',
+  'evict_skip                      4    5163835',
+  'evict_not_enough                4    264963',
+  'deleted                         4    847578681',
+  'mutex_miss                      4    443874',
+  'memory_available_bytes          3    147953351936',
+  'mfu_hits                        4    129195265208',
+  'mru_hits                        4    8137034916',
+  '',
+  'garbage line without types',
+  'notanum x y',
+].join('\n');
+
+describe('parseArcstats', () => {
+  const arc = parseArcstats(ARC_FIXTURE);
+
+  it('parses the headline keys from the verbatim capture', () => {
+    expect(arc.hits).toBe(138646616206);
+    expect(arc.misses).toBe(1027837589);
+    expect(arc.size).toBe(209664603096);
+    expect(arc.c).toBe(214748364800);
+    expect(arc.c_max).toBe(214748364800);
+  });
+
+  it('accepts non-4 kstat types (type column is not a filter)', () => {
+    expect(arc.memory_available_bytes).toBe(147953351936); // type 3 row
+  });
+
+  it('skips the kstat header, column header, and junk lines', () => {
+    expect(arc['24']).toBeUndefined();
+    expect(arc.name).toBeUndefined();
+    expect(arc.garbage).toBeUndefined();
+    expect(arc.notanum).toBeUndefined();
+    expect(arc['']).toBeUndefined();
+  });
+
+  it('surfaces L2ARC + eviction counters as plain numbers', () => {
+    expect(arc.l2_size).toBe(0);
+    expect(arc.evict_skip).toBe(5163835);
+    expect(arc.evict_not_enough).toBe(264963);
+  });
+});
+
+describe('cacheStats', () => {
+  const ARC = parseArcstats(ARC_FIXTURE);
+
+  it('FIRST CALL: hitRatio null but size/max set (Review Focus 5 baseline)', () => {
+    const state = createCacheRateState();
+    const stats = cacheStats(state, ARC, 1000);
+    expect(stats).not.toBeNull();
+    expect(stats!.kind).toBe('zfs');
+    expect(stats!.sizeBytes).toBe(209664603096);
+    expect(stats!.maxBytes).toBe(214748364800);
+    expect(stats!.hitRatio).toBeNull();
+  });
+
+  it('SECOND CALL: hitRatio = Δhits/(Δhits+Δmisses)', () => {
+    const state = createCacheRateState();
+    cacheStats(state, ARC, 1000);
+    const advanced = { ...ARC, hits: ARC.hits + 1000, misses: ARC.misses + 250 };
+    const stats = cacheStats(state, advanced, 11000);
+    expect(stats!.hitRatio).toBeCloseTo(1000 / 1250, 10); // 0.8
+  });
+
+  it('zero delta → hitRatio null', () => {
+    const state = createCacheRateState();
+    cacheStats(state, ARC, 1000);
+    const stats = cacheStats(state, { ...ARC }, 11000); // identical counters
+    expect(stats!.hitRatio).toBeNull();
+  });
+
+  it('counter reset (hits backwards) → hitRatio null, baseline refreshed', () => {
+    const state = createCacheRateState();
+    cacheStats(state, ARC, 1000);
+    const reset: Record<string, number> = { ...ARC, hits: ARC.hits - 1 };
+    expect(cacheStats(state, reset, 11000)!.hitRatio).toBeNull();
+    // baseline is now the reset value — next sample computes against it
+    const after = { ...ARC, hits: reset.hits + 500, misses: reset.misses + 500 };
+    expect(cacheStats(state, after, 12000)!.hitRatio).toBeCloseTo(0.5, 10);
+  });
+
+  it('c = 0 (unlimited) → maxBytes null', () => {
+    const stats = cacheStats(createCacheRateState(), { ...ARC, c: 0 }, 1000);
+    expect(stats!.maxBytes).toBeNull();
+  });
+
+  it('arc missing size or c → returns null (caller omits the cache block)', () => {
+    expect(cacheStats(createCacheRateState(), { c: 100, hits: 5, misses: 5 }, 1000)).toBeNull();
+    expect(cacheStats(createCacheRateState(), { size: 100 }, 1000)).toBeNull();
+    expect(cacheStats(createCacheRateState(), {}, 1000)).toBeNull();
+  });
+
+  it('hits/misses absent → hitRatio null but sizeBytes still set', () => {
+    const stats = cacheStats(createCacheRateState(), { size: 123, c: 456 }, 1000);
+    expect(stats!.sizeBytes).toBe(123);
+    expect(stats!.hitRatio).toBeNull();
+  });
+
+  it('extra carries the eviction/L2ARC counters when present', () => {
+    const stats = cacheStats(createCacheRateState(), ARC, 1000);
+    expect(stats!.extra).toMatchObject({ l2_size: 0, evict_skip: 5163835, evict_not_enough: 264963, deleted: 847578681, mutex_miss: 443874 });
+  });
+});
+
+describe('storageIoDescriptors', () => {
+  const desc = storageIoDescriptors();
+  const byKey = new Map(desc.map((d) => [d.key, d]));
+
+  it('emits exactly the six storage-io keys', () => {
+    expect(desc).toHaveLength(6);
+    expect([...byKey.keys()].sort()).toEqual([
+      'storage.io.cacheHitRatio',
+      'storage.io.cacheSize',
+      'storage.io.disks',
+      'storage.io.volumes',
+      'storage.io.zfs',
+      'system.iowaitPct',
+    ]);
+  });
+
+  it('table descriptors carry the exact column sets and Storage group', () => {
+    expect(byKey.get('storage.io.disks')).toMatchObject({
+      visualization: 'table',
+      group: 'Storage',
+      columns: ['Disk', 'Read', 'Write', 'Read IOPS', 'Write IOPS', 'Wait ms', 'Util %'],
+    });
+    expect(byKey.get('storage.io.volumes')).toMatchObject({
+      visualization: 'table',
+      group: 'Storage',
+      columns: ['Volume', 'Read', 'Write'],
+    });
+    expect(byKey.get('storage.io.zfs')).toMatchObject({
+      visualization: 'table',
+      group: 'Storage',
+      columns: ['Pool', 'Read errors', 'Write errors', 'Checksum errors', 'Data errors', 'Scrub'],
+    });
+  });
+
+  it('gauges: cacheHitRatio 0–100 %, cacheSize bytes-formatted, iowaitPct 0–100 %', () => {
+    expect(byKey.get('storage.io.cacheHitRatio')).toMatchObject({
+      visualization: 'gauge', min: 0, max: 100, unit: '%', group: 'Storage',
+    });
+    expect(byKey.get('storage.io.cacheSize')).toMatchObject({
+      visualization: 'gauge', unit: 'bytes', format: 'bytes', group: 'Storage',
+    });
+    expect(byKey.get('system.iowaitPct')).toMatchObject({
+      visualization: 'gauge', min: 0, max: 100, unit: '%', group: 'System',
+    });
   });
 });

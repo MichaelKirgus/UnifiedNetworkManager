@@ -13,6 +13,9 @@
  * Plan:   docs/superpowers/plans/2026-12-12-truenas-storage-io-plan.md
  */
 
+import type { MetricDescriptor } from './types';
+import { gaugeMetric, tableMetric } from './metrics';
+
 // ---------------------------------------------------------------------------
 // Universal disk tier — /proc/diskstats
 // ---------------------------------------------------------------------------
@@ -214,4 +217,147 @@ export function diskRates(
 /** Drop host-level disk state unseen for more than 2h (device removed, host decommissioned). */
 export function evictStaleDiskState(state: DiskRateState, now: number = Date.now()): void {
   if (now - state.lastAt > DISK_STATE_STALE_MS) state.prev.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Per-filesystem tier — cache stats (ZFS ARC today; shape is backend-defined)
+// ---------------------------------------------------------------------------
+
+export interface CacheStats {
+  /** Backend-defined cache kind ('zfs' = ZFS ARC; future: 'l2arc', 'ceph', …). */
+  kind: 'zfs' | 'l2arc' | string;
+  /** Current cache size in bytes. */
+  sizeBytes: number | null;
+  /** Configured cap in bytes (zfs_arc_max); null when unlimited or unknown. */
+  maxBytes: number | null;
+  /** Delta-based hit ratio 0–1; null on first sample / zero delta / reset. */
+  hitRatio: number | null;
+  /** Backend extras surfaced alongside (eviction pressure, L2ARC counters, …). */
+  extra?: Record<string, number>;
+}
+
+export interface VolumeIoRow {
+  name: string;
+  readBps: number | null;
+  writeBps: number | null;
+}
+
+export interface SystemIoStats {
+  iowaitPct: number | null;
+  memAvailableBytes: number | null;
+}
+
+/**
+ * Filesystem-agnostic I/O snapshot — the shape every storage plugin produces
+ * (ZFS today; ext4/XFS/Ceph plugins later implement the same shape with their
+ * own backend tool). `fsDetail` is the backend-specific extension seam.
+ */
+export interface FsIoSnapshot {
+  collectedAt: string;
+  disks: DiskIoRow[];
+  volumes: VolumeIoRow[];
+  /** Absent = backend has no cache layer (or the cache stats were unavailable). */
+  cache?: CacheStats;
+  system?: SystemIoStats;
+  /** Backend-specific detail (ZFS: pool error counters, scrub status). */
+  fsDetail?: Record<string, unknown>;
+}
+
+/**
+ * Parse ZFS kstat arcstats output (`kstat -p zs_arc_stats:arcstats` style
+ * "name <type> <value>" lines) into a flat record.
+ *
+ * The type column is informational ONLY — not every key is type 4 (e.g.
+ * `memory_available_bytes` is type 3) — so any integer type is accepted and
+ * parsing keys purely off the name column. The 2-line kstat header and junk
+ * lines fail the numeric check and are skipped.
+ */
+export function parseArcstats(text: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const line of text.split('\n')) {
+    const t = line.trim().split(/\s+/);
+    if (t.length !== 3) continue;
+    if (!/^\d+$/.test(t[1]) || !/^\d+$/.test(t[2])) continue;
+    out[t[0]] = Number(t[2]);
+  }
+  return out;
+}
+
+export interface CacheRateState {
+  prevHits: number | null;
+  prevMisses: number | null;
+  /** Timestamp (ms) of the last cacheStats() call. */
+  prevAt: number;
+}
+
+export function createCacheRateState(): CacheRateState {
+  return { prevHits: null, prevMisses: null, prevAt: 0 };
+}
+
+/** Eviction-pressure / L2ARC keys surfaced in CacheStats.extra when present. */
+const CACHE_EXTRA_KEYS = ['l2_size', 'evict_skip', 'evict_not_enough', 'deleted', 'mutex_miss'] as const;
+
+/**
+ * Advance the cache-rate state with a fresh ARC sample and return cache stats.
+ *
+ * Contract:
+ *  - `arc` lacks `size` or `c` → null (caller omits the cache block — Review
+ *    Focus 5; e.g. arcstats unavailable on a non-ZFS host).
+ *  - First sample → hitRatio null (baseline), size/max still reported.
+ *  - hitRatio = Δhits/(Δhits+Δmisses) clamped 0–1; null on zero delta or
+ *    counter reset (negative delta; baseline still refreshed).
+ *  - maxBytes from `c`; 0 means unlimited → null.
+ * Mutates `state`.
+ */
+export function cacheStats(state: CacheRateState, arc: Record<string, number>, now: number = Date.now()): CacheStats | null {
+  const size = arc.size;
+  const cap = arc.c;
+  if (typeof size !== 'number' || typeof cap !== 'number') return null;
+  const hits = typeof arc.hits === 'number' ? arc.hits : null;
+  const misses = typeof arc.misses === 'number' ? arc.misses : null;
+  let hitRatio: number | null = null;
+  if (hits !== null && misses !== null && state.prevHits !== null && state.prevMisses !== null) {
+    const dHits = hits - state.prevHits;
+    const dMisses = misses - state.prevMisses;
+    if (dHits >= 0 && dMisses >= 0 && dHits + dMisses > 0) {
+      hitRatio = Math.min(1, Math.max(0, dHits / (dHits + dMisses)));
+    }
+    // negative deltas = counter reset → null ratio this cycle
+  }
+  if (hits !== null) state.prevHits = hits;
+  if (misses !== null) state.prevMisses = misses;
+  state.prevAt = now;
+  const extra: Record<string, number> = {};
+  for (const k of CACHE_EXTRA_KEYS) {
+    if (typeof arc[k] === 'number') extra[k] = arc[k];
+  }
+  return {
+    kind: 'zfs',
+    sizeBytes: size,
+    maxBytes: cap > 0 ? cap : null, // 0 = unlimited
+    hitRatio,
+    extra: Object.keys(extra).length > 0 ? extra : undefined,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Trend metric descriptors (pushed on every metrics poll; keys match the
+// trend metrics the plugins emit — see the design doc's "Trend metrics" table)
+// ---------------------------------------------------------------------------
+
+/**
+ * The six storage-io trend descriptors. Tables carry the row/column contract
+ * the webapp renders without plugin-specific code; `storage.io.cacheSize` is
+ * built as a literal because gaugeMetric's opts don't expose `format`
+ * (MetricFormat includes 'bytes' — types.ts).
+ */
+export function storageIoDescriptors(): MetricDescriptor[] {
+  return [
+    tableMetric('storage.io.disks', 'Disk I/O', ['Disk', 'Read', 'Write', 'Read IOPS', 'Write IOPS', 'Wait ms', 'Util %'], { group: 'Storage' }),
+    tableMetric('storage.io.volumes', 'Volume I/O', ['Volume', 'Read', 'Write'], { group: 'Storage' }),
+    tableMetric('storage.io.zfs', 'ZFS health', ['Pool', 'Read errors', 'Write errors', 'Checksum errors', 'Data errors', 'Scrub'], { group: 'Storage' }),
+    gaugeMetric('storage.io.cacheHitRatio', 'Cache hit ratio', { min: 0, max: 100, unit: '%', group: 'Storage' }),
+    { key: 'storage.io.cacheSize', label: 'Cache size', type: 'number', visualization: 'gauge', unit: 'bytes', format: 'bytes', group: 'Storage' },
+    gaugeMetric('system.iowaitPct', 'I/O wait', { min: 0, max: 100, unit: '%', group: 'System' }),
+  ];
 }

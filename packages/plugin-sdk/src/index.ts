@@ -164,5 +164,19 @@ export {
   createDiskRateState,
   diskRates,
   evictStaleDiskState,
+  parseArcstats,
+  createCacheRateState,
+  cacheStats,
+  storageIoDescriptors,
 } from './storageIo';
-export type { DiskCounters, DiskIoRow, CpuTimes, DiskRateState } from './storageIo';
+export type {
+  DiskCounters,
+  DiskIoRow,
+  CpuTimes,
+  DiskRateState,
+  CacheStats,
+  CacheRateState,
+  VolumeIoRow,
+  SystemIoStats,
+  FsIoSnapshot,
+} from './storageIo';
