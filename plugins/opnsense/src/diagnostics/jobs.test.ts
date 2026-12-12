@@ -289,10 +289,27 @@ describe('pollUntil', () => {
   });
 
   it('returns undefined when the deadline is reached without a match', async () => {
-    const read = jest.fn(async () => [{ id: 'a', done: false }]);
-    const hit = await pollUntil(read, (rows) => rows.find((r) => (r as { done?: boolean }).done), { deadlineMs: 45, intervalMs: 10 });
-    expect(hit).toBeUndefined();
-    expect(read.mock.calls.length).toBeGreaterThanOrEqual(3);
+    // Fake timers make the 45ms/10ms budget deterministic. Under real timers a
+    // loaded suite can stall the event loop between reads, so the deadline is
+    // exhausted after one or two reads and the read-count assertion flaked
+    // (the deadline itself was always honoured — the interval starved).
+    jest.useFakeTimers();
+    try {
+      const read = jest.fn(async () => [{ id: 'a', done: false }]);
+      const p = pollUntil(read, (rows) => rows.find((r) => (r as { done?: boolean }).done), { deadlineMs: 45, intervalMs: 10 });
+      await jest.advanceTimersByTimeAsync(100); // well past the 45ms deadline
+      await expect(p).resolves.toBeUndefined();
+      // Reads at t=0,10,20,30,40,45 — six reads within the 45ms budget at a
+      // 10ms interval: the interval is honoured (the 2s default interval would
+      // give a single read) and the loop stops at the deadline (an unbounded
+      // poll would never resolve).
+      expect(read.mock.calls.length).toBeGreaterThanOrEqual(3);
+      const readsAtDeadline = read.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(read.mock.calls.length).toBe(readsAtDeadline); // no reads past the deadline
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('still reads once when the deadline is already exhausted', async () => {
