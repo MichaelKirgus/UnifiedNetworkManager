@@ -19,13 +19,33 @@ import { ActionDescriptor } from './types';
  *   - peer:   Client.xml — enabled, name, pubkey, psk, tunneladdress (the
  *     AllowedIPs list), serveraddress/serverport (the remote endpoint), keepalive.
  *     `server` carries the parent server uuid and is read by the
- *     add_client_builder endpoint to link the peer.
+ *     addClientBuilder endpoint to link the peer.
  * The client wraps these objects in the model-name keys OPNsense's addBase /
  * setBase require ({ server: {...} } / { configbuilder: {...} }).
+ *
+ * Route names are camelCase (Phalcon action names) — see client/wireguard.ts.
+ * A snake_case route 404s, and the http client never throws on non-2xx, so the
+ * failure surfaces as an opaque success:false — hence the httpStatus/httpBody
+ * capture on every write below.
  */
 
 function dataOf(res: { ok: boolean; status: number; data: unknown }): Record<string, unknown> | undefined {
   return res.ok && res.data !== null && typeof res.data === 'object' ? (res.data as Record<string, unknown>) : undefined;
+}
+
+/**
+ * Truncated, stringified copy of a response body for failure diagnostics.
+ * Non-2xx bodies (OPNsense 404 route errors, 5xx PHP errors) used to be
+ * dropped entirely — the plan executor then reported a bare "unknown error".
+ */
+function responseExcerpt(data: unknown): string {
+  let s: string;
+  try {
+    s = typeof data === 'string' ? data : JSON.stringify(data ?? '');
+  } catch {
+    s = String(data ?? '');
+  }
+  return s.length > 300 ? `${s.slice(0, 300)}…` : s;
 }
 
 /** Reads a provisioned keypair from the step credentials by ref name. */
@@ -183,10 +203,11 @@ export const wireguardActions: ActionDescriptor[] = [
       if (Object.keys(server).length === 0) {
         return { success: false, error: 'server.update requires at least one field to update (name/tunnelAddress/listenPort/enabled/credentialRef)' };
       }
-      // Existence guard — same setBase upsert trap as peer.set. Uses search_server
-      // (the standard mutable-model route). Note: servers.read currently uses the
-      // non-standard list_servers route, which 502s on OPNsense 26.4.x; backlog
-      // #11 should migrate it — this guard is what proves the endpoint live.
+      // Existence guard — same setBase upsert trap as peer.set. Uses searchServer
+      // (the standard mutable-model route, camelCase). servers.read's listServers
+      // lives on the CLIENT controller (/api/wireguard/client/listServers) — the
+      // old /server/list_servers call 404'd, which surfaced as the 502 in
+      // backlog #11; the client now targets the correct route.
       const list = await wg.searchServers(ctx.client);
       if (!list.ok) {
         return { success: false, error: `Cannot verify server ${uuid} exists (search read failed: HTTP ${list.status}) — refusing to POST blind (setBase upserts unknown uuids)` };
@@ -200,8 +221,14 @@ export const wireguardActions: ActionDescriptor[] = [
       return {
         success: res.ok && !rejected,
         applied: false,
-        details: { ...(d ?? {}), uuid, updatedFields: Object.keys(server) },
+        details: {
+          ...(d ?? {}),
+          uuid,
+          updatedFields: Object.keys(server),
+          ...(res.ok ? {} : { httpStatus: res.status, httpBody: responseExcerpt(res.data) }),
+        },
         ...(rejected ? { error: 'The appliance rejected the update (validation failed) — see details for the field errors' } : {}),
+        ...(!res.ok ? { error: `The appliance returned HTTP ${res.status} for setServer — see details.httpBody` } : {}),
       };
     },
   },
@@ -225,8 +252,13 @@ export const wireguardActions: ActionDescriptor[] = [
       return {
         success: res.ok && !rejected,
         applied: false,
-        details: { ...(d ?? {}), uuid: String(input.uuid) },
+        details: {
+          ...(d ?? {}),
+          uuid: String(input.uuid),
+          ...(res.ok ? {} : { httpStatus: res.status, httpBody: responseExcerpt(res.data) }),
+        },
         ...(rejected ? { error: 'The appliance rejected the toggle — see details' } : {}),
+        ...(!res.ok ? { error: `The appliance returned HTTP ${res.status} for toggleServer — see details.httpBody` } : {}),
       };
     },
   },
@@ -298,9 +330,12 @@ export const wireguardActions: ActionDescriptor[] = [
     label: 'Update WireGuard peer (staged)',
     description:
       'Updates fields of an EXISTING peer in place — no delete/recreate, the peer uuid is preserved. ' +
-      'OPNsense setBase applies only the fields you send; everything else on the peer is untouched. ' +
-      'Secret material (remote public key, shared PSK) comes from provisioned credential namespaces ' +
-      '(credentialRef/pskRef) exactly like peer.add. Staged: run wireguard.service.reconfigure to activate.',
+      "OPNsense setBase applies only the fields you send; everything else on the peer is untouched. " +
+      "The peer's server assignment is read from the live config and echoed back in the POST, so an " +
+      'in-place update never unassigns the peer from its WireGuard instance (setClientAction drops the ' +
+      'assignment when the `servers` field is missing). Secret material (remote public key, shared PSK) ' +
+      'comes from provisioned credential namespaces (credentialRef/pskRef) exactly like peer.add. ' +
+      'Staged: run wireguard.service.reconfigure to activate.',
     module: 'WireGuard',
     riskLevel: 'write',
     staged: true,
@@ -354,28 +389,66 @@ export const wireguardActions: ActionDescriptor[] = [
       if (Object.keys(peer).length === 0) {
         return { success: false, error: 'peer.set requires at least one field to update (name/endpointHost/endpointPort/allowedSubnets/keepalive/enabled/credentialRef/pskRef)' };
       }
-      // Existence guard: OPNsense's setBase UPSERTS — a well-formed but unknown
-      // uuid would CREATE a ghost peer instead of failing. Verify via the list
-      // endpoint (the same read peers.use performs) before POSTing anything.
+      // Existence + assignment guard. OPNsense's setBase UPSERTS — a well-formed
+      // but unknown uuid would CREATE a ghost peer instead of failing. Worse,
+      // setClientAction syncs the peer's server assignment from
+      // POST['client']['servers'] (a volatile ModelRelationField): a body
+      // WITHOUT that field removes the peer from every server's peers list,
+      // silently unassigning it from its WireGuard instance. One list read
+      // therefore has to prove BOTH: the peer exists, and what its current
+      // assignment is so we can echo it back exactly like the OPNsense UI does.
       const list = await wg.getPeers(ctx.client);
       if (!list.ok) {
         return { success: false, error: `Cannot verify peer ${uuid} exists (list read failed: HTTP ${list.status}) — refusing to POST blind (setBase upserts unknown uuids)` };
       }
-      if (!JSON.stringify(list.data ?? '').includes(uuid)) {
+      // Live shape (verified on OPNsense 26.x): data.client.clients.client is an
+      // object keyed by peer uuid; each entry carries the hydrated `servers`
+      // relation { <server-uuid>: { selected: 0|1, value: <server-name> }, … }
+      // covering ALL servers of the appliance.
+      const entries = (list.data as { client?: { clients?: { client?: unknown } } } | undefined)?.client?.clients?.client;
+      const entry =
+        entries !== null && typeof entries === 'object' && !Array.isArray(entries)
+          ? (entries as Record<string, unknown>)[uuid]
+          : undefined;
+      if (entry === undefined || entry === null || typeof entry !== 'object') {
         return { success: false, error: `Peer ${uuid} not found on this appliance — refusing to POST (setBase would create it as a ghost peer)` };
       }
+      const relation = (entry as Record<string, unknown>)['servers'];
+      if (relation === undefined || relation === null || typeof relation !== 'object' || Array.isArray(relation)) {
+        return {
+          success: false,
+          error: `Peer ${uuid} carries no parsable \`servers\` relation in the list read — refusing to POST (setClientAction would unassign the peer from its WireGuard instance)`,
+        };
+      }
+      const assigned = Object.entries(relation as Record<string, unknown>)
+        .filter(([, v]) => {
+          const sel = v !== null && typeof v === 'object' ? (v as { selected?: unknown }).selected : undefined;
+          return sel === 1 || sel === '1' || sel === true;
+        })
+        .map(([serverUuid]) => serverUuid);
+      // Echo the assignment back (comma-separated server uuids). An unassigned
+      // peer (nothing selected) omits the field — the appliance-side sync loop
+      // is then a no-op because the uuid appears in no server's peers list.
+      const body: Record<string, unknown> = { ...peer };
+      if (assigned.length > 0) body['servers'] = assigned.join(',');
       // setBase answers HTTP 200 with {result:'failed'} on validation errors —
       // detect it instead of reporting a silent success. (The older write
       // actions keep their shipped res.ok semantics; hardening them is a
       // separate follow-up.)
-      const res = await wg.setPeer(ctx.client, uuid, peer);
+      const res = await wg.setPeer(ctx.client, uuid, body);
       const d = dataOf(res);
       const rejected = d !== undefined && d['result'] === 'failed';
       return {
         success: res.ok && !rejected,
         applied: false,
-        details: { ...(d ?? {}), uuid, updatedFields: Object.keys(peer) },
+        details: {
+          ...(d ?? {}),
+          uuid,
+          updatedFields: Object.keys(peer),
+          ...(res.ok ? {} : { httpStatus: res.status, httpBody: responseExcerpt(res.data) }),
+        },
         ...(rejected ? { error: 'The appliance rejected the update (validation failed) — see details for the field errors' } : {}),
+        ...(!res.ok ? { error: `The appliance returned HTTP ${res.status} for setClient — see details.httpBody` } : {}),
       };
     },
   },
@@ -399,8 +472,13 @@ export const wireguardActions: ActionDescriptor[] = [
       return {
         success: res.ok && !rejected,
         applied: false,
-        details: { ...(d ?? {}), uuid: String(input.uuid) },
+        details: {
+          ...(d ?? {}),
+          uuid: String(input.uuid),
+          ...(res.ok ? {} : { httpStatus: res.status, httpBody: responseExcerpt(res.data) }),
+        },
         ...(rejected ? { error: 'The appliance rejected the toggle — see details' } : {}),
+        ...(!res.ok ? { error: `The appliance returned HTTP ${res.status} for toggleClient — see details.httpBody` } : {}),
       };
     },
   },
