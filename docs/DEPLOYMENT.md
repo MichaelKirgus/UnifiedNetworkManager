@@ -29,7 +29,7 @@ Tear down with `docker compose down` (add `-v` to also remove the Postgres volum
 
 ## RADIUS sidecar — least-privilege database role (managed Postgres)
 
-The optional **unm-radius** service (FreeRADIUS for WiFi EAP-TLS + native accounting into Postgres) connects to the appliance DB with a dedicated, least-privilege role `unm_radius` — it can only write accounting rows (`radacct`) and read the revocation list (`revoked_serials`). The API creates this role at boot and stores its generated password in the `radius_db_credentials` table; the rendered FreeRADIUS config never carries the API's own credentials.
+The optional **unm-radius** service (FreeRADIUS for WiFi EAP-TLS + native accounting into Postgres) connects to the appliance DB with a dedicated, least-privilege role `unm_radius` — it can only write accounting rows (`radacct`) and read the revocation list (`revoked_serials`). The API creates this role at boot and stores its generated password in the `radius_db_credentials` table; the rendered FreeRADIUS config never carries the API's own credentials. The TLS crypto policy of the rendered EAP-TLS config (curve/group list, TLS version range, post-quantum readiness) is documented in [RADIUS-EAP-TLS.md](RADIUS-EAP-TLS.md).
 
 On **managed Postgres** (RDS, Hetzner Cloud, …) the `POSTGRES_USER` usually has no `CREATE ROLE` privilege. That is not fatal: the API logs a warning and RADIUS falls back to the API's own DB credentials until you create the role manually — as a privileged account of your database provider:
 
