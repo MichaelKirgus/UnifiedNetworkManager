@@ -1,4 +1,11 @@
 import * as wg from '../client/wireguard';
+import {
+  buildWgDiagnostics,
+  extractKeyedPeers,
+  extractServerNames,
+  extractShowRows,
+  isRecord,
+} from './wireguardDiagnostics';
 import { ActionDescriptor } from './types';
 
 /**
@@ -508,6 +515,104 @@ export const wireguardActions: ActionDescriptor[] = [
     execute: async (ctx) => {
       const res = await wg.reconfigureService(ctx.client);
       return { success: res.ok, applied: res.ok, details: dataOf(res) ?? {} };
+    },
+  },
+  {
+    id: 'wireguard.tunnel.diagnose',
+    label: 'Diagnose WireGuard tunnels',
+    description:
+      'Joins configured WireGuard state (servers/peers) with the live runtime state (service/show) and reports a per-peer verdict — healthy / stale / no-handshake / not-running / disabled / unconfigured — with human-readable findings. Read-only. Degrades gracefully: when the configured-state reads fail, verdicts reflect runtime state only and the gap is reported in findings.',
+    module: 'WireGuard',
+    riskLevel: 'read',
+    deviceCount: 1,
+    inputSchema: {},
+    execute: async (ctx) => {
+      // Transport-level rejections (timeout, ECONNREFUSED) must degrade like
+      // HTTP-level failures: the http client pins validateStatus so non-2xx
+      // never rejects, but axios still rejects on transport errors — without
+      // this wrapper a single slow read would sink the whole diagnose via
+      // Promise.all, contradicting the action's own degradation contract.
+      interface SettledRead { ok: boolean; status: number; data: unknown; transportError?: string }
+      const settle = async (p: Promise<{ ok: boolean; status: number; data: unknown }>): Promise<SettledRead> => {
+        try {
+          return await p;
+        } catch (e) {
+          return { ok: false, status: 0, data: null, transportError: e instanceof Error ? e.message : String(e) };
+        }
+      };
+      const readLabel = (r: SettledRead, what: string): string =>
+        r.transportError !== undefined
+          ? `${what} read failed (transport): ${r.transportError}`
+          : `${what} read failed: HTTP ${r.status}`;
+      const [statusRes, showRes, peersRes, serversRes] = await Promise.all([
+        settle(wg.getServiceStatus(ctx.client)),
+        settle(wg.getServiceShow(ctx.client)),
+        settle(wg.getPeers(ctx.client)),
+        settle(wg.listServers(ctx.client)),
+      ]);
+      // service/show is the core data source — without it there is nothing to
+      // interpret, so a failure here is fatal (with the #236 body-diagnostic).
+      if (!showRes.ok) {
+        return {
+          success: false,
+          error:
+            showRes.transportError !== undefined
+              ? `WireGuard service/show read failed (transport): ${showRes.transportError}`
+              : `The appliance returned HTTP ${showRes.status} for service/show — see details.httpBody`,
+          details: { httpStatus: showRes.status, httpBody: responseExcerpt(showRes.data) },
+        };
+      }
+      const rawRows = extractShowRows(showRes.data);
+      if (rawRows === null) {
+        return {
+          success: false,
+          error: 'service/show returned an unrecognisable envelope (expected {rows: [...]}) — refusing to guess',
+          details: { httpBody: responseExcerpt(showRes.data) },
+        };
+      }
+      // The other three reads degrade independently, with a finding each.
+      const failures: string[] = [];
+      const rows = rawRows.filter((r): r is Record<string, unknown> => isRecord(r));
+      const skipped = rawRows.length - rows.length;
+      if (skipped > 0) {
+        failures.push(`${skipped} service/show row(s) were not objects — skipped`);
+      }
+      let serviceStatus: Record<string, unknown> | null = null;
+      if (!statusRes.ok) {
+        failures.push(`${readLabel(statusRes, 'WireGuard service/status')} — service state unknown`);
+      } else if (isRecord(statusRes.data)) {
+        serviceStatus = statusRes.data;
+      } else {
+        failures.push('WireGuard service/status returned an unrecognisable envelope — service state unknown');
+      }
+      if (!peersRes.ok) {
+        failures.push(`${readLabel(peersRes, 'configured peer list')} — reporting runtime state only`);
+      }
+      if (!serversRes.ok) {
+        failures.push(`${readLabel(serversRes, 'WireGuard server list')} — server names unavailable`);
+      }
+      let configuredPeers: Record<string, Record<string, unknown>> | null = null;
+      if (peersRes.ok) {
+        configuredPeers = extractKeyedPeers(peersRes.data);
+        if (configuredPeers === null) {
+          failures.push('configured peer list returned an unrecognisable envelope — reporting runtime state only');
+        }
+      }
+      let serverNames: Record<string, string> | null = null;
+      if (serversRes.ok) {
+        serverNames = extractServerNames(serversRes.data);
+        if (serverNames === null) {
+          failures.push('WireGuard server list returned an unrecognisable envelope — server names unavailable');
+        }
+      }
+      const result = buildWgDiagnostics({
+        serviceStatus,
+        runtimeRows: rows,
+        configuredPeers,
+        serverNames,
+        failures,
+      });
+      return { success: true, details: result as unknown as Record<string, unknown> };
     },
   },
 ];

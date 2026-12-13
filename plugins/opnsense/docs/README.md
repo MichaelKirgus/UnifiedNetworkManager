@@ -77,6 +77,37 @@ Documented limitations (firmware-bound, by design):
 - **DNS check is a forward lookup** (A/AAAA/MX/TXT via `drill`); an IP-literal
   input returns PTR-style answers that contribute no addresses.
 
+## WireGuard tunnel diagnostics
+
+The `wireguard.tunnel.diagnose` action (read-only, no inputs) joins the
+configured WireGuard state (servers + peers) with the appliance's live runtime
+state (`service/show` — the data behind OPNsense's own WireGuard status page)
+and answers per peer with a verdict:
+
+| Verdict | Meaning |
+| --- | --- |
+| `healthy` | Handshake within the firmware's 300 s window (wg rekeys ≈ every 120 s). |
+| `stale` | Runtime state exists, but the last handshake is older than 300 s. |
+| `no-handshake` | The peer runs but never completed a handshake — check endpoint, PSK and AllowedIPs on both sides. |
+| `not-running` | Configured and enabled, but no runtime state (service stopped, or configuration not applied). |
+| `disabled` | Disabled in configuration — listed for completeness, excluded from health counts. |
+| `unconfigured` | Runtime state with no matching configured peer — config/runtime drift (staged changes never applied via `service/reconfigure`, or a peer deleted from the configuration). |
+
+The result carries per-peer runtime rows (endpoint, handshake age plus the
+firmware's `Y-m-d H:i:s` datetime string, cumulative rx/tx bytes, peer status),
+the interface list, a `findings` array of human-readable lines, and a `summary`
+count block. It complements `wireguard.tunnel.verify`, which returns the raw
+`service/show` rows without interpretation. Multi-server peers (assigned to
+more than one tunnel) list every runtime row; the most recent handshake drives
+the verdict.
+
+Degradation is explicit, never silent: `service/show` is the core data source —
+its failure (or an unrecognisable envelope) fails the action with the HTTP body
+diagnostic, and a peer-list failure degrades the verdicts to runtime-only with
+a finding each; the same holds for the service-status and server-list reads.
+Unknown row shapes are reported in findings — they are never dropped and never
+faked as healthy.
+
 ## Supported firmware lines
 
 Release lines published on the official package mirror (`https://pkg.opnsense.org/releases/`):
