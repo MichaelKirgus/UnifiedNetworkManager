@@ -12,6 +12,9 @@ import { buildWifiP12 } from '../ca/p12Vault';
 import { listCaAudit, recordCaAudit } from '../ca/audit';
 import { pemToDer, pemToPkcs7 } from '../ca/rootFormats';
 import { recordRevokedSerial } from '../ca/mutations';
+import { readCaIdentity } from '../ca/identity';
+import { reissueIssuedWifiCerts, type ReissueSummary } from '../ca/reissue';
+import { getEffectiveValues, updateSetting } from '../systemSettings';
 
 /**
  * Certificate Authority management (the unm-ca service — step-ca).
@@ -67,6 +70,30 @@ router.get(
       // than a 500 so the UI can show a "CA offline" state.
       const e = err as { message?: string };
       res.status(503).json({ error: `Certificate authority unavailable: ${e.message ?? 'unknown error'}` });
+    }
+  }
+);
+
+// GET /ca/identity - the CA's current public identity (root + intermediate
+// subject / issuer / fingerprint / validity) plus the configured CA name/org.
+// Backs the "CA" tab in the RADIUS page; reads the mirrored public certs only.
+router.get(
+  '/ca/identity',
+  requireAuth,
+  requirePermission('ca:read'),
+  async (_req, res: Response) => {
+    try {
+      const identity = readCaIdentity();
+      const values = await getEffectiveValues();
+      res.status(200).json({
+        identity,
+        configured: {
+          caName: String(values.caName ?? 'UNM CA'),
+        },
+      });
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: e.message ?? 'Failed to read CA identity' });
     }
   }
 );
@@ -662,6 +689,136 @@ router.post(
       triggerPending: fs.existsSync(triggerPath),
     });
   }
+);
+
+// POST /ca/rebootstrap — regenerate the ENTIRE CA chain (root + intermediate)
+// under a new name. DESTRUCTIVE and not reversible: the CA container's
+// entrypoint stops step-ca, wipes /pki and the issuance DB, re-initializes
+// under <caName>, re-mirrors the public certs and restarts step-ca. The API
+// then re-issues every enrolled client cert from its STORED key (same key and
+// subject, NEW issuer — devices keep working after re-downloading the bundle)
+// and asks FreeRADIUS for a FULL restart (SIGHUP alone does not rebuild the
+// EAP-TLS trust context). The /data/ca trigger + status files are the only
+// channel — the API never mounts /pki.
+//
+// The unm-admin JWK provisioner is stateless and admin-jwk.pem / ca.json live
+// OUTSIDE /pki, so admin signing (and thus re-issuance) survives the wipe.
+router.post(
+  '/ca/rebootstrap',
+  requireAuth,
+  requirePermission('ca:manage'),
+  require2FA,
+  async (req, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const caName = typeof body.caName === 'string' ? body.caName.trim() : '';
+    // Reject chars unsafe in a double-quoted shell DN / single-line trigger
+    // file: double quote, dollar, backslash, backtick, and control chars.
+    // Apostrophes, ampersands, spaces and other printable chars are fine.
+    if (!caName || caName.length > 128 || /[\x22\x24\x5C\x60\x00-\x1F\x7F]/.test(caName)) {
+      res.status(400).json({ error: 'caName is required (1-128 chars) and must not contain quotes, dollar signs, backticks, backslashes, or control characters' });
+      return;
+    }
+
+    // Persist the name so the setting reflects the CA's real identity.
+    try {
+      await updateSetting('caName', caName);
+    } catch {
+      /* non-fatal — the trigger file carries the name regardless */
+    }
+
+    const requestPath = '/data/ca/rebootstrap-request';
+    const statusPath = '/data/ca/rebootstrap-status';
+    try {
+      fs.rmSync(statusPath, { force: true });
+      fs.writeFileSync(requestPath, caName, 'utf8');
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: `Could not write the re-bootstrap trigger file: ${e.message ?? 'unknown error'}` });
+      return;
+    }
+
+    // Poll for the entrypoint's status. Wipe + re-init + step-ca restart is
+    // normally ~10-20s; 150s is a generous ceiling.
+    const deadline = Date.now() + 150_000;
+    let status = '';
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 2_000));
+      try {
+        status = fs.readFileSync(statusPath, 'utf8').trim();
+      } catch {
+        status = '';
+      }
+      if (status.startsWith('done')) break;
+      if (status.startsWith('failed')) {
+        await recordCaAudit({
+          actor: req.user?.sub ?? 'unknown',
+          action: 'ca-rebootstrap',
+          targetType: 'ca',
+          targetId: caName,
+          detail: { ok: false, status },
+          ip: req.ip || null,
+          userAgent: req.get('user-agent') ?? null,
+        });
+        res.status(502).json({
+          error: `CA re-bootstrap failed: ${status.replace(/^failed\s*/, '') || 'unknown error'} — check the unm-ca container logs`,
+        });
+        return;
+      }
+    }
+    if (!status.startsWith('done')) {
+      res.status(504).json({
+        error: 'The CA did not report re-bootstrap completion within 150s — check the unm-ca container logs',
+        requestPending: fs.existsSync(requestPath),
+      });
+      return;
+    }
+
+    // The new CA is live. Re-issue every enrolled client cert from its stored
+    // key (per-row isolation: a failure leaves that row valid under the old
+    // issuer and is reported, never silently dropped).
+    let reissue: ReissueSummary | null = null;
+    let reissueError = '';
+    try {
+      reissue = await reissueIssuedWifiCerts();
+    } catch (err) {
+      reissueError = (err as { message?: string }).message ?? 're-issuance failed';
+    }
+
+    // Ask FreeRADIUS for a FULL restart via the sanctioned marker on the shared
+    // /data/radius volume. The trust bundle rebuilt from the new root +
+    // intermediate only lands in a fresh SSL context on a full restart.
+    let restartRequested = false;
+    try {
+      fs.writeFileSync('/data/radius/.unm-restart-radius', `ca-rebootstrap ${new Date().toISOString()}`, 'utf8');
+      restartRequested = true;
+    } catch {
+      /* radius config volume not writable here — the radius entrypoint's own
+         CA-cert mtime watch still rebuilds the bundle; restart is belt-and-braces. */
+    }
+
+    await recordCaAudit({
+      actor: req.user?.sub ?? 'unknown',
+      action: 'ca-rebootstrap',
+      targetType: 'ca',
+      targetId: caName,
+      detail: { ok: true, reissued: reissue?.reissued ?? 0, failed: reissue?.failed.length ?? 0 },
+      ip: req.ip || null,
+      userAgent: req.get('user-agent') ?? null,
+    });
+
+    const identity = readCaIdentity(); // new root + intermediate (mirrored to /data/ca)
+    res.status(200).json({
+      ok: true,
+      identity,
+      reissue,
+      reissueError: reissueError || undefined,
+      restartRequested,
+      note:
+        reissue && reissue.failed.length > 0
+          ? 'Some client certs could not be re-issued — they remain valid under the previous CA. Re-run re-bootstrap or re-enroll them.'
+          : undefined,
+    });
+  },
 );
 
 export default router;

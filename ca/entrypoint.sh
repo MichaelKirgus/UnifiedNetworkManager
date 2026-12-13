@@ -53,14 +53,20 @@ if [ "$need_pki" = "1" ]; then
   # 10 years each (verified live), which matches UNM's long-lived client-cert
   # model. If a future step version changes those defaults, pin them here and
   # re-verify the chain guard in api/src/ca/enroll.ts still holds.
+  # The CA name drives both certificate subjects (step-ca derives
+  # "O=<name>, CN=<name> Root CA" / "CN=<name> Intermediate CA"). UNM_CA_NAME lets
+  # a deployment pre-seed the name at first boot (the system setting of the same
+  # name feeds the Web UI); it defaults to "UNM CA". Renaming an EXISTING CA is a
+  # separate, destructive operation: the CA tab's re-bootstrap carries the name in
+  # its trigger file — not this first-boot path.
   step ca init --pki \
-    --name "UNM CA" \
+    --name "${UNM_CA_NAME:-UNM CA}" \
     --dns unm-ca,localhost \
     --password-file "$BOOTSTRAP_PW" >/dev/null
   cp "$STEPPATH/certs/root_ca.crt" "$PKI_DIR/"
   cp "$STEPPATH/certs/intermediate_ca.crt" "$PKI_DIR/"
   cp "$STEPPATH/secrets/intermediate_ca_key" "$PKI_DIR/"
-  log "PKI ready (root fingerprint: $(step certificate inspect --fingerprint "$PKI_DIR/root_ca.crt"))"
+  log "PKI ready (root fingerprint: $(openssl x509 -in "$PKI_DIR/root_ca.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2))"
 else
   log "existing PKI found in $PKI_DIR — reusing"
 fi
@@ -255,10 +261,100 @@ TPL
   return 0
 }
 
-# --- 4. Run step-ca + config/renewal watch ------------------------------------
-step-ca "$CA_JSON" --password-file "$BOOTSTRAP_PW" &
-STEPCA_PID=$!
-log "step-ca started (pid $STEPCA_PID)"
+# --- 4. step-ca lifecycle + re-bootstrap --------------------------------------
+# (Re)start step-ca in the background and record its PID. Used for the initial
+# start AND to bring step-ca back up after a re-bootstrap wipe.
+start_stepca() {
+  step-ca "$CA_JSON" --password-file "$BOOTSTRAP_PW" &
+  STEPCA_PID=$!
+  log "step-ca started (pid $STEPCA_PID)"
+}
+
+# Re-bootstrap: regenerate the ENTIRE CA (root + intermediate) under a new name
+# when the UNM API drops $REBOOTSTRAP_REQUEST into /data/ca (POST /ca/rebootstrap).
+# DESTRUCTIVE. step-ca is stopped FIRST so it releases /pki and the Badger DB
+# before they are wiped; admin-jwk.pem and ca.json live in /data/ca OUTSIDE /pki
+# and survive, and the unm-admin JWK provisioner is stateless — so the UNM API
+# can re-issue every client cert against the new CA the moment this is done.
+REBOOTSTRAP_REQUEST="$CFG_DIR/rebootstrap-request"
+REBOOTSTRAP_STATUS="$CFG_DIR/rebootstrap-status"
+
+rebootstrap_ca() {
+  local name="$1"
+  if [ -z "$name" ]; then
+    log "ERROR: re-bootstrap requested with an empty CA name — ignoring"
+    echo "failed empty-name" > "$REBOOTSTRAP_STATUS" 2>/dev/null || true
+    rm -f "$REBOOTSTRAP_REQUEST"
+    return 1
+  fi
+  log "RE-BOOTSTRAP requested — regenerating the CA under name '$name'…"
+  echo "running" > "$REBOOTSTRAP_STATUS" 2>/dev/null || true
+
+  # 1. Stop step-ca (graceful, then force) so it lets go of /pki + the DB.
+  if [ -n "${STEPCA_PID:-}" ] && kill -0 "$STEPCA_PID" 2>/dev/null; then
+    kill -TERM "$STEPCA_PID" 2>/dev/null || true
+    local i=0
+    while kill -0 "$STEPCA_PID" 2>/dev/null && [ "$i" -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+    kill -KILL "$STEPCA_PID" 2>/dev/null || true
+    wait "$STEPCA_PID" 2>/dev/null || true
+  fi
+
+  # 2. Wipe the old PKI, the issuance DB (contents only — keep the dir + its
+  #    permissions), and step's ephemeral-home certs/keys so init regenerates.
+  rm -f "$PKI_DIR/root_ca.crt" "$PKI_DIR/intermediate_ca.crt" "$PKI_DIR/intermediate_ca_key" "$PKI_DIR/root_ca_key" "$BOOTSTRAP_PW"
+  if [ -d "$CFG_DIR/db" ]; then
+    find "$CFG_DIR/db" -mindepth 1 -exec rm -rf {} + 2>/dev/null || true
+  fi
+  rm -f "$STEPPATH/certs/root_ca.crt" "$STEPPATH/certs/intermediate_ca.crt" "$STEPPATH/secrets/root_ca_key" "$STEPPATH/secrets/intermediate_ca_key" 2>/dev/null || true
+
+  # 3. Re-initialize under the new name (same non-interactive contract as first
+  #    boot: --pki = keys + certs only, password file suppresses the tty prompt).
+  mkdir -p /tmp/unm-ca-bootstrap
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$BOOTSTRAP_PW"
+  chmod 600 "$BOOTSTRAP_PW"
+  if ! step ca init --pki --name "$name" --dns unm-ca,localhost --password-file "$BOOTSTRAP_PW" >/dev/null 2>&1; then
+    log "ERROR: 'step ca init' failed during re-bootstrap — the CA could not be regenerated"
+    echo "failed step-ca-init" > "$REBOOTSTRAP_STATUS"
+    rm -f "$REBOOTSTRAP_REQUEST"
+    start_stepca
+    return 1
+  fi
+  cp "$STEPPATH/certs/root_ca.crt" "$PKI_DIR/"
+  cp "$STEPPATH/certs/intermediate_ca.crt" "$PKI_DIR/"
+  cp "$STEPPATH/secrets/intermediate_ca_key" "$PKI_DIR/"
+  if [ -f "$STEPPATH/secrets/root_ca_key" ]; then
+    cp "$STEPPATH/secrets/root_ca_key" "$PKI_DIR/"
+    chmod 600 "$PKI_DIR/root_ca_key"
+  fi
+
+  # 4. Re-mirror the PUBLIC certs into the shared volume (root + intermediate)
+  #    so the UNM API + the RADIUS trust bundle converge on the new chain.
+  cp "$PKI_DIR/root_ca.crt" "$CFG_DIR/root_ca.crt"
+  chmod 644 "$CFG_DIR/root_ca.crt"
+  cp "$PKI_DIR/intermediate_ca.crt" "$CFG_DIR/intermediate_ca.crt"
+  chmod 644 "$CFG_DIR/intermediate_ca.crt"
+
+  # 5. Bring step-ca back up on the new authority, then health-check it before
+  #    reporting done (the API re-issues client certs immediately after).
+  start_stepca
+  sleep 1
+  local h=0
+  while [ "$h" -lt 30 ]; do
+    if step ca health --ca-url https://localhost:9000 --root "$PKI_DIR/root_ca.crt" 2>/dev/null | grep -q '^ok'; then
+      break
+    fi
+    sleep 1
+    h=$((h+1))
+  done
+
+  rm -f "$REBOOTSTRAP_REQUEST"
+  echo "done" > "$REBOOTSTRAP_STATUS"
+  log "RE-BOOTSTRAP complete — new root fingerprint: $(openssl x509 -in "$PKI_DIR/root_ca.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2 2>/dev/null || echo '?')"
+  return 0
+}
+
+# --- 5. Run step-ca + config/renewal watch ------------------------------------
+start_stepca
 
 shutdown() {
   log "shutting down — forwarding SIGTERM to step-ca ($STEPCA_PID)"
@@ -271,6 +367,17 @@ trap shutdown TERM INT
 LAST_MTIME=$(stat -c %Y "$CA_JSON")
 while kill -0 "$STEPCA_PID" 2>/dev/null; do
   sleep 2
+
+  # Re-bootstrap check (destructive CA regeneration under a new name). Runs
+  # BEFORE the renewal check — a re-bootstrap replaces the whole chain, so the
+  # renewal is moot this iteration. rebootstrap_ca restarts step-ca and updates
+  # STEPCA_PID, so the loop condition below stays true across the wipe.
+  if [ -f "$REBOOTSTRAP_REQUEST" ]; then
+    RB_NAME=$(head -1 "$REBOOTSTRAP_REQUEST" 2>/dev/null | tr -d '\r' || true)
+    rebootstrap_ca "$RB_NAME" || true
+    continue
+  fi
+
   MTIME=$(stat -c %Y "$CA_JSON" 2>/dev/null) || continue
   if [ "$MTIME" != "$LAST_MTIME" ]; then
     LAST_MTIME=$MTIME

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2 } from 'lucide-react';
+import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { DialogShell } from '../components/DialogShell';
@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
+import { api, ApiError, CaStatus, CaKeyType, CertIdentity, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
@@ -141,7 +141,7 @@ const WIFI_FORCE_SHOW_KEY = 'unm.wifiCerts.forceShow';
  * The page used to stack all five sections in one long scroll; each now gets
  * its own tab. Tab visibility mirrors each section's own gate (see Radius()).
  */
-type RadiusTab = 'status' | 'slaves' | 'nas' | 'profiles' | 'certs';
+type RadiusTab = 'status' | 'slaves' | 'nas' | 'profiles' | 'certs' | 'ca';
 
 function readWifiForceShow(): boolean {
   try {
@@ -464,7 +464,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
       const detail = await waitForPlan(planId);
       void queryClient.invalidateQueries({ queryKey: ['caWifiCerts'] });
       setName(''); setCn(''); setOrganization(''); setOrganizationalUnit(''); setSans(''); setDays(''); setTemplateId('');
-      const r = stepResultOf(detail.steps[0] ?? { result: null }) as { serial?: string; cn?: string; notBefore?: string; notAfter?: string };
+      const r = stepResultOf(detail.steps[0] ?? { result: null }) as { serial?: string; cn?: string; issuer?: string; notBefore?: string; notAfter?: string };
       if (!r.serial) throw new Error('Plan succeeded but no certificate serial was returned');
       // Offer the install dialog immediately — the fresh cert is ready to ship.
       setInstallRow({
@@ -475,7 +475,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
         sans: [],
         keyType,
         serial: r.serial,
-        issuer: 'UNM CA Intermediate CA',
+        issuer: r.issuer ?? '',
         notBefore: r.notBefore ?? new Date().toISOString(),
         notAfter: r.notAfter ?? new Date().toISOString(),
         status: 'issued',
@@ -2359,6 +2359,11 @@ export default function Radius() {
     tabs.push({ id: 'profiles', label: 'User profiles', icon: <Network className="h-3.5 w-3.5" />, count: (profilesQuery.data ?? []).length || null });
   }
   tabs.push({ id: 'certs', label: 'Client certificates', icon: <KeyRound className="h-3.5 w-3.5" /> });
+  // CA identity + re-bootstrap — hidden entirely without CA permissions so the
+  // tab never renders an empty pane (the section also returns null in that case).
+  if (can('ca:read') || can('ca:manage')) {
+    tabs.push({ id: 'ca', label: 'CA', icon: <Fingerprint className="h-3.5 w-3.5" /> });
+  }
 
   // If the active tab's gate goes away (plugin unloaded, last row deleted),
   // fall back to the first visible tab instead of rendering an empty pane.
@@ -2379,6 +2384,269 @@ export default function Radius() {
       {activeTab === 'nas' && <RadiusNasClientsSection />}
       {activeTab === 'profiles' && <RadiusUserProfilesSection />}
       {activeTab === 'certs' && <WifiCertsSection />}
+      {activeTab === 'ca' && <CaSection />}
     </Layout>
+  );
+}
+
+/** Node renders certificate subject/issuer DNs multiline ("O=..\nCN=.."); join for display. */
+function formatCertDn(dn: string): string {
+  return dn
+    .split('\n')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(', ');
+}
+
+/** One CA-chain certificate (root or intermediate): subject DN, SHA-256 fingerprint, expiry. */
+function CaCertCard({ label, cert }: { label: string; cert: CertIdentity | null | undefined }) {
+  if (!cert) {
+    return (
+      <div className="rounded-md border border-border bg-card p-3">
+        <div className="text-xs font-semibold text-secondary">{label}</div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          Not available — the CA has not published this certificate yet.
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-md border border-border bg-card p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-secondary">{label}</span>
+        <span className="text-[10px] text-muted-foreground" title={cert.notAfter}>expires {cert.notAfter}</span>
+      </div>
+      <div className="mt-1.5 break-all font-mono text-[11px]">{formatCertDn(cert.subject)}</div>
+      <div className="mt-1 break-all font-mono text-[10px] text-muted-foreground" title={`Serial ${cert.serial}`}>
+        SHA-256 {cert.fingerprint256}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * CA — the certificate authority's own identity + re-bootstrap.
+ *
+ * Shows the live root + intermediate chain (subject, fingerprint, expiry) and lets an
+ * admin rename the CA. Renaming is DESTRUCTIVE: "Re-bootstrap" regenerates the whole
+ * chain under the new name (step-ca derives O= and CN= from it), re-issues every enrolled
+ * client certificate from its stored key, and asks FreeRADIUS for a full restart. Gated on
+ * ca:manage + require2FA (a stale 2FA surfaces the ReauthDialog and retries). Read-only
+ * execution mode disables the action.
+ */
+function CaSection() {
+  const canRead = can('ca:read');
+  const canManage = can('ca:manage');
+  const { mode } = useExecutionMode();
+  const isReadOnly = mode === 'readonly';
+
+  const identityQuery = useQuery({
+    queryKey: ['caIdentity'],
+    queryFn: api.caIdentity,
+    enabled: canRead,
+  });
+
+  // null = "not edited yet" → show the configured name; typing seeds local state.
+  const [caName, setCaName] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<CaRebootstrapResult | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [reauth, setReauth] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+
+  const nameValue = caName ?? identityQuery.data?.configured.caName ?? '';
+
+  async function doRebootstrap() {
+    if (isReadOnly) return;
+    const name = nameValue.trim();
+    if (!name) {
+      setError('CA name is required.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const res = await api.caRebootstrap(name);
+      setResult(res);
+      setConfirmOpen(false);
+      void identityQuery.refetch();
+    } catch (err) {
+      if (isReauthError(err)) setReauth({ label: 'Re-bootstrap CA', retry: doRebootstrap });
+      else setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!canRead && !canManage) return null;
+
+  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
+  const identity = identityQuery.data?.identity;
+
+  return (
+    <section className="mb-6 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
+          <Fingerprint className="h-4 w-4" /> Certificate authority
+        </h2>
+        <button
+          type="button"
+          onClick={() => void identityQuery.refetch()}
+          title="Refresh CA identity"
+          className="rounded-md border p-1.5 hover:bg-muted/40"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {isReadOnly && <ReadOnlyNotice />}
+
+      {identityQuery.isLoading && (
+        <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading CA identity…
+        </div>
+      )}
+      {identityQuery.isError && (
+        <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-xs text-danger-fg">
+          {(identityQuery.error as Error).message}
+        </div>
+      )}
+
+      {identity && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <CaCertCard label="Root CA" cert={identity.root} />
+          <CaCertCard label="Intermediate CA (signs client certs)" cert={identity.intermediate} />
+        </div>
+      )}
+
+      {canManage && (
+        <div className="rounded-md border border-border bg-card p-3">
+          <div className="text-xs font-semibold text-secondary">CA name</div>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            step-ca derives the certificate subjects from this name: <span className="font-mono">O=&lt;name&gt;, CN=&lt;name&gt; Root CA</span> and <span className="font-mono">CN=&lt;name&gt; Intermediate CA</span>. Renaming requires a re-bootstrap, which replaces the entire chain and re-issues every enrolled client certificate from its stored key.
+          </p>
+          <div className="mt-2">
+            <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-name-input">Name</label>
+            <input
+              id="ca-name-input"
+              className={inputCls}
+              value={nameValue}
+              onChange={(e) => setCaName(e.target.value)}
+              maxLength={128}
+              placeholder="UNM CA"
+              autoComplete="off"
+            />
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isReadOnly || busy || !nameValue.trim()}
+              onClick={() => setConfirmOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-danger/10 px-3 py-1.5 text-xs font-medium text-danger-fg hover:bg-danger/20 disabled:opacity-40"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Re-bootstrap CA…
+            </button>
+            <span className="text-[10px] text-muted-foreground">
+              Destructive — replaces the whole chain. Requires two-factor.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-xs text-danger-fg">{error}</div>
+      )}
+
+      {result && (
+        <div className="rounded-md border border-success-border bg-success/5 p-3 text-xs">
+          <div className="font-semibold">CA re-bootstrapped under “{nameValue.trim()}”.</div>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px]">
+            <li>
+              New root fingerprint:{' '}
+              <span className="break-all font-mono">{result.identity.root?.fingerprint256 ?? '—'}</span>
+            </li>
+            <li>
+              Client certificates re-issued from stored keys:{' '}
+              {result.reissue ? `${result.reissue.reissued} re-issued, ${result.reissue.failed.length} failed` : 'n/a'}
+              {result.reissueError ? ` (${result.reissueError})` : ''}
+            </li>
+            <li>
+              FreeRADIUS full restart:{' '}
+              {result.restartRequested ? 'requested' : 'not requested — the bundle watch will still converge'}
+            </li>
+          </ul>
+          {result.reissue && result.reissue.failed.length > 0 && (
+            <div className="mt-1.5 text-[11px] text-danger-fg">
+              Failed: {result.reissue.failed.map((f) => `${f.name} (${f.error})`).join('; ')}
+            </div>
+          )}
+          {result.note && <div className="mt-1.5 text-[11px] text-muted-foreground">{result.note}</div>}
+          <div className="mt-2 text-[10px] text-faint">
+            Devices keep their existing keys — re-download the client certificate bundle so it chains to the new CA.
+          </div>
+        </div>
+      )}
+
+      {confirmOpen && (
+        <DialogShell
+          title="Re-bootstrap the CA?"
+          icon={<RefreshCw className="h-4 w-4 text-danger-fg" />}
+          onClose={() => setConfirmOpen(false)}
+          zIndex="z-[60]"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-3 text-xs">
+            <p className="text-secondary">
+              This regenerates the <strong>entire</strong> CA (root + intermediate) under the name{' '}
+              <span className="font-mono">“{nameValue.trim()}”</span>. It is destructive and not reversible:
+            </p>
+            <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
+              <li>The old root + intermediate are destroyed; the old chain is no longer trusted.</li>
+<li>Every enrolled client certificate is re-issued from its stored key (same key, new issuer).</li>
+              <li>FreeRADIUS is fully restarted and the trust bundle is rebuilt from the new chain.</li>
+              <li>Devices must re-download their certificate bundle to trust the new CA.</li>
+            </ul>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmOpen(false)}
+                disabled={busy}
+                className="rounded-md border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void doRebootstrap()}
+                disabled={busy || isReadOnly}
+                className="inline-flex items-center gap-1.5 rounded-md bg-danger px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+              >
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Re-bootstrap now
+              </button>
+            </div>
+          </div>
+        </DialogShell>
+      )}
+
+      {reauth && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <ReauthDialog
+            contextLabel={reauth.label}
+            onClose={() => setReauth(null)}
+            onSuccess={async () => {
+              const retry = reauth.retry;
+              setReauth(null);
+              try {
+                await retry();
+              } catch {
+                /* the retry surfaces its own error state */
+              }
+            }}
+          />
+        </div>
+      )}
+    </section>
   );
 }

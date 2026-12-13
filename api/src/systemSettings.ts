@@ -1722,6 +1722,17 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       "Hard cap for WiFi (EAP-TLS) client certificate validity — step-ca enforces it per-provisioner, so requests above this are clamped down. Raise it to issue long-lived certificates (e.g. 10 years); the CA chain expiry still limits what can actually be issued.",
   },
+  {
+    key: 'caName',
+    label: 'CA name',
+    type: 'string',
+    category: 'Certificate Authority',
+    default: 'UNM CA',
+    envVar: 'UNM_CA_NAME',
+    maxLength: 128,
+    help:
+      'The name baked into the CA root and intermediate certificate subjects — step-ca derives "O=<name>, CN=<name> Root CA" and "CN=<name> Intermediate CA". Editing this does NOT rename the live CA: use the CA tab in the RADIUS page to re-bootstrap, which regenerates the whole chain under the new name and re-issues every client certificate.',
+  },
 
   // RADIUS / WiFi EAP-TLS (the unm-radius sidecar — FreeRADIUS, see api/src/radius/).
   // These knobs are rendered into the raddb files on the shared volume by

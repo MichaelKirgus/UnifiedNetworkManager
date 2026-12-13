@@ -2960,6 +2960,33 @@ export interface CaStatus {
   intermediateNotAfter?: string | null;
 }
 
+/** One certificate's public identity (GET /ca/identity). subject/issuer use Node's
+ *  multiline "KEY=value" rendering; fingerprint256 is colon-separated hex. */
+export interface CertIdentity {
+  subject: string;
+  issuer: string;
+  fingerprint256: string;
+  notBefore: string;
+  notAfter: string;
+  serial: string;
+}
+
+/** GET /ca/identity — the CA chain's current identity (root + intermediate). */
+export interface CaIdentity {
+  root: CertIdentity | null;
+  intermediate: CertIdentity | null;
+}
+
+/** POST /ca/rebootstrap — result of a destructive CA regeneration + client-cert re-issue. */
+export interface CaRebootstrapResult {
+  ok: boolean;
+  identity: CaIdentity;
+  reissue: { reissued: number; failed: { name: string; error: string }[] } | null;
+  reissueError?: string;
+  restartRequested: boolean;
+  note?: string;
+}
+
 export type CaKeyType = 'ec-p256' | 'ec-p384' | 'rsa-2048' | 'rsa-3072' | 'rsa-4096';
 
 /** POST /ca/enroll — issued EAP-TLS client cert (no key material in the response). */
@@ -6207,6 +6234,15 @@ export const api = {
   /** Trigger an intermediate CA renewal now (same key, clamped to root expiry −7d). */
   caRenewIntermediate: () =>
     apiFetch<{ renewed: boolean; intermediateNotAfter?: string }>('/ca/renew-intermediate', { method: 'POST' }),
+  /** GET /ca/identity — the CA chain's current identity (root + intermediate subject /
+   *  fingerprint / validity) plus the configured CA name. Backs the "CA" tab. */
+  caIdentity: () =>
+    apiFetch<{ identity: CaIdentity; configured: { caName: string } }>('/ca/identity'),
+  /** POST /ca/rebootstrap — DESTRUCTIVE: regenerate the entire CA (root + intermediate)
+   *  under a new name, re-issue every enrolled client cert from its stored key, and ask
+   *  FreeRADIUS for a full restart. Gated by require2FA (401 → ReauthDialog). */
+  caRebootstrap: (caName: string) =>
+    apiFetch<CaRebootstrapResult>('/ca/rebootstrap', { method: 'POST', body: JSON.stringify({ caName }) }),
   // --- RADIUS NAS clients (unm-radius sidecar) -------------------------------
   // NOTE: there are deliberately NO direct mutation methods for NAS clients or
   // user profiles — every change is plan-gated (createSystemPlan with an
