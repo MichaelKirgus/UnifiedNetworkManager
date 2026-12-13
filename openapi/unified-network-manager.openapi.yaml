@@ -17649,15 +17649,15 @@ components:
       required: [root, intermediate]
       properties:
         root:
-          nullable: true
           description: "Root certificate identity; null while the CA is bootstrapping"
           oneOf:
             - $ref: '#/components/schemas/CertIdentity'
+            - type: 'null'
         intermediate:
-          nullable: true
           description: "Intermediate (signing) certificate identity; null until its mirror lands"
           oneOf:
             - $ref: '#/components/schemas/CertIdentity'
+            - type: 'null'
 
     CaCertificateView:
       type: object

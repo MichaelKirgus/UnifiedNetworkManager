@@ -51,11 +51,14 @@ for (const [p, ops] of Object.entries(doc.paths ?? {})) {
 }
 
 // 3. No `nullable: true` without a sibling `type` (validator startup crash).
+//    oneOf/anyOf do NOT exempt: ajv still compiles the sibling schema and
+//    throws '"nullable" cannot be used without "type"' — which 500s EVERY
+//    request, not just the route owning the schema (v0.26.0 CaIdentity).
 function checkNullable(node, where) {
   if (node && typeof node === 'object' && !Array.isArray(node)) {
     for (const [k, v] of Object.entries(node)) {
       if (v && typeof v === 'object') {
-        if (v.nullable === true && !('type' in v) && !(v.oneOf || v.anyOf)) {
+        if (v.nullable === true && !('type' in v)) {
           errors.push(`nullable without type at ${where}.${k}`);
         }
         checkNullable(v, `${where}.${k}`);
