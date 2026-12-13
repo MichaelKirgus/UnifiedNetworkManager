@@ -11129,6 +11129,107 @@ paths:
         '503':
           description: CA unavailable (container down / not bootstrapped)
 
+  /ca/identity:
+    get:
+      tags: [Certificate Authority]
+      summary: Get the CA chain identity (root + intermediate)
+      description: >-
+        Public identity of the CA chain — subject, issuer, SHA-256 fingerprint,
+        validity and serial of the mirrored root and intermediate certificates.
+        Backs the "CA" tab in the RADIUS page. Requires permission `ca:read`.
+        Reads only the public certs mirrored into /data/ca; key material never
+        leaves the CA container. root/intermediate are null while bootstrapping.
+      responses:
+        '200':
+          description: CA chain identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identity, configured]
+                properties:
+                  identity:
+                    $ref: '#/components/schemas/CaIdentity'
+                  configured:
+                    type: object
+                    properties:
+                      caName: { type: string, description: "Configured CA name (caName system setting; defaults to 'UNM CA')" }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:read permission
+        '500':
+          description: Failed to read the CA identity
+
+  /ca/rebootstrap:
+    post:
+      tags: [Certificate Authority]
+      summary: Regenerate the entire CA chain under a new name (DESTRUCTIVE)
+      description: >-
+        Stops step-ca, wipes the CA's PKI and issuance database, re-initializes
+        the root + intermediate under the given caName, then re-issues every
+        enrolled WiFi (EAP-TLS) client certificate from its STORED key (same key
+        and subject, NEW issuer — devices keep working after re-downloading the
+        bundle) and requests a FULL FreeRADIUS restart. NOT reversible: the old
+        chain is destroyed. Requires permission `ca:manage` AND a fresh
+        2FA-completed session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [caName]
+              properties:
+                caName:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: >-
+                    New CA name. Must not contain double quotes, dollar signs,
+                    backticks, backslashes, or control characters.
+      responses:
+        '200':
+          description: Re-bootstrap complete — new chain live, client certs re-issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, identity, restartRequested]
+                properties:
+                  ok: { type: boolean }
+                  identity:
+                    $ref: '#/components/schemas/CaIdentity'
+                  reissue:
+                    type: object
+                    nullable: true
+                    description: "Per-certificate re-issuance summary; null if the re-issuance pass could not run"
+                    properties:
+                      reissued: { type: integer, description: "Client certs re-issued under the new CA" }
+                      failed:
+                        type: array
+                        description: "Certs that could not be re-issued — they remain valid under the previous CA"
+                        items:
+                          type: object
+                          properties:
+                            name: { type: string }
+                            error: { type: string }
+                  reissueError: { type: string, description: "Set when the re-issuance pass threw (distinct from per-cert failures)" }
+                  restartRequested: { type: boolean, description: "Whether the FreeRADIUS full-restart marker was written" }
+                  note: { type: string, description: "Human-readable caveat (e.g. some certs could not be re-issued)" }
+        '400':
+          description: caName missing, empty, over 128 chars, or contains forbidden characters
+        '401':
+          description: Authentication required, or 2FA-completed session missing or invalid
+        '403':
+          description: Missing ca:manage permission
+        '502':
+          description: CA re-bootstrap failed — check the unm-ca container logs
+        '503':
+          description: Unable to evaluate the 2FA requirement
+        '504':
+          description: CA did not report re-bootstrap completion within 150s
+
   /ca/certificates:
     get:
       tags: [Certificate Authority]
@@ -17525,6 +17626,38 @@ components:
       properties:
         status:
           $ref: '#/components/schemas/CaStatus'
+
+    CertIdentity:
+      type: object
+      description: >-
+        Public identity of a single CA certificate, parsed from the PEM mirrored
+        into the shared /data/ca volume. Public fields only — no key material.
+      required: [subject, issuer, fingerprint256, notBefore, notAfter, serial]
+      properties:
+        subject: { type: string, description: "Subject DN, Node multiline KEY=value rendering" }
+        issuer: { type: string, description: "Issuer DN, same rendering" }
+        fingerprint256: { type: string, description: "SHA-256 fingerprint, colon-separated uppercase hex" }
+        notBefore: { type: string, description: "Validity start, Node date rendering" }
+        notAfter: { type: string, description: "Validity end, Node date rendering" }
+        serial: { type: string, description: "Certificate serial number, hex" }
+
+    CaIdentity:
+      type: object
+      description: >-
+        The CA chain identity — root and intermediate certificates. Either entry
+        is null while the CA is bootstrapping or its mirror has not landed yet.
+      required: [root, intermediate]
+      properties:
+        root:
+          nullable: true
+          description: "Root certificate identity; null while the CA is bootstrapping"
+          oneOf:
+            - $ref: '#/components/schemas/CertIdentity'
+        intermediate:
+          nullable: true
+          description: "Intermediate (signing) certificate identity; null until its mirror lands"
+          oneOf:
+            - $ref: '#/components/schemas/CertIdentity'
 
     CaCertificateView:
       type: object
