@@ -21,10 +21,34 @@ describe('generateOtpCode', () => {
     }
   });
 
-  it('never repeats across 500 draws', () => {
+  it('draws from the full 0..999999 space via crypto.randomInt', () => {
+    // Deterministic range contract: the CSPRNG call must span the whole
+    // 6-digit space (a shrunken range would silently weaken the code).
+    // NOTE: the implementation's `import * as crypto` compiles (esModuleInterop)
+    // to getter-only namespace bindings that jest.spyOn cannot redefine, so we
+    // spy on the real cached module object — the getter reads through to it,
+    // hence the implementation sees the spy.
+    const realCrypto = require('crypto');
+    const spy = jest.spyOn(realCrypto, 'randomInt');
+    try {
+      generateOtpCode();
+      expect(spy).toHaveBeenCalledWith(0, 1000000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('produces diverse codes across 500 draws (degenerate-generator guard)', () => {
+    // 500 draws from a 10^6 space: expected distinct ≈ 499.9, but a
+    // collision-free run is only ~88% likely (birthday paradox), so an exact
+    // `seen.size === 500` assertion flaked roughly one run in eight. The
+    // statistical floor below keeps the original intent — a degenerate
+    // generator (constant output, tiny space) fails instantly — without the
+    // probabilistic failure: reaching <480 distinct needs ≥20 collisions,
+    // whose probability is astronomically small (~1e-35 and below).
     const seen = new Set<string>();
     for (let i = 0; i < 500; i++) seen.add(generateOtpCode());
-    expect(seen.size).toBe(500);
+    expect(seen.size).toBeGreaterThanOrEqual(480);
   });
 });
 
