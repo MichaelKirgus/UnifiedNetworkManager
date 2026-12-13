@@ -139,6 +139,97 @@ export const wireguardActions: ActionDescriptor[] = [
       return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
     },
   },
+  {
+    id: 'wireguard.server.update',
+    label: 'Update WireGuard server (staged)',
+    description:
+      'Updates fields of an EXISTING server in place — no delete/recreate, the uuid is preserved. ' +
+      'OPNsense setBase applies only the fields you send; everything else is untouched. ' +
+      'Key rotation: credentialRef writes pubkey+privkey together. Naming note: wireguard.server.set ' +
+      'CREATEs (legacy); this action UPDATES. Staged: run wireguard.service.reconfigure to activate.',
+    module: 'WireGuard',
+    riskLevel: 'write',
+    staged: true,
+    deviceCount: 1,
+    inputSchema: {
+      /** uuid of the server to update (must already exist on this appliance). */
+      uuid: { type: 'string', required: true },
+      name: { type: 'string' },
+      /** This endpoint's tunnel IP with prefix → Server.xml 'tunneladdress'. */
+      tunnelAddress: { type: 'string' },
+      /** Listen port → Server.xml 'port'. */
+      listenPort: { type: 'number', min: 1, max: 65535 },
+      /** Enable/disable without deleting (false → disabled server, config preserved). */
+      enabled: { type: 'boolean' },
+      /** Namespace holding THIS endpoint's keypair — rotation writes pubkey+privkey. */
+      credentialRef: { type: 'string' },
+    },
+    execute: async (ctx, input) => {
+      const uuid = String(input.uuid);
+      // Partial update: ONLY the fields the caller provided.
+      const server: Record<string, unknown> = {};
+      if (typeof input.name === 'string' && input.name.length > 0) server['name'] = input.name;
+      if (typeof input.tunnelAddress === 'string' && input.tunnelAddress.length > 0) server['tunneladdress'] = input.tunnelAddress;
+      if (typeof input.listenPort === 'number') server['port'] = input.listenPort;
+      if (typeof input.enabled === 'boolean') server['enabled'] = input.enabled ? '1' : '0';
+      if (typeof input.credentialRef === 'string' && input.credentialRef.length > 0) {
+        const keys = keypairOf(ctx, input.credentialRef);
+        if (!keys?.publicKey || !keys.privateKey) {
+          return { success: false, error: `No complete WireGuard keypair found under credentials["${input.credentialRef}"] — key rotation needs both publicKey and privateKey` };
+        }
+        server['pubkey'] = keys.publicKey;
+        server['privkey'] = keys.privateKey;
+      }
+      if (Object.keys(server).length === 0) {
+        return { success: false, error: 'server.update requires at least one field to update (name/tunnelAddress/listenPort/enabled/credentialRef)' };
+      }
+      // Existence guard — same setBase upsert trap as peer.set. Uses search_server
+      // (the standard mutable-model route). Note: servers.read currently uses the
+      // non-standard list_servers route, which 502s on OPNsense 26.4.x; backlog
+      // #11 should migrate it — this guard is what proves the endpoint live.
+      const list = await wg.searchServers(ctx.client);
+      if (!list.ok) {
+        return { success: false, error: `Cannot verify server ${uuid} exists (search read failed: HTTP ${list.status}) — refusing to POST blind (setBase upserts unknown uuids)` };
+      }
+      if (!JSON.stringify(list.data ?? '').includes(uuid)) {
+        return { success: false, error: `Server ${uuid} not found on this appliance — refusing to POST (setBase would create it as a ghost server)` };
+      }
+      const res = await wg.setServer(ctx.client, uuid, server);
+      const d = dataOf(res);
+      const rejected = d !== undefined && d['result'] === 'failed';
+      return {
+        success: res.ok && !rejected,
+        applied: false,
+        details: { ...(d ?? {}), uuid, updatedFields: Object.keys(server) },
+        ...(rejected ? { error: 'The appliance rejected the update (validation failed) — see details for the field errors' } : {}),
+      };
+    },
+  },
+  {
+    id: 'wireguard.server.toggle',
+    label: 'Toggle WireGuard server enabled state (staged)',
+    description:
+      'Flips the enabled flag of an existing server — same behaviour as the OPNsense UI button, ' +
+      'no delete/recreate, uuid preserved. For deterministic enable/disable use wireguard.server.update ' +
+      'with an explicit `enabled` field. Unknown uuids are a no-op (toggle never creates). ' +
+      'Staged: run wireguard.service.reconfigure to activate.',
+    module: 'WireGuard',
+    riskLevel: 'write',
+    staged: true,
+    deviceCount: 1,
+    inputSchema: { uuid: { type: 'string', required: true } },
+    execute: async (ctx, input) => {
+      const res = await wg.toggleServer(ctx.client, String(input.uuid));
+      const d = dataOf(res);
+      const rejected = d !== undefined && d['result'] === 'failed';
+      return {
+        success: res.ok && !rejected,
+        applied: false,
+        details: { ...(d ?? {}), uuid: String(input.uuid) },
+        ...(rejected ? { error: 'The appliance rejected the toggle — see details' } : {}),
+      };
+    },
+  },
 
   // --- Peers ---------------------------------------------------------------------
 
@@ -285,6 +376,31 @@ export const wireguardActions: ActionDescriptor[] = [
         applied: false,
         details: { ...(d ?? {}), uuid, updatedFields: Object.keys(peer) },
         ...(rejected ? { error: 'The appliance rejected the update (validation failed) — see details for the field errors' } : {}),
+      };
+    },
+  },
+  {
+    id: 'wireguard.peer.toggle',
+    label: 'Toggle WireGuard peer enabled state (staged)',
+    description:
+      'Flips the enabled flag of an existing peer — same behaviour as the OPNsense UI button, ' +
+      'no delete/recreate, uuid preserved. For deterministic enable/disable use wireguard.peer.set ' +
+      'with an explicit `enabled` field. Unknown uuids are a no-op (toggle never creates). ' +
+      'Staged: run wireguard.service.reconfigure to activate.',
+    module: 'WireGuard',
+    riskLevel: 'write',
+    staged: true,
+    deviceCount: 1,
+    inputSchema: { uuid: { type: 'string', required: true } },
+    execute: async (ctx, input) => {
+      const res = await wg.togglePeer(ctx.client, String(input.uuid));
+      const d = dataOf(res);
+      const rejected = d !== undefined && d['result'] === 'failed';
+      return {
+        success: res.ok && !rejected,
+        applied: false,
+        details: { ...(d ?? {}), uuid: String(input.uuid) },
+        ...(rejected ? { error: 'The appliance rejected the toggle — see details' } : {}),
       };
     },
   },

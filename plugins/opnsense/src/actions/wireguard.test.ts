@@ -283,6 +283,111 @@ describe('wireguard.peer.set — in-place update (no delete/recreate)', () => {
   });
 });
 
+describe('wireguard.server.update — in-place update (no delete/recreate)', () => {
+  const SRV_UUID = 'server-uuid-1';
+
+  it('POSTs set_server/$uuid with ONLY the provided fields nested under { server }', async () => {
+    // The canned data carries the uuid so the existence guard (search_server) sees it.
+    const { client, posts, gets } = recordingClient({ data: { result: 'saved', uuid: SRV_UUID } });
+    const res = await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID, listenPort: 51999 });
+    expect(res.success).toBe(true);
+    expect(gets).toEqual(['/api/wireguard/server/search_server']);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].path).toBe(`/api/wireguard/server/set_server/${SRV_UUID}`);
+    const body = posts[0].body as { server: Record<string, unknown> };
+    expect(body.server).toEqual({ port: 51999 });
+  });
+
+  it('rotates the keypair from credentialRef (pubkey + privkey written together)', async () => {
+    const { client, posts } = recordingClient({ data: { result: 'saved', uuid: SRV_UUID } });
+    await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID, credentialRef: 'keyA' });
+    const body = posts[0].body as { server: Record<string, unknown> };
+    expect(body.server).toEqual({ pubkey: 'PUB_A', privkey: 'PRIV_A' });
+    expect(body.server).not.toHaveProperty('instance');
+  });
+
+  it('maps tunnelAddress/enabled/name to Server.xml names', async () => {
+    const { client, posts } = recordingClient({ data: { result: 'saved', uuid: SRV_UUID } });
+    await act('wireguard.server.update').execute(ctx(client), {
+      uuid: SRV_UUID,
+      name: 'renamed',
+      tunnelAddress: 'fd42:1:1:9::1/127',
+      enabled: false,
+    });
+    const body = posts[0].body as { server: Record<string, unknown> };
+    expect(body.server).toEqual({ name: 'renamed', tunneladdress: 'fd42:1:1:9::1/127', enabled: '0' });
+  });
+
+  it('refuses to POST when the server is absent (setBase would upsert a ghost)', async () => {
+    const { client, posts, gets } = recordingClient();
+    const res = await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID, listenPort: 51999 });
+    expect(res.success).toBe(false);
+    expect(gets).toHaveLength(1); // the guard ran…
+    expect(posts).toHaveLength(0); // …and blocked the POST
+  });
+
+  it('refuses to POST when the existence read itself fails', async () => {
+    const { client, posts } = recordingClient({ status: 500, data: { error: 'boom' } });
+    const res = await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID, listenPort: 51999 });
+    expect(res.success).toBe(false);
+    expect(posts).toHaveLength(0);
+  });
+
+  it('fails when no field to update is provided (no requests at all)', async () => {
+    const { client, posts, gets } = recordingClient();
+    const res = await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID });
+    expect(res.success).toBe(false);
+    expect(posts).toHaveLength(0);
+    expect(gets).toHaveLength(0);
+  });
+
+  it('fails when credentialRef names an unknown/incomplete keypair (no POST)', async () => {
+    const { client, posts, gets } = recordingClient({ data: { result: 'saved', uuid: SRV_UUID } });
+    const res = await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID, credentialRef: 'nope' });
+    expect(res.success).toBe(false);
+    expect(posts).toHaveLength(0);
+    expect(gets).toHaveLength(0); // fail fast before the guard read
+  });
+
+  it('detects the silent validation rejection (200 + result:failed → success:false)', async () => {
+    const { client, posts } = recordingClient({ data: { result: 'failed', uuid: SRV_UUID } });
+    const res = await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID, listenPort: 51999 });
+    expect(posts).toHaveLength(1);
+    expect(res.success).toBe(false);
+    expect(res.error).toBeTruthy();
+  });
+});
+
+describe('wireguard.peer.toggle / wireguard.server.toggle — flip without recreate', () => {
+  it('peer.toggle POSTs toggle_client/$uuid with an empty body and no guard reads', async () => {
+    const { client, posts, gets } = recordingClient();
+    const res = await act('wireguard.peer.toggle').execute(ctx(client), { uuid: 'peer-uuid-1' });
+    expect(res.success).toBe(true);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].path).toBe('/api/wireguard/client/toggle_client/peer-uuid-1');
+    expect(posts[0].body).toEqual({});
+    // No existence guard: toggle cannot create (toggleBase never Adds).
+    expect(gets).toHaveLength(0);
+  });
+
+  it('server.toggle POSTs toggle_server/$uuid with an empty body and no guard reads', async () => {
+    const { client, posts, gets } = recordingClient();
+    const res = await act('wireguard.server.toggle').execute(ctx(client), { uuid: 'server-uuid-1' });
+    expect(res.success).toBe(true);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].path).toBe('/api/wireguard/server/toggle_server/server-uuid-1');
+    expect(posts[0].body).toEqual({});
+    expect(gets).toHaveLength(0);
+  });
+
+  it('toggles detect the silent rejection (200 + result:failed → success:false)', async () => {
+    const { client } = recordingClient({ data: { result: 'failed' } });
+    const res = await act('wireguard.peer.toggle').execute(ctx(client), { uuid: 'peer-uuid-1' });
+    expect(res.success).toBe(false);
+    expect(res.error).toBeTruthy();
+  });
+});
+
 describe('wireguard.tunnel.verify — live runtime read', () => {
   it('reads /api/wireguard/service/show (handshake state, not gateway status)', async () => {
     const { client, gets } = recordingClient({ data: { rows: [{ 'public-key': 'PUB_A', 'latest-handshake-age': 5, 'peer-status': 'online' }] } });
