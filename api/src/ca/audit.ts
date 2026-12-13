@@ -19,7 +19,7 @@ export interface CaAuditEntry {
   /** User sub (admin side) or 'portal' / 'system' for public events. */
   actor: string;
   action: string;
-  targetType: 'wifi-cert' | 'invite';
+  targetType: 'wifi-cert' | 'invite' | 'ca';
   targetId: string;
   /** Free-form JSON context (CN, failure reason, ...). */
   detail?: Record<string, unknown>;

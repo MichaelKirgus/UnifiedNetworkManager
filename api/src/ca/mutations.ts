@@ -22,6 +22,7 @@ import { revokeCertificate } from './stepCaAdmin';
 import { enrollEapTlsClient, EnrollValidationError } from './enroll';
 import { encryptKeyPem } from './keyVault';
 import { registerLeaf } from './registry';
+import { deriveIssuerDn } from './identity';
 
 /**
  * Mirrors a successful CA revocation into revoked_serials (per-auth enforcement).
@@ -52,6 +53,7 @@ export async function recordRevokedSerial(serial: string, subject = ''): Promise
 export async function enrollWifiCert(input: Record<string, unknown>): Promise<{
   serial: string;
   cn: string;
+  issuer: string;
   notBefore: string;
   notAfter: string;
   clamped?: boolean;
@@ -91,6 +93,11 @@ export async function enrollWifiCert(input: Record<string, unknown>): Promise<{
     throw new Error(`Certificate authority sign request failed${detail}`);
   }
 
+  // Derive the issuer from the signed leaf itself — its issuer field IS the
+  // intermediate's subject DN. Ground truth, never a hardcoded literal that
+  // goes stale when the CA is renamed or re-bootstrapped.
+  const issuerDn = deriveIssuerDn(enrolled.certPem);
+
   try {
     await db.insert(wifiClientCerts).values({
       id: crypto.randomUUID(),
@@ -101,7 +108,7 @@ export async function enrollWifiCert(input: Record<string, unknown>): Promise<{
       sansJson: JSON.stringify(Array.isArray(input.sans) ? (input.sans as string[]) : []),
       keyType: typeof input.keyType === 'string' ? input.keyType : 'ec-p256',
       serial: enrolled.serial,
-      issuer: 'UNM CA Intermediate CA',
+      issuer: issuerDn,
       notBefore: enrolled.notBefore,
       notAfter: enrolled.notAfter,
       status: 'issued',
@@ -133,7 +140,7 @@ export async function enrollWifiCert(input: Record<string, unknown>): Promise<{
   await registerLeaf({
     serial: enrolled.serial,
     sans: [enrolled.subject],
-    issuer: 'UNM CA Intermediate CA',
+    issuer: issuerDn,
     notBefore: enrolled.notBefore,
     notAfter: enrolled.notAfter,
     subject: enrolled.subject,
@@ -144,6 +151,7 @@ export async function enrollWifiCert(input: Record<string, unknown>): Promise<{
   return {
     serial: enrolled.serial,
     cn: enrolled.subject,
+    issuer: issuerDn,
     notBefore: enrolled.notBefore,
     notAfter: enrolled.notAfter,
     ...(enrolled.clamped !== undefined ? { clamped: enrolled.clamped } : {}),

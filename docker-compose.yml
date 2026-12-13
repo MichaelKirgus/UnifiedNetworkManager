@@ -46,6 +46,9 @@ services:
   unm-ca:
     environment:
       - TZ=${TZ:-UTC}
+      # CA name for first-boot PKI generation (see ca/entrypoint.sh). Left empty
+      # here; the entrypoint defaults it to "UNM CA". Renaming later uses the CA tab.
+      - UNM_CA_NAME=${UNM_CA_NAME:-}
     volumes:
       - ${UNM_CA_PKI_VOLUME:-unm-ca-pki}:/pki
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca
