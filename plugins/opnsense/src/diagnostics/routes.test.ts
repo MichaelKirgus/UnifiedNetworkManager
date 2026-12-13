@@ -17,6 +17,7 @@ import { deflateRawSync } from 'node:zlib';
 import type { AxiosInstance } from 'axios';
 import type { Express } from 'express';
 import { CertificatePinningError, type DiagnosticsCaptureResult } from '@unm/plugin-sdk';
+import { parsePhpForm } from '../client/http';
 import {
   DIAGNOSTICS_TYPES,
   handleDiagnosticsRequest,
@@ -60,7 +61,8 @@ function makeDevice(script: DeviceScript = {}): { client: AxiosInstance; calls: 
   let searchIndex = 0;
   const client = {
     post: async (path: string, body?: unknown, config?: Record<string, unknown>) => {
-      calls.push({ method: 'post', path, body, config });
+      // request() form-encodes POST bodies (OPNsense getPost ignores JSON) — decode for assertions.
+      calls.push({ method: 'post', path, body: parsePhpForm(String(body ?? '')), config });
       if (script.throws !== undefined) throw script.throws;
       const canned = script.routes?.[path];
       if (canned !== undefined) return canned;
@@ -313,7 +315,7 @@ describe('handleDiagnosticsRequest — happy paths', () => {
     expect(dev.calls[0]).toMatchObject({
       method: 'post',
       path: '/api/diagnostics/ping/set/',
-      body: { ping: { settings: { hostname: '198.51.100.1', fam: 'ip', interval: 1 } } },
+      body: { ping: { settings: { hostname: '198.51.100.1', fam: 'ip', interval: '1' } } },
     });
     expect(paths(dev.calls)).toEqual([
       '/api/diagnostics/ping/set/',
@@ -354,8 +356,8 @@ describe('handleDiagnosticsRequest — happy paths', () => {
       {
         method: 'post',
         path: '/api/diagnostics/portprobe/set/',
-        body: { portprobe: { settings: { hostname: '198.51.100.1', port: 80, ipproto: 'inet', showtext: 0 } } },
-        config: { timeout: 15_000 },
+        body: { portprobe: { settings: { hostname: '198.51.100.1', port: '80', ipproto: 'inet', showtext: '0' } } },
+        config: { timeout: 15_000, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
       },
     ]); // synchronous probe — no job lifecycle
   });
@@ -467,7 +469,7 @@ describe('handleDiagnosticsRequest — happy paths', () => {
       arp: [{ ip: '198.51.100.1', mac: 'aa:bb:cc:dd:ee:ff', interface: 'igb1' }],
     });
     expect(dev.calls).toEqual([
-      { method: 'post', path: '/api/diagnostics/interface/search_arp/', body: {}, config: {} },
+      { method: 'post', path: '/api/diagnostics/interface/search_arp/', body: {}, config: { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } } },
     ]);
   });
 
@@ -496,11 +498,11 @@ describe('handleDiagnosticsRequest — happy paths', () => {
           settings: {
             interface: ['wan'],
             fam: 'any',
-            promiscuous: 0,
+            promiscuous: '0',
             protocol: 'tcp',
-            protocol_not: 0,
-            port_not: 0,
-            count: 20000,
+            protocol_not: '0',
+            port_not: '0',
+            count: '20000',
           },
         },
       },

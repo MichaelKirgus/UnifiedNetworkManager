@@ -30,6 +30,7 @@ import { deflateRawSync } from 'node:zlib';
 import type { AxiosInstance } from 'axios';
 import { runCapture, CaptureValidationError } from './capture';
 import { JobError } from './jobs';
+import { parsePhpForm } from '../client/http';
 
 const UUID = 'job-uuid-1';
 const BASE = '/api/diagnostics/packet_capture';
@@ -96,7 +97,8 @@ function makeDevice(script: DeviceScript = {}) {
   let searchIndex = 0;
   const client = {
     post: async (path: string, body?: unknown) => {
-      calls.push({ method: 'post', path, body });
+      // request() form-encodes POST bodies (OPNsense getPost ignores JSON) — decode for assertions.
+      calls.push({ method: 'post', path, body: parsePhpForm(String(body ?? '')) });
       if (path === SET_PATH) return script.create ?? ok({ result: 'ok', uuid: UUID });
       if (path === START_PATH) return script.start ?? ok({ status: 'ok' });
       if (path === STOP_PATH) return script.stop ?? ok({ status: 'ok' });
@@ -327,12 +329,12 @@ describe('runCapture — happy path', () => {
         settings: {
           interface: ['wan'],
           fam: 'any',
-          promiscuous: 0,
+          promiscuous: '0',
           protocol: 'any',
-          protocol_not: 0,
-          port_not: 0,
+          protocol_not: '0',
+          port_not: '0',
           host: '10.0.0.1',
-          count: 20_000,
+          count: '20000',
         },
       },
     });
@@ -386,12 +388,12 @@ describe('runCapture — happy path', () => {
         settings: {
           interface: ['wan'],
           fam: 'ip6',
-          promiscuous: 0,
+          promiscuous: '0',
           protocol: 'any',
-          protocol_not: 0,
-          port_not: 0,
+          protocol_not: '0',
+          port_not: '0',
           host: '2001:db8::1',
-          count: 500,
+          count: '500',
         },
       },
     });
@@ -409,9 +411,9 @@ describe('runCapture — happy path', () => {
     const dev = makeDevice({ download: downloadBody(ONE_PACKET_PCAP) });
     await runCapture(dev.client, { filter: 'host 10.0.0.1 and not port 443', interface: 'wan' });
     const settings = (setBody(dev) as { packetcapture: { settings: Record<string, unknown> } }).packetcapture.settings;
-    expect(settings).toMatchObject({ host: '10.0.0.1', port: 443, port_not: 1 });
+    expect(settings).toMatchObject({ host: '10.0.0.1', port: '443', port_not: '1' });
     expect(settings.protocol).toBe('any');
-    expect(settings.protocol_not).toBe(0);
+    expect(settings.protocol_not).toBe('0');
   });
 });
 

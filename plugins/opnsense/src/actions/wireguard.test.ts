@@ -10,14 +10,16 @@
  * precisely the class of bug behind the GWST02 outage investigation, so these
  * assertions are the pre-merge contract (no live appliance is available here).
  *
- * Route names are camelCase (Phalcon actions). The first live peer.set run
- * failed with an opaque "unknown error" because the client targeted snake_case
- * routes that 404 — the URL assertions below pin the camelCase contract.
+ * Route names are camelCase (Phalcon action names; the official API docs list
+ * the snake_case equivalents — both resolve on the appliance). The first live
+ * peer.set run failed with an opaque "unknown error" because the appliance
+ * response was dropped — the URL assertions below pin the route contract.
  *
  * Pure logic — a recording axios stand-in captures the POST bodies; no network.
  */
 import type { AxiosInstance } from 'axios';
 import { wireguardActions } from './wireguard';
+import { parsePhpForm } from '../client/http';
 import type { ActionContext, StepCredentials } from './types';
 
 /** Recording axios stand-in: captures POST(path,body) + GET(path), canned response. */
@@ -26,14 +28,16 @@ function recordingClient(
   getResponse?: { status?: number; data?: unknown },
 ): {
   client: AxiosInstance;
-  posts: { path: string; body: unknown }[];
+  posts: { path: string; body: unknown; raw: string }[];
   gets: string[];
 } {
-  const posts: { path: string; body: unknown }[] = [];
+  const posts: { path: string; body: unknown; raw: string }[] = [];
   const gets: string[] = [];
   const client = {
     post: async (path: string, body: unknown): Promise<{ status: number; data: unknown }> => {
-      posts.push({ path, body });
+      // request() form-encodes the body (OPNsense getPost ignores JSON) — decode for assertions.
+      const raw = String(body ?? '');
+      posts.push({ path, body: parsePhpForm(raw), raw });
       return { status: response.status ?? 200, data: response.data ?? { result: 'saved', uuid: 'uuid-abc' } };
     },
     get: async (path: string): Promise<{ status: number; data: unknown }> => {
@@ -107,7 +111,7 @@ describe('wireguard.server.set — OPNsense request body', () => {
       name: 's2s-tunnel',
       pubkey: 'PUB_A',
       privkey: 'PRIV_A',
-      port: 51820,
+      port: '51820', // form encoding: every value crosses the wire as a string
       tunneladdress: '10.255.0.1/30',
       enabled: '1',
     });
@@ -119,7 +123,7 @@ describe('wireguard.server.set — OPNsense request body', () => {
     const { client, posts } = recordingClient();
     await act('wireguard.server.set').execute(ctx(client), { name: 'x', tunnelAddress: 'fd42:1:1:9::1/127', credentialRef: 'keyB' });
     const body = posts[0].body as { server: Record<string, unknown> };
-    expect(body.server.port).toBe(51820);
+    expect(body.server.port).toBe('51820');
     expect(body.server.pubkey).toBe('PUB_B');
     expect(body.server.privkey).toBe('PRIV_B');
     expect(body.server.tunneladdress).toBe('fd42:1:1:9::1/127');
@@ -164,9 +168,9 @@ describe('wireguard.peer.add — OPNsense request body', () => {
       tunneladdress: ['10.10.0.0/16'],
       serveraddress: '203.0.113.2',
       server: 'srv-uuid-1',
-      serverport: 51820,
+      serverport: '51820',
       psk: 'SHARED_PSK_B64=',
-      keepalive: 25,
+      keepalive: '25',
     });
     // `endpoint` is volatile on the Client model (OPNsense derives it) — never send it.
     expect(body.configbuilder).not.toHaveProperty('endpoint');
@@ -242,6 +246,19 @@ describe('wireguard.peer.set — in-place update (no delete/recreate)', () => {
     expect(body.client).toEqual({ psk: 'SHARED_PSK_B64=', servers: 'srv-1,srv-3' });
   });
 
+  it('POSTs the body form-encoded in PHP bracket notation, never JSON', async () => {
+    // OPNsense reads POST bodies through PHP $_POST — a JSON body is invisible
+    // to getPost() and every model write silently no-ops (opnsense/core#7313).
+    const { client, posts } = recordingClient(
+      { data: { result: 'saved', uuid: PEER_UUID } },
+      peersListResponse(PEER_UUID, { 'srv-1': 1 }),
+    );
+    const res = await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, pskRef: 'psk' });
+    expect(res.success).toBe(true);
+    expect(posts[0].raw).toBe('client[psk]=SHARED_PSK_B64%3D&client[servers]=srv-1');
+    expect(posts[0].raw.startsWith('{')).toBe(false);
+  });
+
   it('writes the remote pubkey from credentialRef (key rotation without recreate)', async () => {
     const { client, posts } = recordingClient(
       { data: { result: 'saved', uuid: PEER_UUID } },
@@ -272,9 +289,9 @@ describe('wireguard.peer.set — in-place update (no delete/recreate)', () => {
     expect(body.client).toEqual({
       name: 'renamed',
       serveraddress: '203.0.113.9',
-      serverport: 51830,
+      serverport: '51830',
       tunneladdress: ['::/0'],
-      keepalive: 25,
+      keepalive: '25',
       enabled: '0',
       servers: 'srv-1',
     });
@@ -362,8 +379,8 @@ describe('wireguard.peer.set — in-place update (no delete/recreate)', () => {
   });
 
   it('captures httpStatus + body excerpt when the appliance returns non-2xx', async () => {
-    // The original failure mode: a 404 (snake_case route) surfaced only as
-    // "unknown error" because the response was dropped. Now it is captured.
+    // The original failure mode: a non-2xx surfaced only as "unknown error"
+    // because the response was dropped. Now status + body excerpt are captured.
     const { client, posts } = recordingClient(
       { status: 404, data: { status: 'error', messages: ['No route found'] } },
       peersListResponse(PEER_UUID, { 'srv-1': 1 }),
@@ -390,7 +407,7 @@ describe('wireguard.server.update — in-place update (no delete/recreate)', () 
     expect(posts).toHaveLength(1);
     expect(posts[0].path).toBe(`/api/wireguard/server/setServer/${SRV_UUID}`);
     const body = posts[0].body as { server: Record<string, unknown> };
-    expect(body.server).toEqual({ port: 51999 });
+    expect(body.server).toEqual({ port: '51999' });
   });
 
   it('rotates the keypair from credentialRef (pubkey + privkey written together)', async () => {
@@ -461,6 +478,7 @@ describe('wireguard.peer.toggle / wireguard.server.toggle — flip without recre
     expect(posts).toHaveLength(1);
     expect(posts[0].path).toBe('/api/wireguard/client/toggleClient/peer-uuid-1');
     expect(posts[0].body).toEqual({});
+    expect(posts[0].raw).toBe(''); // empty body — never "{}"
     // No existence guard: toggle cannot create (toggleBase never Adds).
     expect(gets).toHaveLength(0);
   });
@@ -472,6 +490,7 @@ describe('wireguard.peer.toggle / wireguard.server.toggle — flip without recre
     expect(posts).toHaveLength(1);
     expect(posts[0].path).toBe('/api/wireguard/server/toggleServer/server-uuid-1');
     expect(posts[0].body).toEqual({});
+    expect(posts[0].raw).toBe(''); // empty body — never "{}"
     expect(gets).toHaveLength(0);
   });
 

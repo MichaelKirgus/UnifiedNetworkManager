@@ -85,8 +85,70 @@ export function createClient(
 }
 
 /**
+ * Serializes a nested body object into PHP `$_POST` bracket notation:
+ * `{ client: { psk: 'x' } }` → `client[psk]=x`, arrays → `client[list][0]=a`.
+ *
+ * OPNsense reads POST bodies through Phalcon's `getPost()` (PHP `$_POST`
+ * semantics), which is populated ONLY for form-urlencoded/multipart bodies —
+ * a JSON body is invisible to it and every model write silently no-ops or
+ * fails (opnsense/core#7313; the curated dadl-registry opnsense.dadl warns
+ * about exactly this). Every POST therefore goes out form-encoded.
+ */
+export function toPhpForm(data: unknown): string {
+  if (data === null || data === undefined || typeof data !== 'object') return '';
+  const parts: string[] = [];
+  const walk = (prefix: string, value: unknown): void => {
+    if (value === undefined || value === null) return;
+    if (Array.isArray(value)) {
+      value.forEach((v, i) => walk(prefix ? `${prefix}[${i}]` : `${i}`, v));
+    } else if (typeof value === 'object') {
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        walk(prefix ? `${prefix}[${k}]` : k, v);
+      }
+    } else {
+      // PHP casts 'false' (non-empty string) to TRUE — booleans must cross
+      // the wire as '1'/'0', the OPNsense BooleanField contract.
+      const s = typeof value === 'boolean' ? (value ? '1' : '0') : String(value);
+      parts.push(`${prefix}=${encodeURIComponent(s)}`);
+    }
+  };
+  walk('', data);
+  return parts.join('&');
+}
+
+/**
+ * Inverse of toPhpForm: parses a form-encoded body back into a nested object
+ * (bracket keys → objects/arrays). Values are always strings — form semantics;
+ * the appliance casts them per model field type. Used by the unit tests to
+ * assert the wire format and to inspect captured POST bodies.
+ */
+export function parsePhpForm(body: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of new URLSearchParams(body)) {
+    const keys = k.replace(/\]/g, '').split('[').filter((s) => s.length > 0);
+    if (keys.length === 0) continue;
+    let cur = out as Record<string, unknown>;
+    for (let i = 0; i < keys.length - 1; i++) {
+      const key = keys[i];
+      const nextIsIndex = /^\d+$/.test(keys[i + 1]);
+      const existing = cur[key];
+      if (existing === undefined || existing === null || typeof existing !== 'object') {
+        cur[key] = nextIsIndex ? [] : {};
+      }
+      cur = cur[key] as Record<string, unknown>;
+    }
+    const last = keys[keys.length - 1];
+    if (Array.isArray(cur)) cur[Number(last)] = v;
+    else cur[last] = v;
+  }
+  return out;
+}
+
+/**
  * Executes one OPNsense API call. `path` is the full `/api/...` path (path
- * params already interpolated). GET sends `query`; POST sends a JSON body.
+ * params already interpolated). GET sends `query`; POST sends a
+ * form-urlencoded body in PHP bracket notation (see toPhpForm — JSON bodies
+ * are invisible to OPNsense's getPost()).
  * Never throws for HTTP-level failures — those come back as `{ ok:false }`.
  */
 export async function request<T = unknown>(
@@ -109,7 +171,11 @@ export async function request<T = unknown>(
     }
     response = await client.get<T>(path, { params: cleanQuery, ...config });
   } else {
-    response = await client.post<T>(path, bodyOrQuery ?? {}, config);
+    // Form-encoded PHP bracket notation — OPNsense's getPost() ignores JSON.
+    response = await client.post<T>(path, toPhpForm(bodyOrQuery), {
+      ...config,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
   }
 
   return {
@@ -124,7 +190,7 @@ export function get<T = unknown>(client: AxiosInstance, path: string, query?: Re
   return request(client, 'get', path, query, options);
 }
 
-/** Convenience wrapper for POST calls (JSON body). */
+/** Convenience wrapper for POST calls (form-urlencoded body, see toPhpForm). */
 export function post<T = unknown>(client: AxiosInstance, path: string, body?: unknown, options?: RequestOptions): Promise<OpnsenseApiResult<T>> {
   return request(client, 'post', path, body, options);
 }

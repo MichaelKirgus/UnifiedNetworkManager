@@ -25,6 +25,7 @@
 import type { AxiosInstance } from 'axios';
 import { runPing, runPortCheck, runTraceroute, runDnsCheck, runRouteLookup } from './probes';
 import { JobError } from './jobs';
+import { parsePhpForm } from '../client/http';
 
 const UUID = 'job-uuid-1';
 const HOST = '198.51.100.1';
@@ -98,7 +99,8 @@ function makeDevice(script: DeviceScript = {}): { client: AxiosInstance; calls: 
   const defaultSearch: Body[] = [ok({ total: 1, rows: [jobRow(DONE_STATS)] })];
   const client = {
     post: async (path: string, body?: unknown) => {
-      calls.push({ method: 'post', path, body });
+      // request() form-encodes POST bodies (OPNsense getPost ignores JSON) — decode for assertions.
+      calls.push({ method: 'post', path, body: parsePhpForm(String(body ?? '')) });
       if (path === '/api/diagnostics/ping/set/') return script.create ?? ok({ result: 'ok', uuid: UUID });
       if (path === `/api/diagnostics/ping/start/${UUID}`) return script.start ?? ok({ status: 'ok' });
       if (path === `/api/diagnostics/ping/stop/${UUID}`) return script.stop ?? ok({ status: 'ok' });
@@ -136,7 +138,7 @@ describe('runPing — happy path', () => {
       {
         method: 'post',
         path: '/api/diagnostics/ping/set/',
-        body: { ping: { settings: { hostname: HOST, fam: 'ip', interval: 1 } } },
+        body: { ping: { settings: { hostname: HOST, fam: 'ip', interval: '1' } } },
       },
       { method: 'post', path: `/api/diagnostics/ping/start/${UUID}`, body: {} },
       { method: 'get', path: '/api/diagnostics/ping/search_jobs/' },
@@ -205,7 +207,7 @@ describe('runPing — fam auto-detection', () => {
   it('uses fam ip6 for an IPv6 literal', async () => {
     const dev = makeDevice();
     await runPing(dev.client, { host: '2001:db8::1', count: 4 });
-    expect(setSettings(dev)).toEqual({ hostname: '2001:db8::1', fam: 'ip6', interval: 1 });
+    expect(setSettings(dev)).toEqual({ hostname: '2001:db8::1', fam: 'ip6', interval: '1' });
   });
 
   it('uses fam ip for IPv4 literals and hostnames', async () => {
@@ -474,7 +476,8 @@ function makeSyncDevice(script: SyncDeviceScript = {}): { client: AxiosInstance;
   };
   const client = {
     post: async (path: string, body?: unknown, config?: Record<string, unknown>) =>
-      serve('post', path, body, config),
+      // request() form-encodes POST bodies — decode for object assertions.
+      serve('post', path, parsePhpForm(String(body ?? '')), config),
     get: async (path: string, _cfg?: unknown, config?: Record<string, unknown>) => serve('get', path, undefined, config),
   } as unknown as AxiosInstance;
   return { client, calls };
@@ -505,8 +508,8 @@ describe('runPortCheck — scan mapping', () => {
       {
         method: 'post',
         path: PORTPROBE_SET,
-        body: { portprobe: { settings: { hostname: '198.51.100.1', port: 80, ipproto: 'inet', showtext: 0 } } },
-        config: { timeout: 15_000 },
+        body: { portprobe: { settings: { hostname: '198.51.100.1', port: '80', ipproto: 'inet', showtext: '0' } } },
+        config: { timeout: 15_000, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
       },
     ]);
   });
@@ -515,7 +518,7 @@ describe('runPortCheck — scan mapping', () => {
     const dev = makeSyncDevice({ routes: { [PORTPROBE_SET]: syncOk({ message: NC_SUCCEEDED, payload: '' }) } });
     await runPortCheck(dev.client, { host: '2001:db8::1', port: 443 });
     expect(dev.calls[0]?.body).toEqual({
-      portprobe: { settings: { hostname: '2001:db8::1', port: 443, ipproto: 'inet6', showtext: 0 } },
+      portprobe: { settings: { hostname: '2001:db8::1', port: '443', ipproto: 'inet6', showtext: '0' } },
     });
   });
 
@@ -650,7 +653,7 @@ describe('runTraceroute', () => {
         method: 'post',
         path: TRACEROUTE_SET,
         body: { traceroute: { settings: { hostname: 'example.com', ipproto: 'inet', protocol: 'udp' } } },
-        config: { timeout: 30_000 },
+        config: { timeout: 30_000, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
       },
     ]);
   });
@@ -787,7 +790,7 @@ describe('runDnsCheck', () => {
         method: 'post',
         path: DNS_SET,
         body: { dns: { settings: { hostname: 'example.com', server: '' } } },
-        config: { timeout: 10_000 },
+        config: { timeout: 10_000, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
       },
     ]);
   });
@@ -938,7 +941,7 @@ describe('runRouteLookup', () => {
     });
     // The whole table is returned (entries carry their own ip); the client
     // helper posts an empty query with no timeout override (default 10s).
-    expect(dev.calls).toEqual([{ method: 'post', path: SEARCH_ARP, body: {}, config: {} }]);
+    expect(dev.calls).toEqual([{ method: 'post', path: SEARCH_ARP, body: {}, config: { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } } }]);
   });
 
   it('looks up the NDP table for an IPv6 target', async () => {

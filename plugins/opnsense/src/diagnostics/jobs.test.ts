@@ -14,6 +14,7 @@
  */
 import type { AxiosInstance } from 'axios';
 import { createJobOps, pollUntil, JobError } from './jobs';
+import { parsePhpForm } from '../client/http';
 
 // --- Fake client ---------------------------------------------------------------
 
@@ -40,7 +41,8 @@ function makeClient(routes: Record<string, { status: number; data: unknown }>): 
       return routes[path] ?? notFound;
     },
     post: async (path: string, body?: unknown) => {
-      calls.push({ method: 'post', path, body });
+      // request() form-encodes POST bodies (OPNsense getPost ignores JSON) — decode for assertions.
+      calls.push({ method: 'post', path, body: parsePhpForm(String(body ?? '')) });
       return routes[path] ?? notFound;
     },
   } as unknown as AxiosInstance;
@@ -83,7 +85,7 @@ describe('createJobOps — create', () => {
     const uuid = await ops.create('ping', 'ping', { hostname: '198.51.100.1', fam: 'ip', interval: 1 });
     expect(uuid).toBe('abc-123');
     expect(calls).toEqual([
-      { method: 'post', path: '/api/diagnostics/ping/set/', body: { ping: { settings: { hostname: '198.51.100.1', fam: 'ip', interval: 1 } } } },
+      { method: 'post', path: '/api/diagnostics/ping/set/', body: { ping: { settings: { hostname: '198.51.100.1', fam: 'ip', interval: '1' } } } },
     ]);
   });
 
