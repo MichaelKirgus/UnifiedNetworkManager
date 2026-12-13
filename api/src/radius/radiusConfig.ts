@@ -240,6 +240,34 @@ function renderEapConf(): string {
     `        ca_file = ${CA_BUNDLE_IN_RADD}`,
     '        verify_depth = 2',
     '        check_crl = no',
+    // Supported-group + TLS-version policy — see docs/RADIUS-EAP-TLS.md. All of
+    // this was verified against freeradius v3.2.x source (src/main/tls.c,
+    // raddb/mods-available/eap) and the radius image's OpenSSL 3.5.10:
+    // - ecdh_curve: OMITTING it falls back to freeradius' compiled default
+    //   "prime256v1" (CONF_PARSER default in src/main/tls.c), which pins the
+    //   supported-group list to P-256. OpenSSL then rejects EC client certs on
+    //   ANY other curve at CertificateVerify (error 0A00017A "wrong curve" +
+    //   fatal illegal_parameter) — exactly the P-384 enrollment failure we hit.
+    //   Setting "group_list" alone does NOT help: ecdh_curve is applied AFTER
+    //   group_list (tls.c ~line 4802 vs ~4648) and overrides it. "" = OpenSSL's
+    //   default group list — the stock template's own value — which includes
+    //   secp384r1/secp521r1 and, on OpenSSL 3.5, X25519MLKEM768 (post-quantum
+    //   hybrid key exchange, TLS 1.3 only; negotiation verified against this
+    //   exact image).
+    // - tls_min_version "1.2": pins the compiled default (no TLS 1.0/1.1).
+    // - tls_max_version "1.3": freeradius 3.2.x defaults max to 1.2 unless set
+    //   ("we only use TLS 1.3 if it's EXPLICITLY ENABLED" — src/main/tls.c),
+    //   which downgraded the client's TLS 1.3 ClientHello. EAP-TLS is one of
+    //   the methods freeradius supports over TLS 1.3 (rlm_eap_tls passes
+    //   allow_tls13=true; stock template: "we only support TLS 1.3 for EAP-TLS,
+    //   TTLS, and PEAP"; see RFC 9190 / RFC 9427). Required for PQ hybrid KX.
+    //   Windows 11 22H2+ and current iOS use EAP-TLS 1.3 by default;
+    //   wpa_supplicant needs tls_disable_tlsv1_3=0. If a supplicant misbehaves
+    //   over 1.3, roll back to "1.2" (the stock template's recommendation) —
+    //   everything else keeps working.
+    '        ecdh_curve = ""',
+    '        tls_min_version = "1.2"',
+    '        tls_max_version = "1.3"',
     '    }',
     '}',
     '',
