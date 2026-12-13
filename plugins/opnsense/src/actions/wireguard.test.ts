@@ -492,3 +492,132 @@ describe('wireguard.tunnel.verify — live runtime read', () => {
     expect((res.details as { rows: unknown[] }).rows).toHaveLength(1);
   });
 });
+describe('wireguard.tunnel.diagnose — configured/runtime join', () => {
+  /** Per-path stub: each of the four reads gets its own canned response. */
+  function diagnoseClient(routes: Record<string, { status?: number; data?: unknown }>): AxiosInstance {
+    return {
+      get: async (path: string): Promise<{ status: number; data: unknown }> => {
+        const r = routes[path];
+        if (!r) return { status: 404, data: { message: `unrouted: ${path}` } };
+        return { status: r.status ?? 200, data: r.data ?? {} };
+      },
+    } as unknown as AxiosInstance;
+  }
+
+  const STATUS = '/api/wireguard/service/status';
+  const SHOW = '/api/wireguard/service/show';
+  const CLIENT_GET = '/api/wireguard/client/get';
+  const LIST_SERVERS = '/api/wireguard/client/listServers';
+
+  it('joins the four reads into per-peer verdicts', async () => {
+    const client = diagnoseClient({
+      [STATUS]: { data: { status: 'running' } },
+      [SHOW]: {
+        data: {
+          rows: [
+            { type: 'interface', if: 'wg1', ifname: 'HQ', 'public-key': 'SRV_PUB', 'listen-port': 51820 },
+            {
+              type: 'peer', if: 'wg1', ifname: 'HQ', name: 'peer-a', 'public-key': 'PUB_A',
+              endpoint: '203.0.113.10:51820', 'latest-handshake-age': 42,
+              'transfer-rx': 10, 'transfer-tx': 20, 'peer-status': 'online',
+            },
+          ],
+        },
+      },
+      [CLIENT_GET]: {
+        data: {
+          'peer-uuid-1': {
+            enabled: '1',
+            name: 'peer-a',
+            pubkey: 'PUB_A',
+            tunneladdress: ['10.255.0.2/32'],
+            servers: { 'srv-uuid-1': { selected: 1, value: 'HQ' } },
+          },
+        },
+      },
+      [LIST_SERVERS]: { data: { rows: [{ uuid: 'srv-uuid-1', name: 'HQ' }] } },
+    });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(true);
+    const d = res.details as {
+      peers: { verdict: string; servers: string[] }[];
+      summary: { healthy: number };
+      service: { status: string };
+    };
+    expect(d.service.status).toBe('running');
+    expect(d.peers).toHaveLength(1);
+    expect(d.peers[0].verdict).toBe('healthy');
+    expect(d.peers[0].servers).toEqual(['HQ']);
+    expect(d.summary.healthy).toBe(1);
+  });
+
+  it('service/show HTTP failure is fatal with the body diagnostic', async () => {
+    const client = diagnoseClient({ [SHOW]: { status: 500, data: { message: 'boom' } } });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('HTTP 500');
+    expect((res.details as { httpStatus: number; httpBody: string }).httpStatus).toBe(500);
+    expect((res.details as { httpBody: string }).httpBody).toContain('boom');
+  });
+
+  it('unrecognisable service/show envelope is refused, not guessed', async () => {
+    const client = diagnoseClient({ [SHOW]: { data: 'not an envelope' } });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('unrecognisable envelope');
+  });
+
+  it('peer-list failure degrades to runtime-only with a finding', async () => {
+    const client = diagnoseClient({
+      [STATUS]: { data: { status: 'running' } },
+      [SHOW]: {
+        data: {
+          rows: [
+            {
+              type: 'peer', if: 'wg1', ifname: 'HQ', name: 'peer-a', 'public-key': 'PUB_A',
+              'latest-handshake-age': 5, 'peer-status': 'online',
+            },
+          ],
+        },
+      },
+      [CLIENT_GET]: { status: 502, data: { message: 'bad gateway' } },
+      [LIST_SERVERS]: { data: { rows: [] } },
+    });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(true);
+    const d = res.details as { peers: { verdict: string; enabled: null }[]; findings: string[] };
+    expect(d.peers[0].verdict).toBe('healthy');
+    expect(d.peers[0].enabled).toBeNull();
+    expect(d.findings.join('\n')).toContain('configured peer list read failed');
+  });
+
+  it('status failure leaves service.status null with a finding', async () => {
+    const client = diagnoseClient({
+      [STATUS]: { status: 500, data: {} },
+      [SHOW]: { data: { rows: [] } },
+      [CLIENT_GET]: { data: {} },
+      [LIST_SERVERS]: { data: { rows: [] } },
+    });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(true);
+    const d = res.details as { service: { status: null }; findings: string[] };
+    expect(d.service.status).toBeNull();
+    expect(d.findings.join('\n')).toContain('service/status read failed');
+  });
+
+  it('server-list failure keeps raw uuids in the assignment display', async () => {
+    const client = diagnoseClient({
+      [STATUS]: { data: { status: 'running' } },
+      [SHOW]: { data: { rows: [] } },
+      [CLIENT_GET]: {
+        data: { 'peer-uuid-1': { enabled: '1', name: 'peer-a', pubkey: 'PUB_A', server: 'srv-uuid-1' } },
+      },
+      [LIST_SERVERS]: { status: 500, data: {} },
+    });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(true);
+    const d = res.details as { peers: { servers: string[] }[]; findings: string[] };
+    expect(d.peers[0].servers).toEqual(['srv-uuid-1']);
+    expect(d.findings.join('\n')).toContain('server list read failed');
+  });
+});

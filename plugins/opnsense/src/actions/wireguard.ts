@@ -1,4 +1,11 @@
 import * as wg from '../client/wireguard';
+import {
+  buildWgDiagnostics,
+  extractKeyedPeers,
+  extractServerNames,
+  extractShowRows,
+  isRecord,
+} from './wireguardDiagnostics';
 import { ActionDescriptor } from './types';
 
 /**
@@ -508,6 +515,74 @@ export const wireguardActions: ActionDescriptor[] = [
     execute: async (ctx) => {
       const res = await wg.reconfigureService(ctx.client);
       return { success: res.ok, applied: res.ok, details: dataOf(res) ?? {} };
+    },
+  },
+  {
+    id: 'wireguard.tunnel.diagnose',
+    label: 'Diagnose WireGuard tunnels',
+    description:
+      'Joins configured WireGuard state (servers/peers) with the live runtime state (service/show) and reports a per-peer verdict — healthy / stale / no-handshake / not-running / disabled / unconfigured — with human-readable findings. Read-only. Degrades gracefully: when the configured-state reads fail, verdicts reflect runtime state only and the gap is reported in findings.',
+    module: 'WireGuard',
+    riskLevel: 'read',
+    deviceCount: 1,
+    inputSchema: {},
+    execute: async (ctx) => {
+      const [statusRes, showRes, peersRes, serversRes] = await Promise.all([
+        wg.getServiceStatus(ctx.client),
+        wg.getServiceShow(ctx.client),
+        wg.getPeers(ctx.client),
+        wg.listServers(ctx.client),
+      ]);
+      // service/show is the core data source — without it there is nothing to
+      // interpret, so a failure here is fatal (with the #236 body-diagnostic).
+      if (!showRes.ok) {
+        return {
+          success: false,
+          error: `The appliance returned HTTP ${showRes.status} for service/show — see details.httpBody`,
+          details: { httpStatus: showRes.status, httpBody: responseExcerpt(showRes.data) },
+        };
+      }
+      const rows = extractShowRows(showRes.data);
+      if (rows === null) {
+        return {
+          success: false,
+          error: 'service/show returned an unrecognisable envelope (expected {rows: [...]}) — refusing to guess',
+          details: { httpBody: responseExcerpt(showRes.data) },
+        };
+      }
+      // The other three reads degrade independently, with a finding each.
+      const failures: string[] = [];
+      if (!statusRes.ok) {
+        failures.push(`WireGuard service/status read failed: HTTP ${statusRes.status} — service state unknown`);
+      }
+      if (!peersRes.ok) {
+        failures.push(`configured peer list read failed: HTTP ${peersRes.status} — reporting runtime state only`);
+      }
+      if (!serversRes.ok) {
+        failures.push(`WireGuard server list read failed: HTTP ${serversRes.status} — server names unavailable`);
+      }
+      let configuredPeers: Record<string, Record<string, unknown>> | null = null;
+      if (peersRes.ok) {
+        configuredPeers = extractKeyedPeers(peersRes.data);
+        if (configuredPeers === null) {
+          failures.push('configured peer list returned an unrecognisable envelope — reporting runtime state only');
+        }
+      }
+      let serverNames: Record<string, string> | null = null;
+      if (serversRes.ok) {
+        serverNames = extractServerNames(serversRes.data);
+        if (serverNames === null) {
+          failures.push('WireGuard server list returned an unrecognisable envelope — server names unavailable');
+        }
+      }
+      const result = buildWgDiagnostics({
+        serviceStatus: statusRes.ok && isRecord(statusRes.data) ? statusRes.data : null,
+        runtimeRows: rows,
+        configuredPeers,
+        serverNames,
+        failures,
+      });
+      return { success: true, details: result as unknown as Record<string, unknown> };
     },
   },
 ];
