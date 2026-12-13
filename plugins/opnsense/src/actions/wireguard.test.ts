@@ -10,6 +10,10 @@
  * precisely the class of bug behind the GWST02 outage investigation, so these
  * assertions are the pre-merge contract (no live appliance is available here).
  *
+ * Route names are camelCase (Phalcon actions). The first live peer.set run
+ * failed with an opaque "unknown error" because the client targeted snake_case
+ * routes that 404 — the URL assertions below pin the camelCase contract.
+ *
  * Pure logic — a recording axios stand-in captures the POST bodies; no network.
  */
 import type { AxiosInstance } from 'axios';
@@ -17,7 +21,10 @@ import { wireguardActions } from './wireguard';
 import type { ActionContext, StepCredentials } from './types';
 
 /** Recording axios stand-in: captures POST(path,body) + GET(path), canned response. */
-function recordingClient(response: { status?: number; data?: unknown } = {}): {
+function recordingClient(
+  response: { status?: number; data?: unknown } = {},
+  getResponse?: { status?: number; data?: unknown },
+): {
   client: AxiosInstance;
   posts: { path: string; body: unknown }[];
   gets: string[];
@@ -31,10 +38,28 @@ function recordingClient(response: { status?: number; data?: unknown } = {}): {
     },
     get: async (path: string): Promise<{ status: number; data: unknown }> => {
       gets.push(path);
-      return { status: response.status ?? 200, data: response.data ?? { rows: [] } };
+      const r = getResponse ?? response;
+      return { status: r.status ?? 200, data: r.data ?? { rows: [] } };
     },
   } as unknown as AxiosInstance;
   return { client, posts, gets };
+}
+
+/**
+ * Canned /client/get response in the live 26.x shape: entries keyed by peer
+ * uuid, each carrying the hydrated `servers` relation
+ * { <server-uuid>: { selected: 0|1, value: <server-name> }, … } — the same
+ * data the OPNsense UI uses to pre-check the instance assignment.
+ */
+function peersListResponse(peerUuid: string, selected: Record<string, 0 | 1>): { status: number; data: unknown } {
+  const relation: Record<string, { selected: number; value: string }> = {};
+  for (const [serverUuid, sel] of Object.entries(selected)) {
+    relation[serverUuid] = { selected: sel, value: `srv-name-${serverUuid}` };
+  }
+  return {
+    status: 200,
+    data: { client: { clients: { client: { [peerUuid]: { name: 'p', servers: relation } } } } },
+  };
 }
 
 /** Step credentials as the planner would inject them: namespaced keypairs + one shared PSK. */
@@ -65,7 +90,7 @@ function act(id: string) {
 }
 
 describe('wireguard.server.set — OPNsense request body', () => {
-  it('POSTs add_server with the body nested under { server } and Server.xml field names', async () => {
+  it('POSTs addServer with the body nested under { server } and Server.xml field names', async () => {
     const { client, posts } = recordingClient({ data: { result: 'saved', uuid: 'srv-uuid-1' } });
     const res = await act('wireguard.server.set').execute(ctx(client), {
       name: 's2s-tunnel',
@@ -75,7 +100,7 @@ describe('wireguard.server.set — OPNsense request body', () => {
     });
     expect(res.success).toBe(true);
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe('/api/wireguard/server/add_server');
+    expect(posts[0].path).toBe('/api/wireguard/server/addServer');
     const body = posts[0].body as { server: Record<string, unknown> };
     // Exact shape: Server.xml fields, nested under the model name 'server'.
     expect(body.server).toEqual({
@@ -115,7 +140,7 @@ describe('wireguard.server.set — OPNsense request body', () => {
 });
 
 describe('wireguard.peer.add — OPNsense request body', () => {
-  it('POSTs add_client_builder with the body nested under { configbuilder } and Client.xml field names', async () => {
+  it('POSTs addClientBuilder with the body nested under { configbuilder } and Client.xml field names', async () => {
     const { client, posts } = recordingClient({ data: { result: 'saved', uuid: 'peer-uuid-1' } });
     const res = await act('wireguard.peer.add').execute(ctx(client), {
       name: 's2s-to-B',
@@ -129,7 +154,7 @@ describe('wireguard.peer.add — OPNsense request body', () => {
     });
     expect(res.success).toBe(true);
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe('/api/wireguard/client/add_client_builder');
+    expect(posts[0].path).toBe('/api/wireguard/client/addClientBuilder');
     const body = posts[0].body as { configbuilder: Record<string, unknown> };
     // Exact shape: Client.xml fields, nested under 'configbuilder'; `server` links the parent.
     expect(body.configbuilder).toEqual({
@@ -198,31 +223,42 @@ describe('wireguard.peer.add — OPNsense request body', () => {
 describe('wireguard.peer.set — in-place update (no delete/recreate)', () => {
   const PEER_UUID = 'peer-uuid-1';
 
-  it('POSTs set_client/$uuid with ONLY the provided fields nested under { client }', async () => {
-    // The canned data carries the uuid so the existence guard sees the peer.
-    const { client, posts, gets } = recordingClient({ data: { result: 'saved', uuid: PEER_UUID } });
+  it('POSTs setClient/$uuid with ONLY the provided fields nested under { client }', async () => {
+    // The canned list response carries the peer (uuid-keyed) plus its server
+    // assignment, so the existence+assignment guard passes.
+    const { client, posts, gets } = recordingClient(
+      { data: { result: 'saved', uuid: PEER_UUID } },
+      peersListResponse(PEER_UUID, { 'srv-1': 1, 'srv-2': 0, 'srv-3': 1 }),
+    );
     const res = await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, pskRef: 'psk' });
     expect(res.success).toBe(true);
     // Existence guard ran first (list endpoint), then exactly one POST.
     expect(gets).toEqual(['/api/wireguard/client/get']);
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe(`/api/wireguard/client/set_client/${PEER_UUID}`);
+    expect(posts[0].path).toBe(`/api/wireguard/client/setClient/${PEER_UUID}`);
     const body = posts[0].body as { client: Record<string, unknown> };
-    // Partial update: only the PSK — every other field stays untouched server-side.
-    expect(body.client).toEqual({ psk: 'SHARED_PSK_B64=' });
+    // Partial update: only the PSK (+ the assignment echo; srv-2 unselected) —
+    // every other peer field stays untouched server-side.
+    expect(body.client).toEqual({ psk: 'SHARED_PSK_B64=', servers: 'srv-1,srv-3' });
   });
 
   it('writes the remote pubkey from credentialRef (key rotation without recreate)', async () => {
-    const { client, posts } = recordingClient({ data: { result: 'saved', uuid: PEER_UUID } });
+    const { client, posts } = recordingClient(
+      { data: { result: 'saved', uuid: PEER_UUID } },
+      peersListResponse(PEER_UUID, { 'srv-1': 1 }),
+    );
     await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, credentialRef: 'keyB' });
     const body = posts[0].body as { client: Record<string, unknown> };
-    expect(body.client).toEqual({ pubkey: 'PUB_B' });
+    expect(body.client).toEqual({ pubkey: 'PUB_B', servers: 'srv-1' });
     // A peer never carries a private key.
     expect(body.client).not.toHaveProperty('privkey');
   });
 
   it('maps the plain fields to Client.xml names (serveraddress/serverport/tunneladdress/keepalive/enabled)', async () => {
-    const { client, posts } = recordingClient({ data: { result: 'saved', uuid: PEER_UUID } });
+    const { client, posts } = recordingClient(
+      { data: { result: 'saved', uuid: PEER_UUID } },
+      peersListResponse(PEER_UUID, { 'srv-1': 1 }),
+    );
     await act('wireguard.peer.set').execute(ctx(client), {
       uuid: PEER_UUID,
       name: 'renamed',
@@ -240,6 +276,7 @@ describe('wireguard.peer.set — in-place update (no delete/recreate)', () => {
       tunneladdress: ['::/0'],
       keepalive: 25,
       enabled: '0',
+      servers: 'srv-1',
     });
   });
 
@@ -275,25 +312,83 @@ describe('wireguard.peer.set — in-place update (no delete/recreate)', () => {
   });
 
   it('detects the silent validation rejection (200 + result:failed → success:false)', async () => {
-    const { client, posts } = recordingClient({ data: { result: 'failed', uuid: PEER_UUID } });
+    const { client, posts } = recordingClient(
+      { data: { result: 'failed', uuid: PEER_UUID } },
+      peersListResponse(PEER_UUID, { 'srv-1': 1 }),
+    );
     const res = await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, pskRef: 'psk' });
     expect(posts).toHaveLength(1);
     expect(res.success).toBe(false); // NOT res.ok alone — the appliance said failed
     expect(res.error).toBeTruthy();
+  });
+
+  it('echoes only the SELECTED servers back (assignment preservation)', async () => {
+    // setClientAction removes the peer from every server's peers list when the
+    // POST body lacks `servers` — the action must echo the live assignment
+    // (selected servers only, comma-separated uuids) back verbatim.
+    const { client, posts } = recordingClient(
+      { data: { result: 'saved', uuid: PEER_UUID } },
+      peersListResponse(PEER_UUID, { 'srv-a': 1, 'srv-b': 0, 'srv-c': 1 }),
+    );
+    const res = await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, pskRef: 'psk' });
+    expect(res.success).toBe(true);
+    const body = posts[0].body as { client: Record<string, unknown> };
+    expect(body.client['servers']).toBe('srv-a,srv-c');
+  });
+
+  it('omits `servers` for an unassigned peer (nothing selected)', async () => {
+    const { client, posts } = recordingClient(
+      { data: { result: 'saved', uuid: PEER_UUID } },
+      peersListResponse(PEER_UUID, { 'srv-a': 0 }),
+    );
+    const res = await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, pskRef: 'psk' });
+    expect(res.success).toBe(true);
+    const body = posts[0].body as { client: Record<string, unknown> };
+    expect(body.client).toEqual({ psk: 'SHARED_PSK_B64=' });
+    expect(body.client).not.toHaveProperty('servers');
+  });
+
+  it('refuses to POST when the entry carries no parsable `servers` relation', async () => {
+    // Without the assignment we cannot echo it — posting blind would unassign
+    // the peer from its instance, so the action must fail BEFORE any POST.
+    const { client, posts } = recordingClient(
+      { data: { result: 'saved', uuid: PEER_UUID } },
+      { status: 200, data: { client: { clients: { client: { [PEER_UUID]: { name: 'p' } } } } } },
+    );
+    const res = await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, pskRef: 'psk' });
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/servers/);
+    expect(posts).toHaveLength(0);
+  });
+
+  it('captures httpStatus + body excerpt when the appliance returns non-2xx', async () => {
+    // The original failure mode: a 404 (snake_case route) surfaced only as
+    // "unknown error" because the response was dropped. Now it is captured.
+    const { client, posts } = recordingClient(
+      { status: 404, data: { status: 'error', messages: ['No route found'] } },
+      peersListResponse(PEER_UUID, { 'srv-1': 1 }),
+    );
+    const res = await act('wireguard.peer.set').execute(ctx(client), { uuid: PEER_UUID, pskRef: 'psk' });
+    expect(res.success).toBe(false);
+    expect(posts).toHaveLength(1);
+    const details = res.details as Record<string, unknown>;
+    expect(details['httpStatus']).toBe(404);
+    expect(String(details['httpBody'])).toContain('No route found');
+    expect(res.error).toMatch(/HTTP 404/);
   });
 });
 
 describe('wireguard.server.update — in-place update (no delete/recreate)', () => {
   const SRV_UUID = 'server-uuid-1';
 
-  it('POSTs set_server/$uuid with ONLY the provided fields nested under { server }', async () => {
-    // The canned data carries the uuid so the existence guard (search_server) sees it.
+  it('POSTs setServer/$uuid with ONLY the provided fields nested under { server }', async () => {
+    // The canned data carries the uuid so the existence guard (searchServer) sees it.
     const { client, posts, gets } = recordingClient({ data: { result: 'saved', uuid: SRV_UUID } });
     const res = await act('wireguard.server.update').execute(ctx(client), { uuid: SRV_UUID, listenPort: 51999 });
     expect(res.success).toBe(true);
-    expect(gets).toEqual(['/api/wireguard/server/search_server']);
+    expect(gets).toEqual(['/api/wireguard/server/searchServer']);
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe(`/api/wireguard/server/set_server/${SRV_UUID}`);
+    expect(posts[0].path).toBe(`/api/wireguard/server/setServer/${SRV_UUID}`);
     const body = posts[0].body as { server: Record<string, unknown> };
     expect(body.server).toEqual({ port: 51999 });
   });
@@ -359,23 +454,23 @@ describe('wireguard.server.update — in-place update (no delete/recreate)', () 
 });
 
 describe('wireguard.peer.toggle / wireguard.server.toggle — flip without recreate', () => {
-  it('peer.toggle POSTs toggle_client/$uuid with an empty body and no guard reads', async () => {
+  it('peer.toggle POSTs toggleClient/$uuid with an empty body and no guard reads', async () => {
     const { client, posts, gets } = recordingClient();
     const res = await act('wireguard.peer.toggle').execute(ctx(client), { uuid: 'peer-uuid-1' });
     expect(res.success).toBe(true);
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe('/api/wireguard/client/toggle_client/peer-uuid-1');
+    expect(posts[0].path).toBe('/api/wireguard/client/toggleClient/peer-uuid-1');
     expect(posts[0].body).toEqual({});
     // No existence guard: toggle cannot create (toggleBase never Adds).
     expect(gets).toHaveLength(0);
   });
 
-  it('server.toggle POSTs toggle_server/$uuid with an empty body and no guard reads', async () => {
+  it('server.toggle POSTs toggleServer/$uuid with an empty body and no guard reads', async () => {
     const { client, posts, gets } = recordingClient();
     const res = await act('wireguard.server.toggle').execute(ctx(client), { uuid: 'server-uuid-1' });
     expect(res.success).toBe(true);
     expect(posts).toHaveLength(1);
-    expect(posts[0].path).toBe('/api/wireguard/server/toggle_server/server-uuid-1');
+    expect(posts[0].path).toBe('/api/wireguard/server/toggleServer/server-uuid-1');
     expect(posts[0].body).toEqual({});
     expect(gets).toHaveLength(0);
   });

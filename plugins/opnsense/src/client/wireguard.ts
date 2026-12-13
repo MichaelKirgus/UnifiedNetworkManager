@@ -5,98 +5,115 @@ import { get, post, OpnsenseApiResult } from './http';
  * WireGuard module: servers (tunnels), peers/clients, general settings and the
  * wireguard service. Docs: development/api/core/wireguard.html.
  *
+ * ROUTE NAMES ARE CAMELCASE — they are the Phalcon controller action names
+ * (getClient, setClient, searchServer, …). Snake_case variants 404, and the
+ * 404 body is easy to miss: the first live peer.set run failed with an opaque
+ * "unknown error" because every write route here was snake_case. GET-only
+ * routes that look fine (`/client/get`, `/service/show`) are single words.
+ *
  * Key material is NOT generated here — key pairs are provisioned by the
  * secrets provider plugin and arrive as step credentials; this client only
  * writes them to the appliance (server.set / peer.add). The appliance's own
- * `key_pair` endpoint exists but is intentionally unused so all key material
+ * `keyPair` endpoint exists but is intentionally unused so all key material
  * stays in the UNM backend.
  */
 
 // --- Servers -------------------------------------------------------------------
 
-/** GET /api/wireguard/server/list_servers — all wireguard servers. */
+/**
+ * GET /api/wireguard/client/listServers — all wireguard servers (uuid+name rows).
+ * NOTE: despite the name this route lives on the CLIENT controller, not the
+ * server one — /server/list_servers 404s (that was the servers.read 502).
+ */
 export function listServers(client: AxiosInstance): Promise<OpnsenseApiResult> {
-  return get(client, '/api/wireguard/server/list_servers');
+  return get(client, '/api/wireguard/client/listServers');
 }
 
-/** GET /api/wireguard/server/get_server/$uuid — one server (or the first when uuid omitted). */
+/** GET /api/wireguard/server/getServer/$uuid — one server (or the first when uuid omitted). */
 export function getServer(client: AxiosInstance, uuid?: string): Promise<OpnsenseApiResult> {
-  return get(client, `/api/wireguard/server/get_server${uuid ? `/${encodeURIComponent(uuid)}` : ''}`);
+  return get(client, `/api/wireguard/server/getServer${uuid ? `/${encodeURIComponent(uuid)}` : ''}`);
 }
 
-/** GET /api/wireguard/server/search_server — search servers (rows[]). */
+/** GET /api/wireguard/server/searchServer — search servers (rows[]). */
 export function searchServers(client: AxiosInstance, query?: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return get(client, '/api/wireguard/server/search_server', query);
+  return get(client, '/api/wireguard/server/searchServer', query);
 }
 
 /**
- * POST /api/wireguard/server/add_server — add a server (staged).
+ * POST /api/wireguard/server/addServer — add a server (staged).
  * OPNsense's addBase() reads the body from POST[post_field], where post_field is
  * the model name ('server'), so the object must be nested: { server: {…} }.
  */
 export function addServer(client: AxiosInstance, server: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, '/api/wireguard/server/add_server', { server });
+  return post(client, '/api/wireguard/server/addServer', { server });
 }
 
-/** POST /api/wireguard/server/set_server/$uuid — update a server (staged). Body: { server: {…} }. */
+/** POST /api/wireguard/server/setServer/$uuid — update a server (staged). Body: { server: {…} }. */
 export function setServer(client: AxiosInstance, uuid: string, server: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/server/set_server/${encodeURIComponent(uuid)}`, { server });
+  return post(client, `/api/wireguard/server/setServer/${encodeURIComponent(uuid)}`, { server });
 }
 
-/** POST /api/wireguard/server/del_server/$uuid — delete a server (staged). */
+/** POST /api/wireguard/server/delServer/$uuid — delete a server (staged). */
 export function deleteServer(client: AxiosInstance, uuid: string): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/server/del_server/${encodeURIComponent(uuid)}`, {});
+  return post(client, `/api/wireguard/server/delServer/${encodeURIComponent(uuid)}`, {});
 }
 
-/** POST /api/wireguard/server/toggle_server/$uuid — enable/disable a server (staged). */
+/** POST /api/wireguard/server/toggleServer/$uuid — enable/disable a server (staged). */
 export function toggleServer(client: AxiosInstance, uuid: string): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/server/toggle_server/${encodeURIComponent(uuid)}`, {});
+  return post(client, `/api/wireguard/server/toggleServer/${encodeURIComponent(uuid)}`, {});
 }
 
 // --- Peers / clients ---------------------------------------------------------------
 
-/** GET /api/wireguard/client/get — all peers across servers. */
+/** GET /api/wireguard/client/get — all peers across servers (entries keyed by uuid). */
 export function getPeers(client: AxiosInstance): Promise<OpnsenseApiResult> {
   return get(client, '/api/wireguard/client/get');
 }
 
-/** GET /api/wireguard/client/get_client/$uuid — one peer (or the first when uuid omitted). */
+/** GET /api/wireguard/client/getClient/$uuid — one peer (or the first when uuid omitted). */
 export function getPeer(client: AxiosInstance, uuid?: string): Promise<OpnsenseApiResult> {
-  return get(client, `/api/wireguard/client/get_client${uuid ? `/${encodeURIComponent(uuid)}` : ''}`);
+  return get(client, `/api/wireguard/client/getClient${uuid ? `/${encodeURIComponent(uuid)}` : ''}`);
 }
 
-/** GET /api/wireguard/client/search_client — search peers (rows[]). */
+/** GET /api/wireguard/client/searchClient — search peers (rows[]). */
 export function searchPeers(client: AxiosInstance, query?: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return get(client, '/api/wireguard/client/search_client', query);
+  return get(client, '/api/wireguard/client/searchClient', query);
 }
 
 /**
- * POST /api/wireguard/client/add_client_builder — add a peer (staged).
+ * POST /api/wireguard/client/addClientBuilder — add a peer (staged).
  * The builder endpoint reads POST['configbuilder'] and links the new peer to
  * configbuilder.server (a server uuid), so the peer object is nested there.
  */
 export function addPeer(client: AxiosInstance, peer: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, '/api/wireguard/client/add_client_builder', { configbuilder: peer });
+  return post(client, '/api/wireguard/client/addClientBuilder', { configbuilder: peer });
 }
 
-/** POST /api/wireguard/client/set_client/$uuid — update a peer (staged). Body: { client: {…} }. */
+/**
+ * POST /api/wireguard/client/setClient/$uuid — update a peer (staged).
+ * Body: { client: {…} }. IMPORTANT: setClientAction syncs the peer's server
+ * assignment from POST['client']['servers'] (comma-separated server uuids, a
+ * volatile ModelRelationField). A body WITHOUT that field unassigns the peer
+ * from every WireGuard instance — callers must echo the peer's current
+ * assignment (the `servers` relation of the list read) to keep it intact.
+ */
 export function setPeer(client: AxiosInstance, uuid: string, peer: Record<string, unknown>): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/client/set_client/${encodeURIComponent(uuid)}`, { client: peer });
+  return post(client, `/api/wireguard/client/setClient/${encodeURIComponent(uuid)}`, { client: peer });
 }
 
-/** POST /api/wireguard/client/del_client/$uuid — delete a peer (staged). */
+/** POST /api/wireguard/client/delClient/$uuid — delete a peer (staged). */
 export function deletePeer(client: AxiosInstance, uuid: string): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/client/del_client/${encodeURIComponent(uuid)}`, {});
+  return post(client, `/api/wireguard/client/delClient/${encodeURIComponent(uuid)}`, {});
 }
 
-/** POST /api/wireguard/client/toggle_client/$uuid — enable/disable a peer (staged). */
+/** POST /api/wireguard/client/toggleClient/$uuid — enable/disable a peer (staged). */
 export function togglePeer(client: AxiosInstance, uuid: string): Promise<OpnsenseApiResult> {
-  return post(client, `/api/wireguard/client/toggle_client/${encodeURIComponent(uuid)}`, {});
+  return post(client, `/api/wireguard/client/toggleClient/${encodeURIComponent(uuid)}`, {});
 }
 
-/** GET /api/wireguard/client/get_server_info/$uuid — server info incl. its public key (for peer wiring). */
+/** GET /api/wireguard/client/getServerInfo/$uuid — server info incl. its public key (for peer wiring). */
 export function getServerInfo(client: AxiosInstance, uuid?: string): Promise<OpnsenseApiResult> {
-  return get(client, `/api/wireguard/client/get_server_info${uuid ? `/${encodeURIComponent(uuid)}` : ''}`);
+  return get(client, `/api/wireguard/client/getServerInfo${uuid ? `/${encodeURIComponent(uuid)}` : ''}`);
 }
 
 // --- General + service -----------------------------------------------------------------
