@@ -527,23 +527,43 @@ export const wireguardActions: ActionDescriptor[] = [
     deviceCount: 1,
     inputSchema: {},
     execute: async (ctx) => {
+      // Transport-level rejections (timeout, ECONNREFUSED) must degrade like
+      // HTTP-level failures: the http client pins validateStatus so non-2xx
+      // never rejects, but axios still rejects on transport errors — without
+      // this wrapper a single slow read would sink the whole diagnose via
+      // Promise.all, contradicting the action's own degradation contract.
+      interface SettledRead { ok: boolean; status: number; data: unknown; transportError?: string }
+      const settle = async (p: Promise<{ ok: boolean; status: number; data: unknown }>): Promise<SettledRead> => {
+        try {
+          return await p;
+        } catch (e) {
+          return { ok: false, status: 0, data: null, transportError: e instanceof Error ? e.message : String(e) };
+        }
+      };
+      const readLabel = (r: SettledRead, what: string): string =>
+        r.transportError !== undefined
+          ? `${what} read failed (transport): ${r.transportError}`
+          : `${what} read failed: HTTP ${r.status}`;
       const [statusRes, showRes, peersRes, serversRes] = await Promise.all([
-        wg.getServiceStatus(ctx.client),
-        wg.getServiceShow(ctx.client),
-        wg.getPeers(ctx.client),
-        wg.listServers(ctx.client),
+        settle(wg.getServiceStatus(ctx.client)),
+        settle(wg.getServiceShow(ctx.client)),
+        settle(wg.getPeers(ctx.client)),
+        settle(wg.listServers(ctx.client)),
       ]);
       // service/show is the core data source — without it there is nothing to
       // interpret, so a failure here is fatal (with the #236 body-diagnostic).
       if (!showRes.ok) {
         return {
           success: false,
-          error: `The appliance returned HTTP ${showRes.status} for service/show — see details.httpBody`,
+          error:
+            showRes.transportError !== undefined
+              ? `WireGuard service/show read failed (transport): ${showRes.transportError}`
+              : `The appliance returned HTTP ${showRes.status} for service/show — see details.httpBody`,
           details: { httpStatus: showRes.status, httpBody: responseExcerpt(showRes.data) },
         };
       }
-      const rows = extractShowRows(showRes.data);
-      if (rows === null) {
+      const rawRows = extractShowRows(showRes.data);
+      if (rawRows === null) {
         return {
           success: false,
           error: 'service/show returned an unrecognisable envelope (expected {rows: [...]}) — refusing to guess',
@@ -552,14 +572,24 @@ export const wireguardActions: ActionDescriptor[] = [
       }
       // The other three reads degrade independently, with a finding each.
       const failures: string[] = [];
+      const rows = rawRows.filter((r): r is Record<string, unknown> => isRecord(r));
+      const skipped = rawRows.length - rows.length;
+      if (skipped > 0) {
+        failures.push(`${skipped} service/show row(s) were not objects — skipped`);
+      }
+      let serviceStatus: Record<string, unknown> | null = null;
       if (!statusRes.ok) {
-        failures.push(`WireGuard service/status read failed: HTTP ${statusRes.status} — service state unknown`);
+        failures.push(`${readLabel(statusRes, 'WireGuard service/status')} — service state unknown`);
+      } else if (isRecord(statusRes.data)) {
+        serviceStatus = statusRes.data;
+      } else {
+        failures.push('WireGuard service/status returned an unrecognisable envelope — service state unknown');
       }
       if (!peersRes.ok) {
-        failures.push(`configured peer list read failed: HTTP ${peersRes.status} — reporting runtime state only`);
+        failures.push(`${readLabel(peersRes, 'configured peer list')} — reporting runtime state only`);
       }
       if (!serversRes.ok) {
-        failures.push(`WireGuard server list read failed: HTTP ${serversRes.status} — server names unavailable`);
+        failures.push(`${readLabel(serversRes, 'WireGuard server list')} — server names unavailable`);
       }
       let configuredPeers: Record<string, Record<string, unknown>> | null = null;
       if (peersRes.ok) {
@@ -576,7 +606,7 @@ export const wireguardActions: ActionDescriptor[] = [
         }
       }
       const result = buildWgDiagnostics({
-        serviceStatus: statusRes.ok && isRecord(statusRes.data) ? statusRes.data : null,
+        serviceStatus,
         runtimeRows: rows,
         configuredPeers,
         serverNames,

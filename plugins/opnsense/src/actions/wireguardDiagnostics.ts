@@ -120,6 +120,12 @@ function pickStr(rec: Record<string, unknown>, ...keys: string[]): string | null
   return null;
 }
 
+/** Join-key normalisation: base64 keys can carry trailing whitespace from
+ *  dump parsing on either side of the join; trim both, empty → null. */
+function trimOrNull(s: string | null): string | null {
+  return s !== null ? s.trim() || null : null;
+}
+
 function pickNum(rec: Record<string, unknown>, ...keys: string[]): number | null {
   for (const k of keys) {
     const v = rec[k];
@@ -227,7 +233,7 @@ function parseRow(rec: Record<string, unknown>): ParsedRow {
     if: pickStr(rec, 'if', 'interface'),
     ifname: pickStr(rec, 'ifname'),
     name: pickStr(rec, 'name'),
-    publicKey: pickStr(rec, 'public-key', 'public_key', 'pubkey'),
+    publicKey: trimOrNull(pickStr(rec, 'public-key', 'public_key', 'pubkey')),
     endpoint: pickStr(rec, 'endpoint'),
     latestHandshakeAge: pickNum(rec, 'latest-handshake-age', 'latest_handshake_age'),
     // NOTE: the firmware sends a 'Y-m-d H:i:s' string here despite the name.
@@ -271,7 +277,10 @@ function serverAssignment(
       if (!selected) continue;
       out.push(str(v.value) ?? serverNames?.[uuid] ?? uuid);
     }
-    return out.length > 0 ? out : null;
+    // An all-unselected relation is an inconsistent-but-possible shape: fall
+    // through to the comma-separated `server` field rather than losing the
+    // assignment information.
+    if (out.length > 0) return out;
   }
   const list = strList(p.server) ?? strList(p.servers);
   if (list === null) return null;
@@ -325,13 +334,19 @@ export function buildWgDiagnostics(input: WgDiagnosticsInput): WgDiagnosticsResu
   // --- service block ---
   const serviceStatus = input.serviceStatus !== null ? pickStr(input.serviceStatus, 'status') : null;
   const serviceMessage = input.serviceStatus !== null ? pickStr(input.serviceStatus, 'message', 'msg') : null;
-  if (serviceStatus === 'stopped') {
+  if (serviceStatus === 'running') {
+    // Expected state — no finding.
+  } else if (serviceStatus === 'stopped') {
     findings.push('WireGuard service is stopped — no runtime tunnel state is expected');
   } else if (serviceStatus === 'disabled') {
     findings.push('WireGuard service is disabled in the appliance configuration');
   } else if (serviceStatus === 'unknown') {
     findings.push('WireGuard service status could not be classified by the appliance');
-  } else if (serviceStatus === null) {
+  } else if (serviceStatus !== null) {
+    findings.push(`unrecognised WireGuard service status '${serviceStatus}' — passed through uninterpreted`);
+  } else if (input.serviceStatus !== null) {
+    findings.push('WireGuard service status field missing from the response — see failure notes');
+  } else {
     findings.push('WireGuard service status unavailable — see failure notes');
   }
 
@@ -392,7 +407,7 @@ export function buildWgDiagnostics(input: WgDiagnosticsInput): WgDiagnosticsResu
       if (!isRecord(p)) continue;
       summary.configuredPeers += 1;
       const name = pickStr(p, 'name');
-      const pubkey = pickStr(p, 'pubkey', 'public-key', 'public_key');
+      const pubkey = trimOrNull(pickStr(p, 'pubkey', 'public-key', 'public_key'));
       const enabled = p.enabled === '1' || p.enabled === 1 || p.enabled === true;
       if (enabled) summary.enabledPeers += 1;
       const serverDisplay = serverAssignment(p, input.serverNames);
@@ -407,6 +422,9 @@ export function buildWgDiagnostics(input: WgDiagnosticsInput): WgDiagnosticsResu
         verdict = 'disabled';
         if (rowsForPeer.length > 0) {
           notes.push('disabled in configuration but has runtime state — config/runtime drift');
+          findings.push(
+            `peer '${displayName(name, pubkey, uuid)}': disabled in configuration but has runtime state — config/runtime drift`,
+          );
         }
       } else if (rowsForPeer.length === 0) {
         verdict = 'not-running';
@@ -486,6 +504,22 @@ export function buildWgDiagnostics(input: WgDiagnosticsInput): WgDiagnosticsResu
       const best = bestRow(rows2);
       const verdict = verdictFromRow(best, notes);
       const runtimeName = rows2.find((r) => r.name !== null)?.name ?? null;
+      // Degraded mode still reports unhealthy peers in findings — an operator
+      // reading only findings must not miss a broken tunnel.
+      const label = displayName(runtimeName, pubkey, pubkey);
+      if (verdict === 'stale') {
+        const agePart =
+          best.latestHandshakeAge !== null
+            ? ` — last seen ${best.latestHandshakeAge}s ago (> ${WG_STALE_AFTER_S}s)`
+            : '';
+        findings.push(
+          `peer '${label}'${best.ifname !== null ? ` (${best.ifname})` : ''}: stale handshake${agePart}`,
+        );
+      } else if (verdict === 'no-handshake') {
+        findings.push(
+          `peer '${label}': no handshake recorded — tunnel has never come up (check endpoint, PSK and AllowedIPs on both sides)`,
+        );
+      }
       peers.push({
         name: runtimeName,
         pubkey,

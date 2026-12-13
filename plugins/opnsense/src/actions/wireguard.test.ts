@@ -621,3 +621,94 @@ describe('wireguard.tunnel.diagnose — configured/runtime join', () => {
     expect(d.findings.join('\n')).toContain('server list read failed');
   });
 });
+
+describe('wireguard.tunnel.diagnose — transport + malformed-input handling', () => {
+  const STATUS = '/api/wireguard/service/status';
+  const SHOW = '/api/wireguard/service/show';
+  const CLIENT_GET = '/api/wireguard/client/get';
+  const LIST_SERVERS = '/api/wireguard/client/listServers';
+
+  function routesClient(
+    routes: Record<string, { status?: number; data?: unknown }>,
+    throwOn?: Record<string, string>,
+  ): AxiosInstance {
+    return {
+      get: async (path: string): Promise<{ status: number; data: unknown }> => {
+        if (throwOn && path in throwOn) throw new Error(throwOn[path]);
+        const r = routes[path];
+        if (!r) return { status: 404, data: { message: `unrouted: ${path}` } };
+        return { status: r.status ?? 200, data: r.data ?? {} };
+      },
+    } as unknown as AxiosInstance;
+  }
+
+  it('transport rejection on a secondary read degrades with a finding', async () => {
+    const client = routesClient(
+      {
+        [STATUS]: { data: { status: 'running' } },
+        [SHOW]: {
+          data: {
+            rows: [
+              {
+                type: 'peer', if: 'wg1', ifname: 'HQ', name: 'peer-a', 'public-key': 'PUB_A',
+                'latest-handshake-age': 5, 'peer-status': 'online',
+              },
+            ],
+          },
+        },
+        [LIST_SERVERS]: { data: { rows: [] } },
+      },
+      { [CLIENT_GET]: 'ECONNREFUSED' },
+    );
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(true);
+    const d = res.details as { peers: { verdict: string }[]; findings: string[] };
+    expect(d.peers[0].verdict).toBe('healthy');
+    expect(d.findings.join('\n')).toContain('read failed (transport): ECONNREFUSED');
+  });
+
+  it('transport rejection on service/show is fatal', async () => {
+    const client = routesClient({}, { [SHOW]: 'timeout of 30000ms exceeded' });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('transport');
+    expect(res.error).toContain('timeout');
+  });
+
+  it('ok-but-malformed server list degrades with a finding', async () => {
+    const client = routesClient({
+      [STATUS]: { data: { status: 'running' } },
+      [SHOW]: { data: { rows: [] } },
+      [CLIENT_GET]: { data: {} },
+      [LIST_SERVERS]: { data: 'not an envelope' },
+    });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(true);
+    const d = res.details as { findings: string[] };
+    expect(d.findings.join('\n')).toContain('server list returned an unrecognisable envelope');
+  });
+
+  it('non-object rows in service/show are skipped with a finding', async () => {
+    const client = routesClient({
+      [STATUS]: { data: { status: 'running' } },
+      [SHOW]: {
+        data: {
+          rows: [
+            null,
+            { type: 'peer', if: 'wg1', 'public-key': 'PUB_A', 'latest-handshake-age': 5, 'peer-status': 'online' },
+            42,
+          ],
+        },
+      },
+      [CLIENT_GET]: { data: {} },
+      [LIST_SERVERS]: { data: { rows: [] } },
+    });
+    const res = await act('wireguard.tunnel.diagnose').execute(ctx(client), {});
+    expect(res.success).toBe(true);
+    const d = res.details as { peers: { verdict: string }[]; findings: string[] };
+    expect(d.findings.join('\n')).toContain('were not objects');
+    // The one valid row surfaces as drift (configured list is empty).
+    expect(d.peers).toHaveLength(1);
+    expect(d.peers[0].verdict).toBe('unconfigured');
+  });
+});

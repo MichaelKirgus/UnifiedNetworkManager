@@ -406,3 +406,110 @@ describe('extractServerNames', () => {
     expect(extractServerNames('oops')).toBeNull();
   });
 });
+
+describe('buildWgDiagnostics — review follow-ups', () => {
+  it('bestRow skips null-age rows and a later aged row takes over', () => {
+    const r = buildWgDiagnostics(
+      baseInput({
+        runtimeRows: [
+          ifaceRow(),
+          peerRow({ 'latest-handshake-age': null, 'peer-status': 'offline' }),
+          peerRow({ 'latest-handshake-age': 10, 'peer-status': 'online' }),
+        ],
+      }),
+    );
+    expect(findPeer(r, 'PUB_A')!.verdict).toBe('healthy');
+  });
+
+  it('all-unselected servers relation falls through to the comma-separated field', () => {
+    const r = buildWgDiagnostics(
+      baseInput({
+        serverNames: { 'srv-2': 'Branch' },
+        configuredPeers: {
+          'peer-uuid-1': configuredPeer({
+            server: 'srv-2',
+            servers: { 'srv-1': { selected: 0, value: 'HQ' } },
+          }),
+        },
+      }),
+    );
+    expect(findPeer(r, 'PUB_A')!.servers).toEqual(['Branch']);
+  });
+
+  it('unrecognised service status is passed through with a finding', () => {
+    const r = buildWgDiagnostics(baseInput({ serviceStatus: { status: 'weird' } }));
+    expect(r.service.status).toBe('weird');
+    expect(r.findings.join('\n')).toContain("unrecognised WireGuard service status 'weird'");
+  });
+
+  it('runtime-only mode still reports stale/no-handshake peers in findings', () => {
+    const r = buildWgDiagnostics(
+      baseInput({
+        configuredPeers: null,
+        runtimeRows: [
+          ifaceRow(),
+          peerRow({ 'latest-handshake-age': 412, 'peer-status': 'stale' }),
+          peerRow({
+            'public-key': 'PUB_B',
+            name: 'peer-b',
+            'peer-status': 'offline',
+            'latest-handshake-age': null,
+          }),
+        ],
+      }),
+    );
+    const text = r.findings.join('\n');
+    expect(text).toContain('stale handshake');
+    expect(text).toContain('no handshake recorded');
+  });
+
+  it('disabled peer with runtime state raises a drift finding', () => {
+    const r = buildWgDiagnostics(
+      baseInput({
+        configuredPeers: { 'peer-uuid-1': configuredPeer({ enabled: '0' }) },
+        runtimeRows: [ifaceRow(), peerRow()],
+      }),
+    );
+    expect(r.findings.join('\n')).toContain('config/runtime drift');
+  });
+
+  it('join keys are trimmed on both sides (base64 whitespace drift)', () => {
+    const r = buildWgDiagnostics(
+      baseInput({
+        configuredPeers: { 'peer-uuid-1': configuredPeer({ pubkey: '  PUB_A\n' }) },
+        runtimeRows: [ifaceRow(), peerRow({ 'public-key': 'PUB_A ' })],
+      }),
+    );
+    expect(findPeer(r, 'PUB_A')!.verdict).toBe('healthy');
+  });
+
+  it('summary counts sum to the peers list across a mixed-verdict input', () => {
+    const r = buildWgDiagnostics(
+      baseInput({
+        configuredPeers: {
+          a: configuredPeer({ pubkey: 'PUB_A', name: 'a' }),
+          b: configuredPeer({ pubkey: 'PUB_B', name: 'b', enabled: '0' }),
+          c: configuredPeer({ pubkey: 'PUB_C', name: 'c' }),
+          d: configuredPeer({ pubkey: 'PUB_D', name: 'd' }),
+        },
+        runtimeRows: [
+          ifaceRow(),
+          peerRow({ 'public-key': 'PUB_A', 'peer-status': 'online', 'latest-handshake-age': 5 }),
+          peerRow({ 'public-key': 'PUB_C', 'peer-status': 'stale', 'latest-handshake-age': 400 }),
+          peerRow({ 'public-key': 'PUB_GHOST', name: 'ghost' }),
+        ],
+      }),
+    );
+    const s = r.summary;
+    const total =
+      s.healthy + s.stale + s.noHandshake + s.notRunning + s.disabled + s.unconfiguredRuntime;
+    expect(total).toBe(r.peers.length);
+    expect(s).toMatchObject({
+      healthy: 1,
+      stale: 1,
+      notRunning: 1,
+      disabled: 1,
+      unconfiguredRuntime: 1,
+    });
+  });
+});

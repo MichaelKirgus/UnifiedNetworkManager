@@ -175,11 +175,16 @@ New descriptor appended to `wireguardActions` (actions/wireguard.ts), id
 
 Execute: four parallel reads (`service/status`, `service/show`, `client/get`,
 `client/listServers`) via the existing client functions
-(`wg.getServiceStatus`, `wg.getServiceShow`, `wg.getPeers`, `wg.listServers`).
+(`wg.getServiceStatus`, `wg.getServiceShow`, `wg.getPeers`, `wg.listServers`),
+each wrapped so transport-level rejections degrade like HTTP failures — axios
+rejects on timeout/ECONNREFUSED even though non-2xx never rejects
+(`validateStatus: () => true`), and without the wrapper a single slow read
+would sink the whole action through `Promise.all`.
 
-- `service/show` failure → `{success: false, error}` with the #236 `bodyOf`-style
-  truncated-body diagnostic (it is the core data source; without it there is
-  nothing to interpret).
+- `service/show` failure (HTTP or transport) → `{success: false, error}` with
+  the `responseExcerpt` truncated-body diagnostic (it is the core data source;
+  without it there is nothing to interpret). Non-object rows inside an
+  otherwise valid envelope are skipped, with a finding carrying the count.
 - The other three failures → **degrade with findings**: status null + finding;
   peers null → runtime-only mode (verdicts computed from runtime rows; peers
   without configured entries surface as `unconfigured`-style entries with an
