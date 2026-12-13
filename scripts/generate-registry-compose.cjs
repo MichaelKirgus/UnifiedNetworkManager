@@ -20,7 +20,18 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const YAML = require(path.join(__dirname, '..', 'api', 'node_modules', 'yaml'));
+
+// Resolve `yaml` from the api workspace first (the generator's home), then
+// fall back to plain module resolution (works via NODE_PATH in CI jobs that
+// don't carry a full api install — see the compose-sync job in ci.yml).
+function loadYaml() {
+  const candidates = [path.join(__dirname, '..', 'api', 'node_modules', 'yaml'), 'yaml'];
+  for (const c of candidates) {
+    try { return require(c); } catch { /* try next candidate */ }
+  }
+  throw new Error("cannot load the 'yaml' package — run `cd api && npm install` first");
+}
+const YAML = loadYaml();
 
 const root = path.join(__dirname, '..');
 const srcPath = path.join(root, 'docker-compose.dev.yml');
@@ -86,6 +97,22 @@ const header = `# UNM — standard deployment compose (END USERS: no local build
 `;
 
 const body = YAML.stringify(outDoc, { lineWidth: 0 });
-fs.writeFileSync(outPath, header + '\n' + body);
+const content = header + '\n' + body;
+
+// Compare-only mode (used by scripts/check-compose-sync.cjs / the compose-sync
+// CI job): the committed docker-compose.yml must be byte-identical to fresh
+// generator output, otherwise the gate fails and names the fix.
+if (process.argv.includes('--check')) {
+  const existing = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null;
+  if (existing === content) {
+    console.log('docker-compose.yml is in sync with docker-compose.dev.yml');
+    process.exit(0);
+  }
+  console.error('ERROR: docker-compose.yml is STALE — it does not match fresh generator output.');
+  console.error('Fix: run `node scripts/generate-registry-compose.cjs` and commit the result.');
+  process.exit(1);
+}
+
+fs.writeFileSync(outPath, content);
 console.log(`wrote ${path.relative(root, outPath)} — ${skipped.length} services switched to GHCR images`);
 for (const n of skipped) console.log('  ' + n);

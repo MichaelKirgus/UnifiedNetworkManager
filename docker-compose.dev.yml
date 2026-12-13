@@ -54,6 +54,29 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql
+    # Postgres stop/resume tuning — lives HERE (single source of truth) and
+    # flows into the generated docker-compose.yml. Tune once, applies to both.
+    # TrueNAS app.update (containers.update) recreates all app containers with a
+    # hard stop; without an explicit grace period postgres only gets Docker's
+    # default 10s. A busy shutdown (checkpoint + WAL flush) can exceed that,
+    # ending in SIGKILL and a crash-recovery WAL replay on next boot.
+    # Measured on this host: with most of the 8GB shared_buffers dirty, the
+    # shutdown checkpoint alone takes ~9 min to write (~12 MB/s), so even a
+    # 360s grace period is not enough. 900s covers it with margin.
+    stop_grace_period: "900s"
+    # SIGTERM = *smart* shutdown: postgres waits for every client backend to
+    # disconnect before it even starts the shutdown checkpoint - with the API
+    # pool attached (5-minute write-back statements) that wait alone can blow
+    # past the grace period. SIGINT = *fast* shutdown instead: backends are
+    # aborted immediately, then the normal shutdown checkpoint runs (still a
+    # clean stop, no crash recovery).
+    stop_signal: SIGINT
+    # Docker default /dev/shm is 64MB; Postgres parallel query workers need ~16MB
+    # of DSM each, so under concurrent scan/enrichment load the segment resize
+    # fails with ENOSPC ("could not resize shared memory segment ... No space
+    # left on device") and kills the query. 256MB covers the default 8 worker
+    # processes with headroom.
+    shm_size: "256mb"
     # Accepting-connections check (no auth) with the initdb user/database.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-unm} -d ${POSTGRES_DB:-unm}"]

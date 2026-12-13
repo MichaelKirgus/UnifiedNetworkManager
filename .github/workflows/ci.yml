@@ -163,3 +163,35 @@ jobs:
       # any type error or bundling problem.
       - name: Build webapp (tsc + vite)
         run: cd webapp && npm run build
+
+  # ── Compose sync gate ─────────────────────────────────────────────────────
+  # docker-compose.yml is GENERATED from docker-compose.dev.yml (see
+  # scripts/generate-registry-compose.cjs) — this job fails when the committed
+  # file is stale or hand-edited, or when a plugin directory is not wired as a
+  # <name>-plugin service in both compose files. Prevents the shelly/nut/
+  # homeassistant drift class (plugin merged, prod compose never regenerated).
+  # Fix when it fires: edit docker-compose.dev.yml, run
+  # `node scripts/generate-registry-compose.cjs`, commit both files.
+  compose-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      # The generator resolves `yaml` from api/node_modules; a fresh checkout
+      # has neither, so install it into a scratch dir and expose it via
+      # NODE_PATH (the resolver's fallback). Keeps this job independent of
+      # api's file:-dependency install dance.
+      - name: Install yaml (generator dependency)
+        run: |
+          set -e
+          mkdir -p "$RUNNER_TEMP/yamldeps"
+          cd "$RUNNER_TEMP/yamldeps"
+          npm init -y >/dev/null
+          npm install yaml --no-audit --no-fund
+
+      - name: Compose sync + plugin coverage check
+        run: NODE_PATH="$RUNNER_TEMP/yamldeps/node_modules" node scripts/check-compose-sync.cjs
