@@ -14,6 +14,7 @@ import { pemToDer, pemToPkcs7 } from '../ca/rootFormats';
 import { recordRevokedSerial } from '../ca/mutations';
 import { readCaIdentity } from '../ca/identity';
 import { reissueIssuedWifiCerts, type ReissueSummary } from '../ca/reissue';
+import { issueRadiusServerCert, getRadiusServerCertStatus } from '../ca/serverCert';
 import { getEffectiveValues, updateSetting } from '../systemSettings';
 
 /**
@@ -23,6 +24,11 @@ import { getEffectiveValues, updateSetting } from '../systemSettings';
  *   GET  /ca/certificates-> issued leaves tracked in the ca_certificates registry
  *   POST /ca/revoke      -> passive revocation by serial (step-ca DB + local registry)
  *   POST /ca/renew       -> force a fresh leaf for ONE UNM identity ('api' | 'mcp')
+ *
+ * RADIUS server TLS identity (replaces the container's self-signed server.crt):
+ *
+ *   GET  /ca/radius-server-cert -> status of the cert the API rendered (CA-issued vs fallback)
+ *   POST /ca/radius-server-cert -> issue/re-issue it from UNM's CA onto the shared volume
  *
  * WiFi (EAP-TLS) client certificates — long-lived certs for 802.1X supplicants:
  *
@@ -784,6 +790,19 @@ router.post(
       reissueError = (err as { message?: string }).message ?? 're-issuance failed';
     }
 
+    // Re-issue the RADIUS *server* identity under the new CA too, so clients that
+    // trust the new root validate the server out of the box. restart:false — the
+    // restart marker written below makes FreeRADIUS adopt both the new trust
+    // bundle and the new server cert in one fresh full load. Isolated: a failure
+    // here leaves the previous server cert in place and is reported, never fatal.
+    let serverCert: Awaited<ReturnType<typeof issueRadiusServerCert>> | null = null;
+    let serverCertError = '';
+    try {
+      serverCert = await issueRadiusServerCert({ restart: false });
+    } catch (err) {
+      serverCertError = (err as { message?: string }).message ?? 'server-cert re-issuance failed';
+    }
+
     // Ask FreeRADIUS for a FULL restart via the sanctioned marker on the shared
     // /data/radius volume. The trust bundle rebuilt from the new root +
     // intermediate only lands in a fresh SSL context on a full restart.
@@ -801,7 +820,13 @@ router.post(
       action: 'ca-rebootstrap',
       targetType: 'ca',
       targetId: caName,
-      detail: { ok: true, reissued: reissue?.reissued ?? 0, failed: reissue?.failed.length ?? 0 },
+      detail: {
+        ok: true,
+        reissued: reissue?.reissued ?? 0,
+        failed: reissue?.failed.length ?? 0,
+        serverCert: serverCert?.serial ?? null,
+        serverCertError: serverCertError || null,
+      },
       ip: req.ip || null,
       userAgent: req.get('user-agent') ?? null,
     });
@@ -812,12 +837,54 @@ router.post(
       identity,
       reissue,
       reissueError: reissueError || undefined,
+      serverCert,
+      serverCertError: serverCertError || undefined,
       restartRequested,
       note:
         reissue && reissue.failed.length > 0
           ? 'Some client certs could not be re-issued — they remain valid under the previous CA. Re-run re-bootstrap or re-enroll them.'
           : undefined,
     });
+  },
+);
+
+// GET /ca/radius-server-cert — status of the RADIUS server TLS identity the API
+// rendered onto the shared volume. `selfSigned: true` (or present:false) means no
+// CA-issued cert has been rendered yet — the radius container is on its fallback.
+router.get(
+  '/ca/radius-server-cert',
+  requireAuth,
+  requirePermission('ca:read'),
+  async (_req, res: Response) => {
+    res.status(200).json(getRadiusServerCertStatus());
+  },
+);
+
+// POST /ca/radius-server-cert — issue/re-issue the RADIUS server certificate from
+// UNM's CA, replacing the container's self-signed server.crt. Renders it onto the
+// shared volume + writes the restart marker so FreeRADIUS adopts it. ADDITIVE and
+// fail-safe: on any CA error nothing is written and radius keeps its fallback — a
+// broken CA can never take RADIUS auth down.
+router.post(
+  '/ca/radius-server-cert',
+  requireAuth,
+  requirePermission('ca:manage'),
+  async (req, res: Response) => {
+    try {
+      const summary = await issueRadiusServerCert();
+      await recordCaAudit({
+        actor: req.user?.sub ?? 'unknown',
+        action: 'ca-radius-server-cert',
+        targetType: 'ca',
+        targetId: summary.subject,
+        detail: { serial: summary.serial, issuer: summary.issuer, notAfter: summary.notAfter },
+        ip: req.ip || null,
+        userAgent: req.get('user-agent') ?? null,
+      });
+      res.status(200).json({ ok: true, ...summary });
+    } catch (err) {
+      res.status(502).json({ error: `Could not issue the RADIUS server certificate: ${(err as Error).message}` });
+    }
   },
 );
 

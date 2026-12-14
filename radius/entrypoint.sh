@@ -30,9 +30,11 @@
 #   2. Keep root_ca.crt + intermediate_ca.crt in sync from the CA shared volume
 #      (/data/ca, read-only) into the raddb — EAP-TLS validates client certs
 #      against UNM's own CA (they chain through the intermediate).
-#   3. Generate a self-signed RADIUS server cert/key on first boot (persisted on
-#      /var/lib/unm-radius so container recreation keeps the same identity). The
-#      API renders eap.conf to point at these paths.
+#   3. Install the RADIUS server cert/key on /var/lib/unm-radius: prefer the
+#      CA-issued cert the API renders onto the shared volume ($CFG/server.crt +
+#      server.key — see api/src/ca/serverCert.ts); fall back to a local self-signed
+#      cert when none exists, so radiusd ALWAYS has a server identity. The API
+#      renders eap.conf to point at these paths.
 #   4. Watch the rendered files' mtimes and SIGHUP radiusd to hot-apply changes
 #      without a container restart (verified: FR3's HUP handler re-reads every
 #      config file whose mtime changed — "HUP - Re-reading configuration files").
@@ -85,24 +87,49 @@ if [ -n "${UNM_DEFAULT_GATEWAY:-}" ]; then
   fi
 fi
 
-# --- 1. Server cert/key (self-signed, persisted) ------------------------------
+# --- 1. Server cert/key (CA-issued preferred, self-signed fallback) -----------
+# Preferred identity: the CA-issued cert the API renders onto the shared volume
+# ($CFG/server.crt + $CFG/server.key). Clients that already trust UNM's CA (the
+# same root EAP-TLS client certs chain through) then validate the RADIUS server
+# out of the box — no per-client server-cert pinning. Fallback (no CA-issued cert
+# yet — CA not bootstrapped, or issuance failed): a local self-signed cert, so
+# radiusd ALWAYS has a server identity and never fails to start. FAIL-SAFE: a
+# broken CA can never take RADIUS auth down.
+#
+# /var/lib/unm-radius is container-local (NOT a volume — see radius/Dockerfile),
+# so it is reinstalled from $CFG on every boot; $CFG is the persistent source of
+# truth. Ownership: the entrypoint runs as ROOT, but radiusd DROPS to freerad
+# before instantiating modules — rlm_eap_tls reads server.key AS FREERAD
+# (verified: "Failed reading private key file … Permission denied" crash-loop
+# otherwise). The key stays 600 and freerad-owned.
 mkdir -p "$CERTDIR"
-if [ ! -f "$CERTDIR/server.crt" ] || [ ! -f "$CERTDIR/server.key" ]; then
-  log "no RADIUS server cert — generating a self-signed one…"
-  openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
-    -keyout "$CERTDIR/server.key" -out "$CERTDIR/server.crt" \
-    -subj "/CN=unm-radius/O=UnifiedNetworkManager" \
-    -addext "subjectAltName=DNS:unm-radius,DNS:localhost" </dev/null >/dev/null 2>&1
-fi
-# Ownership: the entrypoint runs as ROOT, but radiusd DROPS to freerad before
-# instantiating modules — rlm_eap_tls reads server.key AS FREERAD (verified:
-# "Failed reading private key file … Permission denied" crash-loop otherwise).
-# The key stays 600 and freerad-owned: no other user in the container can read
-# it. Re-chown on every boot so a pre-existing root-owned key (e.g. from an
-# older image) self-heals without manual intervention.
+install_server_cert() {
+  if [ -f "$CFG/server.crt" ] && [ -f "$CFG/server.key" ]; then
+    # CA-issued identity from the API — install over any self-signed fallback.
+    cp "$CFG/server.crt" "$CERTDIR/server.crt"
+    cp "$CFG/server.key" "$CERTDIR/server.key"
+    chown freerad:freerad "$CERTDIR/server.crt" "$CERTDIR/server.key" 2>/dev/null || true
+    chmod 644 "$CERTDIR/server.crt"
+    chmod 600 "$CERTDIR/server.key"
+    log "installed CA-issued RADIUS server cert from $CFG"
+  elif [ ! -f "$CERTDIR/server.crt" ] || [ ! -f "$CERTDIR/server.key" ]; then
+    log "no CA-issued RADIUS server cert — generating a self-signed fallback…"
+    openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+      -keyout "$CERTDIR/server.key" -out "$CERTDIR/server.crt" \
+      -subj "/CN=unm-radius/O=UnifiedNetworkManager" \
+      -addext "subjectAltName=DNS:unm-radius,DNS:localhost" </dev/null >/dev/null 2>&1
+    chown -R freerad:freerad "$CERTDIR" 2>/dev/null || true
+    chmod 600 "$CERTDIR/server.key"
+    chmod 644 "$CERTDIR/server.crt"
+  fi
+}
+install_server_cert
+# Self-heal ownership/permissions of a PRE-EXISTING cert (the branches above only
+# run when installing/generating; this covers an already-present root-owned key,
+# e.g. left by an older image, that freerad must still be able to read).
 chown -R freerad:freerad "$CERTDIR" 2>/dev/null || true
-chmod 600 "$CERTDIR/server.key"
-chmod 644 "$CERTDIR/server.crt"
+if [ -f "$CERTDIR/server.key" ]; then chmod 600 "$CERTDIR/server.key"; fi
+if [ -f "$CERTDIR/server.crt" ]; then chmod 644 "$CERTDIR/server.crt"; fi
 
 # --- 2. Sync rendered config into the raddb ----------------------------------
 sync_config() {
@@ -280,8 +307,13 @@ while kill -0 "$FR_PID" 2>/dev/null; do
   # so a fresh full load fixes it. Consumed once per marker; the worker only
   # re-writes ~6 min later if the problem persists → no restart flapping.
   if [ -f "$MARKER" ]; then
-    log "restart requested by API ($(cat "$MARKER" 2>/dev/null || echo '?')) — restarting freeradius"
+    log "restart requested by API ($(cat "$MARKER" 2>/dev/null || echo '?')) — reinstalling server cert + restarting freeradius"
     rm -f "$MARKER"
+    # Re-install the server cert first: the API may have just rendered a fresh
+    # CA-issued one onto $CFG (POST /ca/radius-server-cert, or a CA re-bootstrap).
+    # install_server_cert is idempotent, so a marker from any other source simply
+    # re-copies the current cert.
+    install_server_cert
     restart_radiusd
   fi
   SIG=$(signature) || continue

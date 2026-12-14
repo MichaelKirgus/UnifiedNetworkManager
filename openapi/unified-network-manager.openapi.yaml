@@ -11230,6 +11230,81 @@ paths:
         '504':
           description: CA did not report re-bootstrap completion within 150s
 
+  /ca/radius-server-cert:
+    get:
+      tags: [Certificate Authority]
+      summary: Get the RADIUS server TLS identity status
+      description: >-
+        Status of the RADIUS server certificate the API rendered onto the shared
+        radius config volume (/data/radius/server.crt). present=false or
+        selfSigned=true means no CA-issued cert has been rendered yet — the radius
+        container is still on its self-signed fallback. NOTE: only the rendered
+        cert is visible here; the copy FreeRADIUS loads
+        (/var/lib/unm-radius/server.crt) lives inside the radius container.
+        Requires permission `ca:read`.
+      responses:
+        '200':
+          description: RADIUS server cert status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [present]
+                properties:
+                  present: { type: boolean, description: "Whether a CA-issued server cert has been rendered" }
+                  certPath: { type: string }
+                  keyPath: { type: string }
+                  serial: { type: string }
+                  subject: { type: string }
+                  issuer: { type: string }
+                  notBefore: { type: string, format: date-time }
+                  notAfter: { type: string, format: date-time }
+                  sanDns:
+                    type: array
+                    items: { type: string }
+                  selfSigned: { type: boolean, description: "true when issuer === subject (still the fallback)" }
+                  parseError: { type: boolean }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:read permission
+    post:
+      tags: [Certificate Authority]
+      summary: Issue/re-issue the RADIUS server certificate from UNM's CA
+      description: >-
+        Issues a server-auth leaf from UNM's CA for the RADIUS server identity
+        (CN=unm-radius, SANs unm-radius + localhost) and renders it onto the
+        shared radius config volume, replacing the container's self-signed
+        server.crt. Writes the FreeRADIUS restart marker so the new identity is
+        adopted immediately. Clients that already trust the UNM root then validate
+        the server out of the box. ADDITIVE and fail-safe: on any CA error nothing
+        is written and radius keeps its self-signed fallback. Requires
+        `ca:manage`. Also re-issued automatically on CA re-bootstrap.
+      responses:
+        '200':
+          description: Server certificate issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, serial, subject, issuer, notBefore, notAfter]
+                properties:
+                  ok: { type: boolean }
+                  serial: { type: string }
+                  subject: { type: string }
+                  notBefore: { type: string, format: date-time }
+                  notAfter: { type: string, format: date-time }
+                  issuer: { type: string, description: "DN of the issuing UNM intermediate" }
+                  certPath: { type: string }
+                  keyPath: { type: string }
+                  clamped: { type: boolean, description: "true when validity was reduced to fit the CA chain expiry" }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission
+        '502':
+          description: Issuance failed (CA unreachable / not bootstrapped / sign error) — nothing was written
+
   /ca/certificates:
     get:
       tags: [Certificate Authority]
