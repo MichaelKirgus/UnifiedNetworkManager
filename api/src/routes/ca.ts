@@ -1028,6 +1028,15 @@ router.post(
     // every enrolled client cert from its stored key, re-issue the RADIUS
     // server identity, ask FreeRADIUS for a full restart. Each step isolated —
     // a failure is reported, never fatal (the import itself succeeded).
+    //
+    // Settle wait before re-signing: the import restarted step-ca, which
+    // re-bootstraps and then rejects management OTTs whose `iat` precedes its
+    // bootstrap time. UNM admin tokens are minted with `iat = now - 5s`
+    // (clock-skew margin, adminKey.ts), so a re-sign within ~5s of the restart
+    // would fail with 401 "token issued before the bootstrap of certificate
+    // authority". Waiting out the skew window (+2s margin) lets the first
+    // re-sign attempt land after the new bootstrap.
+    await new Promise((resolve) => setTimeout(resolve, 7_000));
     let reissue: ReissueSummary | null = null;
     let reissueError = '';
     try {
