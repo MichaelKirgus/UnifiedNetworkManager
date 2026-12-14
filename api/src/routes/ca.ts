@@ -16,6 +16,18 @@ import { readCaIdentity } from '../ca/identity';
 import { reissueIssuedWifiCerts, type ReissueSummary } from '../ca/reissue';
 import { issueRadiusServerCert, getRadiusServerCertStatus } from '../ca/serverCert';
 import { getEffectiveValues, updateSetting } from '../systemSettings';
+import {
+  buildImportTriggerPayload,
+  parseImportStatus,
+  readImportMarker,
+  importTriggerPath,
+  importStatusPath,
+  importMarkerPath,
+  IMPORT_POLL_INTERVAL_MS,
+  IMPORT_POLL_DEADLINE_MS,
+  type ImportStatus,
+} from '../ca/chainImport';
+import { getSecretFields, resolveSecretsProvider } from '../secretsProvider';
 
 /**
  * Certificate Authority management (the unm-ca service — step-ca).
@@ -83,6 +95,9 @@ router.get(
 // GET /ca/identity - the CA's current public identity (root + intermediate
 // subject / issuer / fingerprint / validity) plus the configured CA name/org.
 // Backs the "CA" tab in the RADIUS page; reads the mirrored public certs only.
+// When the chain was imported (import-mode marker present), the response also
+// reports the marker's provenance fields; with no marker (turnkey default) the
+// extra fields are null / source 'generated'.
 router.get(
   '/ca/identity',
   requireAuth,
@@ -91,11 +106,17 @@ router.get(
     try {
       const identity = readCaIdentity();
       const values = await getEffectiveValues();
+      const marker = readImportMarker();
       res.status(200).json({
         identity,
         configured: {
           caName: String(values.caName ?? 'UNM CA'),
         },
+        source: marker ? 'imported' : 'generated',
+        importedAt: marker?.importedAt ?? null,
+        rootFingerprint: marker?.rootFingerprint ?? null,
+        rootNotAfter: marker?.rootNotAfter ?? null,
+        hasRootKey: marker?.hasRootKey ?? null,
       });
     } catch (err) {
       const e = err as { message?: string };
@@ -709,12 +730,24 @@ router.post(
 //
 // The unm-admin JWK provisioner is stateless and admin-jwk.pem / ca.json live
 // OUTSIDE /pki, so admin signing (and thus re-issuance) survives the wipe.
+//
+// GUARD: when the chain was imported (import-mode marker present) the CA is
+// externally managed — re-bootstrapping would silently discard it, so this
+// route answers 409 and points at POST /ca/import/remove instead. With no
+// marker (turnkey default) the guard is inert and behavior is unchanged.
 router.post(
   '/ca/rebootstrap',
   requireAuth,
   requirePermission('ca:manage'),
   require2FA,
   async (req, res: Response) => {
+    const importMarker = readImportMarker();
+    if (importMarker) {
+      res.status(409).json({
+        error: 'The CA is externally managed (imported chain). Re-import a new chain, or remove import mode first (POST /ca/import/remove).',
+      });
+      return;
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const caName = typeof body.caName === 'string' ? body.caName.trim() : '';
     // Reject chars unsafe in a double-quoted shell DN / single-line trigger
@@ -844,6 +877,276 @@ router.post(
         reissue && reissue.failed.length > 0
           ? 'Some client certs could not be re-issued — they remain valid under the previous CA. Re-run re-bootstrap or re-enroll them.'
           : undefined,
+    });
+  },
+);
+
+// POST /ca/import — adopt an EXTERNAL CA chain (root + optional intermediate,
+// optional root key) from a `caChain` secret in the secrets provider. The API
+// writes a one-line JSON trigger to the shared /data/ca volume (same file
+// channel as re-bootstrap; the API never mounts /pki and NO key material ever
+// touches the shared volume — trigger/status/marker carry ids, endpoint and
+// public metadata only). The CA entrypoint pulls the chain, validates it
+// end-to-end, seeds /pki and writes import-status + the durable import-mode
+// marker. Fail-safe: a failed or invalid import leaves the existing CA
+// serving — nothing is half-applied.
+//
+// Transient `failed …` keeps the request queued for the CA-side 300s retry;
+// this route's 150s poll deadline is intentionally shorter, so a timeout with
+// the request still pending is EXPECTED — report requestPending and let the
+// CA side finish on its own.
+router.post(
+  '/ca/import',
+  requireAuth,
+  requirePermission('ca:manage'),
+  require2FA,
+  async (req, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const secretId = typeof body.secretId === 'string' ? body.secretId.trim() : '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(secretId)) {
+      res.status(400).json({ error: 'secretId is required and must be a UUID of a caChain secret' });
+      return;
+    }
+
+    // Pre-flight: the secret must exist and be a caChain. Provider-side 4xx
+    // (e.g. unknown id) passes through; anything else is an unreachable
+    // provider.
+    try {
+      const secret = await getSecretFields(secretId);
+      if (secret.type !== 'caChain') {
+        res.status(400).json({ error: `secret ${secretId} is not a caChain chain (type: ${secret.type})` });
+        return;
+      }
+    } catch (err) {
+      const e = err as { status?: number; message?: string };
+      if (e.status && e.status >= 400 && e.status < 500) {
+        res.status(e.status).json({ error: e.message ?? 'secret not available' });
+        return;
+      }
+      res.status(502).json({ error: 'secrets provider unavailable' });
+      return;
+    }
+
+    // The endpoint the CA container will pull the chain from.
+    let providerEndpoint = '';
+    try {
+      const provider = await resolveSecretsProvider();
+      providerEndpoint = provider.endpoint;
+    } catch {
+      res.status(502).json({ error: 'secrets provider unavailable' });
+      return;
+    }
+
+    // Write the trigger (remove any stale status first so the poll below
+    // cannot observe the PREVIOUS import's outcome).
+    const triggerPath = importTriggerPath();
+    const statusPath = importStatusPath();
+    try {
+      fs.rmSync(statusPath, { force: true });
+      fs.writeFileSync(
+        triggerPath,
+        buildImportTriggerPayload({
+          secretId,
+          providerEndpoint,
+          requestedBy: req.user?.sub ?? 'unknown',
+        }),
+        'utf8'
+      );
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: `Could not write the chain-import trigger file: ${e.message ?? 'unknown error'}` });
+      return;
+    }
+
+    // Poll for the entrypoint's status. Fetch + validate + seed is normally
+    // quick; IMPORT_POLL_DEADLINE_MS is a generous ceiling.
+    const deadline = Date.now() + IMPORT_POLL_DEADLINE_MS;
+    let status = parseImportStatus('');
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, IMPORT_POLL_INTERVAL_MS));
+      try {
+        status = parseImportStatus(fs.readFileSync(statusPath, 'utf8'));
+      } catch {
+        status = parseImportStatus('');
+      }
+      if (status.state === 'done') break;
+      if (status.state === 'failed-validation') {
+        // Permanent — the entrypoint removed the request. The existing CA is
+        // untouched (validation rejects the whole import, never half-applies).
+        await recordCaAudit({
+          actor: req.user?.sub ?? 'unknown',
+          action: 'ca-import',
+          targetType: 'ca',
+          targetId: secretId,
+          detail: { ok: false, status: `failed-validation ${status.detail}`.trim() },
+          ip: req.ip || null,
+          userAgent: req.get('user-agent') ?? null,
+        });
+        res.status(400).json({
+          error: `CA chain import rejected (validation): ${status.detail || 'unknown reason'} — the existing CA is untouched`,
+        });
+        return;
+      }
+      if (status.state === 'failed') {
+        // Transient — the request stays queued for the CA-side retry.
+        await recordCaAudit({
+          actor: req.user?.sub ?? 'unknown',
+          action: 'ca-import',
+          targetType: 'ca',
+          targetId: secretId,
+          detail: { ok: false, status: `failed ${status.detail}`.trim(), requestPending: true },
+          ip: req.ip || null,
+          userAgent: req.get('user-agent') ?? null,
+        });
+        res.status(502).json({
+          error: `CA chain import failed: ${status.detail || 'unknown error'} — the request stays queued for the CA-side retry; check the unm-ca container logs`,
+          requestPending: true,
+        });
+        return;
+      }
+    }
+    if (status.state !== 'done') {
+      // Timeout — with the request still queued this is expected while the
+      // CA-side retry cooldown runs; the import finishes on its own.
+      await recordCaAudit({
+        actor: req.user?.sub ?? 'unknown',
+        action: 'ca-import',
+        targetType: 'ca',
+        targetId: secretId,
+        detail: { ok: false, timedOut: true, requestPending: true },
+        ip: req.ip || null,
+        userAgent: req.get('user-agent') ?? null,
+      });
+      res.status(504).json({
+        error: `The CA did not report chain-import completion within ${Math.round(IMPORT_POLL_DEADLINE_MS / 1000)}s — the request stays queued for the CA-side retry; check the unm-ca container logs`,
+        requestPending: true,
+      });
+      return;
+    }
+
+    // The imported chain is live. Same post-handling as re-bootstrap: re-issue
+    // every enrolled client cert from its stored key, re-issue the RADIUS
+    // server identity, ask FreeRADIUS for a full restart. Each step isolated —
+    // a failure is reported, never fatal (the import itself succeeded).
+    let reissue: ReissueSummary | null = null;
+    let reissueError = '';
+    try {
+      reissue = await reissueIssuedWifiCerts();
+    } catch (err) {
+      reissueError = (err as { message?: string }).message ?? 're-issuance failed';
+    }
+
+    let serverCert: Awaited<ReturnType<typeof issueRadiusServerCert>> | null = null;
+    let serverCertError = '';
+    try {
+      serverCert = await issueRadiusServerCert({ restart: false });
+    } catch (err) {
+      serverCertError = (err as { message?: string }).message ?? 'server-cert re-issuance failed';
+    }
+
+    let restartRequested = false;
+    try {
+      fs.writeFileSync('/data/radius/.unm-restart-radius', `ca-import ${new Date().toISOString()}`, 'utf8');
+      restartRequested = true;
+    } catch {
+      /* radius config volume not writable here — the radius entrypoint's own
+         CA-cert mtime watch still rebuilds the bundle; restart is belt-and-braces. */
+    }
+
+    const marker = readImportMarker();
+    await recordCaAudit({
+      actor: req.user?.sub ?? 'unknown',
+      action: 'ca-import',
+      targetType: 'ca',
+      targetId: secretId,
+      detail: {
+        ok: true,
+        reissued: reissue?.reissued ?? 0,
+        failed: reissue?.failed.length ?? 0,
+        serverCert: serverCert?.serial ?? null,
+        serverCertError: serverCertError || null,
+        rootFingerprint: marker?.rootFingerprint ?? null,
+      },
+      ip: req.ip || null,
+      userAgent: req.get('user-agent') ?? null,
+    });
+
+    const identity = readCaIdentity(); // new root + intermediate (mirrored to /data/ca)
+    const notes: string[] = [];
+    if (marker?.note) notes.push(marker.note); // e.g. 'WARNING root expired'
+    if (reissue && reissue.failed.length > 0) {
+      notes.push('Some client certs could not be re-issued — they remain valid under the previous CA. Re-import a new chain or re-enroll them.');
+    }
+    res.status(200).json({
+      ok: true,
+      identity,
+      reissue,
+      reissueError: reissueError || undefined,
+      serverCert,
+      serverCertError: serverCertError || undefined,
+      restartRequested,
+      note: notes.length > 0 ? notes.join(' ') : undefined,
+    });
+  },
+);
+
+// GET /ca/import-status — current import status + the durable import-mode
+// marker. `status.state` is 'idle' when no import has run (or the status file
+// is absent); `marker` is non-null only while the CA is externally managed.
+router.get(
+  '/ca/import-status',
+  requireAuth,
+  requirePermission('ca:read'),
+  async (_req, res: Response) => {
+    let status: ImportStatus = { state: 'idle', detail: '' };
+    try {
+      status = parseImportStatus(fs.readFileSync(importStatusPath(), 'utf8'));
+    } catch {
+      status = { state: 'idle', detail: '' };
+    }
+    res.status(200).json({ status, marker: readImportMarker() });
+  },
+);
+
+// POST /ca/import/remove — leave import mode: remove the durable marker so
+// the CA is no longer "externally managed" (re-bootstrap becomes available
+// again). The imported chain STAYS ACTIVE and keeps serving — regenerating it
+// is the existing rebootstrap's job, not this route's.
+router.post(
+  '/ca/import/remove',
+  requireAuth,
+  requirePermission('ca:manage'),
+  require2FA,
+  async (req, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (body.confirm !== true) {
+      res.status(400).json({ error: 'confirm must be true to remove import mode' });
+      return;
+    }
+    const marker = readImportMarker();
+    if (!marker) {
+      res.status(409).json({ error: 'The CA is not in import mode — there is no import marker to remove' });
+      return;
+    }
+    try {
+      fs.rmSync(importMarkerPath(), { force: true });
+    } catch (err) {
+      const e = err as { message?: string };
+      res.status(500).json({ error: `Could not remove the import-mode marker: ${e.message ?? 'unknown error'}` });
+      return;
+    }
+    await recordCaAudit({
+      actor: req.user?.sub ?? 'unknown',
+      action: 'ca-import-remove',
+      targetType: 'ca',
+      targetId: marker.secretId,
+      detail: { ok: true, importedAt: marker.importedAt },
+      ip: req.ip || null,
+      userAgent: req.get('user-agent') ?? null,
+    });
+    res.status(200).json({
+      ok: true,
+      note: 'Import mode removed — the imported chain stays active and serving. Run a re-bootstrap to regenerate the CA under a new name.',
     });
   },
 );
