@@ -22,7 +22,11 @@ export class ApiError extends Error {
   candidates?: SessionCredentialCandidate[];
   /** Per-key failure list — present on settings import (400) rejections. */
   failures?: { key: string; reason: string }[];
-  constructor(message: string, status: number, fieldErrors?: Record<string, string>, code?: string, candidates?: SessionCredentialCandidate[], details?: string[], failures?: { key: string; reason: string }[]) {
+  /** True when the API reports the request is STILL QUEUED despite the error
+   *  (CA chain-import transient 502/504 — the import may still complete on the
+   *  CA-side retry; treat as "not yet decided", never as a hard failure). */
+  requestPending?: boolean;
+  constructor(message: string, status: number, fieldErrors?: Record<string, string>, code?: string, candidates?: SessionCredentialCandidate[], details?: string[], failures?: { key: string; reason: string }[], requestPending?: boolean) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
@@ -31,6 +35,7 @@ export class ApiError extends Error {
     if (candidates) this.candidates = candidates;
     if (details) this.details = details;
     if (failures) this.failures = failures;
+    if (requestPending) this.requestPending = requestPending;
   }
 }
 
@@ -2971,10 +2976,39 @@ export interface CertIdentity {
   serial: string;
 }
 
-/** GET /ca/identity — the CA chain's current identity (root + intermediate). */
+/** GET /ca/identity — the CA chain's current identity (root + intermediate).
+ *  The provenance fields (source/importedAt/rootFingerprint/rootNotAfter/
+ *  hasRootKey) are reported at the RESPONSE top level when the chain was
+ *  imported (see CaIdentityResponse), not inside `identity` — they are
+ *  optional here so callers that flatten the response still type-check. */
 export interface CaIdentity {
   root: CertIdentity | null;
   intermediate: CertIdentity | null;
+  /** 'imported' when an external chain was seeded via POST /ca/import. */
+  source?: 'generated' | 'imported';
+  /** ISO 8601 UTC — when the chain was imported (absent/null when generated). */
+  importedAt?: string | null;
+  /** SHA-256 fingerprint of the imported root, colon-separated hex. */
+  rootFingerprint?: string | null;
+  /** OpenSSL enddate string (e.g. "Dec 31 23:59:59 2027 GMT") — NOT ISO 8601. */
+  rootNotAfter?: string | null;
+  /** False when the imported chain had no root private key. */
+  hasRootKey?: boolean | null;
+}
+
+/** GET /ca/identity — full response: chain identity + configured name + import
+ *  provenance. Per the committed route the provenance fields sit at the TOP
+ *  LEVEL (not inside `identity`): null / 'generated' for a turnkey chain,
+ *  marker values when an external chain was imported. */
+export interface CaIdentityResponse {
+  identity: CaIdentity;
+  configured: { caName: string };
+  source: 'generated' | 'imported';
+  importedAt: string | null;
+  rootFingerprint: string | null;
+  /** OpenSSL enddate string (e.g. "Dec 31 23:59:59 2027 GMT") — NOT ISO 8601. */
+  rootNotAfter: string | null;
+  hasRootKey: boolean | null;
 }
 
 /** POST /ca/rebootstrap — result of a destructive CA regeneration + client-cert re-issue. */
@@ -2984,6 +3018,80 @@ export interface CaRebootstrapResult {
   reissue: { reissued: number; failed: { name: string; error: string }[] } | null;
   reissueError?: string;
   restartRequested: boolean;
+  note?: string;
+}
+
+/** RADIUS server TLS identity summary (the cert the API renders for the
+ *  RADIUS server onto the shared volume). */
+export interface RadiusServerCertSummary {
+  serial: string;
+  subject: string;
+  notBefore: string;
+  notAfter: string;
+  /** Issuer DN of the leaf (the intermediate). */
+  issuer: string;
+  certPath: string;
+  keyPath: string;
+  clamped?: boolean;
+}
+
+/** POST /ca/import — result of a successful external-chain import. Mirrors the
+ *  rebootstrap result (the same post-handling runs), plus the RADIUS server
+ *  identity re-issue. A 200 always means the import itself succeeded; the
+ *  reissue/serverCert steps are isolated and reported, never fatal. */
+export interface CaImportResult {
+  ok: boolean;
+  identity: CaIdentity;
+  reissue: { reissued: number; failed: { name: string; error: string }[] } | null;
+  reissueError?: string;
+  serverCert: RadiusServerCertSummary | null;
+  serverCertError?: string;
+  restartRequested: boolean;
+  /** Joined notes — e.g. the marker note ('WARNING root expired') and/or
+   *  client-cert re-issue guidance. */
+  note?: string;
+}
+
+/** Import-channel state token (GET /ca/import-status → status.state). The API
+ *  spec enumerates a closed set, but the API parser is deliberately generic —
+ *  typed as a union of the known values plus `string` so callers MUST handle
+ *  unknown states defensively (never crash, never hang). Terminal for the UI:
+ *  'done' (success) and 'failed-validation' (permanent rejection); 'failed' is
+ *  transient — the request stays queued for the CA-side retry. */
+export type CaImportState =
+  | 'idle'
+  | 'running'
+  | 'done'
+  | 'failed'
+  | 'failed-validation'
+  | (string & {});
+
+/** The durable import-mode marker (public metadata only — no key material). */
+export interface CaImportMarker {
+  secretId: string;
+  providerEndpoint: string;
+  /** ISO 8601 UTC. */
+  importedAt: string;
+  /** SHA-256 fingerprint, colon-separated hex. */
+  rootFingerprint: string;
+  /** OpenSSL enddate string (e.g. "Dec 31 23:59:59 2027 GMT") — NOT ISO 8601. */
+  rootNotAfter: string;
+  hasRootKey: boolean;
+  /** Present only when the imported root was already expired on import. */
+  note?: string;
+}
+
+/** GET /ca/import-status — the import channel's state + the durable
+ *  import-mode marker (non-null only while the CA is externally managed). */
+export interface CaImportStatus {
+  status: { state: CaImportState; detail: string };
+  marker: CaImportMarker | null;
+}
+
+/** POST /ca/import/remove — result of leaving import mode. The imported chain
+ *  stays active and serving; re-bootstrap becomes available again. */
+export interface CaImportRemoveResult {
+  ok: boolean;
   note?: string;
 }
 
@@ -4263,7 +4371,7 @@ export interface ThreatIntelSource {
   repoFileId?: string | null;
   /** Manual (pasted) source body — present for sources with an empty url; null for URL feeds. */
   content: string | null;
-  /** One "Name: value" HTTP header sent with URL fetches (e.g. "Authorization: Bearer *** — never logged server-side. */
+  /** One "Name: value" HTTP header sent with URL fetches (e.g. an Authorization header with a bearer credential) — never logged server-side. */
   authHeader: string | null;
   /** Consecutive fetch failures — drives the auto-pause and the health pill. */
   failCount: number;
@@ -4607,6 +4715,7 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
     let candidates: SessionCredentialCandidate[] | undefined;
     let details: string[] | undefined;
     let failures: { key: string; reason: string }[] | undefined;
+    let requestPending = false;
     try {
       const body = await res.json();
       if (body?.error) message = body.error;
@@ -4616,6 +4725,9 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
       if (Array.isArray(body?.details) && body.details.every((d: unknown) => typeof d === 'string')) details = body.details as string[];
       else if (Array.isArray(body?.issues) && body.issues.every((d: unknown) => typeof d === 'string')) details = body.issues as string[]; // log-rule parse rejections
       if (Array.isArray(body?.failures) && body.failures.every((f: unknown) => f !== null && typeof f === 'object' && typeof (f as { key?: unknown }).key === 'string' && typeof (f as { reason?: unknown }).reason === 'string')) failures = body.failures as { key: string; reason: string }[];
+      // CA chain-import: 502/504 with this flag means the request is STILL QUEUED
+      // for the CA-side retry (transient) — not a hard failure.
+      if (body?.requestPending === true) requestPending = true;
     } catch {
       // ignore body parse errors, fall back to generic message
     }
@@ -4627,7 +4739,7 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
       localStorage.removeItem('accessToken');
       window.location.assign('/login' + (code === 'user_disabled' ? '?reason=disabled' : ''));
     }
-    throw new ApiError(message, res.status, fieldErrors, code, candidates, details, failures);
+    throw new ApiError(message, res.status, fieldErrors, code, candidates, details, failures, requestPending || undefined);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -6235,14 +6347,42 @@ export const api = {
   caRenewIntermediate: () =>
     apiFetch<{ renewed: boolean; intermediateNotAfter?: string }>('/ca/renew-intermediate', { method: 'POST' }),
   /** GET /ca/identity — the CA chain's current identity (root + intermediate subject /
-   *  fingerprint / validity) plus the configured CA name. Backs the "CA" tab. */
-  caIdentity: () =>
-    apiFetch<{ identity: CaIdentity; configured: { caName: string } }>('/ca/identity'),
+   *  fingerprint / validity) plus the configured CA name and the import provenance
+   *  (source/importedAt/rootFingerprint/rootNotAfter/hasRootKey — top-level, null
+   *  when the chain is turnkey-generated). Backs the "CA" tab. */
+  caIdentity: () => apiFetch<CaIdentityResponse>('/ca/identity'),
   /** POST /ca/rebootstrap — DESTRUCTIVE: regenerate the entire CA (root + intermediate)
    *  under a new name, re-issue every enrolled client cert from its stored key, and ask
-   *  FreeRADIUS for a full restart. Gated by require2FA (401 → ReauthDialog). */
+   *  FreeRADIUS for a full restart. Gated by require2FA (401 → ReauthDialog).
+   *  409 when the CA is externally managed (imported chain) — remove import mode first. */
   caRebootstrap: (caName: string) =>
     apiFetch<CaRebootstrapResult>('/ca/rebootstrap', { method: 'POST', body: JSON.stringify({ caName }) }),
+  /** POST /ca/import — import an external CA chain (root + optional intermediate,
+   *  optional root key) from a caChain secret, REPLACING the current chain. Enrolled
+   *  client certs are re-issued from their stored keys; the RADIUS server identity is
+   *  re-issued too. Gated by require2FA (401 → ReauthDialog). The route polls the
+   *  entrypoint for up to 150 s, so this client timeout (170 s) must outlast it — a
+   *  shorter one would turn slow successes into spurious aborts. If the client DOES
+   *  time out the request may still be queued: resolve via caImportStatus().
+   *  400 = permanent validation rejection (existing CA untouched — never retry);
+   *  502/504 with requestPending = transient (stays queued for the CA-side retry). */
+  caImport: (secretId: string) =>
+    apiFetch<CaImportResult>('/ca/import', {
+      method: 'POST',
+      body: JSON.stringify({ secretId }),
+      signal: AbortSignal.timeout(170_000),
+    }),
+  /** GET /ca/import-status — the import channel's state + the durable import-mode
+   *  marker (non-null only while the CA is externally managed). */
+  caImportStatus: () => apiFetch<CaImportStatus>('/ca/import-status'),
+  /** POST /ca/import/remove — leave import mode (the imported chain STAYS active and
+   *  serving; re-bootstrap becomes available again). The route requires an explicit
+   *  `{ confirm: true }`. Gated by require2FA (401 → ReauthDialog). */
+  caImportRemove: () =>
+    apiFetch<CaImportRemoveResult>('/ca/import/remove', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
   // --- RADIUS NAS clients (unm-radius sidecar) -------------------------------
   // NOTE: there are deliberately NO direct mutation methods for NAS clients or
   // user profiles — every change is plan-gated (createSystemPlan with an
