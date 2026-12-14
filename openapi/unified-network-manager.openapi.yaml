@@ -11139,6 +11139,9 @@ paths:
         Backs the "CA" tab in the RADIUS page. Requires permission `ca:read`.
         Reads only the public certs mirrored into /data/ca; key material never
         leaves the CA container. root/intermediate are null while bootstrapping.
+        When the chain was imported (import-mode marker present) `source` is
+        'imported' and the marker-derived provenance fields carry values; with
+        a generated chain `source` is 'generated' and those fields are null.
       responses:
         '200':
           description: CA chain identity
@@ -11154,6 +11157,11 @@ paths:
                     type: object
                     properties:
                       caName: { type: string, description: "Configured CA name (caName system setting; defaults to 'UNM CA')" }
+                  source: { type: string, enum: [generated, imported], description: "Provenance of the live chain — 'imported' when an external chain was adopted via POST /ca/import, 'generated' otherwise (turnkey default)" }
+                  importedAt: { type: string, nullable: true, description: "When the chain was imported (ISO 8601 UTC, from the import marker); null when the CA is generated" }
+                  rootFingerprint: { type: string, nullable: true, description: "SHA-256 fingerprint of the imported root (from the import marker); null when the CA is generated" }
+                  rootNotAfter: { type: string, nullable: true, description: "Imported root certificate expiry (OpenSSL enddate rendering, from the import marker); null when the CA is generated" }
+                  hasRootKey: { type: boolean, nullable: true, description: "Whether the imported chain included its root key (from the import marker); null when the CA is generated" }
         '401':
           description: Authentication required
         '403':
@@ -11171,8 +11179,10 @@ paths:
         enrolled WiFi (EAP-TLS) client certificate from its STORED key (same key
         and subject, NEW issuer — devices keep working after re-downloading the
         bundle) and requests a FULL FreeRADIUS restart. NOT reversible: the old
-        chain is destroyed. Requires permission `ca:manage` AND a fresh
-        2FA-completed session.
+        chain is destroyed. GUARD: when the chain was imported (POST
+        /ca/import), the CA is externally managed and this route answers 409 —
+        remove import mode first (POST /ca/import/remove). Requires permission
+        `ca:manage` AND a fresh 2FA-completed session.
       requestBody:
         required: true
         content:
@@ -11223,12 +11233,188 @@ paths:
           description: Authentication required, or 2FA-completed session missing or invalid
         '403':
           description: Missing ca:manage permission
+        '409':
+          description: >-
+            The CA is externally managed (imported chain) — re-bootstrapping
+            would silently discard it. Re-import a new chain, or remove import
+            mode first (POST /ca/import/remove).
         '502':
           description: CA re-bootstrap failed — check the unm-ca container logs
         '503':
           description: Unable to evaluate the 2FA requirement
         '504':
           description: CA did not report re-bootstrap completion within 150s
+
+  /ca/import:
+    post:
+      tags: [Certificate Authority]
+      summary: Import an external CA chain from a caChain secret
+      description: >-
+        Adopts an EXTERNAL CA chain (root + optional intermediate, optional
+        root key) stored in a `caChain` secret. The API writes a one-line JSON
+        trigger to the shared /data/ca volume — it never mounts /pki and NO key
+        material ever touches the shared volume (trigger, status and marker
+        carry ids, the provider endpoint and public metadata only). The CA
+        entrypoint pulls the chain, validates it end-to-end, seeds /pki and
+        writes the import-status file plus the durable import-mode marker.
+        Fail-safe: a failed or invalid import leaves the existing CA serving —
+        nothing is half-applied. On success the API re-issues every enrolled
+        client cert from its stored key, re-issues the RADIUS server identity
+        and requests a FreeRADIUS restart — each step isolated, a failure is
+        reported, never fatal. Requires permission `ca:manage` AND a fresh
+        2FA-completed session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaImportRequest'
+      responses:
+        '200':
+          description: Chain imported — the external CA is live, client certs re-issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, identity, restartRequested]
+                properties:
+                  ok: { type: boolean }
+                  identity:
+                    $ref: '#/components/schemas/CaIdentity'
+                  reissue:
+                    type: object
+                    nullable: true
+                    description: "Per-certificate re-issuance summary; null if the re-issuance pass could not run"
+                    properties:
+                      reissued: { type: integer, description: "Client certs re-issued under the imported CA" }
+                      failed:
+                        type: array
+                        description: "Certs that could not be re-issued — they remain valid under the previous CA"
+                        items:
+                          type: object
+                          properties:
+                            name: { type: string }
+                            error: { type: string }
+                  reissueError: { type: string, description: "Set when the re-issuance pass threw (distinct from per-cert failures)" }
+                  serverCert:
+                    type: object
+                    nullable: true
+                    description: "Re-issued RADIUS server identity; null when its re-issuance failed (the import itself succeeded)"
+                    properties:
+                      serial: { type: string }
+                      subject: { type: string }
+                      notBefore: { type: string, format: date-time }
+                      notAfter: { type: string, format: date-time }
+                      issuer: { type: string, description: "Issuer DN of the imported intermediate" }
+                      certPath: { type: string }
+                      keyPath: { type: string }
+                      clamped: { type: boolean, description: "True when validity was reduced to fit the imported chain expiry" }
+                  serverCertError: { type: string, description: "Set when the server-cert re-issuance threw (the import itself succeeded)" }
+                  restartRequested: { type: boolean, description: "Whether the FreeRADIUS full-restart marker was written" }
+                  note: { type: string, description: "Human-readable caveat(s), e.g. 'WARNING root expired' when the imported root was already expired, or that some client certs could not be re-issued" }
+        '400':
+          description: >-
+            Import rejected by chain validation — the entrypoint removed the
+            request (permanent, NOT requestPending) and the existing CA is
+            untouched. Also returned for a missing/non-UUID secretId or a
+            secret that is not a caChain.
+        '401':
+          description: Authentication required, or 2FA-completed session missing or invalid
+        '403':
+          description: Missing ca:manage permission
+        '404':
+          description: Unknown secret id — a provider-side 4xx passes through
+        '500':
+          description: Could not write the chain-import trigger file
+        '502':
+          description: >-
+            Chain import failed transiently — the response carries
+            requestPending: true and the request stays queued for the CA-side
+            300s retry, so the import may still complete; or the secrets
+            provider was unreachable before the trigger was written (no
+            requestPending — nothing was queued).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  requestPending: { type: boolean, description: "True when the request stays queued for the CA-side retry — the import may still complete; absent when the secrets provider was unreachable" }
+        '503':
+          description: Unable to evaluate the 2FA requirement
+        '504':
+          description: >-
+            The CA did not report chain-import completion within 150s. With
+            the request still queued this is EXPECTED while the CA-side retry
+            cooldown runs — the import finishes on its own.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  requestPending: { type: boolean, description: "Always true — the request stays queued for the CA-side retry; check the unm-ca container logs" }
+
+  /ca/import-status:
+    get:
+      tags: [Certificate Authority]
+      summary: Get chain-import status and the import-mode marker
+      description: >-
+        Current chain-import status plus the durable import-mode marker.
+        status.state is 'idle' when no import has run (or the status file is
+        absent); marker is non-null only while the CA is externally managed
+        (an imported chain is live). Requires permission `ca:read`.
+      responses:
+        '200':
+          description: Import status + import-mode marker
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaImportStatusResponse'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:read permission
+
+  /ca/import/remove:
+    post:
+      tags: [Certificate Authority]
+      summary: Leave import mode (the imported chain stays active)
+      description: >-
+        Removes the durable import-mode marker so the CA is no longer
+        "externally managed" — re-bootstrap becomes available again. The
+        imported chain STAYS ACTIVE and keeps serving; regenerating it under a
+        new name is POST /ca/rebootstrap's job, not this route's. Requires
+        permission `ca:manage` AND a fresh 2FA-completed session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaImportRemoveRequest'
+      responses:
+        '200':
+          description: Import mode removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, note]
+                properties:
+                  ok: { type: boolean }
+                  note: { type: string, description: "Confirmation — the imported chain stays active and serving" }
+        '400':
+          description: confirm missing or not exactly true
+        '401':
+          description: Authentication required, or 2FA-completed session missing or invalid
+        '403':
+          description: Missing ca:manage permission
+        '409':
+          description: The CA is not in import mode — there is no import marker to remove
+        '500':
+          description: Could not remove the import-mode marker
+        '503':
+          description: Unable to evaluate the 2FA requirement
 
   /ca/radius-server-cert:
     get:
@@ -17761,6 +17947,56 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CaCertificateView'
+
+    CaImportRequest:
+      type: object
+      required: [secretId]
+      properties:
+        secretId:
+          type: string
+          format: uuid
+          description: "ID of the caChain secret holding the external chain (root + optional intermediate, optional root key)"
+
+    CaImportMarker:
+      type: object
+      description: >-
+        The durable /data/ca/import-mode marker — KEYLESS public metadata only
+        (ids, the provider endpoint and public certificate data). Present only
+        while the CA is externally managed (an imported chain is live).
+      required: [secretId, providerEndpoint, importedAt, rootFingerprint, rootNotAfter, hasRootKey]
+      properties:
+        secretId:
+          type: string
+          format: uuid
+          description: "caChain secret the chain was pulled from"
+        providerEndpoint: { type: string, description: "Secrets provider endpoint the CA container pulls from" }
+        importedAt: { type: string, description: "Import timestamp (ISO 8601 UTC)" }
+        rootFingerprint: { type: string, description: "SHA-256 fingerprint of the imported root certificate (hex)" }
+        rootNotAfter: { type: string, description: "Imported root certificate expiry (OpenSSL enddate rendering, e.g. 'Dec 31 23:59:59 2027 GMT')" }
+        hasRootKey: { type: boolean, description: "Whether the imported chain included its root key" }
+        note: { type: string, description: "Present only when the imported root was already expired on import — 'WARNING root expired'" }
+
+    CaImportStatusResponse:
+      type: object
+      required: [status, marker]
+      properties:
+        status:
+          type: object
+          required: [state, detail]
+          properties:
+            state: { type: string, enum: [idle, running, done, failed, failed-validation], description: "'idle' when no import has run (or the status file is absent); 'failed' is TRANSIENT (the request stays queued for the CA-side retry), 'failed-validation' is PERMANENT (the entrypoint removed the request)" }
+            detail: { type: string, description: "Human-readable detail; empty when absent" }
+        marker:
+          nullable: true
+          description: "The durable import-mode marker; non-null only while the CA is externally managed"
+          oneOf:
+            - $ref: '#/components/schemas/CaImportMarker'
+
+    CaImportRemoveRequest:
+      type: object
+      required: [confirm]
+      properties:
+        confirm: { type: boolean, description: "Must be exactly true to remove import mode" }
 
     CaRevokeRequest:
       type: object
