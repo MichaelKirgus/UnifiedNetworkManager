@@ -2523,6 +2523,12 @@ function CaSection() {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removeNote, setRemoveNote] = useState<string | null>(null);
   const pollDeadlineRef = useRef(0);
+  /** When the current status watch started. GET /ca/import-status data with an
+   *  older dataUpdatedAt predates the import POST and can still hold the
+   *  PREVIOUS import's terminal token (the server keeps the status file until
+   *  the next POST removes it), so the terminal-detection effect must ignore
+   *  it — otherwise a replacement import's watch is ended by stale data. */
+  const watchStartedAtRef = useRef(0);
 
   const nameValue = caName ?? identityQuery.data?.configured.caName ?? '';
 
@@ -2559,7 +2565,9 @@ function CaSection() {
   /** Start/extend the import-status watch; the give-up horizon resets on each
    *  transient response so a queued import gets a full retry cycle of watching. */
   function startImportWatch() {
-    pollDeadlineRef.current = Date.now() + CA_IMPORT_POLL_GIVEUP_MS;
+    const now = Date.now();
+    pollDeadlineRef.current = now + CA_IMPORT_POLL_GIVEUP_MS;
+    watchStartedAtRef.current = now;
     setImportPolling(true);
   }
 
@@ -2661,6 +2669,14 @@ function CaSection() {
   // interval so the checks run on every status update).
   useEffect(() => {
     if (!importPolling) return;
+    // Freshness gate: a completed earlier import leaves its terminal token in
+    // the ['caImportStatus'] cache (the server-side status file persists until
+    // the next POST removes it) and nothing refetches when a new watch starts,
+    // so ignore status data that predates this watch — a replacement import
+    // must never be stopped or given a terminal verdict by the previous
+    // import's stale token. Fresh data (dataUpdatedAt at/after watch start)
+    // flows through the checks below unchanged.
+    if (importStatusQuery.dataUpdatedAt <= watchStartedAtRef.current) return;
     const state = importStatusQuery.data?.status?.state;
     if (state === 'done') {
       setImportPolling(false);
