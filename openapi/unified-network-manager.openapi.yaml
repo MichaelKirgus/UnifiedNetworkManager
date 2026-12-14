@@ -17910,11 +17910,13 @@ components:
       required: [root, intermediate]
       properties:
         root:
+          type: object
           nullable: true
           description: "Root certificate identity; null while the CA is bootstrapping"
           oneOf:
             - $ref: '#/components/schemas/CertIdentity'
         intermediate:
+          type: object
           nullable: true
           description: "Intermediate (signing) certificate identity; null until its mirror lands"
           oneOf:
@@ -17987,6 +17989,7 @@ components:
             state: { type: string, enum: [idle, running, done, failed, failed-validation], description: "'idle' when no import has run (or the status file is absent); 'failed' is TRANSIENT (the request stays queued for the CA-side retry), 'failed-validation' is PERMANENT (the entrypoint removed the request)" }
             detail: { type: string, description: "Human-readable detail; empty when absent" }
         marker:
+          type: object
           nullable: true
           description: "The durable import-mode marker; non-null only while the CA is externally managed"
           oneOf:
