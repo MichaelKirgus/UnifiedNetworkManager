@@ -42,9 +42,11 @@ import { buildCaBundle, isValidTrustedCaPem, renderAuthLogScript, type ParsedDbU
  *                 rejects them (exit 1 = RLM_MODULE_REJECT — verified against
  *                 rlm_exec's status2rcode mapping).
  *
- * The RADIUS server cert/key are NOT rendered here: they're self-signed by the
- * entrypoint on first boot and persisted in /var/lib/unm-radius inside the
- * container (container recreation keeps the same identity; no API involvement).
+ * The RADIUS server cert/key are NOT rendered here: they live at
+ * /var/lib/unm-radius inside the radius container. The entrypoint installs a
+ * CA-issued cert the API renders onto the shared volume (/data/radius/server.crt
+ * + server.key — see ca/serverCert.ts), falling back to a local self-signed cert
+ * when none exists. eap.conf always points at the /var/lib/unm-radius paths.
  */
 
 export const RADIUS_CONFIG_PATH = process.env.UNM_RADIUS_CONFIG_PATH ?? '/data/radius';
