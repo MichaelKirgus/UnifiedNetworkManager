@@ -1119,6 +1119,33 @@ function TemplateFormDialog({
   );
 }
 
+/** Human label per inventory source behind a matched clientName. */
+const CLIENT_KIND_LABEL: Record<string, string> = {
+  'documented-host': 'documented', 'live-host': 'discovered', cert: 'cert',
+};
+
+/**
+ * Shared "Client" column for the auth-log and slave-events tables — both are
+ * RadiusAuthLogRow, so one definition serves both. Shows the inventory name
+ * (from read-time enrichment) with a kind badge and a detail tooltip; an
+ * unmatched row renders a faint dash. Badge classes mirror the Result column's
+ * chip pattern (muted/secondary tone — identity, not accept/reject).
+ */
+const clientColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'clientName',
+  header: 'Client',
+  width: 220,
+  render: (r) => r.clientName ? (
+    <span title={r.clientDetail ?? undefined}>
+      {r.clientName}{' '}
+      <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-secondary">
+        {CLIENT_KIND_LABEL[r.clientKind ?? ''] ?? r.clientKind ?? ''}
+      </span>
+    </span>
+  ) : <span className="text-faint">—</span>,
+  exportValue: (r) => r.clientName ?? '',
+};
+
 /**
  * RADIUS self-monitoring + auth log. The radiusMonitor worker probes the
  * sidecar every minute with UNM's internal probe client (any well-formed reply
@@ -1200,12 +1227,20 @@ function RadiusStatusSection() {
           <span className="text-faint">{row.result ?? '—'}</span>
         ),
     },
+    clientColumn,
     {
       header: 'NAS / client',
       key: 'calledStationId',
       width: 240,
       exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => <span className="font-mono text-[10px] text-secondary">{[row.calledStationId, row.callingStationId].filter(Boolean).join(' / ') || '—'}</span>,
+      render: (row) => (
+        <span className="font-mono text-[10px] text-secondary">
+          {row.calledStationId}
+          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
+          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
+          {!row.calledStationId && !row.callingStationId ? '—' : null}
+        </span>
+      ),
     },
   ];
 
@@ -1392,12 +1427,20 @@ function RadiusSlavesSection() {
           <span className="text-faint">{row.result ?? '—'}</span>
         ),
     },
+    clientColumn,
     {
       header: 'NAS / client',
       key: 'calledStationId',
       width: 240,
       exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => <span className="font-mono text-[10px] text-secondary">{[row.calledStationId, row.callingStationId].filter(Boolean).join(' / ') || '—'}</span>,
+      render: (row) => (
+        <span className="font-mono text-[10px] text-secondary">
+          {row.calledStationId}
+          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
+          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
+          {!row.calledStationId && !row.callingStationId ? '—' : null}
+        </span>
+      ),
     },
   ];
 
