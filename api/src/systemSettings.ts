@@ -5,6 +5,7 @@ import { parseTablePageSizeOptions } from './utils/pagination';
 import { systemSettings } from './db/schema';
 import { loadBuiltInProfiles, getBuiltInProfile, listBuiltInProfiles, profileKeys } from './profiles';
 import { isValidTrustedCaPem } from './radius/radiusRender';
+import { validateCaDnFieldValue } from './ca/dnSpec';
 
 /**
  * Central registry of runtime-tunable system settings (the Settings page).
@@ -1732,6 +1733,91 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     maxLength: 128,
     help:
       'The name baked into the CA root and intermediate certificate subjects — step-ca derives "O=<name>, CN=<name> Root CA" and "CN=<name> Intermediate CA". Editing this does NOT rename the live CA: use the CA tab in the RADIUS page to re-bootstrap, which regenerates the whole chain under the new name and re-issues every client certificate.',
+  },
+
+  // CA subject DN customization (plan docs/superpowers/plans/2026-12-15-ca-custom-dn.md):
+  // optional RDN attributes for the CA's own root + intermediate certificate
+  // subjects. Like caName these apply ONLY at generation / re-bootstrap (no
+  // onChange — nothing live changes); the CA entrypoint persists the effective
+  // values to /data/ca/ca-dn-spec.json and reuses them for intermediate
+  // renewal and re-bootstrap. All five empty = the native `step ca init`
+  // path (turnkey default — identical behaviour to before the feature).
+  // Validation is shared with the rebootstrap route via dnSpec, so the
+  // Settings UI, updateSetting, and POST /ca/rebootstrap enforce one rule.
+  {
+    key: 'caOrganization',
+    label: 'CA organization (O)',
+    type: 'string',
+    category: 'Certificate Authority',
+    default: '',
+    envVar: 'UNM_CA_ORGANIZATION',
+    maxLength: 64,
+    validate: (value) => {
+      const err = validateCaDnFieldValue('organization', value);
+      if (err) throw new Error(err);
+    },
+    help:
+      'Optional organization (O=) attribute for the CA root and intermediate certificate subjects. Applied when the CA is generated or re-bootstrapped (CA tab in the RADIUS page) — editing this does NOT change the live CA. Empty = attribute omitted. Can also be set for a fresh install via UNM_CA_ORGANIZATION.',
+  },
+  {
+    key: 'caOrganizationalUnit',
+    label: 'CA organizational unit (OU)',
+    type: 'string',
+    category: 'Certificate Authority',
+    default: '',
+    envVar: 'UNM_CA_ORGANIZATIONAL_UNIT',
+    maxLength: 64,
+    validate: (value) => {
+      const err = validateCaDnFieldValue('organizationalUnit', value);
+      if (err) throw new Error(err);
+    },
+    help:
+      'Optional organizational unit (OU=) attribute for the CA root and intermediate certificate subjects — same lifecycle as CA organization: applied at generation / re-bootstrap, empty = omitted (UNM_CA_ORGANIZATIONAL_UNIT).',
+  },
+  {
+    key: 'caCountry',
+    label: 'CA country (C)',
+    type: 'string',
+    category: 'Certificate Authority',
+    default: '',
+    envVar: 'UNM_CA_COUNTRY',
+    maxLength: 3,
+    validate: (value) => {
+      const err = validateCaDnFieldValue('country', value);
+      if (err) throw new Error(err);
+    },
+    help:
+      'Optional country (C=) attribute for the CA root and intermediate certificate subjects — a 2-3 letter code such as DE. Applied at generation / re-bootstrap, empty = omitted (UNM_CA_COUNTRY).',
+  },
+  {
+    key: 'caProvince',
+    label: 'CA state/province (ST)',
+    type: 'string',
+    category: 'Certificate Authority',
+    default: '',
+    envVar: 'UNM_CA_PROVINCE',
+    maxLength: 64,
+    validate: (value) => {
+      const err = validateCaDnFieldValue('province', value);
+      if (err) throw new Error(err);
+    },
+    help:
+      'Optional state/province (ST=) attribute for the CA root and intermediate certificate subjects — same lifecycle as CA organization: applied at generation / re-bootstrap, empty = omitted (UNM_CA_PROVINCE).',
+  },
+  {
+    key: 'caLocality',
+    label: 'CA locality (L)',
+    type: 'string',
+    category: 'Certificate Authority',
+    default: '',
+    envVar: 'UNM_CA_LOCALITY',
+    maxLength: 64,
+    validate: (value) => {
+      const err = validateCaDnFieldValue('locality', value);
+      if (err) throw new Error(err);
+    },
+    help:
+      'Optional locality (L=) attribute for the CA root and intermediate certificate subjects — same lifecycle as CA organization: applied at generation / re-bootstrap, empty = omitted (UNM_CA_LOCALITY).',
   },
 
   // RADIUS / WiFi EAP-TLS (the unm-radius sidecar — FreeRADIUS, see api/src/radius/).
