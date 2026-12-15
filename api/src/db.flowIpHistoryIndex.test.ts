@@ -5,14 +5,15 @@
  * (ip, bucket) btree on each side of each tier, every search seq-scans the
  * whole time range (the tiers only have BRIN-on-bucket + device-id btrees).
  *
- * Same pattern as db.radpostauthIndex.test.ts: parse the db.ts source and
- * assert the exact statements — flow tables are raw DDL (db.ts), not drizzle,
- * so there is no catalog to query in a unit test.
+ * Same pattern as db.radpostauthIndex.test.ts: parse the source and assert the
+ * exact statements — flow tables are raw DDL (db/tier2Ddl.ts, shared by the
+ * core and tier-2 bootstraps since the telemetry split), not drizzle, so there
+ * is no catalog to query in a unit test.
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-const src = readFileSync(join(__dirname, 'db.ts'), 'utf8');
+const src = readFileSync(join(__dirname, 'db', 'tier2Ddl.ts'), 'utf8');
 
 // [index name, table, column list] — IP column first (equality), bucket second
 // (serves the range predicate and the ORDER BY bucket DESC of the route).

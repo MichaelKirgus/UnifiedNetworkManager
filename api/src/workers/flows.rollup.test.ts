@@ -6,7 +6,13 @@
  *  - idempotent counters: the ON CONFLICT clause replaces, never increments.
  */
 
-jest.mock('../db', () => ({ pool: { query: jest.fn(), connect: jest.fn() } }));
+jest.mock('../db', () => {
+  const pool = { query: jest.fn(), connect: jest.fn() };
+  // Split-DB aliases: the rollup reads flow_micro and runs its transactions on
+  // the telemetry pool; core lookups (devices/sites) stay on pool. In tests
+  // both handles are the same mock.
+  return { pool, poolTelemetry: pool };
+});
 jest.mock('../systemSettings', () => ({
   getEffectiveSettingValue: jest.fn(async () => '7'),
   getEffectiveValues: jest.fn(async () => ({

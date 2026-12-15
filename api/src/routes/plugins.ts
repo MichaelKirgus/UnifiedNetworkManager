@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { pluginAxios } from '../utils/pluginHttp';
 import { desc, eq } from 'drizzle-orm';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { getRequiredSecretTypes } from '../secretsProvider';
@@ -342,7 +342,7 @@ router.get('/plugins/:id/self-metrics', requireAuth, requirePermission('plugins:
   const rawLimit = Number(req.query.limit ?? 120); // default: last hour at the 30s poll cadence
   const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 120, 1), 576);
 
-  const samples = await db.query.pluginMetrics.findMany({
+  const samples = await dbTelemetry.query.pluginMetrics.findMany({
     where: (metrics, { eq }) => eq(metrics.pluginId, id),
     orderBy: [desc(schema.pluginMetrics.sampledAt)],
     limit,

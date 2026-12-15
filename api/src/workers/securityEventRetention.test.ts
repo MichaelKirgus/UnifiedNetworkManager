@@ -10,7 +10,12 @@
  * for boundary/DEFAULT-partition stragglers.
  */
 
-jest.mock('../db', () => ({ pool: { query: jest.fn() } }));
+jest.mock('../db', () => {
+  const pool = { query: jest.fn() };
+  // Split-DB aliases: the sweep partitions + deletes on the telemetry pool;
+  // in tests both handles are the same mock.
+  return { pool, poolTelemetry: pool };
+});
 jest.mock('../systemSettings', () => ({ getEffectiveSettingValue: jest.fn() }));
 
 import { pool } from '../db';

@@ -256,7 +256,17 @@ async function constraintExists(pool: Pool, name: string): Promise<boolean> {
  *
  * `ddl` may be passed in (tests); by default it is rendered from src/db/schema.ts via drizzle-kit.
  */
-export async function applyAdditiveSchema(pool: Pool, ddl?: string): Promise<SyncSummary> {
+export interface SyncOptions {
+  /**
+   * When set, ONLY these tables are created/altered/indexed — the tier-2
+   * (telemetry) sync pass uses this so the telemetry instance never receives
+   * core control-plane tables. Unset = every table (core behaviour, unchanged).
+   */
+  onlyTables?: ReadonlySet<string>;
+}
+
+export async function applyAdditiveSchema(pool: Pool, ddl?: string, opts: SyncOptions = {}): Promise<SyncSummary> {
+  const allowed = (name: string) => opts.onlyTables === undefined || opts.onlyTables.has(name);
   const summary: SyncSummary = { createdTables: [], addedColumns: [], ensuredIndexes: 0, appliedForeignKeys: 0, errors: [] };
 
   const schemaDdl = ddl ?? (await generateSchemaDdl(path.join(process.cwd(), 'node_modules', '.bin', 'drizzle-kit')));
@@ -267,6 +277,7 @@ export async function applyAdditiveSchema(pool: Pool, ddl?: string): Promise<Syn
 
   // 1. Missing tables → create verbatim, in generated order.
   for (const table of schema.tables) {
+    if (!allowed(table.name)) continue;
     if (liveTables.has(table.name)) continue;
     try {
       await withProgress(`creating missing table "${table.name}"`, () => pool.query(table.ddl));
@@ -281,6 +292,7 @@ export async function applyAdditiveSchema(pool: Pool, ddl?: string): Promise<Syn
 
   // 2. Existing tables → add missing columns (idempotent, additive only).
   for (const table of schema.tables) {
+    if (!allowed(table.name)) continue;
     if (!liveTables.has(table.name)) continue;
     let liveColumns: Set<string>;
     try {
@@ -309,6 +321,7 @@ export async function applyAdditiveSchema(pool: Pool, ddl?: string): Promise<Syn
   // progress — a new index on a large table can take minutes and must not look like a hung boot.
   const liveIndexes = await listLiveIndexes(pool);
   for (const index of schema.indexes) {
+    if (!allowed(index.table)) continue;
     if (!liveTables.has(index.table)) continue;
     if (liveIndexes.has(index.name)) continue; // already present — nothing to build
     try {
@@ -323,6 +336,7 @@ export async function applyAdditiveSchema(pool: Pool, ddl?: string): Promise<Syn
 
   // 4. Foreign keys → apply when absent and both tables exist (referenced table may have just been created).
   for (const fk of schema.foreignKeys) {
+    if (!allowed(fk.table)) continue;
     if (!liveTables.has(fk.table)) continue;
     try {
       if (await constraintExists(pool, fk.constraintName)) continue;

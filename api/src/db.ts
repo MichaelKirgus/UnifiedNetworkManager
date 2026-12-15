@@ -1,5 +1,9 @@
 import * as crypto from 'crypto';
 import { Pool } from 'pg';
+import { ensureSecurityEventsPartitioning } from './db/securityEventsPartitioning';
+import { FLOW_TIER_DDL } from './db/tier2Ddl';
+import { TIER2_INDEX_DDL } from './db/tier2Indexes';
+import { resolveTelemetrySplit } from './db/telemetrySplit';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
@@ -44,6 +48,54 @@ export function applyPoolSettings(settings: { connectionTimeoutMs?: number }): v
 
 export const pool = new Pool({ connectionString: DATABASE_URL, max: POOL_MAX, connectionTimeoutMillis: CONNECTION_TIMEOUT_MS });
 export const db = drizzle(pool, { schema });
+
+// ── Telemetry split (point 4): optional second Postgres instance ─────────────
+// DATABASE_URL_TELEMETRY set  → the high-volume time-series tables run on their
+// own instance: poolTelemetry/dbTelemetry target it, initDbTelemetry() runs the
+// tier-2 DDL, and schemaBootstrap's filtered additive sync creates the
+// drizzle-declared tier-2 tables there.
+// DATABASE_URL_TELEMETRY unset → poolTelemetry IS pool and dbTelemetry IS db:
+// single-instance behaviour is bit-identical to before the split (no extra
+// connections). The env var is also the rollback switch — unset + restart and
+// every query returns to the core instance (its historical copies stay until
+// an operator drops them after the soak period).
+const telemetrySplit = resolveTelemetrySplit(process.env);
+/** True when a dedicated telemetry instance is configured (DATABASE_URL_TELEMETRY). */
+export const isTelemetrySplit = telemetrySplit.enabled;
+export const poolTelemetry: Pool =
+  telemetrySplit.url && telemetrySplit.url !== DATABASE_URL
+    ? new Pool({ connectionString: telemetrySplit.url, max: POOL_MAX, connectionTimeoutMillis: CONNECTION_TIMEOUT_MS })
+    : pool;
+export const dbTelemetry = poolTelemetry === pool ? db : drizzle(poolTelemetry, { schema });
+
+/**
+ * Bootstraps the tier-2 (telemetry) instance: flow-tier parents + the
+ * partitioned security_events table — the SAME statements/DDL the core path
+ * runs (db/tier2Ddl.ts + db/securityEventsPartitioning.ts), so the two
+ * instances can never drift. No-op in single-instance mode. Runs inside
+ * initDb(), after schemaBootstrap's filtered additive sync has created the
+ * drizzle-declared tier-2 tables. Failures are fatal: a split install with an
+ * unreachable or unbootstrapped telemetry instance must not boot half-split.
+ */
+export async function initDbTelemetry(): Promise<void> {
+  if (!isTelemetrySplit || poolTelemetry === pool) return;
+  const restore = instrumentBootstrapPool(poolTelemetry);
+  try {
+    console.log('[db] telemetry split active — bootstrapping tier-2 DDL (flow tier + security_events)…');
+    for (const ddl of FLOW_TIER_DDL) await poolTelemetry.query(ddl);
+    await ensureSecurityEventsPartitioning(poolTelemetry);
+    // pg_trgm backs idx_plugin_logs_message_trgm (the core pool creates it just
+    // before that index in initDbSteps); extensions are per-database.
+    await poolTelemetry.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    // Tier-2 table indexes — verbatim copies in db/tier2Indexes.ts, pinned
+    // against db.ts by db.tier2Indexes.test.ts. The additive sync can't create
+    // them: they are raw DDL, not declared in schema.ts.
+    for (const ddl of TIER2_INDEX_DDL) await poolTelemetry.query(ddl);
+    console.log('[db] tier-2 DDL bootstrap complete.');
+  } finally {
+    restore();
+  }
+}
 
 /**
  * The Postgres SQLSTATE of a failed query, or undefined. drizzle-orm ≥0.45 wraps
@@ -180,6 +232,7 @@ export async function initDb(): Promise<void> {
   const restore = instrumentBootstrapPool(pool);
   try {
     await initDbSteps();
+    await initDbTelemetry(); // no-op in single-instance mode; fatal on tier-2 failure
   } finally {
     restore();
   }
@@ -1989,125 +2042,11 @@ async function initDbSteps(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_firewall_sessions_device_collected_at
       ON firewall_sessions ("deviceId", "collectedAtMs")`);
 
-  // Security events — syslog lines ingested by the syslog-collector plugin
-  // (UDP/TCP 514, RFC5424 + BSD) via POST /plugin/security-events. Append-only
-  // log: `level` is the syslog severity normalized to UNM levels so the
-  // automation log trigger's level filter works uniformly across all three
-  // sources; `severity`/`facility` keep the raw RFC5424 names for display.
-  // deviceId is resolved at ingest from an in-memory index (deviceIndex.ts):
-  // per-row/top-level deviceId, then the packet sender address (registered
-  // device primary/secondary IPs, then discovered hosts), then hostname —
-  // NULL when unresolvable. `senderIp` stores the packet's network origin.
-  // Dedupe key = vendorEventId (plugin-computed stable hash of host+ts+message),
-  // so a re-sent batch after a lost ack is harmless. Swept after
-  // securityEventRetentionDays (workers/securityEventRetention.ts).
-  //
-  // security_events became RANGE("tsMs")-partitioned by UTC day (2026-12):
-  // retention DROPs whole expired days instead of batched DELETEs churning a
-  // 68 GB heap (the 2026-12 pool-starvation incident). An existing plain
-  // table is renamed aside — data preserved for inspection/rollback — and the
-  // partitioned parent below is created empty and fills from the next ingest.
-  // Best-effort: a failed rename (e.g. an unexpected lock) leaves the plain
-  // table in place; the batched-delete retention still works on it.
-  try {
-    const kindRes = await pool.query(
-      `SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-       WHERE n.nspname = 'public' AND c.relname = 'security_events'`
-    );
-    if (kindRes.rows.length > 0 && kindRes.rows[0].relkind === 'r') {
-      await pool.query(`ALTER TABLE security_events RENAME TO security_events_pre_partition`);
-      // eslint-disable-next-line no-console
-      console.log(
-        '[db] security_events converted to a partitioned table — previous data kept in ' +
-          'security_events_pre_partition (inspect, then DROP TABLE when satisfied)'
-      );
-    }
-  } catch (err) {
-    // eslint-disable-next-line no-console
-    console.warn('[db] security_events partition conversion skipped:', (err as Error).message);
-  }
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS security_events (
-      id TEXT PRIMARY KEY,
-      "pluginId" TEXT NOT NULL,
-      "deviceId" TEXT,
-      "tsMs" BIGINT NOT NULL,
-      level TEXT NOT NULL DEFAULT 'info',
-      severity TEXT,
-      facility TEXT,
-      hostname TEXT,
-      appname TEXT,
-      "senderIp" TEXT,
-      "srcIp" TEXT,
-      "dstIp" TEXT,
-      message TEXT NOT NULL,
-      "vendorEventId" TEXT NOT NULL
-    )
-    PARTITION BY RANGE ("tsMs")`);
-  // Defensive migration for existing installs (pre-senderIp schema).
-  await pool.query(`ALTER TABLE security_events ADD COLUMN IF NOT EXISTS "senderIp" TEXT`);
-  // Unique indexes on a partitioned table must include the partition key.
-  // Dedupe semantics are preserved: vendorEventId is a plugin-computed stable
-  // hash of host+ts+message, so a re-sent batch carries the same tsMs (still
-  // deduped) and a different ts hashes to a different vendorEventId anyway.
-  // DROP-then-CREATE (instead of bare IF NOT EXISTS) also replaces an older
-  // 2-column version of the index that survives on unconverted installs —
-  // the ingest conflict target now includes tsMs.
-  await pool.query(`DROP INDEX IF EXISTS uq_security_events_vendor`);
-  await pool.query(`
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_security_events_vendor
-      ON security_events ("pluginId", "vendorEventId", "tsMs")`);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_device_ts_ms
-      ON security_events ("deviceId", "tsMs")`);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_ts_ms
-      ON security_events ("tsMs")`);
-  // Same trigram treatment as plugin_logs.message — device log lines are the
-  // bulk of search volume on the unified Logs page.
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_message_trgm
-      ON security_events USING gin (message gin_trgm_ops)`);
-  // The unified Logs page also ILIKEs these six columns (btree cannot serve a
-  // leading-wildcard LIKE). Values are short (hostnames, IPs, app names), so the
-  // per-insert GIN cost stays low; retention caps table size.
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_hostname_trgm
-      ON security_events USING gin (hostname gin_trgm_ops)`);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_appname_trgm
-      ON security_events USING gin (appname gin_trgm_ops)`);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_facility_trgm
-      ON security_events USING gin (facility gin_trgm_ops)`);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_src_ip_trgm
-      ON security_events USING gin ("srcIp" gin_trgm_ops)`);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_dst_ip_trgm
-      ON security_events USING gin ("dstIp" gin_trgm_ops)`);
-  await pool.query(`
-    CREATE INDEX IF NOT EXISTS idx_security_events_sender_ip_trgm
-      ON security_events USING gin ("senderIp" gin_trgm_ops)`);
-  // DEFAULT partition + the first daily partitions, created at boot so ingest
-  // never hits a routing gap. The DEFAULT partition is the safety net for
-  // device clock skew: syslog timestamps come from DEVICE clocks, so rows
-  // outside every daily range (skewed-old, skewed-future) must still be
-  // accepted — without it one bad row would fail the whole batched INSERT
-  // (poison batch → 500 → collector retry loop). The retention sweep extends
-  // the covered window hourly and drops expired days; the DEFAULT partition
-  // itself is kept (out-of-window stragglers are swept by the batched delete).
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS security_events_default PARTITION OF security_events DEFAULT`);
-    for (let d = 0; d <= 2; d++) {
-      await pool.query(dailyPartitionDDL('security_events', utcDayStartMs(Date.now() + d * DAY_MS)));
-    }
-  } catch (err) {
-    // Best-effort at boot — the hourly sweep retries maintenance.
-    // eslint-disable-next-line no-console
-    console.warn('[db] security_events initial partition ensure failed (sweep will retry):', (err as Error).message);
-  }
+  // Security events (syslog ingest) — partitioned table + conversion of any
+  // pre-partition heap. Shared with the telemetry-split bootstrap: the DDL
+  // lives in db/securityEventsPartitioning.ts; initDbTelemetry() runs the
+  // SAME function against the tier-2 pool.
+  await ensureSecurityEventsPartitioning(pool);
 
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
@@ -2166,185 +2105,11 @@ async function initDbSteps(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_plugin_metrics_sampled_at
       ON plugin_metrics ("sampledAt")`);
 
-  // ── Flow data (sFlow/NetFlow collector feature) ────────────────────────────
-  // Deliberate exception to the repo's TEXT-timestamp convention: this is true
-  // high-volume time-series data, so it uses real timestamptz columns, weekly
-  // RANGE partitions and BRIN indexes. Retention = instant DROP PARTITION
-  // (no multi-GB cutoff DELETE / VACUUM pressure). Managed entirely by raw DDL
-  // here — NOT in db/schema.ts — because drizzle-kit push cannot express
-  // partitioning and would otherwise create plain tables on fresh setups.
+  // Flow tier (raw-only time-series tables — deliberately NOT in db/schema.ts;
+  // drizzle-kit cannot express partitioning). The DDL lives in db/tier2Ddl.ts
+  // so initDbTelemetry() runs the SAME statements against the tier-2 pool.
   // workers/flows.ts owns partition creation/dropping (ensureFlowPartitions).
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flow_micro (
-      ts TIMESTAMPTZ NOT NULL,
-      "collectorId" TEXT NOT NULL,
-      "srcIp" INET NOT NULL,
-      "dstIp" INET NOT NULL,
-      proto SMALLINT NOT NULL DEFAULT 0,
-      bytes BIGINT NOT NULL DEFAULT 0,
-      packets BIGINT NOT NULL DEFAULT 0,
-      "sampleCount" INTEGER NOT NULL DEFAULT 1,
-      "sampleRate" INTEGER NOT NULL DEFAULT 1,
-      PRIMARY KEY (ts, "srcIp", "dstIp", proto, "collectorId")
-    ) PARTITION BY RANGE (ts)`);
-  // L4 ports — added after the table went live. Deliberately NOT part of the
-  // PK: changing a partitioned table's PK would require recreating every
-  // existing partition (data loss). Consequence: two tuples with the same
-  // window/collector/IP-pair/proto but DIFFERENT ports merge into one row and
-  // keep the first-seen ports — port statistics are therefore approximate for
-  // co-occurring ports on the same IP pair within a 5 s collector window.
-  // Ports are INTEGER, not SMALLINT — L4 ports go up to 65535 (smallint max is 32767).
-  await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "srcPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "dstPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_micro ALTER COLUMN "srcPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_micro ALTER COLUMN "dstPort" TYPE INTEGER`);
-// Exporter identity (multi-exporter dedup, added after the table went live):
-// agentIp = the exporter whose counters were kept for this tuple — when several
-// devices on the path export the SAME flow, every one sees ~100% of its packets,
-// so summing all exporters would overcount ×N. The collector plugin dedups per
-// window (best observation = highest estimated bytes) and reports agentCount =
-// how many distinct exporters saw the tuple (>1 = deduped). NULL/0 on rows from
-// older collector versions that predate exporter tracking.
-await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentIp" TEXT`);
-await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flow_agg_5m (
-      bucket TIMESTAMPTZ NOT NULL,
-      "srcIp" INET NOT NULL,
-      "dstIp" INET NOT NULL,
-      proto SMALLINT NOT NULL DEFAULT 0,
-      bytes BIGINT NOT NULL DEFAULT 0,
-      packets BIGINT NOT NULL DEFAULT 0,
-      "estBytes" BIGINT NOT NULL DEFAULT 0,
-      "srcDeviceId" TEXT,
-      "dstDeviceId" TEXT,
-      "srcClass" TEXT NOT NULL DEFAULT 'unknown',
-      "dstClass" TEXT NOT NULL DEFAULT 'unknown',
-      PRIMARY KEY (bucket, "srcIp", "dstIp", proto)
-    ) PARTITION BY RANGE (bucket)`);
-  // Network context + representative L4 ports — added after the table went
-  // live (ADD COLUMN only; PKs of partitioned tables cannot change without
-  // recreating partitions). Ports are ATTRIBUTES, not key columns: they do
-  // not multiply tuple cardinality. "Representative" = MAX() over the window
-  // (see workers/flows.ts) — accurate for destination ports in the common
-  // case; source ports of long-lived pairs with many ephemeral connections
-  // collapse to one value per tuple.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_5m ALTER COLUMN "srcPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_5m ALTER COLUMN "dstPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcVlanId" INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstVlanId" INTEGER`);
-  // Per-endpoint hostnames from the live hosts inventory — identifies WHICH
-  // host on a device an IP belongs to (container/VM name, DHCP lease), not
-  // just which device. Filled at rollup time + backfilled for history.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcHostname" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstHostname" TEXT`);
-  // Where a stored hostname came from: 'inventory' (hosts table — authoritative,
-  // local) or 'reverse-dns' (PTR lookup via the configured resolver). NULL when
-  // no name is known. Lets the UI tell its own names apart from external PTR
-  // records (workers/flows.ts rollup + workers/reverseDns.ts backfill).
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcHostnameSource" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstHostnameSource" TEXT`);
-  // Exporter identity carried through from flow_micro (see the flow_micro
-  // comment): which exporter's counters were kept + how many exporters saw it.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "agentIp" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "agentCount" INTEGER NOT NULL DEFAULT 0`);
-  // Stored GeoIP country (ISO-3166 alpha-2) per endpoint — filled at rollup
-  // time from the active database + backfilled for history by the geoip
-  // worker. STORED (not looked up per request) so /flows/internet can do a
-  // cheap GROUP BY "dstCountryCode" country aggregation over large windows,
-  // and top-talkers enrichment stays O(1) per row instead of one lookup each.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcCountryCode" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstCountryCode" TEXT`);
-  // Partial indexes over the STILL-UNFILLED external rows — let the geoip
-  // worker's backfill discover pending work with an index-only scan instead of
-  // a windowed BRIN query (BRIN summaries go stale for in-place UPDATEs, so a
-  // `bucket >= …` scan would intermittently miss already-updated pages). The
-  // indexes shrink to zero as rows get filled and stay tiny at steady state.
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_geo_pending ON flow_agg_5m ("srcIp") WHERE "srcClass" = 'internet' AND "srcCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_geo_pending ON flow_agg_5m ("dstIp") WHERE "dstClass" = 'internet' AND "dstCountryCode" IS NULL`);
-  // Same idea for INTERNAL rows still missing their stored country (site-country /
-  // localTrafficCountry attribution) — backfillInternalCountries() in workers/flows.ts
-  // discovers pending work with an index-only scan; these shrink to zero as it fills.
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_internal_country_pending ON flow_agg_5m ("srcIp") WHERE "srcClass" = 'internal' AND "srcCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_internal_country_pending ON flow_agg_5m ("dstIp") WHERE "dstClass" = 'internal' AND "dstCountryCode" IS NULL`);
-  // Partial indexes over the STILL-UNNAMED external rows — let the rDNS
-  // backfill worker (workers/reverseDns.ts) discover pending PTR work with an
-  // index-only scan in 'external' mode (the default). Like the geoip pending
-  // indexes they shrink to zero as rows get filled and stay tiny at steady
-  // state. (internal/all modes fall back to a windowed BRIN scan instead.)
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_rdns_pending ON flow_agg_5m ("srcIp") WHERE "srcClass" = 'internet' AND "srcHostname" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_rdns_pending ON flow_agg_5m ("dstIp") WHERE "dstClass" = 'internet' AND "dstHostname" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS brin_flow_agg_5m_bucket ON flow_agg_5m USING BRIN (bucket)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_device ON flow_agg_5m ("srcDeviceId")`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_device ON flow_agg_5m ("dstDeviceId")`);
-  // Per-IP lookup for GET /v1/flows/ip-history: ("srcIp" = $x OR "dstIp" = $x)
-  // over a bucket range. The IP column leads so the equality is an index probe
-  // and bucket follows to serve the range + ORDER BY bucket DESC; without these
-  // an IP search seq-scans the whole time range (only BRIN-on-bucket + device
-  // btrees exist otherwise).
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_ip_bucket ON flow_agg_5m ("srcIp", bucket)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_ip_bucket ON flow_agg_5m ("dstIp", bucket)`);
-
-  // Hourly aggregates rolled from the 5-minute tier; longest retention.
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flow_agg_1h (
-      bucket TIMESTAMPTZ NOT NULL,
-      "srcIp" INET NOT NULL,
-      "dstIp" INET NOT NULL,
-      proto SMALLINT NOT NULL DEFAULT 0,
-      bytes BIGINT NOT NULL DEFAULT 0,
-      packets BIGINT NOT NULL DEFAULT 0,
-      "estBytes" BIGINT NOT NULL DEFAULT 0,
-      "srcDeviceId" TEXT,
-      "dstDeviceId" TEXT,
-      "srcClass" TEXT NOT NULL DEFAULT 'unknown',
-      "dstClass" TEXT NOT NULL DEFAULT 'unknown',
-      PRIMARY KEY (bucket, "srcIp", "dstIp", proto)
-    ) PARTITION BY RANGE (bucket)`);
-  // Representative L4 ports on the hourly tier (MAX over the hour — see the
-  // 5m comment for why these are attributes, not key columns).
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_1h ALTER COLUMN "srcPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_1h ALTER COLUMN "dstPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcVlanId" INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstVlanId" INTEGER`);
-  // Per-endpoint hostnames (see the flow_agg_5m comment above).
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcHostname" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstHostname" TEXT`);
-  // Hostname attribution carried through from the 5-minute tier (see there).
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcHostnameSource" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstHostnameSource" TEXT`);
-  // Exporter identity carried through from the 5-minute tier (see there).
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "agentIp" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "agentCount" INTEGER NOT NULL DEFAULT 0`);
-  // Stored GeoIP country (see the flow_agg_5m comment) — carried through by
-  // the hourly rollup so long-term windows aggregate without lookups.
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcCountryCode" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstCountryCode" TEXT`);
-  // Pending-geo partial indexes (see the flow_agg_5m comment).
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_geo_pending ON flow_agg_1h ("srcIp") WHERE "srcClass" = 'internet' AND "srcCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_geo_pending ON flow_agg_1h ("dstIp") WHERE "dstClass" = 'internet' AND "dstCountryCode" IS NULL`);
-  // Same idea for INTERNAL rows still missing their stored country (site-country /
-  // localTrafficCountry attribution) — see the 5m pair above.
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_internal_country_pending ON flow_agg_1h ("srcIp") WHERE "srcClass" = 'internal' AND "srcCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_internal_country_pending ON flow_agg_1h ("dstIp") WHERE "dstClass" = 'internal' AND "dstCountryCode" IS NULL`);
-  // Pending-rDNS partial indexes (see the flow_agg_5m comment).
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_rdns_pending ON flow_agg_1h ("srcIp") WHERE "srcClass" = 'internet' AND "srcHostname" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_rdns_pending ON flow_agg_1h ("dstIp") WHERE "dstClass" = 'internet' AND "dstHostname" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS brin_flow_agg_1h_bucket ON flow_agg_1h USING BRIN (bucket)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_device ON flow_agg_1h ("srcDeviceId")`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_device ON flow_agg_1h ("dstDeviceId")`);
-  // Per-IP lookup mirror of the 5m tier (see above) — the hourly tier serves
-  // windows beyond 31 days, where the 5m partitions no longer exist.
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_ip_bucket ON flow_agg_1h ("srcIp", bucket)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_ip_bucket ON flow_agg_1h ("dstIp", bucket)`);
+  for (const ddl of FLOW_TIER_DDL) await pool.query(ddl);
 
   // NOTE: no separate per-port aggregate tables. Port statistics are computed
   // directly from the representative "srcPort"/"dstPort" columns on the two

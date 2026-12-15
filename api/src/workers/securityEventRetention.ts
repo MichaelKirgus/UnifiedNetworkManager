@@ -1,4 +1,4 @@
-import { pool } from '../db';
+import { poolTelemetry } from '../db';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
@@ -48,7 +48,7 @@ const sweepGuard = new BusyGuard();
  * The DEFAULT partition and any non-daily name are skipped automatically.
  */
 async function maintainPartitions(cutoffMs: number): Promise<void> {
-  const found = await pool.query(
+  const found = await poolTelemetry.query(
     `SELECT c.relname AS name
      FROM pg_inherits i
      JOIN pg_class p ON p.oid = i.inhparent
@@ -62,14 +62,14 @@ async function maintainPartitions(cutoffMs: number): Promise<void> {
   for (let i = 0; i < dayCount; i++) {
     const dayStart = cutoffDay + i * DAY_MS;
     if (existing.has(dailyPartitionName('security_events', dayStart))) continue;
-    await pool.query(dailyPartitionDDL('security_events', dayStart));
+    await poolTelemetry.query(dailyPartitionDDL('security_events', dayStart));
   }
 
   for (const name of existing) {
     const dayStart = partitionNameDayStartMs('security_events', name);
     if (dayStart === null) continue; // DEFAULT / pre_partition / malformed
     if (partitionEndMs(dayStart) <= cutoffMs) {
-      await pool.query(`DROP TABLE IF EXISTS ${name}`);
+      await poolTelemetry.query(`DROP TABLE IF EXISTS ${name}`);
       // eslint-disable-next-line no-console
       console.log(`[security-event-retention] dropped expired partition ${name}`);
     }
@@ -92,7 +92,7 @@ export async function sweepExpiredSecurityEvents(): Promise<void> {
       );
     }
     const batchRows = await retentionSweepBatchRows();
-    const deleted = await batchedDelete('security_events', '"tsMs" < $1', [cutoffMs], batchRows);
+    const deleted = await batchedDelete('security_events', '"tsMs" < $1', [cutoffMs], batchRows, poolTelemetry);
     if (deleted > 0) {
       // eslint-disable-next-line no-console
       console.log(`[security-event-retention] swept ${deleted} row(s)`);

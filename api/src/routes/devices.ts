@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { db, Device, Plugin, Telemetry } from '../db';
+import {db, Device, Plugin, Telemetry, dbTelemetry} from '../db';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
 import { allowedDeviceIds, invalidateDeviceAccessCache } from '../deviceAccess';
 import { cachedResponse, devicesListCache, scopeKey, settingTtlMs } from '../responseCache';
@@ -835,12 +835,12 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
     }
 
     // No FK constraints in this schema — cascade manually, children first.
-    await db.delete(schema.telemetry).where(eq(schema.telemetry.deviceId, deviceId));
+    await dbTelemetry.delete(schema.telemetry).where(eq(schema.telemetry.deviceId, deviceId));
     await db.delete(schema.configJobs).where(eq(schema.configJobs.deviceId, deviceId));
     await db.delete(schema.pluginSettings).where(eq(schema.pluginSettings.deviceId, deviceId));
     await db.delete(schema.networks).where(eq(schema.networks.deviceId, deviceId));
     await db.delete(schema.hosts).where(eq(schema.hosts.deviceId, deviceId));
-    await db.delete(schema.deviceTimes).where(eq(schema.deviceTimes.deviceId, deviceId));
+    await dbTelemetry.delete(schema.deviceTimes).where(eq(schema.deviceTimes.deviceId, deviceId));
     await db.delete(schema.devicePorts).where(eq(schema.devicePorts.deviceId, deviceId));
     // Cross-device inventory rows (Containers/Storage pages) — without these a
     // deleted device leaves orphaned rows behind (they only carry deviceId +
@@ -909,12 +909,12 @@ router.post('/devices/bulk-delete', requireAuth, requirePermission('devices:writ
     // No FK constraints in this schema — cascade manually, children first (same
     // table list + order as the single-device route above).
     for (const d of existing) {
-      await db.delete(schema.telemetry).where(eq(schema.telemetry.deviceId, d.id));
+      await dbTelemetry.delete(schema.telemetry).where(eq(schema.telemetry.deviceId, d.id));
       await db.delete(schema.configJobs).where(eq(schema.configJobs.deviceId, d.id));
       await db.delete(schema.pluginSettings).where(eq(schema.pluginSettings.deviceId, d.id));
       await db.delete(schema.networks).where(eq(schema.networks.deviceId, d.id));
       await db.delete(schema.hosts).where(eq(schema.hosts.deviceId, d.id));
-      await db.delete(schema.deviceTimes).where(eq(schema.deviceTimes.deviceId, d.id));
+      await dbTelemetry.delete(schema.deviceTimes).where(eq(schema.deviceTimes.deviceId, d.id));
       await db.delete(schema.devicePorts).where(eq(schema.devicePorts.deviceId, d.id));
       // Cross-device inventory rows (Containers/Storage pages) — without these a
       // deleted device leaves orphaned rows behind (they only carry deviceId +
@@ -1197,7 +1197,7 @@ router.get('/devices/:id/monitoring', requireAuth, requirePermission('devices:re
 
   const snapshots = await Promise.all(
     assignments.map(async (a) => {
-      const telemetry = await db.query.telemetry.findFirst({
+      const telemetry = await dbTelemetry.query.telemetry.findFirst({
         where: and(eq(schema.telemetry.deviceId, deviceId), eq(schema.telemetry.pluginId, a.pluginId)),
         orderBy: [desc(schema.telemetry.collectedAt)],
       });
@@ -1646,7 +1646,7 @@ router.get('/devices/:id/telemetry', requireAuth, requirePermission('devices:rea
     return;
   }
 
-  const rows = await db.query.telemetry.findMany({
+  const rows = await dbTelemetry.query.telemetry.findMany({
     where: (telemetry, { eq }) => eq(telemetry.deviceId, deviceId),
     orderBy: [desc(schema.telemetry.collectedAt)],
     limit,

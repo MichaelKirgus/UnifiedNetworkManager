@@ -1,6 +1,6 @@
 import { pluginAxios } from '../utils/pluginHttp';
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import { and, eq, inArray, lt, notInArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema';
 import { getSecret } from '../secretsProvider';
@@ -279,7 +279,7 @@ export async function pollAssignment(target: AssignmentTarget, opts: PollOptions
     // a reason to mark the device unreachable. Count + log; the outcome stays
     // reachable:true with the plugin's real health.
     try {
-      await db.insert(schema.telemetry).values({
+      await dbTelemetry.insert(schema.telemetry).values({
         id: uuidv4(),
         deviceId: target.deviceId,
         pluginId: target.pluginId,
@@ -405,7 +405,7 @@ async function ingestDeviceTime(
       ntpReferenceId = typeof r['referenceId'] === 'string' && (r['referenceId'] as string).trim() !== '' ? (r['referenceId'] as string) : null;
     }
 
-    await db.insert(schema.deviceTimes).values({
+    await dbTelemetry.insert(schema.deviceTimes).values({
       deviceId,
       pluginId,
       localIso,

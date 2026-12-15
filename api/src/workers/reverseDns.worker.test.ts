@@ -4,7 +4,12 @@
  * statement timeout, roll back on failure and always release its connection.
  */
 
-jest.mock('../db', () => ({ pool: { connect: jest.fn(), query: jest.fn() } }));
+jest.mock('../db', () => {
+  const pool = { connect: jest.fn(), query: jest.fn() };
+  // Split-DB aliases: the worker runs entirely on the telemetry pool; in
+  // tests both handles are the same mock.
+  return { pool, poolTelemetry: pool };
+});
 jest.mock('../systemSettings', () => ({ getEffectiveValues: jest.fn() }));
 jest.mock('../utils/reverseDns', () => ({
   parseRdnsConfig: jest.fn(() => ({ timeoutMs: 1_000 })),

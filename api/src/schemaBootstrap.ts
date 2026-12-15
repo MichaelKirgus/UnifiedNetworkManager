@@ -30,9 +30,10 @@
 
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import type { PoolClient } from 'pg';
-import { pool } from './db';
+import type { Pool, PoolClient } from 'pg';
+import { isTelemetrySplit, pool, poolTelemetry } from './db';
 import { applyAdditiveSchema } from './schemaSync';
+import { TIER2_TABLES } from './db/telemetrySplit';
 
 /** Tables whose existence proves the schema was created (any one suffices). */
 const CORE_TABLES = ['users', 'telemetry', 'devices'];
@@ -115,16 +116,49 @@ function runFreshPush(): Promise<{ output: string }> {
 }
 
 /** Runs `fn` while holding a session-scoped Postgres advisory lock on a dedicated client. */
-async function withAdvisoryLock<T>(fn: () => Promise<T>): Promise<T> {
-  const client: PoolClient = await pool.connect();
+async function withAdvisoryLock<T>(p: Pool, key: string, fn: () => Promise<T>): Promise<T> {
+  const client: PoolClient = await p.connect();
   try {
-    await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [ADVISORY_LOCK_KEY]);
+    await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [key]);
     return await fn();
   } finally {
     try {
-      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [ADVISORY_LOCK_KEY]);
+      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [key]);
     } catch { /* best-effort release */ }
     client.release();
+  }
+}
+
+/** Tier-2 lock key — separate from the core lock so the two passes never block each other. */
+const ADVISORY_LOCK_KEY_TIER2 = 'unm_schema_bootstrap_telemetry';
+
+/**
+ * Tier-2 (telemetry) additive sync — runs only when the split is configured
+ * (DATABASE_URL_TELEMETRY). Creates the drizzle-declared tier-2 tables on the
+ * telemetry instance with the same additive-only guarantees as the core sync
+ * (never drops; per-statement try/catch; advisory-locked on the tier-2 pool).
+ * Non-fatal: failures are logged and initDbTelemetry()'s raw DDL still creates
+ * the flow tier + partitioned security_events afterwards.
+ */
+async function syncTelemetrySchema(): Promise<void> {
+  if (!isTelemetrySplit || poolTelemetry === pool) return; // single-instance mode
+  try {
+    const summary = await withAdvisoryLock(poolTelemetry, ADVISORY_LOCK_KEY_TIER2, () =>
+      applyAdditiveSchema(poolTelemetry, undefined, { onlyTables: TIER2_TABLES })
+    );
+    if (summary.createdTables.length === 0 && summary.addedColumns.length === 0 && summary.ensuredIndexes === 0) {
+      console.log('[api] tier-2 schema up to date.');
+    } else {
+      console.log(
+        `[api] tier-2 schema sync applied: ${summary.createdTables.length} table(s) [${summary.createdTables.join(', ')}], ` +
+          `${summary.addedColumns.length} column(s), ${summary.ensuredIndexes} index(es) created.`
+      );
+    }
+    if (summary.errors.length > 0) {
+      console.warn(`[api] tier-2 schema sync completed with ${summary.errors.length} error(s): ${summary.errors.join(' | ')}`);
+    }
+  } catch (err) {
+    console.warn(`[api] tier-2 schema sync failed — telemetry tables may be missing on the tier-2 instance; check the logs. Cause: ${(err as Error).message}`);
   }
 }
 
@@ -143,7 +177,7 @@ export async function ensureSchemaBootstrapped(): Promise<void> {
     // from this image's schema.ts land here on first boot after a tag change. Additive-only and
     // non-fatal by design; see src/schemaSync.ts for the mechanics and safety properties.
     try {
-      const summary = await withAdvisoryLock(() => applyAdditiveSchema(pool));
+      const summary = await withAdvisoryLock(pool, ADVISORY_LOCK_KEY, () => applyAdditiveSchema(pool));
       if (summary.createdTables.length === 0 && summary.addedColumns.length === 0 && summary.ensuredIndexes === 0) {
         console.log('[api] schema up to date.');
       } else {
@@ -162,12 +196,13 @@ export async function ensureSchemaBootstrapped(): Promise<void> {
           `re-run after fixing the cause. Continuing with the existing schema. Cause: ${(err as Error).message}`
       );
     }
+    await syncTelemetrySchema();
     return;
   }
 
   // Fresh database: bootstrap until the core tables exist.
   console.log(`[api] fresh database detected — running first-boot schema bootstrap (drizzle-kit push --force)…`);
-  await withAdvisoryLock(async () => {
+  await withAdvisoryLock(pool, ADVISORY_LOCK_KEY, async () => {
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       try {
         await runFreshPush();
@@ -183,4 +218,5 @@ export async function ensureSchemaBootstrapped(): Promise<void> {
     }
     throw new Error(`schema bootstrap failed after ${ATTEMPTS} attempts — check DATABASE_URL and Postgres health`);
   });
+  await syncTelemetrySchema();
 }

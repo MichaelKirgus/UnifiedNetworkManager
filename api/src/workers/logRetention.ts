@@ -2,6 +2,7 @@ import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { poolTelemetry } from '../db';
 import { BusyGuard, batchedDelete, retentionSweepBatchRows } from './retentionSweep';
 
 /**
@@ -27,10 +28,10 @@ async function sweepExpiredLogs(): Promise<void> {
     const retentionDays = Number(await getEffectiveSettingValue('logRetentionDays')) || 7;
     const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
     const batchRows = await retentionSweepBatchRows();
-    const logsDeleted = await batchedDelete('plugin_logs', '"emittedAt" < $1', [cutoff], batchRows);
+    const logsDeleted = await batchedDelete('plugin_logs', '"emittedAt" < $1', [cutoff], batchRows, poolTelemetry);
     // Self-metrics samples share the retention window (one row per plugin per
     // 30s — ~2.9k rows/plugin/week at default settings; cheap to keep a week).
-    const metricsDeleted = await batchedDelete('plugin_metrics', '"sampledAt" < $1', [cutoff], batchRows);
+    const metricsDeleted = await batchedDelete('plugin_metrics', '"sampledAt" < $1', [cutoff], batchRows, poolTelemetry);
     if (logsDeleted + metricsDeleted > 0) {
       // eslint-disable-next-line no-console
       console.log(`[log-retention] swept ${logsDeleted} log row(s), ${metricsDeleted} metric sample(s)`);

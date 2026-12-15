@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { and, asc, desc, eq, gte, ilike, inArray, like, lt, or, sql } from 'drizzle-orm';
-import { db, pool } from '../db';
+import {db, pool, dbTelemetry, poolTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
@@ -1652,17 +1652,17 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
     // Rows + per-action counts over the SAME window/filters (SQL-side, cheap).
     // The total count only runs in paged mode — legacy callers don't need it.
     const [rows, summaryAgg, countRow] = await Promise.all([
-      db.query.firewallEvents.findMany({
+      dbTelemetry.query.firewallEvents.findMany({
         where,
         orderBy: orderDir === 'asc' ? [asc(schema.firewallEvents.tsMs)] : [desc(schema.firewallEvents.tsMs)],
         ...(pg ? (lo ? { limit: lo.limit, offset: lo.offset } : {}) : { limit: legacyLimit }),
       }),
-      db.select({
+      dbTelemetry.select({
         blocked: sql<number>`count(*) filter (where ${schema.firewallEvents.action} = 'block')`,
         passed: sql<number>`count(*) filter (where ${schema.firewallEvents.action} = 'pass')`,
         other: sql<number>`count(*) filter (where ${schema.firewallEvents.action} in ('rdr','nat','binat'))`,
       }).from(schema.firewallEvents).where(where),
-      paged ? db.select({ n: sql<number>`count(*)::int` }).from(schema.firewallEvents).where(where) : null,
+      paged ? dbTelemetry.select({ n: sql<number>`count(*)::int` }).from(schema.firewallEvents).where(where) : null,
     ]);
     const total = countRow ? Number(countRow[0]?.n ?? 0) : null;
 
@@ -1795,12 +1795,12 @@ router.get('/firewall-sessions', requireAuth, requirePermission('firewall:read')
       const lo = limitOffset(pg);
       const where = baseClauses.length > 0 ? and(...baseClauses) : undefined;
       const [rows, countRow] = await Promise.all([
-        db.query.firewallSessions.findMany({
+        dbTelemetry.query.firewallSessions.findMany({
           where,
           orderBy: orderByClause,
           ...(lo ? { limit: lo.limit, offset: lo.offset } : {}),
         }),
-        db.select({ n: sql<number>`count(*)::int` }).from(schema.firewallSessions).where(where),
+        dbTelemetry.select({ n: sql<number>`count(*)::int` }).from(schema.firewallSessions).where(where),
       ]);
       const total = Number(countRow[0]?.n ?? 0);
 
@@ -1831,7 +1831,7 @@ router.get('/firewall-sessions', requireAuth, requirePermission('firewall:read')
     // containing raw control bytes (e.g. NUL) which make Postgres reject the `::jsonb`
     // cast for the ENTIRE table, and there is no index on metrics anyway — so a plain
     // text match on the flat dotted key is both safer and just as fast at this size.
-    const { rows: latest } = await pool.query<{ deviceId: string; collectedAt: string; metrics: string }>(
+    const { rows: latest } = await poolTelemetry.query<{ deviceId: string; collectedAt: string; metrics: string }>(
       `SELECT t."deviceId", t."collectedAt", t."metrics"
          FROM telemetry t
         WHERE t.id IN (
@@ -1976,7 +1976,7 @@ router.get('/host-states', requireAuth, requirePermission('hosts:read'), async (
     const snapshotParams: (string | number)[] = deviceFilter ?? [];
 
     // Latest snapshot per (device, endpoint IP) — the "open now" view.
-    const { rows: latest } = await pool.query<{ deviceId: string; hostIp: string; openStates: number; walkedAtMs: number | bigint }>(
+    const { rows: latest } = await poolTelemetry.query<{ deviceId: string; hostIp: string; openStates: number; walkedAtMs: number | bigint }>(
       `SELECT DISTINCT ON ("deviceId", "hostIp") "deviceId", "hostIp", "openStates", "walkedAtMs"
          FROM host_states
         WHERE 1 = 1 ${idClause}
@@ -1989,7 +1989,7 @@ router.get('/host-states', requireAuth, requirePermission('hosts:read'), async (
     const churnParams: (string | number)[] = [Date.now() - windowHours * 60 * 60 * 1000];
     if (deviceFilter !== null) churnParams.push(...deviceFilter);
     const churnIdClause = deviceFilter !== null ? `AND "deviceId" IN (${deviceFilter.map((_, i) => `$${i + 2}`).join(', ')})` : '';
-    const { rows: churn } = await pool.query<{ deviceId: string; hostIp: string; created: number | null; destroyed: number | null }>(
+    const { rows: churn } = await poolTelemetry.query<{ deviceId: string; hostIp: string; created: number | null; destroyed: number | null }>(
       `SELECT "deviceId", "hostIp", SUM("createdSinceLastWalk") AS created, SUM("destroyedSinceLastWalk") AS destroyed
          FROM host_states
         WHERE "walkedAtMs" > $1 ${churnIdClause}
@@ -2469,7 +2469,7 @@ router.get('/device-time', requireAuth, requirePermission('time:read'), async (_
     // plugin fills the system-clock columns, the generic-ntp plugin fills the
     // NTP-served columns. We merge per device — newest system-clock reading +
     // newest NTP-served reading — so both kinds of data survive on one page row.
-    const { rows: allRows } = await pool.query(
+    const { rows: allRows } = await poolTelemetry.query(
       `SELECT "deviceId", "pluginId", "localIso", "timezone", "utcOffsetMinutes", "epochMs",
               "ntpTimeUtc", "ntpEpochMs", "ntpStratum", "ntpReferenceId", "collectedAt"
          FROM device_times

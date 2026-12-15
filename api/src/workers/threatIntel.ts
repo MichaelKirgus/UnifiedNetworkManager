@@ -53,7 +53,7 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
 import { addRepoFile, deleteRepoFile, sanitizeTags } from '../fileRepo';
@@ -705,7 +705,7 @@ async function matchFlows(fromIso: string, toIso: string): Promise<void> {
   const cache = await ensureIocCache();
   if (!cache || cache.total === 0) return; // no indicators yet — nothing to match
 
-  const dstRes = await pool.query<{ ip: string }>(`SELECT DISTINCT "dstIp"::text AS ip FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2`, [fromIso, toIso]);
+  const dstRes = await poolTelemetry.query<{ ip: string }>(`SELECT DISTINCT "dstIp"::text AS ip FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2`, [fromIso, toIso]);
   const hits: string[] = [];
   for (const r of dstRes.rows) {
     if (matchIoc(r.ip, cache)) hits.push(String(r.ip));
@@ -713,7 +713,7 @@ async function matchFlows(fromIso: string, toIso: string): Promise<void> {
   if (hits.length === 0) return;
 
   // Peer context for the hit destinations — one batched query.
-  const pairRes = await pool.query<{ src: string; dst: string; bytes: string | null; hostname: string | null; device_id: string | null }>(
+  const pairRes = await poolTelemetry.query<{ src: string; dst: string; bytes: string | null; hostname: string | null; device_id: string | null }>(
     `SELECT "srcIp"::text AS src, "dstIp"::text AS dst, SUM("estBytes")::bigint AS bytes,
             MAX("srcHostname") AS hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
@@ -757,7 +757,7 @@ async function matchFirewallEvents(): Promise<void> {
 
   // tsMs is BIGINT epoch ms (plugins stamp it); a +5 min guard keeps future-
   // skewed rows from being scanned twice.
-  const res = await pool.query<{ srcIp: string; dstIp: string; action: string; deviceId: string; tsMs: string | number }>(
+  const res = await poolTelemetry.query<{ srcIp: string; dstIp: string; action: string; deviceId: string; tsMs: string | number }>(
     `SELECT "srcIp", "dstIp", action, "deviceId", "tsMs"
      FROM firewall_events
      WHERE "tsMs" > $1 AND "tsMs" <= $2
@@ -869,7 +869,7 @@ async function matchDnsQueries(): Promise<void> {
 
   // tsMs is epoch ms (appliance unix seconds × 1000, always UTC); a +5 min guard
   // keeps future-skewed rows from being scanned twice.
-  const res = await pool.query<{ client: string; domain: string; qtype: string | null; action: string; rcode: string | null; deviceId: string; tsMs: string | number }>(
+  const res = await poolTelemetry.query<{ client: string; domain: string; qtype: string | null; action: string; rcode: string | null; deviceId: string; tsMs: string | number }>(
     `SELECT client, domain, qtype, action, rcode, "deviceId", "tsMs"
      FROM dns_query_events
      WHERE "tsMs" > $1 AND "tsMs" <= $2

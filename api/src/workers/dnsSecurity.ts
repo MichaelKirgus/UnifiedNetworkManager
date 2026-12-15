@@ -42,7 +42,7 @@
  */
 
 import net from 'node:net';
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
 import { LEADER_KEYS } from './leader';
@@ -258,7 +258,7 @@ async function beat(): Promise<void> {
     if (values.dnsSecurityEnabled !== true) return; // master switch off — no new detections
 
     const nowMs = Date.now();
-    const res = await pool.query(
+    const res = await poolTelemetry.query(
       `SELECT client, domain, "deviceId", "tsMs" FROM dns_query_events
        WHERE "tsMs" > $1 AND "tsMs" <= $2 AND action = 'pass'
        ORDER BY "tsMs" ASC LIMIT ${SCAN_LIMIT}`,

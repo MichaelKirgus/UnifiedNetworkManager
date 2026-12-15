@@ -24,9 +24,8 @@
 // uuid v14 ships an ESM node entry jest cannot require (house pattern).
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
 
-jest.mock('../db', () => ({
-  pool: { query: jest.fn() },
-  db: {
+jest.mock('../db', () => {
+  const db = {
     query: {
       devices: { findFirst: jest.fn(), findMany: jest.fn() },
       devicePlugins: { findMany: jest.fn() },
@@ -36,8 +35,11 @@ jest.mock('../db', () => ({
     insert: jest.fn(),
     update: jest.fn(),
     delete: jest.fn(),
-  },
-}));
+  };
+  // Split-DB alias: telemetry snapshots + device_times write via dbTelemetry;
+  // tests key assertions on the same stub object (single-instance behaviour).
+  return { pool: { query: jest.fn() }, db, dbTelemetry: db };
+});
 jest.mock('../utils/pluginHttp', () => ({ pluginAxios: jest.fn() }));
 jest.mock('../secretsProvider', () => ({
   getSecret: jest.fn(),

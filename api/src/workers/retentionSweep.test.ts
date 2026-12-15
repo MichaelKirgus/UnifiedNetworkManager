@@ -51,7 +51,7 @@ describe('batchedDelete', () => {
     mockQuery.mockResolvedValueOnce({ rowCount: 300 });
     mockQuery.mockResolvedValueOnce({ rowCount: 0 });
 
-    const total = await batchedDelete('plugin_logs', '"emittedAt" < $1', ['2026-01-01T00:00:00.000Z'], 5_000);
+    const total = await batchedDelete('plugin_logs', '"emittedAt" < $1', ['2026-01-01T00:00:00.000Z'], 5_000, pool);
 
     expect(total).toBe(10_300);
     expect(mockQuery).toHaveBeenCalledTimes(4);
@@ -63,9 +63,18 @@ describe('batchedDelete', () => {
     expect(params).toEqual(['2026-01-01T00:00:00.000Z', 5_000]);
   });
 
+  it('deletes on the EXPLICITLY passed pool (split-DB contract)', async () => {
+    const fake = { query: jest.fn().mockResolvedValue({ rowCount: 0 }) };
+    await batchedDelete('plugin_logs', '"emittedAt" < $1', ['x'], 1_000, fake as never);
+    expect(fake.query).toHaveBeenCalledTimes(1);
+    // The module-level pool must NOT be touched — a wrong default would
+    // delete from the wrong database once core and tier-2 are split.
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
   it('stops immediately when nothing matches (no extra round-trip)', async () => {
     mockQuery.mockResolvedValueOnce({ rowCount: 0 });
-    const total = await batchedDelete('telemetry', '"collectedAt" < $1', ['cutoff'], 1_000);
+    const total = await batchedDelete('telemetry', '"collectedAt" < $1', ['cutoff'], 1_000, pool);
     expect(total).toBe(0);
     expect(mockQuery).toHaveBeenCalledTimes(1);
   });
@@ -73,7 +82,7 @@ describe('batchedDelete', () => {
   it('passes multi-parameter predicates through with the limit last', async () => {
     mockQuery.mockResolvedValueOnce({ rowCount: 7 });
     mockQuery.mockResolvedValueOnce({ rowCount: 0 });
-    await batchedDelete('firewall_events', '"tsMs" < $1 OR ("tsMs" IS NULL AND "ts" < $2)', [123, 'iso'], 5_000);
+    await batchedDelete('firewall_events', '"tsMs" < $1 OR ("tsMs" IS NULL AND "ts" < $2)', [123, 'iso'], 5_000, pool);
     const [sql, params] = mockQuery.mock.calls[0];
     expect(sql).toContain('LIMIT $3');
     expect(params).toEqual([123, 'iso', 5_000]);
@@ -81,7 +90,7 @@ describe('batchedDelete', () => {
 
   it('treats a missing rowCount as zero (settled)', async () => {
     mockQuery.mockResolvedValueOnce({});
-    const total = await batchedDelete('host_states', '"walkedAtMs" < $1', [1], 5_000);
+    const total = await batchedDelete('host_states', '"walkedAtMs" < $1', [1], 5_000, pool);
     expect(total).toBe(0);
     expect(mockQuery).toHaveBeenCalledTimes(1);
   });

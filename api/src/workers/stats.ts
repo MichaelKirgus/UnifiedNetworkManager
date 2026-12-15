@@ -1,4 +1,5 @@
-import { pool } from '../db';
+import type { Pool } from 'pg';
+import { isTelemetrySplit, pool, poolTelemetry } from '../db';
 
 /**
  * In-process observability for the worker infrastructure (Workers page).
@@ -283,15 +284,21 @@ export interface PostgresStats {
   longRunningTransactions: LongRunningTransaction[];
   /** Tables with highest dead tuple percentage (bloat candidates). */
   tableBloat: TableBloatStat[];
+  /**
+   * Telemetry (tier-2) instance snapshot — present ONLY when the DB split is
+   * active (DATABASE_URL_TELEMETRY set). Single-instance payloads omit the
+   * field entirely, so existing consumers are unaffected.
+   */
+  telemetry?: PostgresStats;
 }
 
-/** One-shot read-only snapshot of the Postgres instance (pg_catalog only). */
-export async function getPostgresStats(): Promise<PostgresStats> {
+/** One-shot read-only snapshot of ONE Postgres instance (pg_catalog only). */
+async function getPostgresStatsFor(p: Pool): Promise<PostgresStats> {
   const [versionRes, sizeRes, maxConnRes, activityRes, tablesRes, partitionsRes, dbStatsRes, waitEventsRes, longTxRes, bloatRes] = await Promise.all([
-    pool.query('SELECT version() AS v'),
-    pool.query("SELECT current_database() AS db, pg_size_pretty(pg_database_size(current_database())) AS size"),
-    pool.query("SELECT setting::int AS n FROM pg_settings WHERE name = 'max_connections'"),
-    pool.query(`
+    p.query('SELECT version() AS v'),
+    p.query("SELECT current_database() AS db, pg_size_pretty(pg_database_size(current_database())) AS size"),
+    p.query("SELECT setting::int AS n FROM pg_settings WHERE name = 'max_connections'"),
+    p.query(`
       SELECT count(*)::int AS total,
              count(*) FILTER (WHERE state = 'active')::int AS active,
              count(*) FILTER (WHERE state = 'idle')::int AS idle
@@ -299,7 +306,7 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     // ALL user tables (regular + partitioned parents). A partitioned parent's own
     // storage is 0 — its data lives in the partitions — so size/rows are summed
     // over the parent PLUS all direct partition children via a LATERAL aggregate.
-    pool.query(`
+    p.query(`
       SELECT c.relname AS name,
              (COALESCE(s.n_live_tup, 0) + COALESCE(p.part_rows, 0))::bigint AS rows,
              (pg_total_relation_size(c.oid) + COALESCE(p.part_bytes, 0))::bigint AS size_bytes,
@@ -326,7 +333,7 @@ export async function getPostgresStats(): Promise<PostgresStats> {
       ORDER BY (pg_total_relation_size(c.oid) + COALESCE(p.part_bytes, 0)) DESC`),
     // One row per partition of every user partitioned table — the expandable
     // detail under each parent on the Workers page.
-    pool.query(`
+    p.query(`
       SELECT parent.relname AS parent_name,
              c.relname AS name,
              pg_get_expr(c.relpartbound, c.oid) AS bound,
@@ -342,14 +349,14 @@ export async function getPostgresStats(): Promise<PostgresStats> {
         AND c.relkind IN ('r', 'p')
       ORDER BY parent_name, name`),
     // Database-level statistics for cache hit ratio and I/O metrics
-    pool.query(`
+    p.query(`
       SELECT blks_hit, blks_read,
              tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted,
              xact_commit, xact_rollback
       FROM pg_stat_database
       WHERE datname = current_database()`),
     // Wait events for active connections
-    pool.query(`
+    p.query(`
       SELECT COALESCE(wait_event_type, 'CPU') AS wait_type,
              COALESCE(wait_event, 'running') AS wait_event,
              count(*)::int AS count
@@ -364,7 +371,7 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     // several "transactions" (observed on prod 2026-12-06: one flow-security
     // baseline scan displayed as three). The wait-events query above filters
     // the same way.
-    pool.query(`
+    p.query(`
       SELECT pid,
              usename,
              state,
@@ -379,7 +386,7 @@ export async function getPostgresStats(): Promise<PostgresStats> {
       ORDER BY transaction_duration_sec DESC
       LIMIT 10`),
     // Table bloat statistics (dead tuples)
-    pool.query(`
+    p.query(`
       SELECT relname AS name,
              n_live_tup AS live_tuples,
              n_dead_tup AS dead_tuples,
@@ -462,4 +469,18 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     longRunningTransactions,
     tableBloat,
   };
+}
+
+/**
+ * One-shot read-only snapshot of the Postgres instance(s) (pg_catalog only).
+ * Split mode (DATABASE_URL_TELEMETRY set): core stats under the existing
+ * fields, the telemetry instance nested under `telemetry` — additive, so
+ * single-instance payloads and existing consumers are unaffected.
+ */
+export async function getPostgresStats(): Promise<PostgresStats> {
+  const [core, telemetry] = await Promise.all([
+    getPostgresStatsFor(pool),
+    isTelemetrySplit ? getPostgresStatsFor(poolTelemetry) : Promise.resolve(null),
+  ]);
+  return telemetry ? { ...core, telemetry } : core;
 }

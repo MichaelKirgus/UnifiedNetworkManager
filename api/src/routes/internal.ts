@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import * as schema from '../db/schema';
@@ -563,7 +563,7 @@ export function internalRouter() {
       });
 
       if (rows.length > 0) {
-        await db.insert(schema.pluginLogs).values(rows);
+        await dbTelemetry.insert(schema.pluginLogs).values(rows);
         accepted = rows.length;
       }
       res.status(201).json({ accepted });
@@ -699,7 +699,7 @@ export function internalRouter() {
       }
       const offsetMinutesByDevice = new Map<string, number>();
       if (deviceIdsInBatch.size > 0) {
-        const clockRows = await db.query.deviceTimes.findMany({
+        const clockRows = await dbTelemetry.query.deviceTimes.findMany({
           where: inArray(schema.deviceTimes.deviceId, [...deviceIdsInBatch]),
         });
         for (const c of clockRows) {
@@ -747,7 +747,7 @@ export function internalRouter() {
 
       if (rows.length > 0) {
         // One batched insert; on-conflict-ignore makes re-sent batches harmless.
-        await db.insert(schema.firewallEvents).values(rows).onConflictDoNothing({
+        await dbTelemetry.insert(schema.firewallEvents).values(rows).onConflictDoNothing({
           target: [schema.firewallEvents.deviceId, schema.firewallEvents.pluginId, schema.firewallEvents.vendorEventId],
         });
       }
@@ -848,7 +848,7 @@ export function internalRouter() {
 
       if (rows.length > 0) {
         // One batched insert; on-conflict-ignore makes re-sent batches harmless.
-        await db.insert(schema.dnsQueryEvents).values(rows).onConflictDoNothing({
+        await dbTelemetry.insert(schema.dnsQueryEvents).values(rows).onConflictDoNothing({
           target: [schema.dnsQueryEvents.deviceId, schema.dnsQueryEvents.pluginId, schema.dnsQueryEvents.vendorEventId],
         });
       }
@@ -973,7 +973,7 @@ export function internalRouter() {
         // partitioned and its unique index must carry the partition key —
         // dedupe semantics are unchanged (vendorEventId hashes host+ts+message,
         // so a re-sent batch collides on all three columns).
-        await db.insert(schema.securityEvents).values(rows).onConflictDoNothing({
+        await dbTelemetry.insert(schema.securityEvents).values(rows).onConflictDoNothing({
           target: [schema.securityEvents.pluginId, schema.securityEvents.vendorEventId, schema.securityEvents.tsMs],
         });
       }
@@ -1056,7 +1056,7 @@ export function internalRouter() {
       }
 
       if (rows.length > 0) {
-        await db.insert(schema.hostStates).values(rows);
+        await dbTelemetry.insert(schema.hostStates).values(rows);
       }
       accepted = rows.length;
 
@@ -1184,7 +1184,7 @@ export function internalRouter() {
       // way, so a reader never sees delete-without-insert.
       const isSnapshotStart = snapshotId === null || inFlightSessionSnapshots.get(deviceId) !== snapshotId;
       if (rows.length > 0 || isSnapshotStart) {
-        await db.transaction(async (tx) => {
+        await dbTelemetry.transaction(async (tx) => {
           if (isSnapshotStart) {
             await tx.delete(schema.firewallSessions).where(eq(schema.firewallSessions.deviceId, deviceId));
           }

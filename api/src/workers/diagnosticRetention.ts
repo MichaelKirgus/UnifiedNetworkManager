@@ -1,5 +1,5 @@
 import { and, isNotNull, lt } from 'drizzle-orm';
-import { db } from '../db';
+import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { deleteRepoFile, FileRepoError } from '../fileRepo';
 import { getEffectiveSettingValue } from '../systemSettings';
@@ -66,7 +66,7 @@ export async function sweepExpiredDiagnosticRuns(): Promise<void> {
     }
 
     // Row pass: delete the expired runs themselves (batched, house pattern).
-    const runsDeleted = await batchedDelete('diagnostic_runs', '"startedAt" < $1', [cutoff], batchRows);
+    const runsDeleted = await batchedDelete('diagnostic_runs', '"startedAt" < $1', [cutoff], batchRows, pool);
     if (runsDeleted > 0 || artifactsDeleted > 0) {
       // eslint-disable-next-line no-console
       console.log(`[diagnostics-retention] swept ${runsDeleted} run row(s), ${artifactsDeleted} artifact file(s)`);

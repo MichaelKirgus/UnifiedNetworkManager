@@ -2,6 +2,7 @@ import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { poolTelemetry } from '../db';
 import { BusyGuard, batchedDelete, retentionSweepBatchRows } from './retentionSweep';
 
 /**
@@ -25,7 +26,7 @@ async function sweepExpiredHostStates(): Promise<void> {
     const retentionDays = Number(await getEffectiveSettingValue('hostStateRetentionDays')) || 7;
     const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
     const batchRows = await retentionSweepBatchRows();
-    const deleted = await batchedDelete('host_states', '"walkedAtMs" < $1', [cutoffMs], batchRows);
+    const deleted = await batchedDelete('host_states', '"walkedAtMs" < $1', [cutoffMs], batchRows, poolTelemetry);
     if (deleted > 0) {
       // eslint-disable-next-line no-console
       console.log(`[host-state-retention] swept ${deleted} row(s)`);

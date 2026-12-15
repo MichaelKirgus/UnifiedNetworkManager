@@ -14,7 +14,7 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { emitNotification } from '../notifications';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
@@ -225,7 +225,7 @@ async function beat(): Promise<void> {
       return;
     }
 
-    const res = await pool.query(
+    const res = await poolTelemetry.query(
       `SELECT id, "deviceId", "tsMs", hostname, appname, facility, "srcIp", "dstIp", message
        FROM security_events WHERE "tsMs" > $1 AND "tsMs" < $2 ORDER BY "tsMs" ASC LIMIT $3`,
       [wmMs, Date.now() - FUTURE_GUARD_MS, limit]

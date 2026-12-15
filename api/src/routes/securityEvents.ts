@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { and, desc, eq, gte, inArray, like, lt, or, sql } from 'drizzle-orm';
-import { db } from '../db';
+import { dbTelemetry } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
@@ -96,8 +96,8 @@ router.get('/security-events', requireAuth, requirePermission('security:read'), 
     const where = and(...baseClauses);
     // Rows + per-level counts over the SAME window/filters (SQL-side, cheap).
     const [rows, summaryAgg] = await Promise.all([
-      db.query.securityEvents.findMany({ where, orderBy: [desc(schema.securityEvents.tsMs)], limit }),
-      db.select({
+      dbTelemetry.query.securityEvents.findMany({ where, orderBy: [desc(schema.securityEvents.tsMs)], limit }),
+      dbTelemetry.select({
         total: sql<number>`count(*)`,
         debug: sql<number>`count(*) filter (where ${schema.securityEvents.level} = 'debug')`,
         info: sql<number>`count(*) filter (where ${schema.securityEvents.level} = 'info')`,

@@ -1,4 +1,4 @@
-import { pool } from '../db';
+import { pool, poolTelemetry } from '../db';
 import { getEffectiveValues, invalidateSystemSettingsCache } from '../systemSettings';
 import { addRepoFile, deleteRepoFile, listRepoFiles } from '../fileRepo';
 import { resolveWebFetchProvider, fetchViaWebFetch } from '../webFetchBroker';
@@ -337,7 +337,7 @@ export async function backfillStoredGeo(): Promise<void> {
         // budget-capped UPDATE make repeats free). The statement timeout is
         // defense in depth: a slow discovery must fail fast and retry next
         // beat, never pin a backend for minutes.
-        const client = await pool.connect();
+        const client = await poolTelemetry.connect();
         let pendingRows: Array<{ ip: string }>;
         try {
           await client.query('BEGIN');
@@ -375,7 +375,7 @@ export async function backfillStoredGeo(): Promise<void> {
         let updated = 0;
         for (const chunk of chunkCodes(codes, Math.max(1, Math.min(chunkSize, remaining)))) {
           if (remaining <= 0) break;
-          const client = await pool.connect();
+          const client = await poolTelemetry.connect();
           try {
             await client.query('BEGIN');
             await client.query(`SET LOCAL statement_timeout = ${statementTimeoutMs}`);

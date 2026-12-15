@@ -16,8 +16,8 @@
 // (house pattern: deviceDiagnostics.test.ts / routes/diagnostics.permissions.test.ts).
 jest.mock('uuid', () => ({ v4: () => '11111111-1111-4111-8111-111111111111' }));
 
-jest.mock('./db', () => ({
-  db: {
+jest.mock('./db', () => {
+  const db = {
     query: {
       devices: { findFirst: jest.fn() },
       devicePlugins: { findMany: jest.fn() },
@@ -25,8 +25,11 @@ jest.mock('./db', () => ({
       diagnosticRuns: { findFirst: jest.fn() },
     },
     insert: jest.fn(),
-  },
-}));
+  };
+  // Split-DB aliases: the capture audit row goes to security_events on the
+  // telemetry handle; diagnostic runs stay on core. Same mock for both.
+  return { db, dbTelemetry: db, insert: jest.fn() };
+});
 jest.mock('./utils/pluginHttp', () => ({ pluginAxios: jest.fn() }));
 jest.mock('./secretsProvider', () => ({ getSecretFresh: jest.fn() }));
 jest.mock('./utils/slotCredentials', () => {

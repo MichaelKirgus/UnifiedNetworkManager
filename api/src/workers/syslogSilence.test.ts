@@ -7,7 +7,12 @@
 // uuid v14 ships an ESM node entry that jest cannot require — none of these
 // code paths mint ids.
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
-jest.mock('../db', () => ({ pool: { query: jest.fn() } }));
+jest.mock('../db', () => {
+  const pool = { query: jest.fn() };
+  // Split-DB aliases: the silence worker queries security_events on the
+  // telemetry pool; in tests both handles are the same mock.
+  return { pool, poolTelemetry: pool };
+});
 jest.mock('../systemSettings', () => ({ getEffectiveSettingValue: jest.fn() }));
 jest.mock('../notifications', () => ({
   emitNotification: jest.fn(),

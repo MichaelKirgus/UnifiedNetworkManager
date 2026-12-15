@@ -29,7 +29,7 @@
  * securityEventRetentionDays: if the rows needed for the volume measurement
  * were already deleted, monitoring would silently break.
  */
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { emitNotification, resolveNotificationsByDedupeKeys, type NotificationSeverity } from '../notifications';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { LEADER_KEYS } from './leader';
@@ -96,7 +96,7 @@ export async function runFlowSilenceCheck(): Promise<void> {
   const nowMs = Date.now();
   // ts is TIMESTAMPTZ — epoch ms via EXTRACT(EPOCH FROM ...). Rows without an
   // exporter identity are excluded: no stable key to dedupe against.
-  const result = await pool.query(
+  const result = await poolTelemetry.query(
     `SELECT "collectorId", "agentIp", COUNT(*)::bigint AS tuples,
             (EXTRACT(EPOCH FROM MAX("ts")) * 1000)::bigint AS lastSeenMs
      FROM flow_micro
