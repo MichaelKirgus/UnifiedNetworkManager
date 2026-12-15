@@ -2512,7 +2512,7 @@ const CA_IMPORT_POLL_MS = 5_000;
  * ca:manage + require2FA (a stale 2FA surfaces the ReauthDialog and retries). Read-only
  * execution mode disables the action.
  */
-function CaSection() {
+export function CaSection() {
   const canRead = can('ca:read');
   const canManage = can('ca:manage');
   const { mode } = useExecutionMode();
