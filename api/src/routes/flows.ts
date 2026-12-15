@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { isIP } from 'node:net';
 import { pool } from '../db';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { pluginAxios } from '../utils/pluginHttp';
@@ -635,6 +636,151 @@ router.get('/flows/ports', requireAuth, requirePermission('flows:read'), cachedF
     res.status(500).json({ error: 'Internal server error' });
   }
 }));
+
+/**
+ * GET /v1/flows/ip-history?ip&from&to&peerIp&direction&proto&limit&siteId —
+ * connection history for a single IP: raw rows at bucket × endpoint-pair ×
+ * proto granularity from flow_agg_5m (range ≤ 31 days) or flow_agg_1h
+ * (longer), newest bucket first. Built for abuse-notice triage: "what did
+ * this IP talk to, when, how much, and which device owns it".
+ *
+ * The (srcIp/dstIp, bucket) btree indexes (db.ts) serve the side-equality +
+ * bucket range + ORDER BY bucket DESC. `direction` narrows the side predicate
+ * to one side; `peerIp` pins an exact pair (either orientation). Direction is
+ * computed in SQL (CASE on an inet equality) rather than in JS so it stays
+ * correct for IPv6, where the stored/normalized form can differ from the
+ * client's literal spelling.
+ */
+export async function flowsIpHistoryHandler(req: Request, res: Response): Promise<void> {
+  const q = req.query as Record<string, unknown>;
+  const ip = typeof q.ip === 'string' ? q.ip.trim() : '';
+  if (!ip || isIP(ip) === 0) {
+    res.status(400).json({ error: ip ? `Invalid ip: ${ip}` : 'ip query parameter is required' });
+    return;
+  }
+  const direction = typeof q.direction === 'string' ? q.direction : '';
+  if (direction && direction !== 'in' && direction !== 'out') {
+    res.status(400).json({ error: `Invalid direction: ${direction} (use 'in' or 'out')` });
+    return;
+  }
+  const peerIp = typeof q.peerIp === 'string' ? q.peerIp.trim() : '';
+  if (peerIp && isIP(peerIp) === 0) {
+    res.status(400).json({ error: `Invalid peerIp: ${peerIp}` });
+    return;
+  }
+  let proto: number | null = null;
+  if (q.proto !== undefined && q.proto !== '') {
+    const n = Number(q.proto);
+    if (!Number.isInteger(n) || n < 0 || n > 255) {
+      res.status(400).json({ error: `Invalid proto: ${String(q.proto)}` });
+      return;
+    }
+    proto = n;
+  }
+
+  const { fromMs, toMs } = resolveWindow(q);
+  const limit = parseLimit(q.limit, 100, 500);
+  // Same tier convention as every other flows route: the 5m table serves
+  // ranges up to its retention; anything older falls back to the hourly tier.
+  const use5m = toMs - fromMs <= 31 * 86_400_000;
+  const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+
+  const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString(), ip];
+  const ipIdx = params.length; // $3 — always the queried IP
+  // Side predicate: direction narrows to one side, otherwise either side matches.
+  const sideClause =
+    direction === 'out'
+      ? `"srcIp" = $${ipIdx}::inet`
+      : direction === 'in'
+        ? `"dstIp" = $${ipIdx}::inet`
+        : `("srcIp" = $${ipIdx}::inet OR "dstIp" = $${ipIdx}::inet)`;
+
+  let peerClause = '';
+  if (peerIp) {
+    params.push(peerIp); // $4
+    const peerIdx = params.length;
+    peerClause =
+      ` AND (("srcIp" = $${ipIdx}::inet AND "dstIp" = $${peerIdx}::inet)` +
+      ` OR ("srcIp" = $${peerIdx}::inet AND "dstIp" = $${ipIdx}::inet))`;
+  }
+
+  let protoClause = '';
+  if (proto !== null) {
+    params.push(proto);
+    protoClause = ` AND proto = $${params.length}`;
+  }
+
+  try {
+    const site = await resolveSiteFilter(params, q, true);
+    if (site.kind === 'unknown') {
+      res.status(400).json({ error: `Unknown site id: ${String(q.siteId)}` });
+      return;
+    }
+    if (site.kind === 'ok' && site.empty) {
+      // Site with no devices — short-circuit instead of querying a predicate
+      // that cannot match (same convention as the other flows routes).
+      res.status(200).json({ fromMs, toMs, table, ip, rows: [] });
+      return;
+    }
+    const siteClause = site.kind === 'ok' ? site.clause : '';
+
+    const result = await pool.query(
+      `SELECT bucket, "srcIp", "dstIp", proto, bytes, "estBytes", packets,
+              "srcPort", "dstPort", "srcHostname", "dstHostname",
+              "srcCountryCode", "dstCountryCode", "srcDeviceId", "dstDeviceId",
+              CASE WHEN "srcIp" = $${ipIdx}::inet THEN 'out' ELSE 'in' END AS direction
+       FROM ${table}
+       WHERE bucket >= $1 AND bucket < $2
+         AND ${sideClause}${peerClause}${protoClause}${siteClause}
+       ORDER BY bucket DESC
+       LIMIT $${params.length + 1}`,
+      [...params, limit],
+    );
+
+    const deviceIds = [
+      ...new Set(
+        result.rows
+          .flatMap((r: any) => [r.srcDeviceId, r.dstDeviceId])
+          .filter((v: unknown) => v != null)
+          .map((v: unknown) => String(v)),
+      ),
+    ];
+    const names = await loadDeviceNames(deviceIds);
+
+    const rows = result.rows.map((r: any) => ({
+      bucket: r.bucket instanceof Date ? r.bucket.toISOString() : String(r.bucket),
+      direction: r.direction === 'out' ? 'out' : 'in',
+      srcIp: String(r.srcIp),
+      dstIp: String(r.dstIp),
+      proto: Number(r.proto),
+      // BIGINT columns arrive from pg as strings — normalize to numbers.
+      bytes: Number(r.bytes),
+      estBytes: Number(r.estBytes),
+      packets: Number(r.packets),
+      srcPort: Number(r.srcPort ?? 0),
+      dstPort: Number(r.dstPort ?? 0),
+      srcHostname: r.srcHostname != null ? String(r.srcHostname) : null,
+      dstHostname: r.dstHostname != null ? String(r.dstHostname) : null,
+      srcCountryCode: r.srcCountryCode != null ? String(r.srcCountryCode) : null,
+      dstCountryCode: r.dstCountryCode != null ? String(r.dstCountryCode) : null,
+      srcDeviceId: r.srcDeviceId != null ? String(r.srcDeviceId) : null,
+      dstDeviceId: r.dstDeviceId != null ? String(r.dstDeviceId) : null,
+      srcDeviceName: r.srcDeviceId != null ? (names.get(String(r.srcDeviceId)) ?? null) : null,
+      dstDeviceName: r.dstDeviceId != null ? (names.get(String(r.dstDeviceId)) ?? null) : null,
+    }));
+
+    res.status(200).json({ fromMs, toMs, table, ip, rows });
+  } catch (error) {
+    console.error('Error querying flow ip history:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}
+router.get(
+  '/flows/ip-history',
+  requireAuth,
+  requirePermission('flows:read'),
+  cachedFlowsRoute('ip-history', flowsIpHistoryHandler),
+);
 
 /** One logical network group with its subnets + VLANs (for flow mapping). */
 interface FlowNetworkGroup {

@@ -6231,6 +6231,94 @@ paths:
         '401':
           description: Authentication required
 
+  /flows/ip-history:
+    get:
+      tags: [Flows]
+      summary: Connection history for a single IP
+      description: >-
+        Chronological flow rows (bucket x endpoint-pair x proto granularity)
+        where the queried IP is source or destination -- built for abuse-notice
+        triage ("what did this IP talk to, when, how much, which device owns
+        it"). Auto-picks flow_agg_5m (range <= 31 days) or flow_agg_1h (longer,
+        ~180-day reach). Rows are newest-bucket-first; direction is relative to
+        the queried IP and computed database-side (correct for IPv6).
+      parameters:
+        - in: query
+          name: ip
+          required: true
+          schema: { type: string }
+          description: "IPv4 or IPv6 literal -- 400 when missing or invalid"
+        - in: query
+          name: from
+          required: false
+          schema: { type: string }
+        - in: query
+          name: to
+          required: false
+          schema: { type: string }
+        - in: query
+          name: peerIp
+          required: false
+          schema: { type: string }
+          description: "Exact-peer filter: only rows between ip and peerIp (either orientation)"
+        - in: query
+          name: direction
+          required: false
+          schema: { type: string, enum: [in, out] }
+          description: "Relative to ip: out = ip is the source, in = ip is the destination"
+        - in: query
+          name: proto
+          required: false
+          schema: { type: integer }
+          description: "IP protocol number (e.g. 6 = TCP, 17 = UDP)"
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, default: 100, maximum: 500 }
+        - in: query
+          name: siteId
+          required: false
+          schema: { type: string }
+          description: "Filter to rows where either endpoint belongs to a device at this site (400 for an unknown id)"
+      responses:
+        '200':
+          description: Connection history rows, newest bucket first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fromMs: { type: integer }
+                  toMs: { type: integer }
+                  table: { type: string, enum: [flow_agg_5m, flow_agg_1h] }
+                  ip: { type: string }
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        bucket: { type: string }
+                        direction: { type: string, enum: [in, out] }
+                        srcIp: { type: string }
+                        dstIp: { type: string }
+                        proto: { type: integer }
+                        bytes: { type: integer, format: int64 }
+                        estBytes: { type: integer, format: int64 }
+                        packets: { type: integer, format: int64 }
+                        srcPort: { type: integer }
+                        dstPort: { type: integer }
+                        srcHostname: { type: [string, 'null'] }
+                        dstHostname: { type: [string, 'null'] }
+                        srcCountryCode: { type: [string, 'null'] }
+                        dstCountryCode: { type: [string, 'null'] }
+                        srcDeviceId: { type: [string, 'null'] }
+                        dstDeviceId: { type: [string, 'null'] }
+                        srcDeviceName: { type: [string, 'null'] }
+                        dstDeviceName: { type: [string, 'null'] }
+        '400':
+          description: Missing/invalid ip, invalid direction or peerIp, or unknown siteId
+        '401':
+          description: Authentication required
   /flows/networks:
     get:
       tags: [Flows]
