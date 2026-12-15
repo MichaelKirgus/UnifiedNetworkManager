@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { eq, isNull } from 'drizzle-orm';
 import { ADMIN_PERMISSIONS } from './auth/permissions';
 import * as schema from './db/schema';
+import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './db/partitioning';
 
 const DEFAULT_DATABASE_URL = 'postgresql://' + 'unm' + ':' + 'unm' + '@localhost:5432/unm';
 const DATABASE_URL = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
@@ -2000,6 +2001,31 @@ async function initDbSteps(): Promise<void> {
   // Dedupe key = vendorEventId (plugin-computed stable hash of host+ts+message),
   // so a re-sent batch after a lost ack is harmless. Swept after
   // securityEventRetentionDays (workers/securityEventRetention.ts).
+  //
+  // security_events became RANGE("tsMs")-partitioned by UTC day (2026-12):
+  // retention DROPs whole expired days instead of batched DELETEs churning a
+  // 68 GB heap (the 2026-12 pool-starvation incident). An existing plain
+  // table is renamed aside — data preserved for inspection/rollback — and the
+  // partitioned parent below is created empty and fills from the next ingest.
+  // Best-effort: a failed rename (e.g. an unexpected lock) leaves the plain
+  // table in place; the batched-delete retention still works on it.
+  try {
+    const kindRes = await pool.query(
+      `SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = 'security_events'`
+    );
+    if (kindRes.rows.length > 0 && kindRes.rows[0].relkind === 'r') {
+      await pool.query(`ALTER TABLE security_events RENAME TO security_events_pre_partition`);
+      // eslint-disable-next-line no-console
+      console.log(
+        '[db] security_events converted to a partitioned table — previous data kept in ' +
+          'security_events_pre_partition (inspect, then DROP TABLE when satisfied)'
+      );
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn('[db] security_events partition conversion skipped:', (err as Error).message);
+  }
   await pool.query(`
     CREATE TABLE IF NOT EXISTS security_events (
       id TEXT PRIMARY KEY,
@@ -2016,12 +2042,21 @@ async function initDbSteps(): Promise<void> {
       "dstIp" TEXT,
       message TEXT NOT NULL,
       "vendorEventId" TEXT NOT NULL
-    )`);
+    )
+    PARTITION BY RANGE ("tsMs")`);
   // Defensive migration for existing installs (pre-senderIp schema).
   await pool.query(`ALTER TABLE security_events ADD COLUMN IF NOT EXISTS "senderIp" TEXT`);
+  // Unique indexes on a partitioned table must include the partition key.
+  // Dedupe semantics are preserved: vendorEventId is a plugin-computed stable
+  // hash of host+ts+message, so a re-sent batch carries the same tsMs (still
+  // deduped) and a different ts hashes to a different vendorEventId anyway.
+  // DROP-then-CREATE (instead of bare IF NOT EXISTS) also replaces an older
+  // 2-column version of the index that survives on unconverted installs —
+  // the ingest conflict target now includes tsMs.
+  await pool.query(`DROP INDEX IF EXISTS uq_security_events_vendor`);
   await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_security_events_vendor
-      ON security_events ("pluginId", "vendorEventId")`);
+      ON security_events ("pluginId", "vendorEventId", "tsMs")`);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_security_events_device_ts_ms
       ON security_events ("deviceId", "tsMs")`);
@@ -2054,6 +2089,25 @@ async function initDbSteps(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_security_events_sender_ip_trgm
       ON security_events USING gin ("senderIp" gin_trgm_ops)`);
+  // DEFAULT partition + the first daily partitions, created at boot so ingest
+  // never hits a routing gap. The DEFAULT partition is the safety net for
+  // device clock skew: syslog timestamps come from DEVICE clocks, so rows
+  // outside every daily range (skewed-old, skewed-future) must still be
+  // accepted — without it one bad row would fail the whole batched INSERT
+  // (poison batch → 500 → collector retry loop). The retention sweep extends
+  // the covered window hourly and drops expired days; the DEFAULT partition
+  // itself is kept (out-of-window stragglers are swept by the batched delete).
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS security_events_default PARTITION OF security_events DEFAULT`);
+    for (let d = 0; d <= 2; d++) {
+      await pool.query(dailyPartitionDDL('security_events', utcDayStartMs(Date.now() + d * DAY_MS)));
+    }
+  } catch (err) {
+    // Best-effort at boot — the hourly sweep retries maintenance.
+    // eslint-disable-next-line no-console
+    console.warn('[db] security_events initial partition ensure failed (sweep will retry):', (err as Error).message);
+  }
 
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
