@@ -2227,6 +2227,13 @@ await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" I
   await pool.query(`CREATE INDEX IF NOT EXISTS brin_flow_agg_5m_bucket ON flow_agg_5m USING BRIN (bucket)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_device ON flow_agg_5m ("srcDeviceId")`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_device ON flow_agg_5m ("dstDeviceId")`);
+  // Per-IP lookup for GET /v1/flows/ip-history: ("srcIp" = $x OR "dstIp" = $x)
+  // over a bucket range. The IP column leads so the equality is an index probe
+  // and bucket follows to serve the range + ORDER BY bucket DESC; without these
+  // an IP search seq-scans the whole time range (only BRIN-on-bucket + device
+  // btrees exist otherwise).
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_ip_bucket ON flow_agg_5m ("srcIp", bucket)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_ip_bucket ON flow_agg_5m ("dstIp", bucket)`);
 
   // Hourly aggregates rolled from the 5-minute tier; longest retention.
   await pool.query(`
@@ -2280,6 +2287,10 @@ await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" I
   await pool.query(`CREATE INDEX IF NOT EXISTS brin_flow_agg_1h_bucket ON flow_agg_1h USING BRIN (bucket)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_device ON flow_agg_1h ("srcDeviceId")`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_device ON flow_agg_1h ("dstDeviceId")`);
+  // Per-IP lookup mirror of the 5m tier (see above) — the hourly tier serves
+  // windows beyond 31 days, where the 5m partitions no longer exist.
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_ip_bucket ON flow_agg_1h ("srcIp", bucket)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_ip_bucket ON flow_agg_1h ("dstIp", bucket)`);
 
   // NOTE: no separate per-port aggregate tables. Port statistics are computed
   // directly from the representative "srcPort"/"dstPort" columns on the two

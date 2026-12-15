@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower } from 'lucide-react';
+import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower, History } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -10,7 +10,7 @@ import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../co
 import { formatBytes, formatNumber } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
-import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
+import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
 const PORT_NAMES: Record<number, string> = {
@@ -153,7 +153,7 @@ export default function Flows() {
   const [drillIp, setDrillIp] = useState<string | null>(null);
   // Page tabs (Mail/Security pattern) — one long scroll was hard to read with
   // live traffic; each view group gets its own tab. Filters stay global above.
-  const [tab, setTab] = useState<'traffic' | 'internet' | 'map' | 'networks' | 'security' | 'collectors'>('traffic');
+  const [tab, setTab] = useState<'traffic' | 'internet' | 'map' | 'networks' | 'ipHistory' | 'security' | 'collectors'>('traffic');
 
   // The Flows defaults come from central settings (system:read) so the page
   // opens on the configured range/site instead of hard-coded 24h / all sites.
@@ -253,6 +253,29 @@ export default function Flows() {
     queryFn: () => api.flowsSecurity({ limit: 100 }),
     refetchInterval: 60_000,
   });
+  // IP history — abuse-notice triage: every flow row for one IP across the
+  // aggregate tiers. Inputs are committed by the Search button (not per
+  // keystroke) and the query only runs once an IP is committed. No polling —
+  // this is an investigation view, not a live one. Window + site come from
+  // the global filter bar like every other tab.
+  const [ipInput, setIpInput] = useState('');
+  const [peerInput, setPeerInput] = useState('');
+  const [dirFilter, setDirFilter] = useState<'' | 'in' | 'out'>('');
+  const [ipSearch, setIpSearch] = useState<{ ip: string; peerIp: string; direction: '' | 'in' | 'out' } | null>(null);
+  const ipHistoryQuery = useQuery({
+    queryKey: ['flows', 'ip-history', range, siteId, ipSearch],
+    queryFn: () => {
+      const search = ipSearch!; // enabled: !!ipSearch gates the query
+      return api.flowsIpHistory({
+        ip: search.ip,
+        ...windowIso,
+        peerIp: search.peerIp || undefined,
+        direction: search.direction || undefined,
+        siteId: siteParam(),
+      });
+    },
+    enabled: !!ipSearch,
+  });
 
   // Per-tab loading flags — while none of a tab's queries has data yet and at
   // least one is still fetching, the tab shows a marquee LoadingBar (and its
@@ -267,6 +290,7 @@ export default function Flows() {
   const networksTabLoading = initialLoad([networksQuery]);
   const securityTabLoading = initialLoad([securityQuery]);
   const collectorsTabLoading = initialLoad([collectorsQuery, sourcesQuery]);
+  const ipHistoryTabLoading = initialLoad([ipHistoryQuery]);
 
   const talkerColumns: DataTableColumn<FlowTalker>[] = [
     {
@@ -672,6 +696,98 @@ export default function Flows() {
     },
   ];
 
+  const ipHistoryColumns: DataTableColumn<FlowIpHistoryRow>[] = [
+    {
+      header: 'Time',
+      key: 'bucket',
+      width: 165,
+      sortAccessor: (row) => row.bucket,
+      exportValue: (row) => row.bucket,
+      render: (row) => <span className="font-mono text-xs">{formatDateTime(row.bucket)}</span>,
+    },
+    {
+      header: 'Dir',
+      key: 'direction',
+      width: 70,
+      sortAccessor: (row) => row.direction,
+      render: (row) =>
+        row.direction === 'out' ? (
+          <span className="font-medium text-accent-teal" title="Queried IP is the source">out ↑</span>
+        ) : (
+          <span className="text-secondary" title="Queried IP is the destination">in ↓</span>
+        ),
+    },
+    {
+      header: 'Source',
+      key: 'srcIp',
+      width: 230,
+      sortAccessor: (row) => row.srcIp,
+      exportValue: (row) => [row.srcIp, row.srcHostname, row.srcDeviceName].filter(Boolean).join(' '),
+      render: (row) => (
+        <span className="block truncate text-xs" title={[row.srcIp, row.srcHostname, row.srcDeviceName].filter(Boolean).join(' · ')}>
+          <span className="font-mono">{row.srcIp}</span>
+          {row.srcHostname && <span className="ml-1 text-secondary">({row.srcHostname})</span>}
+          {row.srcCountryCode && <span className="ml-1 text-faint">{flagEmoji(row.srcCountryCode)}</span>}
+        </span>
+      ),
+    },
+    {
+      header: 'Destination',
+      key: 'dstIp',
+      width: 230,
+      sortAccessor: (row) => row.dstIp,
+      exportValue: (row) => [row.dstIp, row.dstHostname, row.dstDeviceName].filter(Boolean).join(' '),
+      render: (row) => (
+        <span className="block truncate text-xs" title={[row.dstIp, row.dstHostname, row.dstDeviceName].filter(Boolean).join(' · ')}>
+          <span className="font-mono">{row.dstIp}</span>
+          {row.dstHostname && <span className="ml-1 text-secondary">({row.dstHostname})</span>}
+          {row.dstCountryCode && <span className="ml-1 text-faint">{flagEmoji(row.dstCountryCode)}</span>}
+        </span>
+      ),
+    },
+    {
+      header: 'Proto',
+      key: 'proto',
+      width: 80,
+      sortAccessor: (row) => row.proto,
+      render: (row) => <span className="text-xs">{PROTO_NAMES[row.proto] ?? row.proto}</span>,
+    },
+    {
+      header: 'Port',
+      key: 'dstPort',
+      width: 120,
+      sortAccessor: (row) => row.dstPort,
+      render: (row) => <span className="font-mono text-xs">{row.dstPort ? portLabel(row.dstPort) : '—'}</span>,
+    },
+    {
+      header: 'Bytes (est.)',
+      key: 'estBytes',
+      width: 110,
+      sortAccessor: (row) => row.estBytes,
+      exportValue: (row) => String(row.estBytes),
+      render: (row) => <span className="font-mono text-xs">{formatBytes(row.estBytes)}</span>,
+    },
+    {
+      header: 'Packets',
+      key: 'packets',
+      width: 100,
+      sortAccessor: (row) => row.packets,
+      exportValue: (row) => String(row.packets),
+      render: (row) => <span className="font-mono text-xs">{formatNumber(row.packets)}</span>,
+    },
+    {
+      header: 'Our side',
+      key: 'ourDevice',
+      width: 180,
+      sortAccessor: (row) => (row.direction === 'out' ? row.srcDeviceName : row.dstDeviceName),
+      exportValue: (row) => (row.direction === 'out' ? row.srcDeviceName : row.dstDeviceName),
+      render: (row) => {
+        const name = row.direction === 'out' ? row.srcDeviceName : row.dstDeviceName;
+        return <span className="block truncate text-xs" title={orDash(name)}>{orDash(name)}</span>;
+      },
+    },
+  ];
+
   return (
     <Layout title="Flows">
       {/* Filter bar — time-range preset + site filter. */}
@@ -711,6 +827,7 @@ export default function Flows() {
           { id: 'internet', label: 'Internet egress', icon: <Globe className="h-3.5 w-3.5" />, count: internetQuery.data?.perDevice.length ?? null, loading: internetTabLoading },
           { id: 'map', label: 'Map', icon: <MapIcon className="h-3.5 w-3.5" />, loading: mapLoading },
           { id: 'networks', label: 'Networks', icon: <Network className="h-3.5 w-3.5" />, count: networksQuery.data?.networks.length ?? null, loading: networksTabLoading },
+          { id: 'ipHistory', label: 'IP history', icon: <History className="h-3.5 w-3.5" />, count: ipHistoryQuery.data?.rows.length ?? null, loading: ipHistoryTabLoading },
           { id: 'security', label: 'Security', icon: <ShieldAlert className="h-3.5 w-3.5" />, count: securityQuery.data ? securityQuery.data.findings.length : null, loading: securityTabLoading },
           { id: 'collectors', label: 'Collectors & sources', icon: <Server className="h-3.5 w-3.5" />, count: sourcesQuery.data?.sources.length ?? null, loading: collectorsTabLoading },
         ]}
@@ -894,6 +1011,93 @@ export default function Flows() {
           />
         )}
       </div>
+      </>)}
+
+      {/* IP history — abuse-notice triage: every flow row for one IP across
+          the aggregate tiers. Window + site come from the global filter bar;
+          the query only runs once an IP is committed via Search/Enter. */}
+      {tab === 'ipHistory' && (<>
+      <div className="shrink-0 rounded-lg border border-border bg-card px-4 py-3">
+        <p className="flex items-center gap-2 text-xs font-medium text-secondary">
+          <History size={13} /> Connection history for one IP
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            value={ipInput}
+            onChange={(e) => setIpInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && ipInput.trim()) setIpSearch({ ip: ipInput.trim(), peerIp: peerInput.trim(), direction: dirFilter }); }}
+            placeholder="IP — e.g. 116.202.82.204"
+            className="w-60 rounded-md border border-border px-2.5 py-1.5 font-mono text-sm"
+            aria-label="IP address"
+          />
+          <input
+            value={peerInput}
+            onChange={(e) => setPeerInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && ipInput.trim()) setIpSearch({ ip: ipInput.trim(), peerIp: peerInput.trim(), direction: dirFilter }); }}
+            placeholder="peer IP (optional)"
+            className="w-60 rounded-md border border-border px-2.5 py-1.5 font-mono text-sm"
+            aria-label="Peer IP (optional)"
+          />
+          <select
+            value={dirFilter}
+            onChange={(e) => setDirFilter(e.target.value as '' | 'in' | 'out')}
+            className="rounded-md border border-border px-2 py-1.5 text-sm"
+            aria-label="Direction"
+          >
+            <option value="">any direction</option>
+            <option value="out">out — IP is source</option>
+            <option value="in">in — IP is destination</option>
+          </select>
+          <button
+            type="button"
+            disabled={!ipInput.trim()}
+            onClick={() => setIpSearch({ ip: ipInput.trim(), peerIp: peerInput.trim(), direction: dirFilter })}
+            className="rounded-md bg-accent-teal px-3 py-1.5 text-sm font-medium text-accent-teal-fg hover:opacity-90 disabled:opacity-50"
+          >
+            Search
+          </button>
+          {ipSearch && (
+            <button
+              type="button"
+              onClick={() => { setIpSearch(null); setIpInput(''); setPeerInput(''); setDirFilter(''); }}
+              className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1.5 text-xs hover:bg-muted"
+              title="Clear IP history search"
+            >
+              <span className="font-mono">{ipSearch.ip}</span>
+              {ipSearch.peerIp && <span className="font-mono">↔ {ipSearch.peerIp}</span>}
+              <X size={12} />
+            </button>
+          )}
+        </div>
+        <p className="mt-1.5 text-xs text-faint">
+          Window and site come from the filter bar above. Rows are per bucket (5-minute for windows up to 31 days, hourly beyond), endpoint pair and protocol — newest first.
+        </p>
+      </div>
+
+      {ipHistoryTabLoading && <div className="mb-3 shrink-0"><LoadingBar label="Loading IP history…" /></div>}
+      {ipSearch && !ipHistoryQuery.isLoading && ipHistoryQuery.data && (
+        <div className="mt-3 shrink-0 rounded-lg border border-border bg-card px-4 py-2">
+          <p className="text-xs font-medium text-secondary">
+            {formatNumber(ipHistoryQuery.data.rows.length)} row{ipHistoryQuery.data.rows.length === 1 ? '' : 's'} for{' '}
+            <span className="font-mono">{ipHistoryQuery.data.ip}</span> · tier{' '}
+            <span className="font-mono">{ipHistoryQuery.data.table}</span>
+            {ipHistoryQuery.data.rows.length >= 100 && (
+              <span className="text-faint"> · row limit reached — narrow the window or add a peer filter</span>
+            )}
+          </p>
+          <DataTable
+            columns={ipHistoryColumns}
+            rows={ipHistoryQuery.data.rows}
+            rowKey={(row) => `${row.bucket}|${row.srcIp}|${row.dstIp}|${row.proto}`}
+            storageKey="flows-ip-history"
+            searchPlaceholder="Search history…"
+            emptyMessage={`No flows recorded for ${ipSearch.ip} in this window.`}
+          />
+        </div>
+      )}
+      {ipSearch && ipHistoryQuery.isError && (
+        <p className="mt-3 shrink-0 text-sm text-danger-fg">{(ipHistoryQuery.error as Error)?.message || 'Query failed'}</p>
+      )}
       </>)}
 
       {/* Security findings — new destinations, port scans, egress baseline breaches. */}
