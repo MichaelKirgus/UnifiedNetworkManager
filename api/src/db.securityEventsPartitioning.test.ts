@@ -73,6 +73,22 @@ describe('ensureSecurityEventsPartitioning (mock pool)', () => {
     expect(sql(p, '"pluginId", "vendorEventId", "tsMs"')).toBeGreaterThan(-1);
     expect(sql(p, 'DROP INDEX')).toBeLessThan(sql(p, '"pluginId", "vendorEventId", "tsMs"'));
   });
+
+  it('creates the partitioned parent WITHOUT a PRIMARY KEY (PG rejects PKs lacking the partition key)', async () => {
+    // Real-Postgres regression (CI smoke 2026-12-15): `id TEXT PRIMARY KEY` +
+    // PARTITION BY RANGE ("tsMs") aborts startup with "unique constraint on
+    // partitioned table must include all partitioning columns". Identity is
+    // the uq_security_events_vendor index (pluginId, vendorEventId, tsMs) —
+    // the same target ingest's ON CONFLICT uses.
+    const p = mockPool({ rows: [{ relkind: 'p' }] });
+    await ensureSecurityEventsPartitioning(p as never);
+    const create = p.queries.find((q) => q.includes('PARTITION BY RANGE'));
+    expect(create).toBeDefined();
+    // Strip SQL line comments — the explanatory comment mentions "PRIMARY KEY".
+    const effective = (create as string).replace(/--[^\n]*/g, '');
+    expect(effective).not.toMatch(/PRIMARY KEY/);
+    expect(effective).toMatch(/id TEXT NOT NULL/);
+  });
 });
 
 describe('db.ts wiring (structural pin)', () => {

@@ -52,7 +52,13 @@ export async function ensureSecurityEventsPartitioning(p: Pool): Promise<void> {
   }
   await p.query(`
     CREATE TABLE IF NOT EXISTS security_events (
-      id TEXT PRIMARY KEY,
+      -- NO PRIMARY KEY here: Postgres requires every PK/unique constraint on a
+      -- partitioned table to include the partition key (tsMs) — "id TEXT
+      -- PRIMARY KEY" aborts startup (CI smoke 2026-12-15). Identity/dedupe is
+      -- uq_security_events_vendor (pluginId, vendorEventId, tsMs) below, the
+      -- same target ingest's ON CONFLICT uses. schema.ts keeps .primaryKey()
+      -- on id because it describes the pre-conversion heap form.
+      id TEXT NOT NULL,
       "pluginId" TEXT NOT NULL,
       "deviceId" TEXT,
       "tsMs" BIGINT NOT NULL,
