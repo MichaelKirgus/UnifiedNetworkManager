@@ -1626,6 +1626,38 @@ export interface FlowPairsResponse {
   pairs: FlowPair[];
 }
 
+/** One connection-history row for the queried IP (GET /flows/ip-history).
+ *  Granularity: bucket × endpoint-pair × proto; direction is relative to the
+ *  queried IP (computed database-side, correct for IPv6). */
+export interface FlowIpHistoryRow {
+  bucket: string;
+  direction: 'in' | 'out';
+  srcIp: string;
+  dstIp: string;
+  proto: number;
+  bytes: number;
+  estBytes: number;
+  packets: number;
+  srcPort: number;
+  dstPort: number;
+  srcHostname: string | null;
+  dstHostname: string | null;
+  srcCountryCode: string | null;
+  dstCountryCode: string | null;
+  srcDeviceId: string | null;
+  dstDeviceId: string | null;
+  srcDeviceName: string | null;
+  dstDeviceName: string | null;
+}
+
+export interface FlowIpHistoryResponse {
+  fromMs: number;
+  toMs: number;
+  table: 'flow_agg_5m' | 'flow_agg_1h';
+  ip: string;
+  rows: FlowIpHistoryRow[];
+}
+
 /** One international country→country traffic pair (GET /flows/map). Country
  * codes are ISO-3166 alpha-2; the site-side code is derived from the site's
  * coordinates against the stored basemap, the external side from GeoIP. */
@@ -5844,6 +5876,22 @@ export const api = {
     if (params?.siteId) qs.set('siteId', params.siteId);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<FlowPairsResponse>(`/flows/pairs${suffix}`);
+  },
+  /** Connection history for one IP — abuse-notice triage ("what did this IP
+   *  talk to, when, how much, which device owns it"). `ip` is required;
+   *  `peerIp` pins an exact pair (either orientation). */
+  flowsIpHistory: (params: { ip: string; from?: string; to?: string; peerIp?: string; direction?: 'in' | 'out'; proto?: number; limit?: number; siteId?: string }) => {
+    const qs = new URLSearchParams();
+    qs.set('ip', params.ip);
+    if (params.from) qs.set('from', params.from);
+    if (params.to) qs.set('to', params.to);
+    if (params.peerIp) qs.set('peerIp', params.peerIp);
+    if (params.direction) qs.set('direction', params.direction);
+    if (params.proto !== undefined) qs.set('proto', String(params.proto));
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.siteId) qs.set('siteId', params.siteId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<FlowIpHistoryResponse>(`/flows/ip-history${suffix}`);
   },
   /** Traffic pairs for the world-map tab — international country→country and
    * national site→site (Flows page "Map" tab). */
