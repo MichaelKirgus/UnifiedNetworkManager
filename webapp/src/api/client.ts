@@ -3246,6 +3246,11 @@ export interface RadiusAuthLogRow {
   calledStationId?: string | null;
   callingStationId?: string | null;
   authdate: string;
+  /** Read-time inventory enrichment (null when unmatched or a lookup failed). */
+  clientName?: string | null;
+  clientKind?: 'documented-host' | 'live-host' | 'cert' | null;
+  clientDetail?: string | null;
+  nasName?: string | null;
 }
 
 /** Paged-mode envelope for GET /radius/auth-log — returned when page/pageSize are sent; legacy callers get a plain RadiusAuthLogRow[]. */

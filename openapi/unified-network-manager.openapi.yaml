@@ -17823,6 +17823,10 @@ components:
         result: { type: string, enum: [accept, reject], nullable: true }
         calledStationId: { type: string, nullable: true, description: "NAS identifier (Called-Station-Id)" }
         callingStationId: { type: string, nullable: true, description: "Client MAC / Calling-Station-Id" }
+        clientName: { type: string, nullable: true, description: "Best inventory match for the client (documented-host name, discovered hostname, or cert label); null when unmatched or a lookup failed" }
+        clientKind: { type: string, enum: [documented-host, live-host, cert], nullable: true, description: "Inventory source that produced clientName" }
+        clientDetail: { type: string, nullable: true, description: "Tooltip detail: description/site/tags, discovery source/device/site, or cert status" }
+        nasName: { type: string, nullable: true, description: "radius_nas_clients display name for the Called-Station-Id, when known" }
         authdate: { type: string, format: date-time }
 
     RadiusAuthLogPagedResponse:
