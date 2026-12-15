@@ -4,6 +4,7 @@ import { reconcileRevokedSerials } from '../ca/revokeReconcile';
 import { pool } from '../db';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { emitNotification, resolveNotificationsByDedupeKeys } from '../notifications';
+import { buildRejectNotification, enrichAuthRows } from '../radius/authEnrich';
 import { PROBE_USERNAME, probeRadius } from '../radius/probe';
 import { RADIUS_CONFIG_PATH } from '../radius/radiusConfig';
 import { LEADER_KEYS } from './leader';
@@ -290,6 +291,10 @@ async function pollOneSlave(target: { id: string; name: string; baseUrl: string;
   // Security-critical: a REJECT on the slave is a failed login attempt against
   // this network — alert on the primary (deduped per target+username, same
   // re-fire window as local rejects). An accept clears that user's condition.
+  // Rejects are collected past the refire filter (state updates stay in-loop)
+  // and notified after ONE batched inventory-enrichment pass (authEnrich.ts) —
+  // batched lookups only, never per-row queries.
+  const toNotify: typeof events = [];
   for (const e of events) {
     const username = String(e.username ?? '');
     if (!username || username === PROBE_USERNAME) continue; // heartbeat rows never alert
@@ -299,17 +304,39 @@ async function pollOneSlave(target: { id: string; name: string; baseUrl: string;
       const lastAt = lastSlaveFailNotifyAt.get(dedupeKey) ?? 0;
       if (now - lastAt < AUTH_FAIL_REFIRE_MS) continue;
       lastSlaveFailNotifyAt.set(dedupeKey, now);
-      await emitNotification({
-        severity: 'warning',
-        source: 'system',
-        title: `Failed RADIUS login on slave "${target.name}": ${username}`,
-        message: `EAP-TLS authentication was REJECTED${e.calledStationId ? ` from NAS ${e.calledStationId}` : ''}${e.callingStationId ? ` (client ${e.callingStationId})` : ''} at ${String(e.authdate)} on failover slave "${target.name}". Repeated rejects for the same user are deduplicated.`,
-        dedupeKey,
-        context: { targetId: target.id, username, calledStationId: e.calledStationId ?? null, callingStationId: e.callingStationId ?? null },
-      });
+      toNotify.push(e);
     } else if (e.result === 'accept') {
       lastSlaveFailNotifyAt.delete(dedupeKey);
       await resolveNotificationsByDedupeKeys([dedupeKey]);
+    }
+  }
+  if (toNotify.length > 0) {
+    const enriched = await enrichAuthRows(
+      toNotify.map((e) => ({
+        username: String(e.username ?? ''),
+        calledStationId: e.calledStationId,
+        callingStationId: e.callingStationId,
+      }))
+    );
+    for (let i = 0; i < toNotify.length; i++) {
+      const e = toNotify[i];
+      const username = String(e.username ?? '');
+      const n = buildRejectNotification({
+        username,
+        calledStationId: e.calledStationId,
+        callingStationId: e.callingStationId,
+        authdateText: String(e.authdate),
+        enrichment: enriched[i],
+        slaveName: target.name,
+      });
+      await emitNotification({
+        severity: 'warning',
+        source: 'system',
+        title: n.title,
+        message: n.message,
+        dedupeKey: `radius:slave-auth-fail:${target.id}:${username}`,
+        context: { targetId: target.id, username, calledStationId: e.calledStationId ?? null, callingStationId: e.callingStationId ?? null },
+      });
     }
   }
 }
@@ -450,6 +477,9 @@ async function scanAuthLog(): Promise<void> {
      FROM radpostauth WHERE id > $1 ORDER BY id ASC LIMIT $2`,
     [cursor, SCAN_LIMIT]
   );
+  // Rows to notify about — enriched + emitted after the scan loop closes (one
+  // batched inventory pass; refire state updates stay in-loop below).
+  const toNotify: typeof res.rows = [];
   for (const row of res.rows) {
     const id = Number(row.id);
     cursor = Math.max(cursor, id);
@@ -466,20 +496,41 @@ async function scanAuthLog(): Promise<void> {
         // then dedupes until the window elapses.
         if (now - last < AUTH_FAIL_REFIRE_MS) continue;
         lastFailNotifyAt.set(username, now);
-        await emitNotification({
-          severity: 'warning',
-          source: 'system',
-          title: `Failed RADIUS login: ${username}`,
-          message: `EAP-TLS authentication was REJECTED${row['CalledStationId'] ? ` from NAS ${row['CalledStationId']}` : ''}${row['CallingStationId'] ? ` (client ${row['CallingStationId']})` : ''} at ${new Date(row.authdate).toISOString()}. Repeated rejects for the same user are deduplicated.`,
-          dedupeKey: `radius:auth-fail:${username}`,
-          context: { username, calledStationId: row['CalledStationId'] ?? null, callingStationId: row['CallingStationId'] ?? null },
-        });
+        toNotify.push(row);
       } else if (String(row.reply).startsWith('Access-Accept')) {
         // A successful auth clears the user's open failure condition.
         await resolveNotificationsByDedupeKeys([`radius:auth-fail:${username}`]);
         lastFailNotifyAt.delete(username);
       }
     }
+
+  if (toNotify.length > 0) {
+    const enriched = await enrichAuthRows(
+      toNotify.map((r) => ({
+        username: r.username,
+        calledStationId: r.CalledStationId,
+        callingStationId: r.CallingStationId,
+      }))
+    );
+    for (let i = 0; i < toNotify.length; i++) {
+      const row = toNotify[i];
+      const n = buildRejectNotification({
+        username: row.username,
+        calledStationId: row.CalledStationId,
+        callingStationId: row.CallingStationId,
+        authdateText: new Date(row.authdate).toISOString(),
+        enrichment: enriched[i],
+      });
+      await emitNotification({
+        severity: 'warning',
+        source: 'system',
+        title: n.title,
+        message: n.message,
+        dedupeKey: `radius:auth-fail:${row.username}`,
+        context: { username: row.username, calledStationId: row.CalledStationId ?? null, callingStationId: row.CallingStationId ?? null },
+      });
+    }
+  }
 
   if (cursor > Number(state.rows[0]?.['lastAuthLogId'] ?? 0)) {
     await upsertState({ lastAuthLogId: cursor });
