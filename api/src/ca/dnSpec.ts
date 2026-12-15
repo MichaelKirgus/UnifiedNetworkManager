@@ -103,12 +103,12 @@ export interface ParsedRebootstrapBody {
   /** Trimmed caName — present even when invalid (callers report errors first). */
   caName: string;
   /**
-   * null ⇔ the body carried NONE of the five setting keys ⇒ the caller must
-   * inherit the effective settings (old-client compatibility). Any present
-   * key (even '') makes the body authoritative; missing individual keys
-   * default to '' (explicit clear).
+   * null ⇔ the body carried NONE of the five setting keys (old-client
+   * compatibility — inherit everything). Otherwise ONLY the keys the body
+   * actually specified: a present-but-empty value is an explicit clear, a
+   * missing key inherits — resolveRebootstrapDnFields merges the two.
    */
-  fields: CaDnFields | null;
+  fields: Partial<CaDnFields> | null;
   /** All validation failures, gathered (no fail-fast) — the route joins them. */
   errors: string[];
 }
@@ -151,7 +151,30 @@ export function parseRebootstrapBody(body: Record<string, unknown>): ParsedReboo
 
   if (errors.length > 0) return { caName, fields: null, errors };
   if (!anyFieldKey) return { caName, fields: null, errors };
-  return { caName, fields: { ...EMPTY_CA_DN_FIELDS, ...fields }, errors };
+  return { caName, fields, errors };
+}
+
+/**
+ * Merge body-specified fields with the effective settings, PER KEY: a
+ * specified value (including '' = explicit clear) wins; a missing key
+ * inherits the effective setting value (String-coerced, '' when absent).
+ * `effective` is the getEffectiveValues() record, keyed by SETTING key —
+ * this is what makes an env-only installation survive a re-bootstrap from
+ * a UI that sent no field keys (review-focus 1).
+ */
+export function resolveRebootstrapDnFields(
+  specified: Partial<CaDnFields> | null,
+  effective: Record<string, unknown>,
+): CaDnFields {
+  const resolved: CaDnFields = { ...EMPTY_CA_DN_FIELDS };
+  for (const [settingKey, fieldKey] of Object.entries(CA_DN_SETTING_KEY_TO_FIELD) as [
+    string,
+    CaDnFieldKey,
+  ][]) {
+    const own = specified?.[fieldKey];
+    resolved[fieldKey] = own !== undefined ? own : String(effective[settingKey] ?? '');
+  }
+  return resolved;
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   buildRebootstrapRequestPayload,
   parseRebootstrapBody,
   parseRebootstrapRequestPayload,
+  resolveRebootstrapDnFields,
   validateCaDnFieldValue,
   type CaDnFields,
 } from './dnSpec';
@@ -114,21 +115,21 @@ describe('parseRebootstrapBody', () => {
     });
   });
 
-  it('treats missing field keys as empty (explicit clear) when any key is present', () => {
+  it('reports only the keys the body actually specified (missing keys inherit later)', () => {
     const r = parseRebootstrapBody({ caName: 'My CA', caCountry: 'DE' });
     expect(r.errors).toHaveLength(0);
-    expect(r.fields).toEqual({ ...EMPTY, country: 'DE' });
+    expect(r.fields).toEqual({ country: 'DE' });
   });
 
-  it('accepts empty field values (attributes omitted)', () => {
+  it('accepts empty field values — present-but-empty = explicit clear at resolve time', () => {
     const r = parseRebootstrapBody({ caName: 'My CA', caOrganization: '', caCountry: '' });
     expect(r.errors).toHaveLength(0);
-    expect(r.fields).toEqual({ ...EMPTY });
+    expect(r.fields).toEqual({ organization: '', country: '' });
   });
 
   it('trims field values like caName', () => {
     const r = parseRebootstrapBody({ caName: 'My CA', caOrganization: '  Kirgus Bande  ' });
-    expect(r.fields).toEqual({ ...EMPTY, organization: 'Kirgus Bande' });
+    expect(r.fields).toEqual({ organization: 'Kirgus Bande' });
   });
 
   it('rejects non-string field values, naming the setting key', () => {
@@ -227,5 +228,47 @@ describe('parseRebootstrapRequestPayload — mirror of the entrypoint bash parse
   it('treats an empty value as present-but-unset (fields object, not null)', () => {
     const r = parseRebootstrapRequestPayload('My CA\norganization=\ncountry=DE\n');
     expect(r.fields).toEqual({ ...EMPTY, country: 'DE' });
+  });
+});
+
+describe('resolveRebootstrapDnFields', () => {
+  const EFFECTIVE: Record<string, unknown> = {
+    caOrganization: 'Env Org',
+    caOrganizationalUnit: 'IT',
+    caCountry: 'DE',
+    caProvince: 'Bayern',
+    caLocality: 'Kaiserslautern',
+  };
+
+  it('inherits all five fields from the effective settings when the body specified none', () => {
+    expect(resolveRebootstrapDnFields(null, EFFECTIVE)).toEqual({
+      organization: 'Env Org',
+      organizationalUnit: 'IT',
+      country: 'DE',
+      province: 'Bayern',
+      locality: 'Kaiserslautern',
+    });
+  });
+
+  it('specified fields win, missing ones inherit (per-field, not all-or-nothing)', () => {
+    const r = resolveRebootstrapDnFields({ organization: 'New Org' }, EFFECTIVE);
+    expect(r.organization).toBe('New Org');
+    expect(r.organizationalUnit).toBe('IT');
+    expect(r.country).toBe('DE');
+  });
+
+  it('an explicitly empty specified value clears that field (does not inherit)', () => {
+    const r = resolveRebootstrapDnFields({ country: '' }, EFFECTIVE);
+    expect(r.country).toBe('');
+    expect(r.organization).toBe('Env Org');
+  });
+
+  it('coerces non-string effective values and maps missing ones to empty', () => {
+    const r = resolveRebootstrapDnFields(null, { caOrganization: 5, caCountry: 'DE' });
+    expect(r.organization).toBe('5');
+    expect(r.country).toBe('DE');
+    expect(r.province).toBe('');
+    expect(r.locality).toBe('');
+    expect(r.organizationalUnit).toBe('');
   });
 });
