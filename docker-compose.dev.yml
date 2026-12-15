@@ -104,6 +104,11 @@ services:
       # CA name for first-boot PKI generation (see ca/entrypoint.sh). Left empty
       # here; the entrypoint defaults it to "UNM CA". Renaming later uses the CA tab.
       - UNM_CA_NAME=${UNM_CA_NAME:-}
+      # Lets the CA container pull an imported CA chain directly from the
+      # secrets-provider at import time (keys never transit a shared volume).
+      # Same shared key every plugin service receives; requirePluginKey on the
+      # plugin side compares against it (skipped when unset — dev behavior).
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     volumes:
       - ${UNM_CA_PKI_VOLUME:-unm-ca-pki}:/pki
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca

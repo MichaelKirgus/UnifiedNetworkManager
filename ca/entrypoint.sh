@@ -32,11 +32,439 @@ BOOTSTRAP_PW="$PKI_DIR/.bootstrap-password"   # CA-only volume; decrypts nothing
 
 log() { echo "[unm-ca] $*"; }
 
+# --- 0. External chain import (pull → validate → seed → marker) ---------------
+# An admin can import an EXTERNAL CA chain (root + optional intermediate, with
+# private keys) stored as a `caChain` secret in the secrets-provider plugin.
+# The UNM API (POST /ca/import) validates the secret and drops a KEYLESS
+# request file ($IMPORT_REQUEST) into the shared volume; this container pulls
+# the chain over HTTP, validates it atomically (all-or-nothing, BEFORE
+# anything in /pki is touched), seeds it into step-ca's /pki, and writes a
+# durable KEYLESS marker ($IMPORT_MARKER) so recreated containers re-seed
+# instead of generating a fresh CA (which would orphan every enrolled client
+# and break the trust anchor).
+# Key material NEVER touches a shared volume: the request/status/marker files
+# carry only ids + public metadata; PEMs live only in /pki (CA-only volume),
+# in the pull scratch dir (mode 700, shredded after every attempt), and in the
+# provider's encrypted store.
+# PLACEMENT NOTE: the path constants and functions live up here — not next to
+# the rebootstrap ones further down — because the boot gate in section 1
+# consumes IMPORT_MARKER / reseed_imported_ca() before that point, and sh
+# executes top to bottom. The watch-loop hook and the rebootstrap guard sit
+# with the machinery they extend.
+# Status file vocabulary (single source of truth for API + webapp polling):
+#   running | done | failed <detail> (transient; request kept for retry)
+#   | failed-validation <detail> (permanent; request removed)   absent = idle
+IMPORT_REQUEST="$CFG_DIR/import-request"
+IMPORT_STATUS="$CFG_DIR/import-status"
+IMPORT_MARKER="$CFG_DIR/import-mode"
+
+IMPORT_COOLDOWN=300        # seconds between retry attempts after a transient failure
+IMPORT_LAST_FAIL=0
+IMPORT_TMPDIR=""           # active pull scratch dir (mode 700), shredded on cleanup
+IMPORT_SECRET_ID=""        # request context handed to seed_imported_chain for the marker
+IMPORT_PROVIDER_ENDPOINT=""
+IMPORT_ROOT_EXPIRED=0      # set by validate_ca_chain — warning only, recorded in the marker note
+
+import_cleanup_tmpdir() {
+  # Shred the scratch dir (key material!) — best effort; the rm fallback
+  # covers images whose busybox lacks the shred applet.
+  if [ -n "$IMPORT_TMPDIR" ] && [ -d "$IMPORT_TMPDIR" ]; then
+    find "$IMPORT_TMPDIR" -type f -exec shred -u {} + 2>/dev/null \
+      || rm -rf "$IMPORT_TMPDIR" 2>/dev/null || true
+    rm -rf "$IMPORT_TMPDIR" 2>/dev/null || true
+  fi
+  IMPORT_TMPDIR=""
+}
+trap import_cleanup_tmpdir EXIT
+
+fetch_ca_chain_secret() {
+  # Pull GET /secrets/<id> from the secrets-provider plugin and write each
+  # present, non-empty PEM field to its own file in <tmpdir>. Response shape
+  # (plugin GET /secrets/:id): { type, fields: { rootCert, intermediateCert,
+  # intermediateKey, rootKey } }.
+  # Returns: 0 ok · 1 TRANSIENT (curl error, timeout, 5xx, unreadable JSON)
+  #        · 2 PERMANENT (type mismatch, missing rootCert, intermediateCert
+  #          without intermediateKey or vice-versa, no signing key at all:
+  #          neither the intermediate pair nor rootKey).
+  # Reason: fixed vocabulary (never field contents), written to
+  # <tmpdir>/reason + stderr — never into the status file verbatim.
+  # PLUGIN_API_KEY unset (dev without the var): the plugin skips its check,
+  # so the pull still works — no special-casing.
+  local secret_id="$1" endpoint="$2" tmpdir="$3"
+  local rc=0 reason="" field fname
+  if ! curl -fsS --max-time 15 -H "x-plugin-api-key: $PLUGIN_API_KEY" \
+       "$endpoint/secrets/$secret_id" -o "$tmpdir/secret.json" 2>/dev/null; then
+    rc=1
+    reason="provider-unreachable"
+  elif [ ! -s "$tmpdir/secret.json" ] || ! jq empty "$tmpdir/secret.json" 2>/dev/null; then
+    rc=1
+    reason="unreadable-response"
+  elif [ "$(jq -r '.type // empty' "$tmpdir/secret.json" 2>/dev/null)" != "caChain" ]; then
+    rc=2
+    reason="wrong-secret-type"
+  else
+    # Extract each field (jq -r turns the JSON-escaped PEM into real newlines).
+    for field in rootCert intermediateCert intermediateKey rootKey; do
+      case "$field" in
+        rootCert)         fname="root_ca.crt" ;;
+        intermediateCert) fname="intermediate_ca.crt" ;;
+        intermediateKey)  fname="intermediate_ca_key" ;;
+        rootKey)          fname="root_ca_key" ;;
+      esac
+      jq -r --arg f "$field" '(.fields[$f] // "") | select(length > 0)' "$tmpdir/secret.json" > "$tmpdir/$fname.part" 2>/dev/null || true
+      if [ -s "$tmpdir/$fname.part" ]; then
+        mv "$tmpdir/$fname.part" "$tmpdir/$fname"
+      else
+        rm -f "$tmpdir/$fname.part"
+      fi
+    done
+    # Structural validation — permanent failures (a retry cannot fix them).
+    if [ ! -s "$tmpdir/root_ca.crt" ]; then
+      rc=2
+      reason="missing-root-cert"
+    elif { [ -s "$tmpdir/intermediate_ca.crt" ] && [ ! -s "$tmpdir/intermediate_ca_key" ]; } \
+      || { [ ! -s "$tmpdir/intermediate_ca.crt" ] && [ -s "$tmpdir/intermediate_ca_key" ]; }; then
+      rc=2
+      reason="incomplete-intermediate-pair"
+    elif [ ! -s "$tmpdir/intermediate_ca_key" ] && [ ! -s "$tmpdir/root_ca_key" ]; then
+      rc=2
+      reason="no-signing-key"
+    fi
+  fi
+  if [ "$rc" != "0" ]; then
+    printf '%s\n' "$reason" > "$tmpdir/reason" 2>/dev/null || true
+    echo "fetch_ca_chain_secret: $reason (secret $secret_id)" >&2
+  fi
+  return "$rc"
+}
+
+validate_ca_chain() {
+  # All-or-nothing openssl checks on the pulled material. NOTHING in /pki is
+  # touched until this returns 0 (fail-safe: an invalid import leaves the
+  # existing CA serving — spec §3.4). Reason vocabulary (fixed, no PEM):
+  #   not-a-certificate, not-a-private-key, root-not-a-ca,
+  #   intermediate-not-a-ca, key-mismatch-root, key-mismatch-intermediate,
+  #   chain-does-not-verify
+  # Expiry is warning-only: an expired root does NOT block import (the trust
+  # anchor cannot be extended; spec §3.4) — it is recorded in the marker note.
+  local tmpdir="$1"
+  local rc=0 reason="" f kh ch
+  IMPORT_ROOT_EXPIRED=0
+  # 1. Parse every cert and key present.
+  for f in "$tmpdir/root_ca.crt" "$tmpdir/intermediate_ca.crt"; do
+    [ -s "$f" ] || continue
+    if ! openssl x509 -inform PEM -in "$f" -noout </dev/null 2>/dev/null; then
+      rc=1; reason="not-a-certificate"; break
+    fi
+  done
+  if [ "$rc" = "0" ]; then
+    for f in "$tmpdir/intermediate_ca_key" "$tmpdir/root_ca_key"; do
+      [ -s "$f" ] || continue
+      if ! openssl pkey -inform PEM -in "$f" -pubout </dev/null >/dev/null 2>&1; then
+        rc=1; reason="not-a-private-key"; break
+      fi
+    done
+  fi
+  # 2. CA constraint on root (and intermediate when present).
+  if [ "$rc" = "0" ] && ! openssl x509 -in "$tmpdir/root_ca.crt" -noout -text 2>/dev/null | grep -q 'CA:TRUE'; then
+    rc=1; reason="root-not-a-ca"
+  fi
+  if [ "$rc" = "0" ] && [ -s "$tmpdir/intermediate_ca.crt" ] \
+     && ! openssl x509 -in "$tmpdir/intermediate_ca.crt" -noout -text 2>/dev/null | grep -q 'CA:TRUE'; then
+    rc=1; reason="intermediate-not-a-ca"
+  fi
+  # 3. key↔cert match for each pair present (pubkey digests must be equal).
+  if [ "$rc" = "0" ] && [ -s "$tmpdir/root_ca_key" ]; then
+    kh=$(openssl pkey -in "$tmpdir/root_ca_key" -pubout 2>/dev/null </dev/null | openssl dgst -sha256 2>/dev/null | awk '{print $NF}') || kh=""
+    ch=$(openssl x509 -in "$tmpdir/root_ca.crt" -noout -pubkey 2>/dev/null | openssl dgst -sha256 2>/dev/null | awk '{print $NF}') || ch=""
+    if [ -z "$kh" ] || [ "$kh" != "$ch" ]; then
+      rc=1; reason="key-mismatch-root"
+    fi
+  fi
+  if [ "$rc" = "0" ] && [ -s "$tmpdir/intermediate_ca_key" ]; then
+    kh=$(openssl pkey -in "$tmpdir/intermediate_ca_key" -pubout 2>/dev/null </dev/null | openssl dgst -sha256 2>/dev/null | awk '{print $NF}') || kh=""
+    ch=$(openssl x509 -in "$tmpdir/intermediate_ca.crt" -noout -pubkey 2>/dev/null | openssl dgst -sha256 2>/dev/null | awk '{print $NF}') || ch=""
+    if [ -z "$kh" ] || [ "$kh" != "$ch" ]; then
+      rc=1; reason="key-mismatch-intermediate"
+    fi
+  fi
+  # 4. Chain: the intermediate must verify against the root (skipped in
+  #    single-root mode — no intermediate present).
+  if [ "$rc" = "0" ] && [ -s "$tmpdir/intermediate_ca.crt" ]; then
+    if ! openssl verify -CAfile "$tmpdir/root_ca.crt" "$tmpdir/intermediate_ca.crt" </dev/null >/dev/null 2>&1; then
+      rc=1; reason="chain-does-not-verify"
+    fi
+  fi
+  # 5. Expiry metadata — warnings only, recorded into the marker note.
+  if [ "$rc" = "0" ] && ! openssl x509 -in "$tmpdir/root_ca.crt" -noout -checkend 0 </dev/null >/dev/null 2>&1; then
+    IMPORT_ROOT_EXPIRED=1
+    log "WARN: imported root certificate is EXPIRED — importing anyway (the trust anchor cannot be extended); recorded in the marker note"
+  fi
+  if [ "$rc" != "0" ]; then
+    printf '%s\n' "$reason" > "$tmpdir/reason" 2>/dev/null || true
+    echo "validate_ca_chain: $reason" >&2
+  fi
+  return "$rc"
+}
+
+seed_imported_chain() {
+  # The destructive part — mirrors rebootstrap_ca() exactly: stop step-ca →
+  # wipe (rebootstrap's wipe set) → seed /pki → re-mirror public certs →
+  # write the KEYLESS marker → restart step-ca + health-wait. Requires the
+  # validated material in <tmpdir> and the request context in
+  # IMPORT_SECRET_ID / IMPORT_PROVIDER_ENDPOINT (set by the callers).
+  # Returns 0/1 (fixed-vocabulary reasons: seed-write-failed,
+  # step-ca-restart-failed).
+  local tmpdir="$1"
+  local rc=0 reason="" stopped=0 seed_ok=1 fp notafter has_rk note i h
+  # 1. Stop step-ca (graceful, then force) so it lets go of /pki + the DB.
+  #    No-op during boot re-seed (step-ca is not up yet) — section 5's
+  #    start_stepca covers that path.
+  if [ -n "${STEPCA_PID:-}" ] && kill -0 "$STEPCA_PID" 2>/dev/null; then
+    stopped=1
+    kill -TERM "$STEPCA_PID" 2>/dev/null || true
+    i=0
+    while kill -0 "$STEPCA_PID" 2>/dev/null && [ "$i" -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+    kill -KILL "$STEPCA_PID" 2>/dev/null || true
+    wait "$STEPCA_PID" 2>/dev/null || true
+  fi
+  # 2. Wipe — EXACTLY rebootstrap's wipe set. admin-jwk.pem, ca.json and
+  #    everything else outside those stay (the unm-admin JWK provisioner is
+  #    stateless and must survive).
+  rm -f "$PKI_DIR/root_ca.crt" "$PKI_DIR/intermediate_ca.crt" "$PKI_DIR/intermediate_ca_key" "$PKI_DIR/root_ca_key" "$BOOTSTRAP_PW"
+  if [ -d "$CFG_DIR/db" ]; then
+    find "$CFG_DIR/db" -mindepth 1 -exec rm -rf {} + 2>/dev/null || true
+  fi
+  rm -f "$STEPPATH/certs/root_ca.crt" "$STEPPATH/certs/intermediate_ca.crt" "$STEPPATH/secrets/root_ca_key" "$STEPPATH/secrets/intermediate_ca_key" 2>/dev/null || true
+  # The bootstrap password is wiped with the rest — regenerate it exactly like
+  # rebootstrap does (imported keys are unencrypted; step-ca's runtime
+  # contract still expects the file).
+  mkdir -p /tmp/unm-ca-bootstrap
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$BOOTSTRAP_PW"
+  chmod 600 "$BOOTSTRAP_PW"
+  # 3. Seed /pki from the validated scratch dir.
+  cp "$tmpdir/root_ca.crt" "$PKI_DIR/root_ca.crt" 2>/dev/null || seed_ok=0
+  if [ -s "$tmpdir/intermediate_ca.crt" ]; then
+    # Two-level chain: the intermediate signs everything; the root (and its
+    # key when provided) stay in /pki for future intermediate renewal.
+    cp "$tmpdir/intermediate_ca.crt" "$PKI_DIR/intermediate_ca.crt" 2>/dev/null || seed_ok=0
+    cp "$tmpdir/intermediate_ca_key" "$PKI_DIR/intermediate_ca_key" 2>/dev/null || seed_ok=0
+  else
+    # Single-root mode (no intermediate fields): the root cert/key fill the
+    # intermediate slots so step-ca serves the root directly — same ca.json
+    # fields, per spec §3.4. (fetch guarantees root_ca_key exists here.)
+    cp "$tmpdir/root_ca.crt" "$PKI_DIR/intermediate_ca.crt" 2>/dev/null || seed_ok=0
+    cp "$tmpdir/root_ca_key" "$PKI_DIR/intermediate_ca_key" 2>/dev/null || seed_ok=0
+  fi
+  if [ -s "$tmpdir/root_ca_key" ]; then
+    cp "$tmpdir/root_ca_key" "$PKI_DIR/root_ca_key" 2>/dev/null || seed_ok=0
+  fi
+  if [ "$seed_ok" != "1" ]; then
+    rc=1; reason="seed-write-failed"
+  else
+    chmod 600 "$PKI_DIR/intermediate_ca_key" 2>/dev/null || true
+    [ -f "$PKI_DIR/root_ca_key" ] && chmod 600 "$PKI_DIR/root_ca_key" 2>/dev/null || true
+    chmod 644 "$PKI_DIR/root_ca.crt" "$PKI_DIR/intermediate_ca.crt" 2>/dev/null || true
+    # 4. Re-mirror the PUBLIC certs into the shared volume (boot logic — the
+    #    API and the radius sidecar consume these; certificate only, never
+    #    keys).
+    cp "$PKI_DIR/root_ca.crt" "$CFG_DIR/root_ca.crt" 2>/dev/null || true
+    chmod 644 "$CFG_DIR/root_ca.crt" 2>/dev/null || true
+    cp "$PKI_DIR/intermediate_ca.crt" "$CFG_DIR/intermediate_ca.crt" 2>/dev/null || true
+    chmod 644 "$CFG_DIR/intermediate_ca.crt" 2>/dev/null || true
+    # 5. Write the durable KEYLESS marker (ids + public metadata only).
+    fp=$(openssl x509 -in "$PKI_DIR/root_ca.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2) || fp="?"
+    notafter=$(openssl x509 -in "$PKI_DIR/root_ca.crt" -noout -enddate 2>/dev/null | cut -d= -f2) || notafter="?"
+    if [ -f "$PKI_DIR/root_ca_key" ]; then has_rk=true; else has_rk=false; fi
+    note=""
+    [ "$IMPORT_ROOT_EXPIRED" = "1" ] && note=',"note":"WARNING root expired"'
+    if printf '{"secretId":"%s","providerEndpoint":"%s","importedAt":"%s","rootFingerprint":"%s","rootNotAfter":"%s","hasRootKey":%s%s}\n' \
+        "$IMPORT_SECRET_ID" "$IMPORT_PROVIDER_ENDPOINT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fp" "$notafter" "$has_rk" "$note" \
+        > "$IMPORT_MARKER" 2>/dev/null; then
+      :
+    else
+      rc=1; reason="seed-write-failed"
+    fi
+  fi
+  # 6. Restart step-ca on the seeded chain (rebootstrap's wait/health idiom).
+  #    Skipped during boot re-seed — section 5's start_stepca covers that
+  #    path (step-ca was never running).
+  if [ "$stopped" = "1" ] && [ "$rc" = "0" ]; then
+    start_stepca
+    sleep 1
+    h=0
+    while [ "$h" -lt 30 ]; do
+      if step ca health --ca-url https://localhost:9000 --root "$PKI_DIR/root_ca.crt" 2>/dev/null | grep -q '^ok'; then
+        break
+      fi
+      sleep 1
+      h=$((h+1))
+    done
+    if [ "$h" -ge 30 ] || ! kill -0 "$STEPCA_PID" 2>/dev/null; then
+      rc=1; reason="step-ca-restart-failed"
+    fi
+  fi
+  if [ "$rc" != "0" ]; then
+    printf '%s\n' "$reason" > "$tmpdir/reason" 2>/dev/null || true
+    echo "seed_imported_chain: $reason" >&2
+    # Best effort: bring step-ca back up so the container keeps running and
+    # the transient retry (request kept) can re-seed — same idiom as
+    # rebootstrap's failure path.
+    if [ "$stopped" = "1" ] && ! kill -0 "$STEPCA_PID" 2>/dev/null; then
+      start_stepca
+    fi
+  else
+    log "seeded imported chain into $PKI_DIR (root fingerprint: $fp, hasRootKey: $has_rk)"
+  fi
+  return "$rc"
+}
+
+import_chain() {
+  # Orchestrator — called from the watch loop when the UNM API drops
+  # $IMPORT_REQUEST: parse → fetch → validate → seed, writing the status file
+  # throughout. Request removal rule: removed on `done` and on any
+  # `failed-validation`; KEPT on transient `failed` (the watch loop retries
+  # after IMPORT_COOLDOWN — the renewal cooldown pattern).
+  local tmpdir="" secret_id="" endpoint="" requested_by="" rc=0 stage="" reason=""
+  if [ ! -f "$IMPORT_REQUEST" ] || ! jq empty "$IMPORT_REQUEST" 2>/dev/null; then
+    log "ERROR: import request missing or corrupt — rejecting"
+    echo "failed-validation corrupt-request" > "$IMPORT_STATUS" 2>/dev/null || true
+    rm -f "$IMPORT_REQUEST"
+    return 1
+  fi
+  secret_id=$(jq -r '.secretId // empty' "$IMPORT_REQUEST" 2>/dev/null) || secret_id=""
+  endpoint=$(jq -r '.providerEndpoint // empty' "$IMPORT_REQUEST" 2>/dev/null) || endpoint=""
+  requested_by=$(jq -r '.requestedBy // empty' "$IMPORT_REQUEST" 2>/dev/null) || requested_by=""
+  if [ -z "$secret_id" ] || [ -z "$endpoint" ]; then
+    log "ERROR: import request missing secretId/providerEndpoint — rejecting"
+    echo "failed-validation corrupt-request" > "$IMPORT_STATUS" 2>/dev/null || true
+    rm -f "$IMPORT_REQUEST"
+    return 1
+  fi
+  echo "running" > "$IMPORT_STATUS" 2>/dev/null || true
+  log "chain import requested — secret $secret_id from $endpoint${requested_by:+ (by $requested_by)}"
+  tmpdir=$(mktemp -d) || tmpdir=""
+  if [ -z "$tmpdir" ] || [ ! -d "$tmpdir" ]; then
+    log "ERROR: could not create the import scratch dir"
+    echo "failed seed-write-failed" > "$IMPORT_STATUS" 2>/dev/null || true
+    IMPORT_LAST_FAIL=$(date +%s)
+    return 1
+  fi
+  chmod 700 "$tmpdir"
+  IMPORT_TMPDIR="$tmpdir"
+  IMPORT_SECRET_ID="$secret_id"
+  IMPORT_PROVIDER_ENDPOINT="$endpoint"
+  IMPORT_ROOT_EXPIRED=0
+  stage="fetch"
+  fetch_ca_chain_secret "$secret_id" "$endpoint" "$tmpdir" || rc=$?
+  if [ "$rc" = "0" ]; then
+    stage="validate"
+    validate_ca_chain "$tmpdir" || rc=$?
+  fi
+  if [ "$rc" = "0" ]; then
+    stage="seed"
+    seed_imported_chain "$tmpdir" || rc=$?
+  fi
+  reason=$(cat "$tmpdir/reason" 2>/dev/null) || reason=""
+  import_cleanup_tmpdir
+  if [ "$rc" = "0" ]; then
+    # Expired roots do NOT block import (spec §3.4) — the warning rides in
+    # the status detail AND the marker note (note written by seed).
+    if [ "$IMPORT_ROOT_EXPIRED" = "1" ]; then
+      echo "done WARNING root expired" > "$IMPORT_STATUS" 2>/dev/null || true
+    else
+      echo "done" > "$IMPORT_STATUS" 2>/dev/null || true
+    fi
+    rm -f "$IMPORT_REQUEST"
+    log "chain import complete — root fingerprint: $(openssl x509 -in "$PKI_DIR/root_ca.crt" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)"
+    return 0
+  fi
+  [ -n "$reason" ] || reason="$stage-failed"
+  if [ "$stage" = "validate" ] || { [ "$stage" = "fetch" ] && [ "$rc" = "2" ]; }; then
+    # Permanent — a retry cannot fix it; the admin must correct the secret.
+    echo "failed-validation $reason" > "$IMPORT_STATUS" 2>/dev/null || true
+    rm -f "$IMPORT_REQUEST"
+    log "ERROR: chain import rejected permanently ($reason)"
+    return 1
+  fi
+  # Transient (provider unreachable/unreadable, or seed trouble) — keep the
+  # request; the watch loop retries after the cooldown.
+  echo "failed $reason" > "$IMPORT_STATUS" 2>/dev/null || true
+  IMPORT_LAST_FAIL=$(date +%s)
+  log "ERROR: chain import failed transiently ($reason) — request kept, retrying after cooldown"
+  return 1
+}
+
+reseed_imported_ca() {
+  # Boot-time re-seed (marker present, /pki incomplete): pull the chain named
+  # in the marker, validate, seed. Retried 30 × 2 s — the secrets provider
+  # may still be booting alongside this container. Returns non-zero only
+  # when EVERY attempt failed; the caller then FATALs rather than generating
+  # a fresh CA (never fall through to `step ca init`).
+  local secret_id="" endpoint="" attempt=0 tmpdir="" rc=0 reason=""
+  secret_id=$(jq -r '.secretId // empty' "$IMPORT_MARKER" 2>/dev/null) || secret_id=""
+  endpoint=$(jq -r '.providerEndpoint // empty' "$IMPORT_MARKER" 2>/dev/null) || endpoint=""
+  if [ -z "$secret_id" ] || [ -z "$endpoint" ]; then
+    log "ERROR: import marker is missing secretId/providerEndpoint — cannot re-seed"
+    return 1
+  fi
+  IMPORT_SECRET_ID="$secret_id"
+  IMPORT_PROVIDER_ENDPOINT="$endpoint"
+  while [ "$attempt" -lt 30 ]; do
+    attempt=$((attempt + 1))
+    tmpdir=$(mktemp -d) || tmpdir=""
+    if [ -z "$tmpdir" ] || [ ! -d "$tmpdir" ]; then
+      log "WARN: re-seed attempt $attempt/30 — could not create scratch dir"
+      sleep 2
+      continue
+    fi
+    chmod 700 "$tmpdir"
+    IMPORT_TMPDIR="$tmpdir"
+    IMPORT_ROOT_EXPIRED=0
+    rc=0
+    fetch_ca_chain_secret "$secret_id" "$endpoint" "$tmpdir" || rc=$?
+    if [ "$rc" = "0" ]; then
+      validate_ca_chain "$tmpdir" || rc=$?
+    fi
+    if [ "$rc" = "0" ]; then
+      seed_imported_chain "$tmpdir" || rc=$?
+    fi
+    reason=$(cat "$tmpdir/reason" 2>/dev/null) || reason=""
+    import_cleanup_tmpdir
+    if [ "$rc" = "0" ]; then
+      log "re-seeded imported chain from secret $secret_id (attempt $attempt/30)"
+      return 0
+    fi
+    log "WARN: re-seed attempt $attempt/30 failed (${reason:-rc=$rc}) — retrying in 2s"
+    sleep 2
+  done
+  return 1
+}
+
 # --- 1. PKI bootstrap ---------------------------------------------------------
 need_pki=0
 for f in root_ca.crt intermediate_ca.crt intermediate_ca_key; do
   [ -f "$PKI_DIR/$f" ] || need_pki=1
 done
+# --- Imported-CA boot gate (runs BEFORE the generation path) ------------------
+# When the durable import marker exists, this CA is externally managed: a
+# complete /pki is reused as-is, and a partial/missing /pki is RE-SEEDED from
+# the secret the marker names (reseed_imported_ca retries 30 × 2 s — the
+# provider may still be booting alongside this container). The container NEVER
+# falls through to `step ca init` in this mode: generating a fresh CA would
+# orphan every enrolled client and break the trust anchor. Persistent failure
+# is FATAL — the container exits non-zero instead.
+if [ "$need_pki" = "1" ] && [ -f "$IMPORT_MARKER" ]; then
+  log "imported-CA marker present but $PKI_DIR incomplete — re-seeding from the external chain"
+  # A partial state is treated as corrupt: wipe the partial files (same set
+  # the generation path below wipes), then re-seed from the secret.
+  rm -f "$PKI_DIR/root_ca.crt" "$PKI_DIR/intermediate_ca.crt" "$PKI_DIR/intermediate_ca_key"
+  if ! reseed_imported_ca; then
+    echo 'FATAL: imported-CA marker present but re-seed failed — refusing to generate a fresh CA' >&2
+    exit 1
+  fi
+  need_pki=0
+fi
 if [ "$need_pki" = "1" ]; then
   log "no complete PKI in $PKI_DIR — generating (root + intermediate)…"
   # A partial state is treated as corrupt: regenerate everything so the chain
@@ -281,6 +709,16 @@ REBOOTSTRAP_STATUS="$CFG_DIR/rebootstrap-status"
 
 rebootstrap_ca() {
   local name="$1"
+  # Defense-in-depth: re-bootstrap is REFUSED while the CA is externally
+  # managed (imported-CA marker present). The API also refuses with 409
+  # (Task 4); this guard catches a trigger file dropped straight on the
+  # volume. The imported chain keeps serving — nothing is wiped.
+  if [ -f "$IMPORT_MARKER" ]; then
+    log "ERROR: re-bootstrap refused — imported-CA marker present (external chain); remove import mode first"
+    echo "failed rebootstrap-refused-imported-ca" > "$REBOOTSTRAP_STATUS" 2>/dev/null || true
+    rm -f "$REBOOTSTRAP_REQUEST"
+    return 1
+  fi
   if [ -z "$name" ]; then
     log "ERROR: re-bootstrap requested with an empty CA name — ignoring"
     echo "failed empty-name" > "$REBOOTSTRAP_STATUS" 2>/dev/null || true
@@ -367,6 +805,23 @@ trap shutdown TERM INT
 LAST_MTIME=$(stat -c %Y "$CA_JSON")
 while kill -0 "$STEPCA_PID" 2>/dev/null; do
   sleep 2
+
+  # External chain import check. Runs BEFORE the re-bootstrap check — a
+  # pending import replaces the whole chain, and re-bootstrap is refused
+  # outright once the imported-CA marker exists (guard in rebootstrap_ca),
+  # so the import must not be overtaken. import_chain restarts step-ca and
+  # updates STEPCA_PID, so the loop condition stays true across the wipe
+  # (same idiom as the re-bootstrap branch below). Cooldown mirrors the
+  # renewal check: a transient failure stamps IMPORT_LAST_FAIL inside
+  # import_chain and KEEPS the request for retry; done / failed-validation
+  # remove it.
+  if [ -f "$IMPORT_REQUEST" ]; then
+    NOW=$(date +%s)
+    if [ $((NOW - IMPORT_LAST_FAIL)) -ge "$IMPORT_COOLDOWN" ]; then
+      import_chain || true
+      continue
+    fi
+  fi
 
   # Re-bootstrap check (destructive CA regeneration under a new name). Runs
   # BEFORE the renewal check — a re-bootstrap replaces the whole chain, so the

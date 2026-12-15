@@ -47,6 +47,7 @@ services:
     environment:
       - TZ=${TZ:-UTC}
       - UNM_CA_NAME=${UNM_CA_NAME:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     volumes:
       - ${UNM_CA_PKI_VOLUME:-unm-ca-pki}:/pki
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca

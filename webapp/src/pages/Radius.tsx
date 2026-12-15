@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2 } from 'lucide-react';
+import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2, TriangleAlert, Upload } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { DialogShell } from '../components/DialogShell';
@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, CertIdentity, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
+import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
@@ -2424,6 +2424,41 @@ function CaCertCard({ label, cert }: { label: string; cert: CertIdentity | null 
   );
 }
 
+/** Root-cert expiry display for an IMPORTED chain. `value` is the marker's
+ *  `rootNotAfter` — an OpenSSL enddate string (e.g. "Dec 31 23:59:59 2027
+ *  GMT"), NOT ISO 8601; `new Date()` parses that format. Red when expired,
+ *  amber when < 30 days out, green otherwise; the raw string stays visible
+ *  and unparseable values fall back to plain styling. */
+function CaRootExpiry({ value }: { value: string | null | undefined }) {
+  if (!value) return null;
+  const when = new Date(value);
+  if (Number.isNaN(when.getTime())) {
+    return <span className="text-muted-foreground">Root expiry {value}</span>;
+  }
+  const days = Math.floor((when.getTime() - Date.now()) / 86_400_000);
+  const cls =
+    days < 0 ? 'font-medium text-danger-fg'
+    : days < 30 ? 'font-medium text-warning-fg'
+    : 'font-medium text-success-fg';
+  const label =
+    days < 0
+      ? `Root EXPIRED ${-days} day${-days === 1 ? '' : 's'} ago`
+      : `Root expires in ${days} day${days === 1 ? '' : 's'}`;
+  return (
+    <span className={cls} title={`openssl enddate: ${value}`}>
+      {label} ({value})
+    </span>
+  );
+}
+
+/** Give-up horizon for the import-status watch: the CA-side retry cooldown is
+ *  300 s, so 6 min covers a full retry cycle plus processing. After that the
+ *  UI stops polling and tells the user where to look. */
+const CA_IMPORT_POLL_GIVEUP_MS = 360_000;
+/** UI polling cadence for GET /ca/import-status. The API's own watch interval
+ *  is 2 s; the UI deliberately polls slower (disclosed deviation). */
+const CA_IMPORT_POLL_MS = 5_000;
+
 /**
  * CA — the certificate authority's own identity + re-bootstrap.
  *
@@ -2439,11 +2474,28 @@ function CaSection() {
   const canManage = can('ca:manage');
   const { mode } = useExecutionMode();
   const isReadOnly = mode === 'readonly';
+  const { formatDateTime } = useTimeFormat();
 
   const identityQuery = useQuery({
     queryKey: ['caIdentity'],
     queryFn: api.caIdentity,
     enabled: canRead,
+  });
+
+  // caChain secrets for the import picker (GET /secrets is auth-gated only).
+  const secretsQuery = useQuery({
+    queryKey: ['secrets'],
+    queryFn: () => api.secrets(),
+    enabled: canManage,
+  });
+  const caChainSecrets = (secretsQuery.data ?? []).filter((s) => s.type === 'caChain');
+
+  // Import channel state + the durable import-mode marker (backs the
+  // "imported" provenance note and the watch below).
+  const importStatusQuery = useQuery({
+    queryKey: ['caImportStatus'],
+    queryFn: () => api.caImportStatus(),
+    enabled: canRead || canManage,
   });
 
   // null = "not edited yet" → show the configured name; typing seeds local state.
@@ -2453,6 +2505,30 @@ function CaSection() {
   const [result, setResult] = useState<CaRebootstrapResult | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [reauth, setReauth] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+
+  // --- Chain import (external CA) -------------------------------------------
+  // The import POST blocks while the route polls the entrypoint (up to 150 s);
+  // `importPolling` also drives the GET /ca/import-status watch that resolves
+  // transient/queued outcomes (502/504 with requestPending, client timeout).
+  const [importSecretId, setImportSecretId] = useState('');
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importResult, setImportResult] = useState<CaImportResult | null>(null);
+  const [importQueued, setImportQueued] = useState<string | null>(null);
+  const [importCompleted, setImportCompleted] = useState<string | null>(null);
+  const [importPolling, setImportPolling] = useState(false);
+  const [confirmImportOpen, setConfirmImportOpen] = useState(false);
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removeNote, setRemoveNote] = useState<string | null>(null);
+  const pollDeadlineRef = useRef(0);
+  /** When the current status watch started. GET /ca/import-status data with an
+   *  older dataUpdatedAt predates the import POST and can still hold the
+   *  PREVIOUS import's terminal token (the server keeps the status file until
+   *  the next POST removes it), so the terminal-detection effect must ignore
+   *  it — otherwise a replacement import's watch is ended by stale data. */
+  const watchStartedAtRef = useRef(0);
 
   const nameValue = caName ?? identityQuery.data?.configured.caName ?? '';
 
@@ -2473,22 +2549,191 @@ function CaSection() {
       void identityQuery.refetch();
     } catch (err) {
       if (isReauthError(err)) setReauth({ label: 'Re-bootstrap CA', retry: doRebootstrap });
-      else setError((err as Error).message);
+      else if (err instanceof ApiError && err.status === 409) {
+        // The CA runs an imported chain — re-bootstrap is blocked until import
+        // mode is removed. Point at that path instead of the raw 409.
+        setError(
+          'The CA is externally managed (imported chain) — re-bootstrap is blocked. ' +
+            'Remove import mode in the chain-import card below, or import a new chain to replace it.',
+        );
+      } else setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   }
 
+  /** Start/extend the import-status watch; the give-up horizon resets on each
+   *  transient response so a queued import gets a full retry cycle of watching. */
+  function startImportWatch() {
+    const now = Date.now();
+    pollDeadlineRef.current = now + CA_IMPORT_POLL_GIVEUP_MS;
+    watchStartedAtRef.current = now;
+    setImportPolling(true);
+  }
+
+  async function doImport() {
+    if (isReadOnly || !importSecretId) return;
+    setImportBusy(true);
+    setImportError(null);
+    setImportResult(null);
+    setImportQueued(null);
+    setImportCompleted(null);
+    startImportWatch();
+    try {
+      const res = await api.caImport(importSecretId);
+      // 200 — the import succeeded; the post-handling (client-cert re-issue +
+      // server-cert re-issue) is isolated in the response and reported below.
+      setImportPolling(false);
+      setImportResult(res);
+      setConfirmImportOpen(false);
+      void identityQuery.refetch();
+      void importStatusQuery.refetch();
+    } catch (err) {
+      if (isReauthError(err)) {
+        setImportPolling(false);
+        setReauth({ label: 'Import CA chain', retry: doImport });
+      } else if (err instanceof ApiError && err.status === 400) {
+        // PERMANENT validation rejection (key-mismatch-*, chain-does-not-verify,
+        // root-not-a-ca, …): the entrypoint removed the request and the existing
+        // CA is untouched. Show the reason verbatim; never retry.
+        setImportPolling(false);
+        setImportError(err.message);
+      } else if (err instanceof ApiError && err.requestPending && (err.status === 502 || err.status === 504)) {
+        // TRANSIENT — the request stays queued for the CA-side 300 s retry and
+        // the import MAY still complete. Keep watching import-status instead of
+        // presenting this as a failure.
+        setImportQueued(err.message);
+        startImportWatch();
+      } else if (err instanceof ApiError && err.status === 502) {
+        // HARD preflight failure (secrets provider unreachable) — the trigger
+        // was never written; nothing is queued and the existing CA is unaffected.
+        setImportPolling(false);
+        setImportError(`${err.message} — the import was not queued; the existing CA is unaffected.`);
+      } else if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        // Client-side timeout (170 s, past the route's 150 s deadline) — the
+        // request may still be queued or completing server-side; resolve via
+        // import-status rather than reporting a spurious failure.
+        setImportQueued(
+          'The browser stopped waiting for the import response, but the request may still be queued or completing on the CA side.',
+        );
+        startImportWatch();
+      } else {
+        // 403 / 500 / 503 / anything else — surface the message as-is.
+        setImportPolling(false);
+        setImportError((err as Error).message);
+      }
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function doRemoveImport() {
+    if (isReadOnly) return;
+    setRemoveBusy(true);
+    setRemoveError(null);
+    setRemoveNote(null);
+    try {
+      const res = await api.caImportRemove();
+      setRemoveNote(res.note ?? 'Import mode removed — the imported chain stays active and serving.');
+      setConfirmRemoveOpen(false);
+      void identityQuery.refetch();
+      void importStatusQuery.refetch();
+    } catch (err) {
+      if (isReauthError(err)) setReauth({ label: 'Remove import mode', retry: doRemoveImport });
+      else setRemoveError((err as Error).message);
+    } finally {
+      setRemoveBusy(false);
+    }
+  }
+
+  // Watch the import channel while an import is in flight or queued: refetch
+  // GET /ca/import-status until a terminal state or the give-up horizon.
+  useEffect(() => {
+    if (!importPolling) return;
+    const id = setInterval(() => {
+      if (Date.now() > pollDeadlineRef.current) {
+        setImportPolling(false);
+        setImportQueued(
+          'The import is still queued on the CA side — it retries automatically every ~5 minutes. ' +
+            'Check this tab again later, or the unm-ca container logs.',
+        );
+        return;
+      }
+      void importStatusQuery.refetch();
+    }, CA_IMPORT_POLL_MS);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [importPolling]);
+
+  // Terminal-state detection for the watch above (separate from the refetch
+  // interval so the checks run on every status update).
+  useEffect(() => {
+    if (!importPolling) return;
+    // Freshness gate: a completed earlier import leaves its terminal token in
+    // the ['caImportStatus'] cache (the server-side status file persists until
+    // the next POST removes it) and nothing refetches when a new watch starts,
+    // so ignore status data that predates this watch — a replacement import
+    // must never be stopped or given a terminal verdict by the previous
+    // import's stale token. Fresh data (dataUpdatedAt at/after watch start)
+    // flows through the checks below unchanged.
+    if (importStatusQuery.dataUpdatedAt <= watchStartedAtRef.current) return;
+    const state = importStatusQuery.data?.status?.state;
+    if (state === 'done') {
+      setImportPolling(false);
+      setImportQueued(null);
+      if (!importBusy) {
+        // The POST never returned a summary (transient 502/504 or client
+        // timeout) — report completion from the channel itself. The identity
+        // grid refreshes to the imported chain; client-cert re-issue details
+        // are only available when the POST returns 200.
+        setImportCompleted('Chain import completed — the CA now runs the imported chain.');
+        void identityQuery.refetch();
+        void importStatusQuery.refetch();
+      }
+    } else if (state === 'failed-validation') {
+      setImportPolling(false);
+      setImportQueued(null);
+      if (!importBusy) {
+        setImportError(
+          `CA chain import rejected (validation): ${importStatusQuery.data?.status?.detail || 'unknown reason'} — the existing CA is untouched.`,
+        );
+      }
+    }
+    // Everything else ('idle', 'running', 'failed' — the request stays queued
+    // for the CA-side retry — and any unknown token) keeps the watch alive
+    // until the give-up horizon; the UI never crashes or hangs on a state it
+    // does not know (defensive-state ruling).
+  }, [importPolling, importStatusQuery.data, importBusy, identityQuery, importStatusQuery]);
+
   if (!canRead && !canManage) return null;
 
   const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
   const identity = identityQuery.data?.identity;
+  const provenance = identityQuery.data;
+  const isImported = provenance?.source === 'imported';
+  const liveStatus = importStatusQuery.data?.status;
 
   return (
     <section className="mb-6 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
           <Fingerprint className="h-4 w-4" /> Certificate authority
+          {identityQuery.data && (
+            <span
+              className={
+                isImported
+                  ? 'rounded bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-primary'
+                  : 'rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground'
+              }
+              title={
+                isImported
+                  ? 'The chain was imported from an external CA (import mode)'
+                  : 'Turnkey chain generated by this CA'
+              }
+            >
+              {isImported ? 'imported' : 'generated'}
+            </span>
+          )}
         </h2>
         <button
           type="button"
@@ -2520,6 +2765,32 @@ function CaSection() {
         </div>
       )}
 
+      {isImported && (
+        <div className="space-y-2 rounded-md border border-border bg-card p-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span className="font-semibold text-secondary">Imported chain</span>
+            {provenance?.importedAt && (
+              <span className="text-muted-foreground">Imported {formatDateTime(provenance.importedAt)}</span>
+            )}
+            <CaRootExpiry value={provenance?.rootNotAfter} />
+          </div>
+          {importStatusQuery.data?.marker?.note && (
+            <div className="flex items-start gap-2 text-[11px] text-warning-fg">
+              <TriangleAlert size={13} className="mt-0.5 shrink-0" />
+              <span>{importStatusQuery.data.marker.note}</span>
+            </div>
+          )}
+          {provenance?.hasRootKey === false && (
+            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+              <TriangleAlert size={14} className="mt-0.5 shrink-0" />
+              <span>
+                No root key collected — intermediate re-issue and disaster re-seed are disabled. Import a chain that includes the root key.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {canManage && (
         <div className="rounded-md border border-border bg-card p-3">
           <div className="text-xs font-semibold text-secondary">CA name</div>
@@ -2541,8 +2812,9 @@ function CaSection() {
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={isReadOnly || busy || !nameValue.trim()}
+              disabled={isReadOnly || busy || !nameValue.trim() || isImported}
               onClick={() => setConfirmOpen(true)}
+              title={isImported ? 'Blocked while the CA runs an imported chain — remove import mode first' : undefined}
               className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-danger/10 px-3 py-1.5 text-xs font-medium text-danger-fg hover:bg-danger/20 disabled:opacity-40"
             >
               <RefreshCw className="h-3.5 w-3.5" /> Re-bootstrap CA…
@@ -2550,7 +2822,157 @@ function CaSection() {
             <span className="text-[10px] text-muted-foreground">
               Destructive — replaces the whole chain. Requires two-factor.
             </span>
+            {isImported && (
+              <span className="text-[10px] font-medium text-warning-fg">
+                Blocked while the CA runs an imported chain — remove import mode first (chain-import card below).
+              </span>
+            )}
           </div>
+        </div>
+      )}
+
+      {canManage && (
+        <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
+          <div>
+            <div className="text-xs font-semibold text-secondary">Import external CA chain</div>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Replace the current chain with a chain (root + optional intermediate, optional root key) stored in a <span className="font-mono">caChain</span> secret. Every enrolled client certificate is re-issued automatically from its stored key, and the RADIUS server identity is re-issued too. If the import fails validation the existing CA keeps serving — nothing is half-applied. Requires two-factor.
+            </p>
+          </div>
+
+          {isImported && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted/30 px-3 py-2">
+              <span className="text-[11px] text-muted-foreground">
+                Import mode is active — re-bootstrap is blocked until it is removed. The imported chain keeps serving.
+              </span>
+              <button
+                type="button"
+                disabled={isReadOnly || removeBusy}
+                onClick={() => setConfirmRemoveOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-danger/10 px-2.5 py-1 text-[11px] font-medium text-danger-fg hover:bg-danger/20 disabled:opacity-40"
+              >
+                {removeBusy && <Loader2 className="h-3 w-3 animate-spin" />} Remove import mode
+              </button>
+            </div>
+          )}
+
+          {caChainSecrets.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              No <span className="font-mono">caChain</span> secrets yet — create one on the{' '}
+              <a href="/secrets" className="font-medium text-primary underline-offset-2 hover:underline">
+                Secrets
+              </a>{' '}
+              page (the caChain form is rendered automatically from the provider's discovery).
+            </p>
+          ) : (
+            <select
+              className={inputCls}
+              value={importSecretId}
+              onChange={(e) => setImportSecretId(e.target.value)}
+              disabled={isReadOnly || importBusy}
+              aria-label="caChain secret to import"
+            >
+              <option value="">Select a caChain secret…</option>
+              {caChainSecrets.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                  {s.username ? ` (${s.username})` : ''}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isReadOnly || importBusy || !importSecretId || caChainSecrets.length === 0}
+              onClick={() => setConfirmImportOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+            >
+              {importBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+              {importBusy ? 'Importing…' : 'Import chain…'}
+            </button>
+            {importBusy && (
+              <span className="text-[11px] text-muted-foreground">
+                The CA fetches, validates and seeds the chain — this can take a couple of minutes.
+                {importBusy && liveStatus && liveStatus.state === 'running' && liveStatus.detail ? ` ${liveStatus.detail}` : ''}
+              </span>
+            )}
+          </div>
+
+          {removeNote && (
+            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+              {removeNote}
+            </div>
+          )}
+          {removeError && (
+            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-[11px] text-danger-fg">
+              {removeError}
+            </div>
+          )}
+
+          {importQueued && (
+            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-[11px] text-warning-fg">
+              {importPolling && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />}
+              <div className="space-y-1">
+                <div>{importQueued}</div>
+                {importPolling && (
+                  <div className="text-[10px] text-faint">
+                    Watching import status
+                    {liveStatus ? ` — ${liveStatus.state}${liveStatus.detail ? `: ${liveStatus.detail}` : ''}` : ''}
+                    … the CA retries automatically every ~5 minutes; this card updates on its own.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {importCompleted && (
+            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+              {importCompleted}
+            </div>
+          )}
+
+          {importError && (
+            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-[11px] text-danger-fg">
+              {importError}
+            </div>
+          )}
+
+          {importResult && (
+            <div className="rounded-md border border-success-border bg-success/5 p-3 text-xs">
+              <div className="font-semibold">External CA chain imported.</div>
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px]">
+                <li>
+                  New root fingerprint:{' '}
+                  <span className="break-all font-mono">{importResult.identity.root?.fingerprint256 ?? '—'}</span>
+                </li>
+                <li>
+                  Client certificates re-issued from stored keys:{' '}
+                  {importResult.reissue ? `${importResult.reissue.reissued} re-issued, ${importResult.reissue.failed.length} failed` : 'n/a'}
+                  {importResult.reissueError ? ` (${importResult.reissueError})` : ''}
+                </li>
+                <li>
+                  RADIUS server certificate:{' '}
+                  {importResult.serverCert ? `re-issued (serial ${importResult.serverCert.serial})` : 'not re-issued'}
+                  {importResult.serverCertError ? ` (${importResult.serverCertError})` : ''}
+                </li>
+                <li>
+                  FreeRADIUS full restart:{' '}
+                  {importResult.restartRequested ? 'requested' : 'not requested — the bundle watch will still converge'}
+                </li>
+              </ul>
+              {importResult.reissue && importResult.reissue.failed.length > 0 && (
+                <div className="mt-1.5 text-[11px] text-danger-fg">
+                  Failed: {importResult.reissue.failed.map((f) => `${f.name} (${f.error})`).join('; ')}
+                </div>
+              )}
+              {importResult.note && <div className="mt-1.5 text-[11px] text-muted-foreground">{importResult.note}</div>}
+              <div className="mt-2 text-[10px] text-faint">
+                Devices keep their existing keys — re-download the client certificate bundle so it chains to the new CA.
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2624,6 +3046,88 @@ function CaSection() {
               >
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Re-bootstrap now
+              </button>
+            </div>
+          </div>
+        </DialogShell>
+      )}
+
+      {confirmImportOpen && (
+        <DialogShell
+          title="Import an external CA chain?"
+          icon={<Upload className="h-4 w-4 text-primary" />}
+          onClose={() => setConfirmImportOpen(false)}
+          zIndex="z-[60]"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-3 text-xs">
+            <p className="text-secondary">
+              The current chain will be <strong>replaced</strong> by the imported chain:
+            </p>
+            <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
+              <li>Every enrolled client certificate is re-issued automatically from its stored key (same key, new issuer).</li>
+              <li>The RADIUS server identity is re-issued under the imported chain.</li>
+              <li>If validation fails, the existing CA keeps serving — nothing is half-applied.</li>
+              <li>This action requires two-factor.</li>
+            </ul>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmImportOpen(false)}
+                disabled={importBusy}
+                className="rounded-md border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void doImport()}
+                disabled={importBusy || isReadOnly || !importSecretId}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+              >
+                {importBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Import now
+              </button>
+            </div>
+          </div>
+        </DialogShell>
+      )}
+
+      {confirmRemoveOpen && (
+        <DialogShell
+          title="Remove import mode?"
+          icon={<TriangleAlert className="h-4 w-4 text-warning-fg" />}
+          onClose={() => setConfirmRemoveOpen(false)}
+          zIndex="z-[60]"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-3 text-xs">
+            <p className="text-secondary">
+              This leaves <strong>import mode</strong> — the imported chain is <strong>not</strong> removed:
+            </p>
+            <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
+              <li>The imported chain keeps serving; nothing is regenerated.</li>
+              <li>Re-bootstrap becomes available again (it would replace the chain under the configured name).</li>
+              <li>The import-mode marker is deleted, so the CA is no longer tracked as externally managed.</li>
+              <li>This action requires two-factor.</li>
+            </ul>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveOpen(false)}
+                disabled={removeBusy}
+                className="rounded-md border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void doRemoveImport()}
+                disabled={removeBusy || isReadOnly}
+                className="inline-flex items-center gap-1.5 rounded-md bg-danger px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+              >
+                {removeBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Remove import mode
               </button>
             </div>
           </div>
