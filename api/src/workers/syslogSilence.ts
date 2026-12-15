@@ -1,4 +1,4 @@
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { emitNotification, resolveNotificationsByDedupeKeys, type NotificationSeverity } from '../notifications';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { LEADER_KEYS } from './leader';
@@ -88,7 +88,7 @@ export async function runSilenceCheck(): Promise<void> {
   const baselineMs = effectiveBaselineHours * 3_600_000;
 
   const nowMs = Date.now();
-  const result = await pool.query(
+  const result = await poolTelemetry.query(
     `SELECT "deviceId", "senderIp", "hostname",
             COUNT(*)::bigint AS count, MAX("tsMs")::bigint AS lastSeenMs
      FROM security_events

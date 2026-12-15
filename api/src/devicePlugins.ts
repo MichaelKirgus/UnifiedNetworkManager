@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
-import { db, pool } from './db';
+import { db, dbTelemetry, poolTelemetry } from './db';
 import * as schema from './db/schema';
 import {
   CredentialSlotDescriptor,
@@ -406,7 +406,7 @@ export async function listAssignmentViews(deviceId: string): Promise<DevicePlugi
       // declares a support matrix — skip the query otherwise.
       let latest: TelemetryRow | undefined;
       if (device && parseDeviceSupport(plugin?.deviceSupport)) {
-        latest = await db.query.telemetry.findFirst({
+        latest = await dbTelemetry.query.telemetry.findFirst({
           where: and(eq(schema.telemetry.deviceId, deviceId), eq(schema.telemetry.pluginId, a.pluginId)),
           orderBy: [desc(schema.telemetry.collectedAt)],
         });
@@ -424,22 +424,27 @@ export async function listAssignmentViews(deviceId: string): Promise<DevicePlugi
 async function latestTelemetryForPairs(deviceIds: string[]): Promise<Map<string, TelemetryRow>> {
   const out = new Map<string, TelemetryRow>();
   if (deviceIds.length === 0) return out;
-  const placeholders = deviceIds.map((_, i) => `$${i + 1}`).join(', ');
-  const { rows } = await pool.query(
-    `SELECT dp."deviceId" AS "deviceId", dp."pluginId" AS "pluginId", t.metrics, t."metricDescriptors", t."collectedAt"
-       FROM device_plugins dp
-       LEFT JOIN LATERAL (
-         SELECT metrics, "metricDescriptors", "collectedAt"
-           FROM telemetry
-          WHERE "deviceId" = dp."deviceId" AND "pluginId" = dp."pluginId"
-          ORDER BY "collectedAt" DESC
-          LIMIT 1
-       ) t ON true
-      WHERE dp."deviceId" IN (${placeholders})`,
-    deviceIds,
+  // The pairs live in device_plugins (core instance); the snapshots in
+  // telemetry (tier-2 instance since the split). The old LEFT JOIN LATERAL
+  // spanned both tables in ONE statement — impossible across instances now,
+  // so: pairs from core, latest-per-pair from tier-2 (DISTINCT ON over the
+  // (deviceId, pluginId, collectedAt) index), merged in process. Pairs with
+  // no snapshot get no map entry — same as the old all-NULL skip.
+  const pairs = await db.query.devicePlugins.findMany({
+    where: inArray(schema.devicePlugins.deviceId, deviceIds),
+    columns: { deviceId: true, pluginId: true },
+  });
+  if (pairs.length === 0) return out;
+  const pairDeviceIds = Array.from(new Set(pairs.map((p) => p.deviceId)));
+  const { rows } = await poolTelemetry.query(
+    `SELECT DISTINCT ON ("deviceId", "pluginId")
+            "deviceId", "pluginId", metrics, "metricDescriptors", "collectedAt"
+       FROM telemetry
+      WHERE "deviceId" = ANY($1::text[])
+      ORDER BY "deviceId", "pluginId", "collectedAt" DESC`,
+    pairDeviceIds,
   );
   for (const r of rows) {
-    if (r['metrics'] == null && r['metricDescriptors'] == null && r['collectedAt'] == null) continue; // no snapshot yet
     out.set(`${r['deviceId']}|${r['pluginId']}`, r as TelemetryRow);
   }
   return out;

@@ -1,4 +1,4 @@
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { getEffectiveSettingValue, getEffectiveValues } from '../systemSettings';
 import { lookupGeoIp } from '../utils/geoIp';
 import { resolveInternalCountry } from '../utils/flowCountry';
@@ -311,7 +311,7 @@ async function drainQueueOnce(): Promise<void> {
     });
 
     try {
-      await pool.query(
+      await poolTelemetry.query(
         `INSERT INTO flow_micro (ts, "collectorId", "srcIp", "dstIp", proto, bytes, packets, "sampleCount", "sampleRate", "srcPort", "dstPort", "agentIp", "agentCount")
          VALUES ${values.join(', ')}
          ON CONFLICT (ts, "srcIp", "dstIp", proto, "collectorId") DO UPDATE SET
@@ -381,7 +381,7 @@ async function rollupTo5mOnce(): Promise<void> {
   const fromMs = Math.max(lastRolled5mBucketMs, nowBucketMs - ROLLUP_MAX_CATCHUP_MS);
   // Grouped per EXPORTER (agentIp) as well — the JS pass below keeps only the
   // best observation per tuple (multi-exporter dedup, see db.ts comment).
-  const rows = await pool.query(
+  const rows = await poolTelemetry.query(
     `SELECT date_trunc('minute', ts) AS minute, "srcIp", "dstIp", proto,
             COALESCE("agentIp", '') AS agent_ip,
             SUM(bytes)::bigint AS bytes, SUM(packets)::bigint AS packets,
@@ -582,7 +582,7 @@ async function rollupTo5mOnce(): Promise<void> {
   // mid-window rolls back every chunk of this pass, so the next tick's retry
   // can never re-upsert chunks that already landed and double-count them.
   const ROLLUP_INSERT_CHUNK_ROWS = 2_500;
-  const insertClient = await pool.connect();
+  const insertClient = await poolTelemetry.connect();
   try {
     await insertClient.query('BEGIN');
     for (let i = 0; i < aggRows.length; i += ROLLUP_INSERT_CHUNK_ROWS) {
@@ -677,7 +677,7 @@ async function rollupTo1hOnce(): Promise<void> {
   if (nowBucketMs <= lastRolled1hBucketMs) return; // nothing new yet
 
   const fromMs = Math.max(lastRolled1hBucketMs, nowBucketMs - ROLLUP_1H_MAX_CATCHUP_MS);
-  const res = await pool.query(
+  const res = await poolTelemetry.query(
      `INSERT INTO flow_agg_1h (bucket, "srcIp", "dstIp", proto, bytes, packets, "estBytes", "srcPort", "dstPort", "agentIp", "agentCount", "srcDeviceId", "dstDeviceId", "srcClass", "dstClass", "srcNetworkName", "dstNetworkName", "srcVlanId", "dstVlanId", "srcHostname", "dstHostname", "srcHostnameSource", "dstHostnameSource", "srcCountryCode", "dstCountryCode")
      SELECT date_trunc('hour', bucket), "srcIp", "dstIp", proto,
             SUM(bytes)::bigint, SUM(packets)::bigint, SUM("estBytes")::bigint,
@@ -793,7 +793,7 @@ async function ensureFlowPartitionsOnce(): Promise<void> {
       ['flow_agg_1h', 'bucket'],
     ] as const) {
       // DDL does not support bind parameters — inline the internally-generated ISO strings.
-      await pool.query(
+      await poolTelemetry.query(
         `CREATE TABLE IF NOT EXISTS ${table}${suffix} PARTITION OF ${table} FOR VALUES FROM ('${from}') TO ('${to}')`
       );
     }
@@ -811,7 +811,7 @@ async function ensureFlowPartitionsOnce(): Promise<void> {
   ] as const) {
     const cutoff = new Date(Date.now() - days * 86_400_000);
     // Find child partitions whose upper bound is fully before the cutoff.
-    const found = await pool.query(
+    const found = await poolTelemetry.query(
       `SELECT c.relname AS name, (regexp_match(c.relname, '_([0-9]{8})$'))[1] AS week_start
        FROM pg_inherits i
        JOIN pg_class p ON p.oid = i.inhparent
@@ -825,7 +825,7 @@ async function ensureFlowPartitionsOnce(): Promise<void> {
       const start = new Date(`${String(r.week_start).slice(0, 4)}-${String(r.week_start).slice(4, 6)}-${String(r.week_start).slice(6, 8)}T00:00:00.000Z`);
       const end = new Date(start.getTime() + 7 * 86_400_000);
       if (end <= cutoff) {
-        await pool.query(`DROP TABLE IF EXISTS ${table}_${r.week_start}`);
+        await poolTelemetry.query(`DROP TABLE IF EXISTS ${table}_${r.week_start}`);
         // eslint-disable-next-line no-console
         console.log(`[flows] dropped expired partition ${table}_${r.week_start} (${col} retention ${days}d)`);
       }
@@ -868,7 +868,7 @@ async function backfillInternalCountries(): Promise<void> {
     ];
 
     for (const t of targets) {
-      const res = await pool.query(
+      const res = await poolTelemetry.query(
         `SELECT "${t.ipCol}" AS ip FROM ${t.table} WHERE "${t.classCol}" = 'internal' AND "${t.codeCol}" IS NULL LIMIT ${BACKFILL_BATCH_LIMIT}`
       );
       // The index returns rows, not distinct IPs — dedupe in memory.
@@ -883,7 +883,7 @@ async function backfillInternalCountries(): Promise<void> {
         if (cls.cls !== 'internal') continue;
         const country = resolveInternalCountry(cls.deviceId, enrichment.siteCountries, localDefault);
         if (!country) continue;
-        await pool.query(
+        await poolTelemetry.query(
           `UPDATE ${t.table} SET "${t.codeCol}" = $1 WHERE "${t.classCol}" = 'internal' AND "${t.codeCol}" IS NULL AND "${t.ipCol}" = $2`,
           [country, ip]
         );

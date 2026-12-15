@@ -14,7 +14,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { TtlCache } from '@unm/plugin-sdk';
 import { and, eq, lt } from 'drizzle-orm';
-import { db, pool } from '../db';
+import {db, pool, poolTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
@@ -171,7 +171,7 @@ interface LatestTelemetry {
  * Bounded by fleet size × assignments-per-device, which is small at this scale.
  */
 async function loadLatestTelemetry(): Promise<LatestTelemetry[]> {
-  const { rows } = await pool.query<{ deviceId: string; pluginId: string | null; collectedAt: string; metrics: string }>(
+  const { rows } = await poolTelemetry.query<{ deviceId: string; pluginId: string | null; collectedAt: string; metrics: string }>(
     `SELECT t."deviceId", t."pluginId", t."collectedAt", t."metrics"
        FROM telemetry t
       WHERE t.id IN (
@@ -534,7 +534,7 @@ export async function scanLogMatches(t: LogTrigger, watermark: string | null): P
     const params: unknown[] = [since];
     if (t.pluginId) { conds.push(`"pluginId" = $${n++}`); params.push(t.pluginId); }
     if (levels) { conds.push(`"level" = ANY($${n})`); params.push(levels); }
-    const { rows } = await pool.query<{ deviceId: string | null; message: string; emittedAt: string; level: string }>(
+    const { rows } = await poolTelemetry.query<{ deviceId: string | null; message: string; emittedAt: string; level: string }>(
       `SELECT "deviceId", "message", "emittedAt", "level"
          FROM plugin_logs
         WHERE ${conds.join(' AND ')}
@@ -716,7 +716,7 @@ async function queryFlowWindow(t: FlowTrigger, nowMs: number): Promise<FlowTuple
           FROM flow_agg_5m WHERE ${conds} GROUP BY ${ipCol})`
     );
   }
-  const { rows } = await pool.query<{ ip: string; est_bytes: string | number; device_id: string | null }>(
+  const { rows } = await poolTelemetry.query<{ ip: string; est_bytes: string | number; device_id: string | null }>(
     `SELECT w.ip, SUM(w.est_bytes)::bigint AS est_bytes, MAX(w.device_id) AS device_id
        FROM (${parts.join(' UNION ALL ')}) w
       GROUP BY w.ip ORDER BY est_bytes DESC LIMIT ${FLOW_TUPLE_LIMIT}`,

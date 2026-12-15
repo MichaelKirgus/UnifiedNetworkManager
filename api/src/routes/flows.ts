@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { isIP } from 'node:net';
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { pluginAxios } from '../utils/pluginHttp';
 import { resolveOne } from '../utils/reverseDns';
@@ -129,7 +129,7 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), c
     } else {
       const siteClause = site.kind === 'ok' ? site.clause : '';
       [srcRes, dstRes] = await Promise.all([
-        pool.query(
+        poolTelemetry.query(
           `SELECT "srcIp" AS ip, SUM("estBytes")::bigint AS est_bytes, SUM(bytes)::bigint AS reported_bytes,
                   MAX("srcDeviceId") AS device_id, BOOL_OR("srcClass" = 'internal') AS is_internal,
                   MAX("srcNetworkName") AS network_name, MAX("srcVlanId") AS vlan_id,
@@ -145,7 +145,7 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), c
            GROUP BY "srcIp" ORDER BY est_bytes DESC LIMIT $${params.length + 1}`,
           [...params, limit]
         ),
-        pool.query(
+        poolTelemetry.query(
           `SELECT "dstIp" AS ip, SUM("estBytes")::bigint AS est_bytes, SUM(bytes)::bigint AS reported_bytes,
                   MAX("dstDeviceId") AS device_id, BOOL_OR("dstClass" = 'internal') AS is_internal,
                   MAX("dstNetworkName") AS network_name, MAX("dstVlanId") AS vlan_id,
@@ -290,14 +290,14 @@ router.get('/flows/internet', requireAuth, requirePermission('flows:read'), cach
     } else {
       const siteClause = site.kind === 'ok' ? site.clause : '';
       [perDevice, totalRes, perCountry] = await Promise.all([
-        pool.query(
+        poolTelemetry.query(
           `SELECT "srcDeviceId", SUM("estBytes")::bigint AS est_bytes, COUNT(DISTINCT "dstIp")::int AS distinct_destinations
            FROM ${table}
            WHERE bucket >= $1 AND bucket < $2 AND "dstClass" = 'internet' AND "srcDeviceId" IS NOT NULL ${deviceClause}${siteClause}
            GROUP BY "srcDeviceId" ORDER BY est_bytes DESC LIMIT 50`,
           params
         ),
-        pool.query(
+        poolTelemetry.query(
           `SELECT COALESCE(SUM("estBytes"), 0)::bigint AS est_bytes, COUNT(DISTINCT "dstIp")::int AS distinct_destinations
            FROM ${table}
            WHERE bucket >= $1 AND bucket < $2 AND "dstClass" = 'internet' ${deviceClause}${siteClause}`,
@@ -307,7 +307,7 @@ router.get('/flows/internet', requireAuth, requirePermission('flows:read'), cach
         // rollup + backfilled by the geoip worker), so this is a plain index/BRIN
         // scan with no per-row lookups. NULL = external destinations not yet
         // resolved by GeoIP (no database, or CSV source without that IP).
-        pool.query(
+        poolTelemetry.query(
           `SELECT "dstCountryCode" AS country_code, SUM("estBytes")::bigint AS est_bytes, COUNT(DISTINCT "dstIp")::int AS distinct_destinations
            FROM ${table}
            WHERE bucket >= $1 AND bucket < $2 AND "dstClass" = 'internet' ${deviceClause}${siteClause}
@@ -366,7 +366,7 @@ router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), cachedF
     } else {
       const siteClause = site.kind === 'ok' ? site.clause : '';
       [res2, topRes] = await Promise.all([
-        pool.query(
+        poolTelemetry.query(
           `SELECT "srcDeviceId", "dstDeviceId", SUM("estBytes")::bigint AS est_bytes, COUNT(DISTINCT ("srcIp" || '|' || "dstIp"))::int AS distinct_pairs
            FROM ${table}
            WHERE bucket >= $1 AND bucket < $2
@@ -379,7 +379,7 @@ router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), cachedF
         // The single busiest IP on each side of every pair — the actual host
         // (container/VM) behind the device-level rollup. Same filters as above;
         // ranked per (srcDeviceId, dstDeviceId) by estBytes.
-        pool.query(
+        poolTelemetry.query(
           `WITH ranked AS (
              SELECT "srcDeviceId", "dstDeviceId", "srcIp", "dstIp",
                     SUM("estBytes")::bigint AS pair_bytes,
@@ -456,7 +456,7 @@ router.get('/flows/devices', requireAuth, requirePermission('flows:read'), cache
       const siteClause = site.kind === 'ok' ? site.clause : '';
       // Two GROUP BYs in one pass via UNION ALL would double-count the join;
       // instead aggregate per endpoint role and merge on the device id.
-      res2 = await pool.query(
+      res2 = await poolTelemetry.query(
         `WITH src AS (
            SELECT "srcDeviceId" AS device_id, SUM("estBytes")::bigint AS bytes
            FROM ${table}
@@ -534,7 +534,7 @@ router.get('/flows/timeseries', requireAuth, requirePermission('flows:read'), ca
       }
     } else {
       const siteClause = site.kind === 'ok' ? site.clause : '';
-      const res2 = await pool.query(
+      const res2 = await poolTelemetry.query(
         `SELECT bucket, SUM("estBytes")::bigint AS est_bytes FROM ${table}
          WHERE bucket >= $1 AND bucket < $2${whereExtra}${siteClause} GROUP BY bucket ORDER BY bucket`,
         params
@@ -608,13 +608,13 @@ router.get('/flows/ports', requireAuth, requirePermission('flows:read'), cachedF
       const ipClauseSrc = ip ? ` AND "srcIp" = $${srcParams.length}::inet` : '';
       const ipClauseDst = ip ? ` AND "dstIp" = $${dstParams.length}::inet` : '';
       [srcRes, dstRes] = await Promise.all([
-        pool.query(
+        poolTelemetry.query(
           `SELECT "srcPort"::int AS port, proto, SUM("estBytes")::bigint AS est_bytes, SUM(bytes)::bigint AS reported_bytes
            FROM ${table} WHERE bucket >= $1 AND bucket < $2${ipClauseSrc}${siteClause}
            GROUP BY 1, 2 ORDER BY est_bytes DESC LIMIT $${srcParams.length + 1}`,
           [...srcParams, limit]
         ),
-        pool.query(
+        poolTelemetry.query(
           `SELECT "dstPort"::int AS port, proto, SUM("estBytes")::bigint AS est_bytes, SUM(bytes)::bigint AS reported_bytes
            FROM ${table} WHERE bucket >= $1 AND bucket < $2${ipClauseDst}${siteClause}
            GROUP BY 1, 2 ORDER BY est_bytes DESC LIMIT $${dstParams.length + 1}`,
@@ -724,7 +724,7 @@ export async function flowsIpHistoryHandler(req: Request, res: Response): Promis
     }
     const siteClause = site.kind === 'ok' ? site.clause : '';
 
-    const result = await pool.query(
+    const result = await poolTelemetry.query(
       `SELECT bucket, "srcIp", "dstIp", proto, bytes, "estBytes", packets,
               "srcPort", "dstPort", "srcHostname", "dstHostname",
               "srcCountryCode", "dstCountryCode", "srcDeviceId", "dstDeviceId",
@@ -894,14 +894,14 @@ router.get('/flows/networks', requireAuth, requirePermission('flows:read'), cach
     } else {
       const siteClause = site.kind === 'ok' ? site.clause : '';
       [srcRes, dstRes] = await Promise.all([
-        pool.query(
+        poolTelemetry.query(
           `SELECT host("srcIp") AS ip, MAX("srcVlanId")::int AS vlan_id,
                   MAX("srcClass") AS ip_class, SUM("estBytes")::bigint AS est_bytes
            FROM ${table} WHERE bucket >= $1 AND bucket < $2${siteClause}
            GROUP BY 1 ORDER BY est_bytes DESC LIMIT 50000`,
           params
         ),
-        pool.query(
+        poolTelemetry.query(
           `SELECT host("dstIp") AS ip, MAX("dstVlanId")::int AS vlan_id,
                   MAX("dstClass") AS ip_class, SUM("estBytes")::bigint AS est_bytes
            FROM ${table} WHERE bucket >= $1 AND bucket < $2${siteClause}
@@ -988,14 +988,14 @@ router.get('/flows/inventory', requireAuth, requirePermission('flows:read'), cac
     } else {
       const siteClause = site.kind === 'ok' ? site.clause : '';
       [srcRes, dstRes] = await Promise.all([
-        pool.query(
+        poolTelemetry.query(
           `SELECT host("srcIp") AS ip, MAX("srcVlanId")::int AS vlan_id,
                   MAX("srcClass") AS ip_class, SUM("estBytes")::bigint AS est_bytes
            FROM ${table} WHERE bucket >= $1 AND bucket < $2${siteClause}
            GROUP BY 1 ORDER BY est_bytes DESC LIMIT 50000`,
           params
         ),
-        pool.query(
+        poolTelemetry.query(
           `SELECT host("dstIp") AS ip, MAX("dstVlanId")::int AS vlan_id,
                   MAX("dstClass") AS ip_class, SUM("estBytes")::bigint AS est_bytes
            FROM ${table} WHERE bucket >= $1 AND bucket < $2${siteClause}
@@ -1151,7 +1151,7 @@ router.get(
       const maxWindowMs = retentionDays * 86_400_000;
       if (toMs - fromMs > maxWindowMs) fromMs = toMs - maxWindowMs;
 
-      const result = await pool.query(
+      const result = await poolTelemetry.query(
         `SELECT "collectorId", "agentIp", COUNT(*)::bigint AS tuples,
                 COALESCE(SUM(bytes * GREATEST("sampleRate", 1)), 0)::bigint AS estBytes,
                 (EXTRACT(EPOCH FROM MAX("ts")) * 1000)::bigint AS lastSeenMs

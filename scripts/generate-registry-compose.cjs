@@ -44,12 +44,13 @@ const kept = [];
 const skipped = [];
 for (const [name, svc] of Object.entries(services)) {
   if (!svc.build) {
-    // External images — keep verbatim, except Postgres: end users reach it only
-    // from inside the compose network (api/mcp), so drop its host port mapping.
-    // The dev file keeps a loopback-only bind for host-side tooling; re-add a
-    // "5432:5432" entry here if you want psql-from-host in an end-user deploy.
-    const out = name === 'postgres' ? { ...svc } : svc;
-    if (name === 'postgres') delete out.ports;
+    // External images — keep verbatim, except the Postgres services: end users
+    // reach them only from inside the compose network (api/mcp), so drop their
+    // host port mappings. The dev file keeps loopback-only binds for host-side
+    // tooling; re-add a "5432:5432" entry here if you want psql-from-host in an
+    // end-user deploy.
+    const out = { ...svc };
+    if (name === 'postgres' || name === 'postgres-telemetry') delete out.ports;
     kept.push([name, out]);
     continue;
   }

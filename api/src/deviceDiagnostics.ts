@@ -34,7 +34,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { DEFAULT_DIAGNOSTIC_LIMITS, type DiagnosticsTestType } from '@unm/plugin-sdk';
-import { db } from './db';
+import {db, dbTelemetry} from './db';
 import * as schema from './db/schema';
 import { pluginAxios } from './utils/pluginHttp';
 import { settingsHeaders } from './pluginSettings';
@@ -303,7 +303,7 @@ async function auditCaptureRun(args: {
   // message's field structure or plant trigger-matching text. The RAW filter
   // stays intact in diagnostic_runs.params (jsonb, parameterized).
   const safeFilter = String(filter).replace(/["\x00-\x1f]/g, ' ').slice(0, 200);
-  await db.insert(schema.securityEvents).values({
+  await dbTelemetry.insert(schema.securityEvents).values({
     id: uuidv4(),
     pluginId,
     deviceId,

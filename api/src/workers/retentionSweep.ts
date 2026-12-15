@@ -1,4 +1,4 @@
-import { pool } from '../db';
+import type { Pool } from 'pg';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -55,17 +55,21 @@ export class BusyGuard {
  * retention-swept tables have one.
  *
  * `whereSql` must be a plain predicate (no ORDER/LIMIT) using $1..$n
- * placeholders; `limit` is appended as the final parameter.
+ * placeholders; `limit` is appended as the final parameter. The pool is an
+ * EXPLICIT parameter with no default: since the DB split every retention
+ * sweep targets either the core or the tier-2 (telemetry) instance, and a
+ * silently wrong default would delete from the wrong database.
  */
 export async function batchedDelete(
   table: string,
   whereSql: string,
   params: readonly unknown[],
   limit: number,
+  p: Pool,
 ): Promise<number> {
   let total = 0;
   for (;;) {
-    const res = await pool.query(
+    const res = await p.query(
       `DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE ${whereSql} LIMIT $${params.length + 1})`,
       [...params, limit],
     );

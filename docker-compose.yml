@@ -43,6 +43,28 @@ services:
       retries: 3
       start_period: 15s
     restart: unless-stopped
+  postgres-telemetry:
+    image: postgres:19-alpine
+    profiles:
+      - telemetry
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-unm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unm}
+      POSTGRES_DB: ${POSTGRES_DB_TELEMETRY:-unm_telemetry}
+    volumes:
+      - pgdata-telemetry:/var/lib/postgresql
+    stop_grace_period: 900s
+    stop_signal: SIGINT
+    shm_size: 256mb
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:-unm} -d ${POSTGRES_DB_TELEMETRY:-unm_telemetry}
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
   unm-ca:
     environment:
       - TZ=${TZ:-UTC}
@@ -95,7 +117,8 @@ services:
     environment:
       - PORT=3000
       - JWT_SECRET=${JWT_SECRET:-dev-secret}
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-unm}:${POSTGRES_PASSWORD:-unm}@postgres:5432/${POSTGRES_DB:-unm}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:***@postgres:5432/${POSTGRES_DB:-unm}
+      - DATABASE_URL_TELEMETRY=${DATABASE_URL_TELEMETRY:-}
       - AUTH_PLUGIN_ID=${AUTH_PLUGIN_ID:-00000000-0000-4000-8000-000000000001}
       - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
       - WEBAUTHN_RP_ID=${WEBAUTHN_RP_ID:-localhost}
@@ -1085,6 +1108,7 @@ services:
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/webapp:${UNM_IMAGE_TAG:-dev}
 volumes:
   pgdata: null
+  pgdata-telemetry: null
   unm-ca-pki: null
   unm-api-tls: null
   unm-ca-cfg: null

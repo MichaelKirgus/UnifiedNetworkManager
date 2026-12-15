@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { and, asc, desc, eq, gte, inArray, ilike, lt, or, sql } from 'drizzle-orm';
-import { db, pool } from '../db';
+import {db, pool, dbTelemetry, poolTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
@@ -105,12 +105,12 @@ router.get(
       const lo = pg ? limitOffset(pg) : null;
       const where = clauses.length > 0 ? and(...clauses) : undefined;
       const [rows, countRow] = await Promise.all([
-        db.query.pluginLogs.findMany({
+        dbTelemetry.query.pluginLogs.findMany({
           ...(where ? { where } : {}),
           orderBy: orderDir === 'asc' ? [asc(schema.pluginLogs.emittedAt)] : [desc(schema.pluginLogs.emittedAt)],
           ...(pg ? (lo ? { limit: lo.limit, offset: lo.offset } : {}) : { limit }),
         }),
-        paged ? db.select({ n: sql<number>`count(*)::int` }).from(schema.pluginLogs).where(where) : null,
+        paged ? dbTelemetry.select({ n: sql<number>`count(*)::int` }).from(schema.pluginLogs).where(where) : null,
       ]);
       const total = countRow ? Number(countRow[0]?.n ?? 0) : null;
 
@@ -294,11 +294,11 @@ router.get(
         // lo.limit/lo.offset are integers from parsePagination — safe to inline.
         const lo = limitOffset(pg); // null in all-mode (unbounded)
         const [rowsRes, countRes] = await Promise.all([
-          pool.query(
+          poolTelemetry.query(
             `SELECT * FROM (${union}) u ORDER BY sort_key ${orderDir.toUpperCase()}${lo ? ` LIMIT ${lo.limit} OFFSET ${lo.offset}` : ''}`,
             params
           ),
-          pool.query(`SELECT count(*)::int AS n FROM (${union}) u`, params),
+          poolTelemetry.query(`SELECT count(*)::int AS n FROM (${union}) u`, params),
         ]);
 
         const raw = rowsRes.rows as Array<{
@@ -395,7 +395,7 @@ router.get(
         res.status(400).json({ error: 'window too large — maximum 31 days' });
         return;
       }
-      const result = await pool.query(
+      const result = await poolTelemetry.query(
         `SELECT "deviceId", "senderIp", "hostname",
                 COUNT(*)::bigint AS count, MAX("tsMs")::bigint AS lastSeenMs
          FROM security_events

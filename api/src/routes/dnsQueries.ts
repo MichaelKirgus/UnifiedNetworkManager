@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { and, desc, eq, gte, inArray, like, or, sql } from 'drizzle-orm';
-import { db } from '../db';
+import { dbTelemetry } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
@@ -86,15 +86,15 @@ router.get('/dns-queries', requireAuth, requirePermission('security:read'), asyn
     const where = and(...baseClauses);
     // Rows + action counts over the SAME window/filters (SQL-side, cheap).
     const [rows, summaryAgg, topBlocked] = await Promise.all([
-      db.query.dnsQueryEvents.findMany({ where, orderBy: [desc(schema.dnsQueryEvents.tsMs)], limit }),
-      db.select({
+      dbTelemetry.query.dnsQueryEvents.findMany({ where, orderBy: [desc(schema.dnsQueryEvents.tsMs)], limit }),
+      dbTelemetry.select({
         total: sql<number>`count(*)`,
         passed: sql<number>`count(*) filter (where ${schema.dnsQueryEvents.action} = 'pass')`,
         blocked: sql<number>`count(*) filter (where ${schema.dnsQueryEvents.action} = 'block')`,
         dropped: sql<number>`count(*) filter (where ${schema.dnsQueryEvents.action} = 'drop')`,
       }).from(schema.dnsQueryEvents).where(where),
       // Top blocked domains — what the appliance's own DNSBL is catching in this window.
-      db.select({ domain: schema.dnsQueryEvents.domain, blocklist: schema.dnsQueryEvents.blocklist, n: sql<number>`count(*)` })
+      dbTelemetry.select({ domain: schema.dnsQueryEvents.domain, blocklist: schema.dnsQueryEvents.blocklist, n: sql<number>`count(*)` })
         .from(schema.dnsQueryEvents)
         .where(and(where, eq(schema.dnsQueryEvents.action, 'block')))
         .groupBy(schema.dnsQueryEvents.domain, schema.dnsQueryEvents.blocklist)

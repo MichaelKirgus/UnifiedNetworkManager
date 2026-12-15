@@ -14,15 +14,18 @@
 // reaches it via the flow-security worker (house pattern: db.ts → uuid).
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
 
-jest.mock('../db', () => ({
-  pool: { query: jest.fn() },
-  db: {
+jest.mock('../db', () => {
+  const pool = { query: jest.fn() };
+  const db = {
     query: {
       devices: { findMany: jest.fn() },
     },
     select: jest.fn(),
-  },
-}));
+  };
+  // Split-DB aliases: flow_agg queries run on the telemetry pool, device
+  // enrichment on core. In tests both handles are the same mock.
+  return { pool, db, poolTelemetry: pool, dbTelemetry: db };
+});
 
 import type { Request, Response } from 'express';
 import { pool } from '../db';

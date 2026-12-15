@@ -47,7 +47,7 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
 import { LEADER_KEYS } from './leader';
@@ -412,25 +412,37 @@ export async function runSeenSetBackfill(): Promise<boolean> {
     await client.query(
       `INSERT INTO flow_security_seen_backfill (id) VALUES (1) ON CONFLICT (id) DO NOTHING`
     );
-    // Both agg tiers, bounded by the bucket window. RETURNING feeds the
-    // in-memory cache directly — no re-read of the table.
-    const r5m = await client.query(
-      `INSERT INTO flow_security_seen_dst ("dstIp")
-       SELECT DISTINCT "dstIp" FROM flow_agg_5m
-       WHERE bucket >= $1 AND bucket < $2
-       ON CONFLICT ("dstIp") DO NOTHING
-       RETURNING "dstIp"`,
-      [fromIso, toIso]
-    );
-    const r1h = await client.query(
-      `INSERT INTO flow_security_seen_dst ("dstIp")
-       SELECT DISTINCT "dstIp" FROM flow_agg_1h
-       WHERE bucket >= $1 AND bucket < $2
-       ON CONFLICT ("dstIp") DO NOTHING
-       RETURNING "dstIp"`,
-      [fromIso, toIso]
-    );
-    for (const r of [...r5m.rows, ...r1h.rows]) seenDstIps?.add(String(r.dstIp));
+    // Both agg tiers, bounded by the bucket window. CROSS-INSTANCE: the
+    // distinct destinations live in flow_agg_5m/1h (tier-2), the baseline in
+    // flow_security_seen_dst (core) — the old INSERT…SELECT spanned both in
+    // one statement. Read tier-2 first (pure SELECTs, no writes), then insert
+    // into core inside this transaction. Core-side atomicity (inserts +
+    // cursor) is unchanged; a crash between the reads and the transaction
+    // just re-scans the same chunk next beat — the inserts are ON CONFLICT
+    // DO NOTHING, so a re-run is idempotent.
+    const [r5m, r1h] = await Promise.all([
+      poolTelemetry.query<{ dstIp: unknown }>(
+        `SELECT DISTINCT "dstIp" FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2`,
+        [fromIso, toIso]
+      ),
+      poolTelemetry.query<{ dstIp: unknown }>(
+        `SELECT DISTINCT "dstIp" FROM flow_agg_1h WHERE bucket >= $1 AND bucket < $2`,
+        [fromIso, toIso]
+      ),
+    ]);
+    const dstIps = [...r5m.rows, ...r1h.rows].map((r) => String(r.dstIp));
+    const inserted = dstIps.length
+      ? (
+          await client.query(
+            `INSERT INTO flow_security_seen_dst ("dstIp")
+             SELECT unnest($1::inet[])
+             ON CONFLICT ("dstIp") DO NOTHING
+             RETURNING "dstIp"`,
+            [dstIps]
+          )
+        ).rows
+      : [];
+    for (const r of inserted) seenDstIps?.add(String(r.dstIp));
     const complete = fromMs <= targetMs;
     // Cursor + completion stamp in the SAME transaction as the inserts —
     // atomic: a crash rolls the chunk back and the cursor with it.
@@ -447,7 +459,7 @@ export async function runSeenSetBackfill(): Promise<boolean> {
       cursorBucketMs: fromMs,
     };
     // eslint-disable-next-line no-console
-    console.log(`[flow-security] seen-set backfill chunk committed (${r5m.rows.length + r1h.rows.length} new dst IPs, cursor → ${fromIso}${complete ? ', coverage complete' : ''})`);
+    console.log(`[flow-security] seen-set backfill chunk committed (${inserted.length} new dst IPs, cursor → ${fromIso}${complete ? ', coverage complete' : ''})`);
     return complete;
   } catch (err) {
     try { await client.query('ROLLBACK'); } catch { /* connection already unusable */ }
@@ -582,7 +594,7 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
 
   // Per (src → dst) pair in the window — only internet destinations are
   // interesting here (internal first-seen pairs are normal network growth).
-  const res = await pool.query(
+  const res = await poolTelemetry.query(
     `SELECT "srcIp", "dstIp", SUM("estBytes")::bigint AS est_bytes,
             MAX("dstCountryCode") AS country, MAX("srcHostname") AS hostname,
             MAX("srcDeviceId") AS device_id
@@ -622,14 +634,24 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
   // later windows — and restarts' table load — treat them as known. INSERT …
   // ON CONFLICT DO NOTHING keeps a retried beat idempotent; RETURNING feeds
   // the in-memory cache without re-reading the table.
-  const extended = await pool.query(
-    `INSERT INTO flow_security_seen_dst ("dstIp")
-     SELECT DISTINCT "dstIp" FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2
-     ON CONFLICT ("dstIp") DO NOTHING
-     RETURNING "dstIp"`,
+  // Cross-instance: the distinct destinations live in flow_agg_5m (tier-2),
+  // the persistent baseline in flow_security_seen_dst (core). One statement
+  // cannot span both anymore — read tier-2, then insert into core. The insert
+  // stays ON CONFLICT DO NOTHING, so a re-run after a crash is idempotent.
+  const dstRes = await poolTelemetry.query(
+    `SELECT DISTINCT "dstIp" FROM flow_agg_5m WHERE bucket >= $1 AND bucket < $2`,
     [fromIso, toIso]
   );
-  for (const r of extended.rows) seenDstIps!.add(String(r.dstIp));
+  if (dstRes.rows.length > 0) {
+    const extended = await pool.query(
+      `INSERT INTO flow_security_seen_dst ("dstIp")
+       SELECT unnest($1::inet[])
+       ON CONFLICT ("dstIp") DO NOTHING
+       RETURNING "dstIp"`,
+      [dstRes.rows.map((r) => String(r.dstIp))]
+    );
+    for (const r of extended.rows) seenDstIps!.add(String(r.dstIp));
+  }
 }
 
 // ── Detector 2: horizontal port scans ───────────────────────────────────────
@@ -640,7 +662,7 @@ async function detectPortScans(fromIso: string, toIso: string): Promise<void> {
 
   // Per BUCKET × source — the scan condition is defined within one 5-minute
   // window (a catch-up batch must not merge several buckets into one count).
-  const res = await pool.query(
+  const res = await poolTelemetry.query(
     `SELECT "srcIp", COUNT(DISTINCT "dstIp")::int AS dsts,
             COUNT(DISTINCT CASE WHEN "dstClass" = 'internal' THEN "dstIp" END)::int AS internal_dsts,
             SUM("estBytes")::bigint AS est_bytes,
@@ -690,7 +712,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
   // Candidate pairs: internal/unknown source → internet destination moving at
   // least the floor inside the rolling window. Bounded to the busiest 20 — a
   // baseline query per candidate is only worth it for real volume.
-  const candRes = await pool.query(
+  const candRes = await poolTelemetry.query(
     `SELECT "srcIp", "dstIp", SUM("estBytes")::bigint AS total,
             MAX("dstCountryCode") AS country, MAX("srcHostname") AS hostname,
             MAX("srcDeviceId") AS device_id
@@ -708,7 +730,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
   // active hours). One hash-joined scan instead of one full partition scan per
   // candidate: on large fleets the per-pair loop was the dominant IO source.
   const bFromMs = windowStartMs - baselineDays * 86_400_000;
-  const baseRes = await pool.query(
+  const baseRes = await poolTelemetry.query(
     `SELECT f."srcIp", f."dstIp", array_agg(f."estBytes") AS hours
      FROM flow_agg_1h f
      JOIN (SELECT * FROM unnest($1::inet[], $2::inet[]) AS u(src, dst)) u
@@ -782,7 +804,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
   }
 
   // Every (bucket, src → internet dst) triple in the processed range.
-  const res = await pool.query(
+  const res = await poolTelemetry.query(
     `SELECT bucket, "srcIp", "dstIp", MAX("srcHostname") AS hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2
@@ -816,7 +838,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
   // sustained heavy transfer is not a beacon. One hash-joined scan, same
   // pattern as detectEgressBaseline's baseline query.
   const keys = [...touched.keys()];
-  const avgRes = await pool.query(
+  const avgRes = await poolTelemetry.query(
     `SELECT f."srcIp", f."dstIp", AVG(f."estBytes") AS avg_bytes
      FROM flow_agg_5m f
      JOIN (SELECT * FROM unnest($1::inet[], $2::inet[]) AS u(src, dst)) u

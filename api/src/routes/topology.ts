@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
@@ -161,7 +161,7 @@ router.get('/topology', requireAuth, requirePermission('topology:read'), async (
     // only in these blobs until Phase 2 normalizes it.
     const snapshots = await Promise.all(
       assignments.map(async (a) => {
-        const t = await db.query.telemetry.findFirst({
+        const t = await dbTelemetry.query.telemetry.findFirst({
           where: and(eq(schema.telemetry.deviceId, a.deviceId), eq(schema.telemetry.pluginId, a.pluginId)),
           orderBy: [desc(schema.telemetry.collectedAt)],
         });

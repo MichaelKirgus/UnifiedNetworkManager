@@ -1,6 +1,6 @@
 import { pluginAxios } from '../utils/pluginHttp';
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import { and, eq, inArray, lt, notInArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema';
 import { getSecret } from '../secretsProvider';
@@ -242,7 +242,7 @@ async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Prom
     const metricDescriptors = response.data?.metricDescriptors;
     const collectedAt = new Date().toISOString();
 
-    await db.insert(schema.telemetry).values({
+    await dbTelemetry.insert(schema.telemetry).values({
       id: uuidv4(),
       deviceId: target.deviceId,
       pluginId: target.pluginId,
@@ -360,7 +360,7 @@ async function ingestDeviceTime(
       ntpReferenceId = typeof r['referenceId'] === 'string' && (r['referenceId'] as string).trim() !== '' ? (r['referenceId'] as string) : null;
     }
 
-    await db.insert(schema.deviceTimes).values({
+    await dbTelemetry.insert(schema.deviceTimes).values({
       deviceId,
       pluginId,
       localIso,

@@ -1,3 +1,4 @@
+import { poolTelemetry } from '../db';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
@@ -30,6 +31,7 @@ async function sweepExpiredFirewallEvents(): Promise<void> {
       '"tsMs" < $1 OR ("tsMs" IS NULL AND "ts" < $2)',
       [cutoffMs, new Date(cutoffMs).toISOString()],
       batchRows,
+      poolTelemetry,
     );
     if (deleted > 0) {
       // eslint-disable-next-line no-console

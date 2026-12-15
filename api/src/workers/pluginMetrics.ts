@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { pluginAxios } from '../utils/pluginHttp';
 import { registerLeaf, pruneStale } from '../ca/registry';
@@ -69,7 +69,7 @@ async function pollOne(pluginId: string, pluginName: string, endpoint: string): 
 
     ingestTlsCert(pluginName, d);
 
-    await db.insert(schema.pluginMetrics).values({
+    await dbTelemetry.insert(schema.pluginMetrics).values({
       id: uuidv4(),
       pluginId,
       uptimeSeconds: num(d.uptimeSeconds),

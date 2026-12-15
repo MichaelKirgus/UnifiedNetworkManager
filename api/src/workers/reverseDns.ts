@@ -21,7 +21,7 @@
  * lookup for older hourly rows — keeping this worker's write volume bounded.
  */
 
-import { pool } from '../db';
+import { poolTelemetry } from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { parseRdnsConfig, pruneRdnsCache, resolveHostnames } from '../utils/reverseDns';
 import { LEADER_KEYS } from './leader';
@@ -97,8 +97,8 @@ async function runReverseDnsBeat(): Promise<void> {
     let res;
     try {
       res = scopeAll
-        ? await pool.query<{ ip: string }>(sql, [windowFromIso, budget])
-        : await pool.query<{ ip: string }>(sql, [budget]);
+        ? await poolTelemetry.query<{ ip: string }>(sql, [windowFromIso, budget])
+        : await poolTelemetry.query<{ ip: string }>(sql, [budget]);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(`[reverse-dns] pending scan failed for ${d.ipCol}:`, (err as Error).message);
@@ -134,7 +134,7 @@ async function runReverseDnsBeat(): Promise<void> {
     // must not pin a backend forever (see WRITE_BACK_TIMEOUT_MS).
     let client: import('pg').PoolClient;
     try {
-      client = await pool.connect(); // bounded wait — fails fast when the pool is exhausted
+      client = await poolTelemetry.connect(); // bounded wait — fails fast when the pool is exhausted
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(`[reverse-dns] write-back skipped for ${d.ipCol} (pool unavailable):`, (err as Error).message);

@@ -9,7 +9,12 @@
  */
 
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
-jest.mock('../db', () => ({ pool: { query: jest.fn(), connect: jest.fn() } }));
+jest.mock('../db', () => {
+  const pool = { query: jest.fn(), connect: jest.fn() };
+  // Split-DB aliases: the backfill UPDATEs go through the telemetry pool's
+  // connect(); core reads (system_settings) stay on pool. Same mock for both.
+  return { pool, poolTelemetry: pool };
+});
 jest.mock('../systemSettings', () => ({
   getEffectiveValues: jest.fn(),
   invalidateSystemSettingsCache: jest.fn(),
