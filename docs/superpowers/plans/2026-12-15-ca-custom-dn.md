@@ -172,7 +172,7 @@
   ```bash
   DN_SPEC="$CFG_DIR/ca-dn-spec.json"
   # spec shape: {"name":"…","fields":{"organization":"…","organizationalUnit":"…","country":"…","province":"…","locality":"…"},"updatedAt":"…"}
-  dn_fields_from_request   # sets RB_ORG/RB_OU/RB_COUNTRY/RB_PROVINCE/RB_LOCALITY + RB_FIELDS_PRESENT from $REBOOTSTRAP_REQUEST lines (grep -m1 "^key=", value=${line#*=}, CR stripped)
+  dn_fields_from_request   # sets RB_ORG/RB_OU/RB_COUNTRY/RB_PROVINCE/RB_LOCALITY + RB_FIELDS_PRESENT; field lines read from `tail -n +2 "$REBOOTSTRAP_REQUEST"` ONLY (line 1 = caName verbatim; a caName that looks like `organization=...` must not double-parse); grep -m1 "^key=", value=${line#*=}, CR stripped
   dn_fields_from_spec      # same globals from $DN_SPEC via jq -r; rc=1 when absent/unparseable
   dn_fields_from_env       # same globals from UNM_CA_* env
   resolve_dn_fields <source…>  # first source yielding any non-empty field wins; sets DN_FIELDS_ACTIVE
