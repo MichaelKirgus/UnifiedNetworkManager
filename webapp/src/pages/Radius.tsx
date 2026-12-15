@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
+import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
@@ -2543,6 +2543,13 @@ function CaSection() {
 
   // null = "not edited yet" → show the configured name; typing seeds local state.
   const [caName, setCaName] = useState<string | null>(null);
+  // Subject-DN attribute inputs follow the same seed pattern (null = not
+  // edited → show the configured value from GET /ca/identity).
+  const [caOrg, setCaOrg] = useState<string | null>(null);
+  const [caOu, setCaOu] = useState<string | null>(null);
+  const [caCountry, setCaCountry] = useState<string | null>(null);
+  const [caProvince, setCaProvince] = useState<string | null>(null);
+  const [caLocality, setCaLocality] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CaRebootstrapResult | null>(null);
@@ -2574,6 +2581,26 @@ function CaSection() {
   const watchStartedAtRef = useRef(0);
 
   const nameValue = caName ?? identityQuery.data?.configured.caName ?? '';
+  const cfg = identityQuery.data?.configured;
+  const orgValue = caOrg ?? cfg?.caOrganization ?? '';
+  const ouValue = caOu ?? cfg?.caOrganizationalUnit ?? '';
+  const countryValue = caCountry ?? cfg?.caCountry ?? '';
+  const provinceValue = caProvince ?? cfg?.caProvince ?? '';
+  const localityValue = caLocality ?? cfg?.caLocality ?? '';
+  /** "O=…, C=…" summary for the confirm dialog (empty when nothing is set). */
+  const attrSummary = (
+    [
+      ['O', orgValue],
+      ['OU', ouValue],
+      ['C', countryValue],
+      ['ST', provinceValue],
+      ['L', localityValue],
+    ] as const
+  )
+    .map(([k, v]) => [k, v.trim()] as const)
+    .filter(([, v]) => v !== '')
+    .map(([k, v]) => `${k}=${v}`)
+    .join(', ');
 
   async function doRebootstrap() {
     if (isReadOnly) return;
@@ -2585,8 +2612,18 @@ function CaSection() {
     setBusy(true);
     setError(null);
     setResult(null);
+    // All five subject-DN attributes are always sent (seeded from the
+    // configured values): the body is then authoritative per key, and an
+    // emptied input explicitly clears that attribute.
+    const fields: CaDnFields = {
+      organization: orgValue.trim(),
+      organizationalUnit: ouValue.trim(),
+      country: countryValue.trim(),
+      province: provinceValue.trim(),
+      locality: localityValue.trim(),
+    };
     try {
-      const res = await api.caRebootstrap(name);
+      const res = await api.caRebootstrap(name, fields);
       setResult(res);
       setConfirmOpen(false);
       void identityQuery.refetch();
@@ -2838,7 +2875,7 @@ function CaSection() {
         <div className="rounded-md border border-border bg-card p-3">
           <div className="text-xs font-semibold text-secondary">CA name</div>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            step-ca derives the certificate subjects from this name: <span className="font-mono">O=&lt;name&gt;, CN=&lt;name&gt; Root CA</span> and <span className="font-mono">CN=&lt;name&gt; Intermediate CA</span>. Renaming requires a re-bootstrap, which replaces the entire chain and re-issues every enrolled client certificate from its stored key.
+            By default step-ca derives the certificate subjects from this name: <span className="font-mono">O=&lt;name&gt;, CN=&lt;name&gt; Root CA</span> and <span className="font-mono">CN=&lt;name&gt; Intermediate CA</span>. The optional attributes below customize the subject — Organization replaces the default O=, and empty fields omit their attribute. Renaming or changing attributes requires a re-bootstrap, which replaces the entire chain and re-issues every enrolled client certificate from its stored key.
           </p>
           <div className="mt-2">
             <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-name-input">Name</label>
@@ -2852,6 +2889,29 @@ function CaSection() {
               autoComplete="off"
             />
           </div>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-org-input">Organization (O)</label>
+              <input id="ca-org-input" className={inputCls} value={orgValue} onChange={(e) => setCaOrg(e.target.value)} maxLength={64} autoComplete="off" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-ou-input">Organizational unit (OU)</label>
+              <input id="ca-ou-input" className={inputCls} value={ouValue} onChange={(e) => setCaOu(e.target.value)} maxLength={64} autoComplete="off" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-country-input">Country (C)</label>
+              <input id="ca-country-input" className={inputCls} value={countryValue} onChange={(e) => setCaCountry(e.target.value)} maxLength={3} placeholder="DE" autoComplete="off" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-province-input">State / province (ST)</label>
+              <input id="ca-province-input" className={inputCls} value={provinceValue} onChange={(e) => setCaProvince(e.target.value)} maxLength={64} autoComplete="off" />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-locality-input">Locality (L)</label>
+              <input id="ca-locality-input" className={inputCls} value={localityValue} onChange={(e) => setCaLocality(e.target.value)} maxLength={64} autoComplete="off" />
+            </div>
+          </div>
+          <p className="mt-1 text-[11px] text-muted-foreground">Applied on re-bootstrap — empty omits the attribute.</p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -3066,6 +3126,11 @@ function CaSection() {
               This regenerates the <strong>entire</strong> CA (root + intermediate) under the name{' '}
               <span className="font-mono">“{nameValue.trim()}”</span>. It is destructive and not reversible:
             </p>
+            {attrSummary && (
+              <p className="text-secondary">
+                Subject attributes: <span className="font-mono">{attrSummary}</span>
+              </p>
+            )}
             <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
               <li>The old root + intermediate are destroyed; the old chain is no longer trusted.</li>
 <li>Every enrolled client certificate is re-issued from its stored key (same key, new issuer).</li>
