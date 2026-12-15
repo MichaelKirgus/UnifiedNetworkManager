@@ -969,8 +969,12 @@ export function internalRouter() {
 
       if (rows.length > 0) {
         // One batched insert; on-conflict-ignore makes re-sent batches harmless.
+        // The conflict target includes tsMs because the table is RANGE(tsMs)-
+        // partitioned and its unique index must carry the partition key —
+        // dedupe semantics are unchanged (vendorEventId hashes host+ts+message,
+        // so a re-sent batch collides on all three columns).
         await db.insert(schema.securityEvents).values(rows).onConflictDoNothing({
-          target: [schema.securityEvents.pluginId, schema.securityEvents.vendorEventId],
+          target: [schema.securityEvents.pluginId, schema.securityEvents.vendorEventId, schema.securityEvents.tsMs],
         });
       }
       accepted = rows.length;

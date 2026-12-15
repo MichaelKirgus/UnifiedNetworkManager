@@ -918,7 +918,10 @@ export const securityEvents = pgTable(
   },
   (table) => {
     return {
-      uqSecurityEventsVendor: uniqueIndex('uq_security_events_vendor').on(table.pluginId, table.vendorEventId),
+      // Partitioned tables require the partition key in every unique index —
+      // tsMs rides along; dedupe semantics are unchanged (vendorEventId is a
+      // host+ts+message hash, so re-sent batches still collide).
+      uqSecurityEventsVendor: uniqueIndex('uq_security_events_vendor').on(table.pluginId, table.vendorEventId, table.tsMs),
       idxSecurityEventsDeviceTsMs: index('idx_security_events_device_ts_ms').on(table.deviceId, table.tsMs),
       // Epoch-ms index for the retention sweep (DELETE WHERE tsMs < cutoff).
       idxSecurityEventsTsMs: index('idx_security_events_ts_ms').on(table.tsMs),
