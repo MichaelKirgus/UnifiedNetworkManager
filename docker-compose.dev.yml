@@ -218,12 +218,12 @@ services:
       - JWT_SECRET=${JWT_SECRET:-dev-secret}
       # Built from the same POSTGRES_* vars as the postgres service, so a custom
       # user/password/db set in .env reaches the API (empty/unset → unm/unm/unm).
-      - DATABASE_URL=postgresql://${POSTGRES_USER:***@postgres:5432/${POSTGRES_DB:-unm}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-unm}:${POSTGRES_PASSWORD:-unm}@postgres:5432/${POSTGRES_DB:-unm}
       # Tier-2 (telemetry) instance for the DB split — EMPTY by default =
       # single-instance mode, bit-identical to pre-split behavior (and the
       # rollback switch: unset + restart = everything back on the core DB).
       # To enable, set in .env AND start the "telemetry" profile:
-      #   DATABASE_URL_TELEMETRY=postgresql://unm:***@postgres-telemetry:5432/unm_telemetry
+      #   DATABASE_URL_TELEMETRY=postgresql://<user>:<password>@postgres-telemetry:5432/unm_telemetry
       #   docker compose --profile telemetry up -d
       - DATABASE_URL_TELEMETRY=${DATABASE_URL_TELEMETRY:-}
       # Identity provider selection (the API is a pure auth broker).
