@@ -104,6 +104,15 @@ services:
       # CA name for first-boot PKI generation (see ca/entrypoint.sh). Left empty
       # here; the entrypoint defaults it to "UNM CA". Renaming later uses the CA tab.
       - UNM_CA_NAME=${UNM_CA_NAME:-}
+      # CA subject DN customization (plan docs/superpowers/plans/2026-12-15-ca-custom-dn.md):
+      # optional RDN attributes for the CA's own root + intermediate certificate
+      # subjects. Applied at first-boot generation and on re-bootstrap; empty =
+      # attribute omitted (all empty = the native step-ca init path, unchanged).
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
       # Lets the CA container pull an imported CA chain directly from the
       # secrets-provider at import time (keys never transit a shared volume).
       # Same shared key every plugin service receives; requirePluginKey on the
@@ -262,6 +271,17 @@ services:
       # seeded root-owned (when the api container creates it before unm-radius has
       # ever run), so chown it to the dropped app user like the CA files above —
       # otherwise writeRadiusConfig() gets EACCES on first render.
+      # CA identity settings env defaults: the API needs UNM_CA_NAME + the
+      # subject DN fields so GET /ca/identity `configured` (and the CA tab
+      # dialog) reflect .env. The settings framework ignores blank env values
+      # (envDefault skips them), so unset vars keep the descriptor defaults —
+      # a re-bootstrap can never wipe env-configured attributes.
+      - UNM_CA_NAME=${UNM_CA_NAME:-}
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
       - UNM_CHOWN_PATHS=/data/backups /data/file-repo /data/tls /data/ca/admin-jwk.pem /data/ca/ca.json /data/radius
     # host.docker.internal — lets E2E fixture servers running on HOST ports be
     # reached from inside this container (e.g. mock feed URLs for log-rule feeds).
