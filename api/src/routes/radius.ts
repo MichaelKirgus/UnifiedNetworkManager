@@ -3,7 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, like, ne, sql } from 'drizzle-orm';
 import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { PROBE_USERNAME } from '../radius/probe';
-import { enrichAuthRows } from '../radius/authEnrich';
+import { enrichAuthRows, EnrichableRow } from '../radius/authEnrich';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { hasPaginationParams, parsePagination, envelopePage } from '../utils/pagination';
@@ -220,9 +220,10 @@ function toAuthLogView(r: typeof schema.radpostauth.$inferSelect) {
 // GET /radius/auth-log — recent auth attempts (the failed-login audit trail).
 /**
  * Strips the enricher's INTERNAL extras (site/source/deviceName — notification-
- * text assembly only) before a row is sent to clients. Explicit field pick so
- * the response shape is pinned at compile time; behavior identical to
- * `({ site, source, deviceName, ...pub }) => pub`.
+ * text assembly only) before a row is sent to clients. Blacklist exclusion,
+ * behavior identical to `({ site, source, deviceName, ...pub }) => pub`; NOT a
+ * compile-time guarantee — any NEW internal field added to AuthMatch must be
+ * added to this strip list (route tests pin the current three).
  */
 function publicEnriched<T extends object>(row: T): Record<string, unknown> {
   const pub: Record<string, unknown> = {};
@@ -233,7 +234,7 @@ function publicEnriched<T extends object>(row: T): Record<string, unknown> {
 }
 
 /** Enrich view rows with inventory identity, then strip internal fields. */
-async function enrichedPublicRows<T extends { username?: string | null; calledStationId?: string | null; callingStationId?: string | null }>(rows: T[]) {
+async function enrichedPublicRows<T extends EnrichableRow>(rows: T[]) {
   return (await enrichAuthRows(rows)).map(publicEnriched);
 }
 
