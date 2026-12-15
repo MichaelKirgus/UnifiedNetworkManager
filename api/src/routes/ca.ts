@@ -7,6 +7,11 @@ import { eq } from 'drizzle-orm';
 import { requireAuth, requirePermission, require2FA } from '../auth/middleware';
 import { getCaStatus, revokeCertificate } from '../ca/stepCaAdmin';
 import { renewApiMtls } from '../ca/apiMtls';
+import {
+  buildRebootstrapRequestPayload,
+  parseRebootstrapBody,
+  resolveRebootstrapDnFields,
+} from '../ca/dnSpec';
 import { decryptKeyPem } from '../ca/keyVault';
 import { buildWifiP12 } from '../ca/p12Vault';
 import { listCaAudit, recordCaAudit } from '../ca/audit';
@@ -111,6 +116,11 @@ router.get(
         identity,
         configured: {
           caName: String(values.caName ?? 'UNM CA'),
+          caOrganization: String(values.caOrganization ?? ''),
+          caOrganizationalUnit: String(values.caOrganizationalUnit ?? ''),
+          caCountry: String(values.caCountry ?? ''),
+          caProvince: String(values.caProvince ?? ''),
+          caLocality: String(values.caLocality ?? ''),
         },
         source: marker ? 'imported' : 'generated',
         importedAt: marker?.importedAt ?? null,
@@ -749,27 +759,42 @@ router.post(
       return;
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const caName = typeof body.caName === 'string' ? body.caName.trim() : '';
-    // Reject chars unsafe in a double-quoted shell DN / single-line trigger
-    // file: double quote, dollar, backslash, backtick, and control chars.
-    // Apostrophes, ampersands, spaces and other printable chars are fine.
-    if (!caName || caName.length > 128 || /[\x22\x24\x5C\x60\x00-\x1F\x7F]/.test(caName)) {
-      res.status(400).json({ error: 'caName is required (1-128 chars) and must not contain quotes, dollar signs, backticks, backslashes, or control characters' });
+    // Shared wire-contract parsing (api/src/ca/dnSpec.ts — unit-tested):
+    // caName 1-128 chars; the five optional subject-DN fields use the same
+    // character rules (no quotes/dollar/backtick/backslash/control chars).
+    const parsed = parseRebootstrapBody(body);
+    if (parsed.errors.length > 0) {
+      res.status(400).json({ error: parsed.errors.join('; ') });
       return;
     }
+    const caName = parsed.caName;
 
-    // Persist the name so the setting reflects the CA's real identity.
+    // Resolve the DN fields PER KEY against the effective settings: values
+    // the body specified win (empty string = explicit clear), omitted keys
+    // inherit — so an old client that sends no field keys cannot wipe
+    // env-configured attributes (plan review-focus 1). Persist all six so
+    // the settings UI reflects the CA's real identity.
+    const effective = await getEffectiveValues();
+    const fields = resolveRebootstrapDnFields(parsed.fields, effective);
     try {
       await updateSetting('caName', caName);
+      await updateSetting('caOrganization', fields.organization);
+      await updateSetting('caOrganizationalUnit', fields.organizationalUnit);
+      await updateSetting('caCountry', fields.country);
+      await updateSetting('caProvince', fields.province);
+      await updateSetting('caLocality', fields.locality);
     } catch {
-      /* non-fatal — the trigger file carries the name regardless */
+      /* non-fatal — the trigger file carries the values regardless */
     }
 
     const requestPath = '/data/ca/rebootstrap-request';
     const statusPath = '/data/ca/rebootstrap-status';
     try {
       fs.rmSync(statusPath, { force: true });
-      fs.writeFileSync(requestPath, caName, 'utf8');
+      // Line 1 = caName (the entrypoint's `head -1` contract), then five
+      // key=value lines — dnSpec.buildRebootstrapRequestPayload, whose
+      // format the entrypoint parser mirrors (round-trip tests pin both).
+      fs.writeFileSync(requestPath, buildRebootstrapRequestPayload(caName, fields), 'utf8');
     } catch (err) {
       const e = err as { message?: string };
       res.status(500).json({ error: `Could not write the re-bootstrap trigger file: ${e.message ?? 'unknown error'}` });

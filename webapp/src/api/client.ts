@@ -3028,13 +3028,37 @@ export interface CaIdentity {
   hasRootKey?: boolean | null;
 }
 
+/** POST /ca/rebootstrap body — optional CA subject-DN attributes (the
+ *  dnSpec wire contract: unprefixed keys). Empty string = attribute omitted
+ *  from the CA's certificate subjects; keys omitted entirely = inherit the
+ *  server-side settings. */
+export interface CaDnFields {
+  organization: string;
+  organizationalUnit: string;
+  country: string;
+  province: string;
+  locality: string;
+}
+
+/** GET /ca/identity `configured` — the CA settings that seed the generated
+ *  certificate subjects (ca-prefixed setting keys; empty string = attribute
+ *  omitted). Mirrors the five CA-DN settings + caName. */
+export interface CaConfigured {
+  caName: string;
+  caOrganization: string;
+  caOrganizationalUnit: string;
+  caCountry: string;
+  caProvince: string;
+  caLocality: string;
+}
+
 /** GET /ca/identity — full response: chain identity + configured name + import
  *  provenance. Per the committed route the provenance fields sit at the TOP
  *  LEVEL (not inside `identity`): null / 'generated' for a turnkey chain,
  *  marker values when an external chain was imported. */
 export interface CaIdentityResponse {
   identity: CaIdentity;
-  configured: { caName: string };
+  configured: CaConfigured;
   source: 'generated' | 'imported';
   importedAt: string | null;
   rootFingerprint: string | null;
@@ -6407,9 +6431,14 @@ export const api = {
   /** POST /ca/rebootstrap — DESTRUCTIVE: regenerate the entire CA (root + intermediate)
    *  under a new name, re-issue every enrolled client cert from its stored key, and ask
    *  FreeRADIUS for a full restart. Gated by require2FA (401 → ReauthDialog).
-   *  409 when the CA is externally managed (imported chain) — remove import mode first. */
-  caRebootstrap: (caName: string) =>
-    apiFetch<CaRebootstrapResult>('/ca/rebootstrap', { method: 'POST', body: JSON.stringify({ caName }) }),
+   *  409 when the CA is externally managed (imported chain) — remove import mode first.
+   *  `fields` = optional CA subject-DN attributes (empty strings omit an attribute;
+   *  omitted keys inherit the server-side settings). */
+  caRebootstrap: (caName: string, fields?: CaDnFields) =>
+    apiFetch<CaRebootstrapResult>('/ca/rebootstrap', {
+      method: 'POST',
+      body: JSON.stringify({ caName, ...(fields ?? {}) }),
+    }),
   /** POST /ca/import — import an external CA chain (root + optional intermediate,
    *  optional root key) from a caChain secret, REPLACING the current chain. Enrolled
    *  client certs are re-issued from their stored keys; the RADIUS server identity is

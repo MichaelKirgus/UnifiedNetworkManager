@@ -47,6 +47,11 @@ services:
     environment:
       - TZ=${TZ:-UTC}
       - UNM_CA_NAME=${UNM_CA_NAME:-}
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
       - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     volumes:
       - ${UNM_CA_PKI_VOLUME:-unm-ca-pki}:/pki
@@ -114,6 +119,12 @@ services:
       - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
       - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
       - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_CA_NAME=${UNM_CA_NAME:-}
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
       - UNM_CHOWN_PATHS=/data/backups /data/file-repo /data/tls /data/ca/admin-jwk.pem /data/ca/ca.json /data/radius
     extra_hosts:
       - host.docker.internal:host-gateway
