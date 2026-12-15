@@ -11245,6 +11245,11 @@ paths:
                     type: object
                     properties:
                       caName: { type: string, description: "Configured CA name (caName system setting; defaults to 'UNM CA')" }
+                      caOrganization: { type: string, description: "CA organization (O=) — caOrganization system setting; empty = attribute omitted from generated subjects" }
+                      caOrganizationalUnit: { type: string, description: "CA organizational unit (OU=) — caOrganizationalUnit system setting; empty = attribute omitted" }
+                      caCountry: { type: string, description: "CA country (C=) — caCountry system setting; empty = attribute omitted" }
+                      caProvince: { type: string, description: "CA state/province (ST=) — caProvince system setting; empty = attribute omitted" }
+                      caLocality: { type: string, description: "CA locality (L=) — caLocality system setting; empty = attribute omitted" }
                   source: { type: string, enum: [generated, imported], description: "Provenance of the live chain — 'imported' when an external chain was adopted via POST /ca/import, 'generated' otherwise (turnkey default)" }
                   importedAt: { type: string, nullable: true, description: "When the chain was imported (ISO 8601 UTC, from the import marker); null when the CA is generated" }
                   rootFingerprint: { type: string, nullable: true, description: "SHA-256 fingerprint of the imported root (from the import marker); null when the CA is generated" }
@@ -11263,7 +11268,8 @@ paths:
       summary: Regenerate the entire CA chain under a new name (DESTRUCTIVE)
       description: >-
         Stops step-ca, wipes the CA's PKI and issuance database, re-initializes
-        the root + intermediate under the given caName, then re-issues every
+        the root + intermediate under the given caName and optional subject-DN
+        attributes, then re-issues every
         enrolled WiFi (EAP-TLS) client certificate from its STORED key (same key
         and subject, NEW issuer — devices keep working after re-downloading the
         bundle) and requests a FULL FreeRADIUS restart. NOT reversible: the old
@@ -11286,6 +11292,42 @@ paths:
                   description: >-
                     New CA name. Must not contain double quotes, dollar signs,
                     backticks, backslashes, or control characters.
+                organization:
+                  type: string
+                  maxLength: 64
+                  description: >-
+                    Optional CA organization (O=) for the regenerated subjects.
+                    Same character rules as caName. Omit the key to inherit the
+                    caOrganization system setting; send an empty string to omit
+                    the attribute.
+                organizationalUnit:
+                  type: string
+                  maxLength: 64
+                  description: >-
+                    Optional CA organizational unit (OU=). Same character rules
+                    as caName. Omit the key to inherit the caOrganizationalUnit
+                    system setting; "" omits the attribute.
+                country:
+                  type: string
+                  maxLength: 3
+                  description: >-
+                    Optional CA country (C=). Same character rules as caName.
+                    Omit the key to inherit the caCountry system setting; ""
+                    omits the attribute.
+                province:
+                  type: string
+                  maxLength: 64
+                  description: >-
+                    Optional CA state/province (ST=). Same character rules as
+                    caName. Omit the key to inherit the caProvince system
+                    setting; "" omits the attribute.
+                locality:
+                  type: string
+                  maxLength: 64
+                  description: >-
+                    Optional CA locality (L=). Same character rules as caName.
+                    Omit the key to inherit the caLocality system setting; ""
+                    omits the attribute.
       responses:
         '200':
           description: Re-bootstrap complete — new chain live, client certs re-issued
@@ -11316,7 +11358,7 @@ paths:
                   restartRequested: { type: boolean, description: "Whether the FreeRADIUS full-restart marker was written" }
                   note: { type: string, description: "Human-readable caveat (e.g. some certs could not be re-issued)" }
         '400':
-          description: caName missing, empty, over 128 chars, or contains forbidden characters
+          description: caName missing, empty, over 128 chars, or contains forbidden characters — the same character rules apply to the five optional subject-DN fields (organization, organizationalUnit, country, province, locality)
         '401':
           description: Authentication required, or 2FA-completed session missing or invalid
         '403':

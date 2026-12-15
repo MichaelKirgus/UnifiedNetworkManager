@@ -138,6 +138,52 @@ Baseline with the pre-fix config and the same harness: the `ec-p384` client
 failed with `fatal: illegal parameter`, reproducing the production Surface
 failure exactly.
 
+## Customizing the CA subject
+
+By default UNM generates a turnkey CA: step-ca derives every certificate
+subject from the CA name alone — root `O=<name>, CN=<name> Root CA`,
+intermediate `CN=<name> Intermediate CA`. Five optional attributes
+customize the root + intermediate subjects:
+
+| Attribute | Setting | Env var | Max length |
+|---|---|---|---|
+| Organization (O=) | `caOrganization` | `UNM_CA_ORGANIZATION` | 64 |
+| Organizational unit (OU=) | `caOrganizationalUnit` | `UNM_CA_ORGANIZATIONAL_UNIT` | 64 |
+| Country (C=) | `caCountry` | `UNM_CA_COUNTRY` | 3 |
+| State/province (ST=) | `caProvince` | `UNM_CA_PROVINCE` | 64 |
+| Locality (L=) | `caLocality` | `UNM_CA_LOCALITY` | 64 |
+
+All default to empty (= attribute omitted). They are settable in the CA tab
+of the RADIUS settings (applied on re-bootstrap) or via system settings /
+environment variables. Enrolled client certificates are unaffected — they
+keep their own subject attributes; only the CA's issuer identity changes.
+
+**Where the fields apply:**
+
+- **Fresh generation** — the first boot (empty `/pki`) uses the resolved
+  fields; when any field is non-empty the CA is generated via
+  `step certificate create --template` (multi-RDN subjects), otherwise the
+  stock `step ca init` path runs unchanged.
+- **Re-bootstrap** — `POST /ca/rebootstrap` accepts the five fields
+  (`organization`, `organizationalUnit`, `country`, `province`, `locality`)
+  next to `caName`. Per-key semantics: a specified value wins (empty string
+  = explicit clear), an omitted key inherits the current setting — so an old
+  client sending only `caName` cannot wipe env-configured attributes.
+- **Renewal preserves the live DN automatically** — the scheduled
+  intermediate renewal re-signs the existing subject verbatim (read from
+  the live certificate, not from settings), so attributes never drift on
+  renewal.
+
+**Resolution precedence** (generation / re-bootstrap): re-bootstrap request
+fields > persisted spec > environment variables > native default. The
+resolved spec is persisted at generation time to
+`/data/ca/ca-dn-spec.json` (public metadata — no key material), so custom
+subjects survive container rebuilds and `/pki` wipes.
+
+**Turnkey guarantee:** with no import and no custom fields set, behavior is
+identical to before this feature — stock generation path, default subjects
+(`O=<name>, CN=<name> Root CA`).
+
 ## References
 
 - FreeRADIUS v3.2.x: `src/main/tls.c` (`ecdh_curve`/`group_list`/`tls_*_version`
