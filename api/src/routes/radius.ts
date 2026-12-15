@@ -3,6 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, like, ne, sql } from 'drizzle-orm';
 import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { PROBE_USERNAME } from '../radius/probe';
+import { enrichAuthRows } from '../radius/authEnrich';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { hasPaginationParams, parsePagination, envelopePage } from '../utils/pagination';
@@ -217,49 +218,66 @@ function toAuthLogView(r: typeof schema.radpostauth.$inferSelect) {
 }
 
 // GET /radius/auth-log — recent auth attempts (the failed-login audit trail).
-router.get(
-  '/radius/auth-log',
-  requireAuth,
-  requirePermission('radius:read'),
-  async (req: Request, res: Response) => {
-    const result = String(req.query.result ?? ''); // '' | 'reject' | 'accept'
-    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-
-    const clauses: Array<ReturnType<typeof like>> = [ne(schema.radpostauth.username, PROBE_USERNAME)]; // heartbeat rows are not logins
-    if (result === 'reject') clauses.push(like(schema.radpostauth.reply, 'Access-Reject%'));
-    else if (result === 'accept') clauses.push(like(schema.radpostauth.reply, 'Access-Accept%'));
-    if (search) clauses.push(ilike(schema.radpostauth.username, `%${search}%`));
-    const where = clauses.length > 0 ? and(...clauses) : undefined;
-
-    // Dual mode: page/pageSize present → { rows, total, page, pageSize } envelope;
-    // otherwise a plain array (legacy). No sort param — always newest first.
-    if (!hasPaginationParams(req.query, { includeAll: false })) {
-      const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 100) || 100));
-      const rows = await db.query.radpostauth.findMany({ where, orderBy: [desc(schema.radpostauth.id)], limit });
-      res.status(200).json(rows.map(toAuthLogView));
-      return;
-    }
-
-    const parsed = parsePagination(req.query);
-    if ('error' in parsed) {
-      res.status(400).json({ error: parsed.error });
-      return;
-    }
-    // Paged mode is always bounded — `all` has no meaning here (it would just
-    // re-fetch the whole audit trail, which the legacy limit=500 cap prevents).
-    const [rows, countRes] = await Promise.all([
-      db.query.radpostauth.findMany({
-        where,
-        orderBy: [desc(schema.radpostauth.id)],
-        limit: parsed.pageSize,
-        offset: (parsed.page - 1) * parsed.pageSize,
-      }),
-      db.select({ n: sql<number>`count(*)::int` }).from(schema.radpostauth).where(where),
-    ]);
-    const total = Number(countRes[0]?.n ?? 0);
-    res.status(200).json({ rows: rows.map(toAuthLogView), total, ...envelopePage(parsed, total) });
+/**
+ * Strips the enricher's INTERNAL extras (site/source/deviceName — notification-
+ * text assembly only) before a row is sent to clients. Explicit field pick so
+ * the response shape is pinned at compile time; behavior identical to
+ * `({ site, source, deviceName, ...pub }) => pub`.
+ */
+function publicEnriched<T extends object>(row: T): Record<string, unknown> {
+  const pub: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (key !== 'site' && key !== 'source' && key !== 'deviceName') pub[key] = value;
   }
-);
+  return pub;
+}
+
+/** Enrich view rows with inventory identity, then strip internal fields. */
+async function enrichedPublicRows<T extends { username?: string | null; calledStationId?: string | null; callingStationId?: string | null }>(rows: T[]) {
+  return (await enrichAuthRows(rows)).map(publicEnriched);
+}
+
+/** GET /radius/auth-log handler seam (exported for tests — house pattern). */
+export async function authLogHandler(req: Request, res: Response): Promise<void> {
+  const result = String(req.query.result ?? ''); // '' | 'reject' | 'accept'
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+  const clauses: Array<ReturnType<typeof like>> = [ne(schema.radpostauth.username, PROBE_USERNAME)]; // heartbeat rows are not logins
+  if (result === 'reject') clauses.push(like(schema.radpostauth.reply, 'Access-Reject%'));
+  else if (result === 'accept') clauses.push(like(schema.radpostauth.reply, 'Access-Accept%'));
+  if (search) clauses.push(ilike(schema.radpostauth.username, `%${search}%`));
+  const where = clauses.length > 0 ? and(...clauses) : undefined;
+
+  // Dual mode: page/pageSize present → { rows, total, page, pageSize } envelope;
+  // otherwise a plain array (legacy). No sort param — always newest first.
+  if (!hasPaginationParams(req.query, { includeAll: false })) {
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 100) || 100));
+    const rows = await db.query.radpostauth.findMany({ where, orderBy: [desc(schema.radpostauth.id)], limit });
+    res.status(200).json(await enrichedPublicRows(rows.map(toAuthLogView)));
+    return;
+  }
+
+  const parsed = parsePagination(req.query);
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  // Paged mode is always bounded — `all` has no meaning here (it would just
+  // re-fetch the whole audit trail, which the legacy limit=500 cap prevents).
+  const [rows, countRes] = await Promise.all([
+    db.query.radpostauth.findMany({
+      where,
+      orderBy: [desc(schema.radpostauth.id)],
+      limit: parsed.pageSize,
+      offset: (parsed.page - 1) * parsed.pageSize,
+    }),
+    db.select({ n: sql<number>`count(*)::int` }).from(schema.radpostauth).where(where),
+  ]);
+  const total = Number(countRes[0]?.n ?? 0);
+  res.status(200).json({ rows: await enrichedPublicRows(rows.map(toAuthLogView)), total, ...envelopePage(parsed, total) });
+}
+
+router.get('/radius/auth-log', requireAuth, requirePermission('radius:read'), authLogHandler);
 
 /**
  * RADIUS failover — slave monitoring (read-only).
@@ -335,48 +353,48 @@ router.get(
 );
 
 // GET /radius/slaves/:id/events — mirrored auth attempts from one slave.
-router.get(
-  '/radius/slaves/:id/events',
-  requireAuth,
-  requirePermission('radius:read'),
-  async (req: Request, res: Response) => {
-    const targetId = String(req.params.id ?? '');
-    const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 100) || 100));
-    const result = String(req.query.result ?? ''); // '' | 'reject' | 'accept'
+/** GET /radius/slaves/:id/events handler seam (exported for tests — house pattern). */
+export async function slaveEventsHandler(req: Request, res: Response): Promise<void> {
+  const targetId = String(req.params.id ?? '');
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 100) || 100));
+  const result = String(req.query.result ?? ''); // '' | 'reject' | 'accept'
 
-    // Verify the target exists (and is a push target — only those are slaves).
-    const tRes = await pool.query(`SELECT id FROM replication_targets WHERE id = $1 AND direction = 'push'`, [targetId]);
-    if (tRes.rows.length === 0) {
-      res.status(404).json({ error: `No such RADIUS slave target "${targetId}"` });
-      return;
-    }
+  // Verify the target exists (and is a push target — only those are slaves).
+  const tRes = await pool.query(`SELECT id FROM replication_targets WHERE id = $1 AND direction = 'push'`, [targetId]);
+  if (tRes.rows.length === 0) {
+    res.status(404).json({ error: `No such RADIUS slave target "${targetId}"` });
+    return;
+  }
 
-    const clauses: string[] = [`"targetId" = $1`];
-    const params: unknown[] = [targetId];
-    if (result === 'reject' || result === 'accept') {
-      params.push(result);
-      clauses.push(`"result" = $${params.length}`);
-    }
-    params.push(limit);
+  const clauses: string[] = [`"targetId" = $1`];
+  const params: unknown[] = [targetId];
+  if (result === 'reject' || result === 'accept') {
+    params.push(result);
+    clauses.push(`"result" = $${params.length}`);
+  }
+  params.push(limit);
 
-    const rows = await pool.query(
-      `SELECT id, "targetId", username, "result", "calledStationId", "callingStationId", authdate
-       FROM radius_slave_auth_events WHERE ${clauses.join(' AND ')}
-       ORDER BY authdate DESC, id DESC LIMIT $${params.length}`,
-      params
-    );
-    res.status(200).json({
-      targetId,
-      events: rows.rows.map((r) => ({
+  const rows = await pool.query(
+    `SELECT id, "targetId", username, "result", "calledStationId", "callingStationId", authdate
+     FROM radius_slave_auth_events WHERE ${clauses.join(' AND ')}
+     ORDER BY authdate DESC, id DESC LIMIT $${params.length}`,
+    params
+  );
+  res.status(200).json({
+    targetId,
+    events: await enrichedPublicRows(
+      rows.rows.map((r) => ({
         id: Number(r.id),
         username: String(r.username),
         result: (r['result'] as string | null) ?? null,
         calledStationId: (r['calledStationId'] as string | null) ?? null,
         callingStationId: (r['callingStationId'] as string | null) ?? null,
         authdate: r.authdate instanceof Date ? r.authdate.toISOString() : String(r.authdate),
-      })),
-    });
-  }
-);
+      }))
+    ),
+  });
+}
+
+router.get('/radius/slaves/:id/events', requireAuth, requirePermission('radius:read'), slaveEventsHandler);
 
 export default router;
