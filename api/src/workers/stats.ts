@@ -45,6 +45,18 @@ export interface TelemetryCycleStats {
   overdueWaiting: number;
   /** Duration of the most recent single /monitoring call (ms). */
   lastPollDurationMs: number | null;
+  /**
+   * Polls skipped because an infra dependency (secrets broker / DB) failed
+   * — NO device signal was gathered. Rising during flow/syslog ingest
+   * pressure means status decisions are being made on stale data.
+   */
+  pollsSkippedInfra: number;
+  /**
+   * DB writes that failed although the device answered fine (telemetry row
+   * insert / devices.status persist). Data loss indicator under DB pressure;
+   * never a device-health signal.
+   */
+  persistFailures: number;
 }
 
 export type SystemEventType =
@@ -78,6 +90,8 @@ export const telemetryStats: TelemetryCycleStats = {
   pollsPerMinute: 0,
   overdueWaiting: 0,
   lastPollDurationMs: null,
+  pollsSkippedInfra: 0,
+  persistFailures: 0,
 };
 
 /** Rolling window of poll completion timestamps (trailing-60s rate). */

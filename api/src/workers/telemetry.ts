@@ -135,7 +135,7 @@ function parseHealthReasons(raw: unknown): PluginHealthReason[] {
 // DeviceAddressView comes from types/deviceAddressView (shared).
 
 /** One plugin's view of a device (assignment + its plugin row). */
-interface AssignmentTarget {
+export interface AssignmentTarget {
   deviceId: string;
   managementAddress: string;
   /** All device addresses, primary first. Lets plugins reach secondary IPs. */
@@ -164,7 +164,7 @@ interface AssignmentTarget {
  * health — persisted on the telemetry snapshot and rolled up into the
  * device's status tooltip.
  */
-interface PollOutcome {
+export interface PollOutcome {
   /** The plugin's reported monitoring health (SDK Health vocabulary). */
   health: Health;
   reachable: boolean;
@@ -173,6 +173,13 @@ interface PollOutcome {
   error?: string;
   /** Plugin-reported reasons for a non-ok health (empty when healthy/absent). */
   healthReasons: PluginHealthReason[];
+  /**
+   * True when the poll NEVER RAN because an INFRA dependency (secrets
+   * broker / database) failed — carries NO signal about the device.
+   * Callers must keep the last-known state instead of treating it as
+   * unreachable (a saturated DB must not fabricate 'offline' devices).
+   */
+  skipped?: boolean;
 }
 
 interface PollOptions {
@@ -192,17 +199,41 @@ interface PollOptions {
   forceUpdateCheck?: boolean;
 }
 
-async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Promise<PollOutcome> {
+export async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Promise<PollOutcome> {
   try {
     // The secrets provider plugin owns the crypto; the broker fetches the
     // decrypted secret on our behalf. Secrets are typed: `fields` holds the
     // decrypted values. For backward compatibility we also pass the legacy
     // `apiKey`/`apiSecret` keys when the secret is of type `apiKey`.
-    const decrypted = target.secretId ? await getSecret(target.secretId) : null;
-    const credentials = withSlots(
-      decrypted?.fields ?? {},
-      await decryptCredentialSlots(target.extraCredentials)
-    );
+    //
+    // Credential resolution is an INFRA dependency (secrets broker / DB), NOT a
+    // device signal: when it fails the poll NEVER RAN, so we must not fabricate
+    // an 'offline' verdict from it. Report 'skipped' and let callers keep the
+    // last-known state — a saturated DB must not mark healthy devices offline.
+    let decrypted: Awaited<ReturnType<typeof getSecret>> | null = null;
+    let credentials: Record<string, unknown> = {};
+    try {
+      decrypted = target.secretId ? await getSecret(target.secretId) : null;
+      credentials = withSlots(
+        decrypted?.fields ?? {},
+        await decryptCredentialSlots(target.extraCredentials)
+      );
+    } catch (credErr) {
+      telemetryStats.pollsSkippedInfra += 1;
+      // eslint-disable-next-line no-console
+      console.error(
+        `[telemetry] skipped poll of device ${target.deviceId} via plugin ${target.pluginId} — credential resolution failed (infra, not a device verdict):`,
+        (credErr as Error).message
+      );
+      return {
+        health: 'unknown',
+        reachable: false,
+        skipped: true,
+        inventoryEmitted: false,
+        error: (credErr as Error).message,
+        healthReasons: [],
+      };
+    }
 
     // Per-device settings overrides are resolved for THIS assignment scope.
     const headers = await settingsHeaders(target.pluginId, target.deviceId).catch(() => ({}));
@@ -242,16 +273,30 @@ async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Prom
     const metricDescriptors = response.data?.metricDescriptors;
     const collectedAt = new Date().toISOString();
 
-    await db.insert(schema.telemetry).values({
-      id: uuidv4(),
-      deviceId: target.deviceId,
-      pluginId: target.pluginId,
-      collectedAt,
-      health,
-      healthReasons: health !== 'ok' && healthReasons.length > 0 ? JSON.stringify(healthReasons) : null,
-      metrics: JSON.stringify(metrics),
-      metricDescriptors: metricDescriptors ? JSON.stringify(metricDescriptors) : null,
-    });
+    // Snapshot persistence is BEST-EFFORT and NOT a device signal: the plugin
+    // already answered above, so a write failure here (pool exhausted /
+    // statement timeout under flow+syslog ingest pressure) is DATA LOSS, never
+    // a reason to mark the device unreachable. Count + log; the outcome stays
+    // reachable:true with the plugin's real health.
+    try {
+      await db.insert(schema.telemetry).values({
+        id: uuidv4(),
+        deviceId: target.deviceId,
+        pluginId: target.pluginId,
+        collectedAt,
+        health,
+        healthReasons: health !== 'ok' && healthReasons.length > 0 ? JSON.stringify(healthReasons) : null,
+        metrics: JSON.stringify(metrics),
+        metricDescriptors: metricDescriptors ? JSON.stringify(metricDescriptors) : null,
+      });
+    } catch (insertErr) {
+      telemetryStats.persistFailures += 1;
+      // eslint-disable-next-line no-console
+      console.error(
+        `[telemetry] snapshot persist failed for device ${target.deviceId} via plugin ${target.pluginId} (device answered ok; snapshot lost):`,
+        (insertErr as Error).message
+      );
+    }
 
     // Normalize the device clock (Time page) into the dedicated `device_times`
     // table — runs on EVERY poll (not inventory-gated) so drift stays fresh.
@@ -2983,7 +3028,7 @@ async function emitDeviceStatusNotification(deviceId: string, prev: string, next
 // --- Dispatcher state -------------------------------------------------------
 
 /** Per-assignment scheduling state (in-memory; re-staggered on restart). */
-interface TargetState {
+export interface TargetState {
   target: AssignmentTarget;
   /** Stable identity `${deviceId}|${pluginId}` — survives roster refreshes. */
   key: string;
@@ -3189,7 +3234,7 @@ async function refreshRoster(settings: SystemSettings): Promise<void> {
 }
 
 /** Dispatches one due assignment: poll → reschedule deadlines → update status. */
-async function dispatchPoll(state: TargetState, settings: SystemSettings): Promise<void> {
+export async function dispatchPoll(state: TargetState, settings: SystemSettings): Promise<void> {
   inFlightKeys.add(state.key);
   telemetryStats.pollsInFlight = inFlightKeys.size;
   const startedAt = Date.now();
@@ -3206,7 +3251,14 @@ async function dispatchPoll(state: TargetState, settings: SystemSettings): Promi
     // time so targets never re-synchronize.
     const jitter = 1 + (Math.random() * 2 - 1) * (settings.telemetryJitterPercent / 100);
     const baseDelay = Math.max(5_000, state.metricsWindowMs * jitter);
-    if (outcome.reachable) {
+    if (outcome.skipped) {
+      // Infra failure (secrets broker / DB) — NO device signal was gathered.
+      // Do NOT count it toward the device-failure backoff: a DB outage must not
+      // slow real polling of healthy devices. Retry at the normal cadence;
+      // updateDeviceStatus ignores skipped outcomes, so the device keeps its
+      // last-known state until a poll actually runs.
+      state.metricsNextDueAt = Date.now() + baseDelay;
+    } else if (outcome.reachable) {
       // Recovery resets the backoff — next poll at the normal window rate.
       state.unreachableStreak = 0;
       state.metricsNextDueAt = Date.now() + baseDelay;
@@ -3230,8 +3282,9 @@ async function dispatchPoll(state: TargetState, settings: SystemSettings): Promi
     // metrics beat instead of waiting a full window. Plugins that never emit
     // inventory (e.g. ICMP) always advance; after 5 consecutive misses we force-
     // advance anyway so a permanently broken collector can't pin every poll to
-    // full-collection mode.
-    if (collectInventory) {
+    // full-collection mode. A SKIPPED poll never ran, so it is neither a
+    // delivery nor a miss — leave the inventory deadline untouched.
+    if (collectInventory && !outcome.skipped) {
       const delivered = outcome.reachable && (!state.everEmittedInventory || outcome.inventoryEmitted);
       state.inventoryMissStreak = delivered ? 0 : state.inventoryMissStreak + 1;
       if (delivered || state.inventoryMissStreak >= 5) {
@@ -3253,11 +3306,17 @@ async function dispatchPoll(state: TargetState, settings: SystemSettings): Promi
  * per-assignment outcome cache and only derive once all of the device's
  * assignments have reported at least once (no boot-time flapping).
  */
-async function updateDeviceStatus(
+export async function updateDeviceStatus(
   deviceId: string,
   assignmentKey: string,
   outcome: PollOutcome
 ): Promise<void> {
+  // A SKIPPED poll (infra failure: secrets broker / DB) carries NO device
+  // signal — do not record it as an outcome and do not derive. The device keeps
+  // its last-known state; the next poll retries. (A saturated DB must never
+  // fabricate an 'offline' transition.)
+  if (outcome.skipped) return;
+
   let byAssignment = lastOutcomesByDevice.get(deviceId);
   if (!byAssignment) {
     byAssignment = new Map();
@@ -3295,6 +3354,30 @@ async function updateDeviceStatus(
 
   if (status === committed && (lastHealthReasonsJson.get(deviceId) ?? null) === reasonsJson) return;
 
+  // Persist FIRST. The mirror mutation, the notification and the automation hook
+  // are side effects of a COMMITTED transition — firing them before the row is
+  // durable would announce a status change the database never saw, and the
+  // in-memory mirror would then disagree with the DB until the next roster
+  // re-seed (re-firing the notification every grace window = flapping). On a
+  // write failure we count + log and leave every mirror / hysteresis entry
+  // untouched, so the transition simply retries on the next poll. A DB write
+  // failure means "no change", never a device flip.
+  try {
+    await db.update(schema.devices).set({
+      status,
+      healthReasons: reasonsJson,
+    }).where(eq(schema.devices.id, deviceId));
+  } catch (persistErr) {
+    telemetryStats.persistFailures += 1;
+    // eslint-disable-next-line no-console
+    console.error(
+      `[telemetry] failed to persist device ${deviceId} status '${status}' (derived=${derived}, committed=${committed}) — keeping previous state, will retry:`,
+      (persistErr as Error).message
+    );
+    return;
+  }
+
+  // Write is durable — now commit the mirror and fire the side effects.
   // Mirror the STATUS transition into the notification center. Degrading states
   // carry a stable dedupe key so they upsert while ongoing and are auto-resolved
   // by the notifications worker when the device recovers; recovery emits one-shot.
@@ -3309,14 +3392,8 @@ async function updateDeviceStatus(
       console.error('[telemetry] automation device-status hook failed:', err);
     });
   }
-  // Persist status + reasons whenever EITHER changed — a device that was already
-  // non-ok before an API restart has no transition to trigger the write, so its
-  // tooltip would stay empty until this catches up.
+  // Reasons are now durable alongside the status — record the mirror value.
   lastHealthReasonsJson.set(deviceId, reasonsJson);
-  await db.update(schema.devices).set({
-    status,
-    healthReasons: reasonsJson,
-  }).where(eq(schema.devices.id, deviceId));
 }
 
 /** One dispatcher tick: roster/sweeps on their cadences + dispatch due targets. */
