@@ -55,7 +55,7 @@ export function IpCidrInput({ value, onChange, addressOnly = false, freeText = f
   return (
     <div className="flex min-w-0 items-stretch gap-1">
       <input
-        className={`min-w-0 flex-1 rounded-md border px-3 py-1.5 font-mono text-sm ${error ? 'border-danger' : 'border-border'}`}
+        className={`min-w-0 flex-1 rounded-md border bg-transparent px-3 py-1.5 font-mono text-sm ${error ? 'border-danger-border' : 'border-border'}`}
         placeholder={placeholder ?? 'IPv4 or IPv6 address'}
         title={title}
         list={listId}
@@ -63,7 +63,7 @@ export function IpCidrInput({ value, onChange, addressOnly = false, freeText = f
         onChange={(e) => onChange(e.target.value)}
       />
       <select
-        className="w-[72px] shrink-0 rounded-md border border-border bg-background px-1 py-1.5 font-mono text-xs disabled:opacity-40"
+        className="w-[72px] shrink-0 rounded-md border border-border bg-transparent px-1 py-1.5 font-mono text-xs disabled:opacity-40"
         title={addressOnly ? 'Prefix selection is disabled — this field holds a bare address' : 'Network prefix (CIDR)'}
         value={currentPrefix ?? ''}
         disabled={!prefixEnabled}

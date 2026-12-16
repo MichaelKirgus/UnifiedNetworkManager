@@ -121,14 +121,28 @@ is deliberately *not* bundled into the readability fix.
   and label raised to the 12px floor; bare borders → `border-border`;
   error border race → `fieldErrorCls` swap. Zero sub-12px text remains.
 - `pages/Devices.tsx` (reference page): 9 fields → `fieldCls`/`fieldErrorCls`,
-  13 labels → `labelCls`, 5 help lines → `helpCls`.
+  13 labels → `labelCls`, 5 help lines → `helpCls`; plus 7 post-baseline
+  leftover fixes (3 tiny pills, 2 banners → `bannerDangerCls`, bare-border
+  error field → `fieldErrorCls` swap, faint header → `text-secondary`).
+- **P1 batch (6 files, audit §6.1):** `components/IpCidrInput.tsx` (bare
+  border + danger *fill* → tokens, transparent field), `pages/Security.tsx`
+  (5 local `fieldCls` deleted; latent `w-48`-on-`w-full` width bug fixed),
+  `pages/Files.tsx` (local `fieldCls` + 11px-faint `labelCls` deleted),
+  `pages/Mail.tsx` (`inputCls`/`inputClsPlain` deleted),
+  `pages/RuleBuilderDialog.tsx` (`inputCls`, `hintCls`, byte-identical
+  duplicate `labelCls` deleted; 46 fields → `fieldCls`),
+  `components/CaInvitesPanel.tsx` (`inputCls` deleted; buttons →
+  `btnSecondaryCls`/`btnIconCls`). **13 local style constants removed in
+  total**; zero unused imports introduced.
 
-**Pending batches (constants are ready; pages follow):**
+**Pending batches (constants are ready; pages follow — full plan in
+`DESIGN-LANGUAGE-AUDIT.md` §6):**
 
-1. Remaining local `inputCls` definitions: `pages/Mail.tsx`,
-   `pages/RuleBuilderDialog.tsx`, `components/CaInvitesPanel.tsx`.
-2. Button normalization app-wide → `btn*Cls` (fixes remaining bare borders).
-3. Remaining 254 sub-12px texts in 71 files (top offenders: `CaInvitesPanel`
-   19, `Containers` 14, `Certificates` 13, `Files` 12, `Wifi` 10,
-   `topology/HubNode` 9).
-4. Border-token 3:1 decision (see deferred item above).
+1. P2 — remaining ~30 files with `bg-background` field holes (152 controls).
+2. P3 — 12px floor: 229 sub-12px strings in 68 files.
+3. P4 — 87 old-style labels → `labelCls`/`labelStackedCls`.
+4. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
+   (consumes the currently-unused button/banner exports).
+5. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
+   Radius' 4 residual chips.
+6. Border-token 3:1 decision (see deferred item above).

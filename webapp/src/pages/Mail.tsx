@@ -11,6 +11,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
+import { fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Action-id mapping (GENERIC contract — a button only renders when the row's
@@ -180,7 +181,7 @@ function DeviceSelect({ devices, value, onChange }: { devices: MailDevice[]; val
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+        className={fieldCls}
       >
         {devices.map((d) => (
           <option key={`${d.deviceId}|${d.pluginId}`} value={d.deviceId}>{d.deviceName ?? d.deviceId}</option>
@@ -201,8 +202,6 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   );
 }
 
-const inputCls = 'w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint';
-const inputClsPlain = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-faint';
 
 // --- Domain dialog -----------------------------------------------------------
 
@@ -340,7 +339,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
             disabled={state.mode === 'edit'}
             onChange={(e) => setForm((f) => ({ ...f, domain: e.target.value }))}
             placeholder="mail.example.org"
-            className={clsx(inputCls, state.mode === 'edit' && 'opacity-60')}
+            className={clsx(`${fieldCls} font-mono`, state.mode === 'edit' && 'opacity-60')}
           />
         </Field>
 
@@ -350,28 +349,28 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
             value={form.description}
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
             placeholder="Optional description"
-            className={inputClsPlain}
+            className={fieldCls}
           />
         </Field>
 
         <div className="grid grid-cols-3 gap-3">
           <Field label="Total quota (MB)" hint="0 = unlimited">
-            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="10240" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="10240" className={`${fieldCls} font-mono`} />
           </Field>
           <Field label="Max per mailbox (MB)">
-            <input type="text" inputMode="numeric" value={form.maxQuotaPerMailboxMB} onChange={(e) => setForm((f) => ({ ...f, maxQuotaPerMailboxMB: e.target.value }))} placeholder="2048" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.maxQuotaPerMailboxMB} onChange={(e) => setForm((f) => ({ ...f, maxQuotaPerMailboxMB: e.target.value }))} placeholder="2048" className={`${fieldCls} font-mono`} />
           </Field>
           <Field label="Default per mailbox (MB)">
-            <input type="text" inputMode="numeric" value={form.defaultQuotaMB} onChange={(e) => setForm((f) => ({ ...f, defaultQuotaMB: e.target.value }))} placeholder="1024" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.defaultQuotaMB} onChange={(e) => setForm((f) => ({ ...f, defaultQuotaMB: e.target.value }))} placeholder="1024" className={`${fieldCls} font-mono`} />
           </Field>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Max mailboxes">
-            <input type="text" inputMode="numeric" value={form.mailboxLimit} onChange={(e) => setForm((f) => ({ ...f, mailboxLimit: e.target.value }))} placeholder="50" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.mailboxLimit} onChange={(e) => setForm((f) => ({ ...f, mailboxLimit: e.target.value }))} placeholder="50" className={`${fieldCls} font-mono`} />
           </Field>
           <Field label="Max aliases">
-            <input type="text" inputMode="numeric" value={form.aliasLimit} onChange={(e) => setForm((f) => ({ ...f, aliasLimit: e.target.value }))} placeholder="50" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.aliasLimit} onChange={(e) => setForm((f) => ({ ...f, aliasLimit: e.target.value }))} placeholder="50" className={`${fieldCls} font-mono`} />
           </Field>
         </div>
 
@@ -556,14 +555,14 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
               disabled={state.mode === 'edit'}
               onChange={(e) => setForm((f) => ({ ...f, localPart: e.target.value }))}
               placeholder="info"
-              className={clsx(inputCls, state.mode === 'edit' && 'opacity-60')}
+              className={clsx(`${fieldCls} font-mono`, state.mode === 'edit' && 'opacity-60')}
             />
             <span className="text-sm text-faint">@</span>
             {state.mode === 'create' ? (
               <select
                 value={form.domain}
                 onChange={(e) => setForm((f) => ({ ...f, domain: e.target.value }))}
-                className="w-full rounded-md border border-border bg-background px-2 py-2 font-mono text-sm text-foreground"
+                className={`${fieldCls} font-mono`}
               >
                 {domainOptions.length === 0 && <option value="">no domains known</option>}
                 {domainOptions.map((d) => (
@@ -577,7 +576,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
         </Field>
 
         <Field label="Full name">
-          <input type="text" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Optional display name" className={inputClsPlain} />
+          <input type="text" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Optional display name" className={fieldCls} />
         </Field>
 
         <Field
@@ -589,13 +588,13 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
             value={form.password}
             onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
             placeholder={state.mode === 'create' ? '••••••••' : 'unchanged'}
-            className={inputCls}
+            className={`${fieldCls} font-mono`}
           />
         </Field>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Quota (MB)" hint="0 = unlimited">
-            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="2048" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="2048" className={`${fieldCls} font-mono`} />
           </Field>
         </div>
 
@@ -770,7 +769,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             disabled={state.mode === 'edit'}
             onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
             placeholder="info@example.org or @example.org"
-            className={clsx(inputCls, state.mode === 'edit' && 'opacity-60')}
+            className={clsx(`${fieldCls} font-mono`, state.mode === 'edit' && 'opacity-60')}
           />
         </Field>
 
@@ -783,7 +782,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             value={form.goto}
             onChange={(e) => setForm((f) => ({ ...f, goto: e.target.value }))}
             placeholder={form.internal ? 'mailbox@example.org' : 'admin@example.org, backup@other.org'}
-            className={inputCls}
+            className={`${fieldCls} font-mono`}
           />
         </Field>
 
@@ -1322,7 +1321,7 @@ export default function Mail() {
         <div className="mb-3 flex items-center gap-2">
           <label className="flex items-center gap-2 text-sm text-secondary">
             Domain
-            <select value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)} className="rounded border border-border bg-background px-2 py-1 font-mono text-sm">
+            <select value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)} className="rounded border border-border bg-transparent px-2 py-1 font-mono text-sm">
               <option value="">All</option>
               {Array.from(new Set(allDomains.map((d) => d.domain))).sort().map((d) => (
                 <option key={d} value={d}>{d}</option>

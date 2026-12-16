@@ -10,6 +10,7 @@ import { formatBytes } from '../components/formatMetric';
 import { api, ApiError, RepoFileEntry, RepoFileUse, RetentionPolicy, RetentionPolicyInput } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { fieldCls, labelCls } from '../components/styles';
 
 /**
  * Files — the central file repository. A DEVICE-INDEPENDENT store of ISOs,
@@ -54,8 +55,6 @@ function matcherSummary(p: RetentionPolicy): string {
   return m.length > 0 ? m.join(', ') : 'any file';
 }
 
-const fieldCls = 'w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs focus:border-focus-ring focus:outline-none';
-const labelCls = 'mb-1 block text-[11px] font-medium uppercase tracking-wide text-faint';
 
 /** Retention lifecycle templates — create/edit/delete policies, bulk-assign them to
  * matching files, and run the sweep on demand. Files with no policy are kept forever. */
@@ -646,7 +645,7 @@ export default function Files() {
                 value={uploadCategory}
                 onChange={(e) => setUploadCategory(e.target.value)}
                 title="Category for the uploaded file"
-                className="rounded-md border border-border bg-background px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+                className="rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
               >
                 {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
@@ -655,7 +654,7 @@ export default function Files() {
                 onChange={(e) => setUploadTags(e.target.value)}
                 placeholder="tags (comma-separated, optional)"
                 title="Flat feature tags for the uploaded file — group files by the feature that produced them"
-                className="w-52 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+                className="w-52 rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
               />
               {/* Target repository — only shown when multiple file-repo backends
                   exist. Preselected to the effective default (system setting),

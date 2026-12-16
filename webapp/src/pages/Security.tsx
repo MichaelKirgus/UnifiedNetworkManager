@@ -9,6 +9,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { PageTabs } from '../components/PageTabs';
+import { fieldCls, fieldCompactCls } from '../components/styles';
 import { api, ApiError, SecurityCheckRow, CvePackageRow, CveVulnerabilityRow, ThreatIntelSource, ThreatIntelSourceInput, ThreatIntelSourceTemplate, LogRule, LogRuleFeed, FeedSyncResult, LogRuleImportResult, DnsQueryEvent } from '../api/client';
 
 /** Check-kind pill — the vocabulary is shared across all plugins (SDK contract). */
@@ -623,7 +624,7 @@ export default function Security() {
             id="cve-component-filter"
             value={cveComponent}
             onChange={(e) => setCveComponent(e.target.value as 'all' | 'host' | 'container')}
-            className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+            className={fieldCompactCls}
           >
             <option value="all">All</option>
             <option value="host">Host (appliance OS)</option>
@@ -768,7 +769,6 @@ function ThreatIntelSourceDialog({ source, preset, onClose }: { source: ThreatIn
     }
   }
 
-  const fieldCls = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none';
   return (
     <DialogShell
       title={source ? `Edit feed "${source.name}"` : 'Add IOC feed'}
@@ -795,7 +795,7 @@ function ThreatIntelSourceDialog({ source, preset, onClose }: { source: ThreatIn
         {isManual && (
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Pasted feed content</label>
-            <textarea value={content} onChange={(e) => setContent(e.target.value)} rows={8} maxLength={2_048_576} placeholder={format === 'stix' ? '{ "type": "bundle", "objects": [ … ] }' : 'one entry per line (IP/CIDR or domain)'} className={`${fieldCls} font-mono text-xs`} />
+            <textarea value={content} onChange={(e) => setContent(e.target.value)} rows={8} maxLength={2_048_576} placeholder={format === 'stix' ? '{ "type": "bundle", "objects": [ … ] }' : 'one entry per line (IP/CIDR or domain)'} className={`${fieldCls} font-mono`} />
             <p className="mt-1 text-xs text-faint">Manual sources are parsed on every fetch cycle without any network download — handy for private or one-off blocklists.</p>
           </div>
         )}
@@ -1666,7 +1666,6 @@ function FeedDialog({ feed, onClose }: { feed: LogRuleFeed | null; onClose: () =
     }
   }
 
-  const fieldCls = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none';
   return (
     <DialogShell title={feed ? `Edit feed — ${feed.name}` : 'New log rule feed'} subtitle="Sync Sigma rules from a YAML URL or GitHub repository. The raw snapshot of each sync is stored in the file repo (tagged log-rules)." onClose={onClose} maxWidth="max-w-xl">
       <div className="space-y-3">
@@ -1740,7 +1739,6 @@ function LogRuleCreateDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const fieldCls = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none';
   return (
     <DialogShell title="New log rule" subtitle="One Sigma document — the single-line subset UNM supports." onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-3">
@@ -1762,7 +1760,7 @@ function LogRuleCreateDialog({ onClose }: { onClose: () => void }) {
         </label>
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary">Sigma YAML</label>
-          <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} placeholder={'title: My rule\ndetection:\n  s:\n    message:\n      contains: "Failed password"\ncondition: s\nunm.threshold:\n  count: 5\n  withinMinutes: 5\n  groupBy: srcIp'} className={`${fieldCls} font-mono text-xs`} />
+          <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} placeholder={'title: My rule\ndetection:\n  s:\n    message:\n      contains: "Failed password"\ncondition: s\nunm.threshold:\n  count: 5\n  withinMinutes: 5\n  groupBy: srcIp'} className={`${fieldCls} font-mono`} />
         </div>
         <p className="text-xs text-faint">
           Supported fields: message, appname, facility, hostname, srcIp, dstIp. Matchers: plain value (case-insensitive equality), list (OR), contains, startswith, endswith, re.
@@ -1803,12 +1801,11 @@ function LogRuleImportDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const fieldCls = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none';
   return (
     <DialogShell title="Import log rules" subtitle="Paste one or more Sigma documents separated by ---. Each document is validated independently." onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-3">
         {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
-        <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} placeholder={'title: First rule\n…\n---\ntitle: Second rule\n…'} className={`${fieldCls} font-mono text-xs`} />
+        <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} placeholder={'title: First rule\n…\n---\ntitle: Second rule\n…'} className={`${fieldCls} font-mono`} />
         {results && (
           <div>
             <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Results</h4>
@@ -1868,24 +1865,25 @@ function LogRuleYamlDialog({ rule, onClose }: { rule: LogRule; onClose: () => vo
     }
   }
 
-  const fieldCls = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none';
   return (
     <DialogShell title={rule.source === 'user' ? `Edit rule "${rule.name}"` : `Rule "${rule.name}"`} subtitle={rule.source === 'builtin' ? 'Built-in rules are managed by UNM — the YAML is read-only; disable the rule or override its severity.' : 'The stored name stays stable when you replace the YAML.'} onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-3">
         {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
         {rule.source === 'user' ? (
-          <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} className={`${fieldCls} font-mono text-xs`} />
+          <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} className={`${fieldCls} font-mono`} />
         ) : (
           <pre className="max-h-96 overflow-y-auto rounded-md border border-border bg-muted/30 p-3 font-mono text-xs">{rule.sigmaYaml}</pre>
         )}
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary">Severity override</label>
-          <select value={severityOverride} onChange={(e) => setSeverityOverride(e.target.value)} className={`${fieldCls} w-48`}>
+          <div className="w-48">
+          <select value={severityOverride} onChange={(e) => setSeverityOverride(e.target.value)} className={fieldCls}>
             <option value="">Rule default (from YAML level)</option>
             <option value="info">Info</option>
             <option value="warning">Warning</option>
             <option value="critical">Critical</option>
           </select>
+          </div>
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
           <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">{yamlChanged || sevChanged ? 'Cancel' : 'Close'}</button>
@@ -2001,7 +1999,7 @@ function DnsSection() {
           id="dns-window"
           value={String(sinceHours)}
           onChange={(e) => setSinceHours(Number(e.target.value) as 24 | 168)}
-          className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+          className={fieldCompactCls}
         >
           <option value="24">Last 24 hours</option>
           <option value="168">Last 7 days</option>
@@ -2011,7 +2009,7 @@ function DnsSection() {
           id="dns-action"
           value={action}
           onChange={(e) => setAction(e.target.value as 'all' | 'pass' | 'block' | 'drop')}
-          className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+          className={fieldCompactCls}
         >
           <option value="all">All</option>
           <option value="pass">Pass</option>

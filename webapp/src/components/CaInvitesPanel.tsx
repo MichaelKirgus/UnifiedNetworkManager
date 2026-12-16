@@ -10,6 +10,7 @@ import {
 } from '../api/client';
 import { can } from '../auth/permissions';
 import { ReauthDialog } from './ReauthDialog';
+import { fieldCompactCls, btnIconCls, btnSecondaryCls, labelCls } from './styles';
 
 /** True when an error is a 401 (expired 2FA) — callers open the reauth dialog. */
 function isReauthError(err: unknown): boolean {
@@ -65,7 +66,7 @@ function TokenPanel({ result, onClose }: { result: WifiCertInviteCreateResult; o
           type="button"
           onClick={() => void copyToClipboard(result.url)}
           title="Copy link"
-          className="rounded-md border p-1.5 hover:bg-muted/40"
+          className={btnIconCls}
         >
           <Copy className="h-3.5 w-3.5" />
         </button>
@@ -209,7 +210,6 @@ export function CaInvitesPanel() {
   const certs = certsQuery.data?.certificates ?? [];
   const channels: NotificationChannel[] = (channelsQuery.data ?? []).filter((c) => c.enabled);
   const entries = auditQuery.data?.entries ?? [];
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
 
   return (
     <section className="mb-6 space-y-3">
@@ -227,7 +227,7 @@ export function CaInvitesPanel() {
             <button
               type="button"
               onClick={() => setCreateOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40"
+              className={btnSecondaryCls}
             >
               <Plus className="h-3.5 w-3.5" /> New invite
             </button>
@@ -236,7 +236,7 @@ export function CaInvitesPanel() {
             type="button"
             onClick={() => void invitesQuery.refetch()}
             title="Refresh invites"
-            className="rounded-md border p-1.5 hover:bg-muted/40"
+            className={btnIconCls}
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
@@ -251,11 +251,11 @@ export function CaInvitesPanel() {
       )}
 
       {createOpen && canManage && (
-        <div className="space-y-2 rounded-md border p-3">
+        <div className="space-y-2 rounded-md border border-border p-3">
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="text-xs">
-              <span className="mb-1 block font-medium">Certificate *</span>
-              <select value={serial} onChange={(e) => setSerial(e.target.value)} className={inputCls}>
+              <span className={labelCls}>Certificate *</span>
+              <select value={serial} onChange={(e) => setSerial(e.target.value)} className={fieldCompactCls}>
                 <option value="">— pick an enrolled certificate —</option>
                 {certs
                   .filter((c) => c.status !== 'revoked')
@@ -272,7 +272,7 @@ export function CaInvitesPanel() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Defaults to the cert CN"
-                className={inputCls}
+                className={fieldCompactCls}
               />
             </label>
             <label className="text-xs">
@@ -281,7 +281,7 @@ export function CaInvitesPanel() {
                 value={contactEmail}
                 onChange={(e) => setContactEmail(e.target.value)}
                 type="email"
-                className={inputCls}
+                className={fieldCompactCls}
               />
             </label>
             <label className="text-xs">
@@ -292,14 +292,14 @@ export function CaInvitesPanel() {
                 type="number"
                 min={1}
                 max={720}
-                className={inputCls}
+                className={fieldCompactCls}
               />
             </label>
             <label className="text-xs">
               <span className="mb-1 block font-medium">
                 Notification channel (optional — enables resend + OTP mail)
               </span>
-              <select value={channelId} onChange={(e) => setChannelId(e.target.value)} className={inputCls}>
+              <select value={channelId} onChange={(e) => setChannelId(e.target.value)} className={fieldCompactCls}>
                 <option value="">— link only —</option>
                 {channels.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -323,14 +323,14 @@ export function CaInvitesPanel() {
               type="button"
               onClick={() => void submitCreate()}
               disabled={busy}
-              className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40 disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               Create invite
             </button>
             <button
               type="button"
               onClick={() => setCreateOpen(false)}
-              className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
@@ -344,7 +344,7 @@ export function CaInvitesPanel() {
       )}
 
       {canRead && (
-        <div className="overflow-x-auto rounded-md border">
+        <div className="overflow-x-auto rounded-md border border-border">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b bg-muted/30 text-left text-[10px] uppercase tracking-wide text-secondary">
@@ -444,7 +444,7 @@ export function CaInvitesPanel() {
       )}
 
       {canRead && (
-        <details className="rounded-md border">
+        <details className="rounded-md border border-border">
           <summary className="cursor-pointer px-3 py-2 text-xs font-semibold">
             CA security audit trail
             {entries.length > 0 && (
