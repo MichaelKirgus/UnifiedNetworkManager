@@ -42,6 +42,10 @@ export interface FirewallRuleRow {
   scope: string;
   /** IP family the rule applies to — v4 / v6 / both. */
   ipVersion: 'v4' | 'v6' | 'both';
+  /** Per-rule policy routing — OPNsense filter rules only; '' = unset/default. */
+  gateway?: string;
+  /** Reply-to gateway override — OPNsense filter rules only; '' = unset. */
+  replyTo?: string;
   /** Live pf hit counters (filter rules only; null when not reported). */
   packets?: number | null;
   bytes?: number | null;
@@ -337,6 +341,12 @@ export function mapFilterRule(
     description: str(row, 'description'),
     scope: str(row, 'interface'),
     ipVersion: resolveIpVersion(row, 'source_net', 'destination_net'),
+    // Per-rule policy routing (OPNsense filter rules): vendor keys `gateway` /
+    // `replyto` (JsonKeyValueStore fields — gateway or gateway-group name).
+    // Defensive: non-string shapes across firmware fall back to '' (unset),
+    // never a broken cell. NAT rules have no upstream gateway field.
+    gateway: typeof row['gateway'] === 'string' ? (row['gateway'] as string).trim() : '',
+    replyTo: typeof row['replyto'] === 'string' ? (row['replyto'] as string).trim() : '',
     ...(stats?.get(uuid) ?? { packets: null, bytes: null, states: null }),
     extra,
   };

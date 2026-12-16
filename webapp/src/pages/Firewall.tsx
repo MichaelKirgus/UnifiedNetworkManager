@@ -9,7 +9,7 @@ import { PageTabs } from '../components/PageTabs';
 import { RuleAddressCell } from '../components/FirewallAddressCell';
 import { formatBytes } from '../components/formatMetric';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
-import { api, ApiError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device } from '../api/client';
+import { api, ApiError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device, GatewayVerdict } from '../api/client';
 import { useExecutionMode, runAction, READONLY_MESSAGE } from '../executionMode';
 import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
@@ -60,6 +60,37 @@ function ActionBadge({ action }: { action: FirewallRuleRow['action'] }) {
   return (
     <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${ACTION_STYLES[action] ?? ACTION_STYLES.other}`}>
       {action}
+    </span>
+  );
+}
+
+/**
+ * Gateway/reply-to health badge — verdict on the reference's routability right
+ * now. ok green, degraded amber, unavailable/empty red, unresolved red-outline
+ * (the name matches nothing on the device — a dangling reference). null =
+ * unset field or no gateway inventory on the device → dash. Tooltip carries
+ * the verdict note + per-member breakdown.
+ */
+const VERDICT_STYLES: Record<GatewayVerdict['state'], string> = {
+  ok: 'bg-success text-success-fg',
+  degraded: 'bg-warning text-warning-fg',
+  unavailable: 'bg-danger text-danger-fg',
+  empty: 'bg-danger text-danger-fg',
+  unresolved: 'border border-danger text-danger',
+};
+
+function VerdictBadge({ verdict }: { verdict: GatewayVerdict | null | undefined }) {
+  if (!verdict) return <span className="text-faint">—</span>;
+  const title = [
+    verdict.note,
+    ...verdict.members.map((m) => `${m.name} (tier ${m.tier}): ${m.statusTranslated || m.status || 'unknown'}`),
+  ].join('\n');
+  return (
+    <span
+      title={title}
+      className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${VERDICT_STYLES[verdict.state] ?? 'bg-muted text-secondary'}`}
+    >
+      {verdict.state}
     </span>
   );
 }
@@ -756,6 +787,38 @@ export default function Firewall() {
       key: 'scope',
       width: 160,
       render: (row) => <span className="text-xs text-secondary">{orDash(row.scope)}</span>,
+    },
+    {
+      // Per-rule policy routing — the gateway/gateway group this rule's traffic
+      // is routed through (OPNsense filter rules; '—' = default/unset). The
+      // routing-relevant view for debugging gateway-group application.
+      header: 'Gateway',
+      key: 'gateway',
+      width: 130,
+      render: (row) => <span className="text-xs text-secondary">{orDash(row.gateway)}</span>,
+    },
+    {
+      // Reply-to gateway override (OPNsense filter rules; '—' = unset).
+      header: 'Reply-to',
+      key: 'replyTo',
+      width: 130,
+      render: (row) => <span className="text-xs text-secondary">{orDash(row.replyTo)}</span>,
+    },
+    {
+      // Gateway health — verdict on the gateway/group reference above (API-
+      // computed from the device's gateway inventory). '—' = unset or no
+      // gateway data reported for the device.
+      header: 'Gateway health',
+      key: 'gatewayVerdict',
+      width: 110,
+      render: (row) => <VerdictBadge verdict={row.gatewayVerdict ?? null} />,
+    },
+    {
+      // Reply-to health — same verdict join on the reply-to override.
+      header: 'Reply-to health',
+      key: 'replyToVerdict',
+      width: 110,
+      render: (row) => <VerdictBadge verdict={row.replyToVerdict ?? null} />,
     },
     {      // Hit counter — packets matched by this rule since the counters were last
       // reset (OPNsense pf rule_stats keyed by rule uuid; RouterOS inline).

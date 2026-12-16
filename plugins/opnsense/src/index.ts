@@ -59,8 +59,9 @@ import { detectDhcpBackend, DhcpBackend, searchKeaLeases, searchDnsmasqLeases } 
 import { getInterfacesInfo, vlans } from './client/interfaces';
 import { searchGateways } from './client/routes';
 import { collectTunnels, attachTunnelRates, enrichTunnelsWithLiveState, TunnelRow } from './tunnels';
-import { collectRoutes, deriveConnectedAndDefaultRoutes, enrichRoutesWithGatewayStatus, RouteRow } from './routes';
+import { collectRoutes, deriveConnectedAndDefaultRoutes, enrichRoutesWithGatewayStatus, RouteRow, collectGateways } from './routes';
 import { collectFirewallRules, fetchFilterRuleStats } from './firewall';
+import { collectGatewayGroups } from './gatewayGroups';
 import {
   fetchFirewallEvents,
   fetchStateSummary,
@@ -631,7 +632,7 @@ async function collectInventory(
   // Raw interfaces_info entries — kept for the PPPoE tunnel detector (which
   // needs the interface TYPE fields that parseNetworkRows discards).
   let ifEntries: Record<string, unknown>[] = [];
-  const snap: InventorySnapshot = { collectedAt: Date.now(), arp: [], ndp: [], networks: [], dhcpLeases: [], dhcpNetworks: null, dhcpReservations: null, tunnels: [], routes: [], firewallRules: null, services: null, gateways: [], filesystems: [], disks: [], certificates: [], dnsEntries: null };
+  const snap: InventorySnapshot = { collectedAt: Date.now(), arp: [], ndp: [], networks: [], dhcpLeases: [], dhcpNetworks: null, dhcpReservations: null, tunnels: [], routes: [], firewallRules: null, gatewayGroups: null, gatewayList: null, services: null, gateways: [], filesystems: [], disks: [], certificates: [], dnsEntries: null };
   if (info?.ok && info.data && typeof info.data === 'object') {
     const d = info.data as Record<string, unknown>;
     if (d['name'] !== undefined) snap.hostname = String(d['name']);
@@ -773,6 +774,26 @@ async function collectInventory(
     const d = gwRes.data as Record<string, unknown>;
     const rows = Array.isArray(d['rows']) ? d['rows'] : Array.isArray(gwRes.data) ? gwRes.data : Object.values(d);
     snap.gateways = (rows as unknown[]).filter((r): r is Record<string, unknown> => !!r && typeof r === 'object');
+  }
+
+  // Gateway groups (routing/groupsettings) + configured gateways with live
+  // status — Inventory metrics; the API joins rule.gateway/replyTo against
+  // them at read time. null on failure: /monitoring then omits the key so
+  // previously stored rows survive a transient outage.
+  try {
+    snap.gatewayGroups = await collectGatewayGroups(client);
+  } catch {
+    // best-effort — a failing group-settings endpoint must not sink the inventory cache
+  }
+  try {
+    // Reuse this cycle's already-fetched search_gateway response for the
+    // gateway metric — collectGateways still makes its own live-status call;
+    // no duplicate search per inventory cycle. undefined on a failed fetch:
+    // the collector then queries the appliance itself (prior behavior).
+    const gwData = gwRes?.ok && gwRes.data ? gwRes.data : undefined;
+    snap.gatewayList = await collectGateways(client, gwData);
+  } catch {
+    // best-effort — a failing gateway-status endpoint must not sink the inventory cache
   }
 
   // Storage (mounted filesystems) — the only storage data OPNsense's API
@@ -1103,6 +1124,14 @@ function descriptorsFromMetrics(metrics: Record<string, unknown>): MetricDescrip
   if (Array.isArray(metrics['routes']) && (metrics['routes'] as unknown[]).length > 0) {
     push({ key: 'routes', label: 'Routes', type: 'string', visualization: 'table', group: 'Inventory', columns: ['destination', 'gateway', 'protocol', 'distance', 'status'], intervalMs: INVENTORY_INTERVAL_MS });
     push({ key: 'firewallRules', label: 'Firewall Rules', type: 'string', visualization: 'table', group: 'Inventory', columns: ['ruleType', 'position', 'protocol', 'sourceIp', 'destIp', 'action', 'enabled'], intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  // Gateway groups + gateways (Inventory) — slow refresh; also normalized into
+  // the API's cross-device `gateway_groups` / `gateways` tables.
+  if (Array.isArray(metrics['gatewayGroups']) && (metrics['gatewayGroups'] as unknown[]).length > 0) {
+    push({ key: 'gatewayGroups', label: 'Gateway Groups', type: 'string', visualization: 'table', group: 'Inventory', columns: ['name', 'trigger', 'poolopts'], intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (Array.isArray(metrics['gateways']) && (metrics['gateways'] as unknown[]).length > 0) {
+    push({ key: 'gateways', label: 'Gateways', type: 'string', visualization: 'table', group: 'Inventory', columns: ['name', 'iface', 'gateway', 'ipProtocol'], intervalMs: INVENTORY_INTERVAL_MS });
   }
   // rc-managed services (Services page) — inventory, slow refresh; also
   // normalized into the API's cross-device `device_services` table.
@@ -1844,6 +1873,17 @@ async function collectMetrics(
         );
       }
       metrics['firewallRules'] = fwRows;
+    }
+    // Gateway groups + gateways (Inventory): emit the cached rows. The key is
+    // only present when collection SUCCEEDED — a failed cycle keeps the
+    // previous snapshot's rows alive on the API side; an appliance with
+    // genuinely zero groups/gateways emits [] which authoritatively clears
+    // stale rows.
+    if (inventory.gatewayGroups !== null) {
+      metrics['gatewayGroups'] = inventory.gatewayGroups;
+    }
+    if (inventory.gatewayList !== null) {
+      metrics['gateways'] = inventory.gatewayList;
     }
     // Services (Services page): emit the cached rc-service rows with their running
     // state. Only present when collection SUCCEEDED — a failed cycle keeps the

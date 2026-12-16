@@ -1259,6 +1259,70 @@ export interface FirewallAddressResolution {
   unresolved: string[];
 }
 
+/** One member (gateway-group tier entry or plain gateway) in a health verdict. */
+export interface GatewayVerdictMember {
+  name: string;
+  /** 0-based tier position (plain gateways are tier 0). */
+  tier: number;
+  /** Raw appliance status ('online'/'down'/'loss'/…; '' = unknown). */
+  status: string;
+  loss: number | null;
+  delay: number | null;
+  /** Appliance's human-readable verdict ('Online'/'Offline'/…). */
+  statusTranslated: string;
+  /** Appliance health label ('success'/'warning'/'danger'/'default'; '' = n/a). */
+  label: string;
+}
+
+/**
+ * Read-time health verdict for a rule's gateway/reply-to reference, computed
+ * by the API from the device's stored gateway-group + gateway inventory.
+ * null on the row = field unset OR device reports no gateway data at all.
+ */
+export interface GatewayVerdict {
+  state: 'ok' | 'degraded' | 'unavailable' | 'empty' | 'unresolved';
+  /** What the reference resolved to: a gateway group or a plain gateway. */
+  kind: 'group' | 'gateway';
+  /** Human-readable summary ('1/2 members online; GW_B: …'). */
+  note: string;
+  /** Member breakdown (capped by the API; overflow noted in `note`). */
+  members: GatewayVerdictMember[];
+}
+
+/** One member (gateway) of a gateway-group tier, as stored by the plugin's collection. */
+export interface GatewayGroupMember {
+  name: string;
+  /** 0-based tier index; tiers[0] is the highest-priority tier. */
+  tier: number;
+  /** Machine status code ('', 'online', … — varies by version). */
+  status: string;
+  loss: number | null;
+  delay: number | null;
+  /** Human-facing verdict ('Online', 'Offline', 'Disabled or inactive', …). */
+  statusTranslated: string;
+  /** The appliance's own rollup label ('success' | 'warning' | 'danger' | 'default'). */
+  label: string;
+}
+
+/** One configured gateway group (routing/groupsettings) with per-member live health. */
+export interface GatewayGroupRow {
+  deviceId: string;
+  pluginId: string;
+  name: string;
+  /** down | downloss | downlatency | downlosslatency ('' = unknown). */
+  trigger: string;
+  /** '' (default) | roundrobin | roundrobinsticky. */
+  poolopts: string;
+  descr: string;
+  /** tiers[tierIdx] = members of that tier (empty array = tier without members). */
+  tiers: GatewayGroupMember[][];
+  collectedAt: string;
+  deviceName?: string | null;
+  managementAddress?: string | null;
+  siteName?: string | null;
+  pluginName?: string | null;
+}
+
 /** One firewall rule (filter + NAT kinds) normalized across vendors by the plugins. */
 export interface FirewallRuleRow {
   deviceId: string;
@@ -1291,6 +1355,14 @@ export interface FirewallRuleRow {
   description?: string;
   /** Where the rule applies (OPNsense interface, RouterOS chain + iface lists). */
   scope?: string;
+  /** Per-rule policy routing gateway/gateway group name ('' or absent = unset); OPNsense filter rules. */
+  gateway?: string;
+  /** Reply-to gateway override ('' or absent = unset); OPNsense filter rules. */
+  replyTo?: string;
+  /** Health verdict for the gateway reference (null = unset or no gateway inventory). */
+  gatewayVerdict?: GatewayVerdict | null;
+  /** Health verdict for the reply-to override (same null semantics). */
+  replyToVerdict?: GatewayVerdict | null;
   /** IP family the rule applies to — v4 / v6 / both. */
   ipVersion?: 'v4' | 'v6' | 'both';
   /** Live hit counter — packets matched (OPNsense + RouterOS; null when not reported). */
@@ -5553,6 +5625,14 @@ export const api = {
     if (params?.protocol) qs.set('protocol', params.protocol);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<RouteRow[]>(`/routes${suffix}`);
+  },
+  /** Gateway groups (routing/groupsettings) with per-member live health. */
+  getGatewayGroups: (params?: { deviceId?: string; siteId?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.deviceId) qs.set('deviceId', params.deviceId);
+    if (params?.siteId) qs.set('siteId', params.siteId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<GatewayGroupRow[]>(`/gateway-groups${suffix}`);
   },
   /** Static DNS entries across devices, grouped by lowercase name. */
   dns: (params?: { deviceId?: string; siteId?: string }) => {

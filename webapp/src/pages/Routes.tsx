@@ -4,7 +4,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
 import { IpGroupChips } from '../components/IpGroups';
-import { api, RouteRow } from '../api/client';
+import { api, RouteRow, GatewayGroupRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 
 /** Small colored pill for the route protocol. */
@@ -30,6 +30,13 @@ function orDash(v?: string | null): string {
   return v && v.trim() !== '' ? v : '—';
 }
 
+/** Member health text color keyed on the appliance's rollup label. */
+const MEMBER_LABEL_TEXT: Record<string, string> = {
+  success: 'text-success-fg',
+  warning: 'text-warning-fg',
+  danger: 'text-danger-fg',
+};
+
 export default function Routes() {
   const { formatDateTime } = useTimeFormat();
   // The API polls plugins every 30s and upserts these rows — refresh at the
@@ -37,6 +44,13 @@ export default function Routes() {
   const routesQuery = useQuery({
     queryKey: ['routes'],
     queryFn: () => api.routes(),
+    refetchInterval: 30_000,
+  });
+  // Gateway groups — membership tiers with per-member live health, joined by
+  // the appliance at collection time. Same 30s cadence as the routes table.
+  const groupsQuery = useQuery({
+    queryKey: ['gatewayGroups'],
+    queryFn: () => api.getGatewayGroups(),
     refetchInterval: 30_000,
   });
 
@@ -129,6 +143,88 @@ export default function Routes() {
     },
   ];
 
+  const groupColumns: DataTableColumn<GatewayGroupRow>[] = [
+    {
+      header: 'Name',
+      key: 'name',
+      width: 170,
+      render: (row) => (
+        <div className="flex flex-col text-xs leading-tight">
+          <span className="font-mono">{row.name}</span>
+          {row.descr && <span className="text-muted-foreground">{row.descr}</span>}
+        </div>
+      ),
+    },
+    {
+      header: 'Trigger',
+      key: 'trigger',
+      width: 120,
+      render: (row) => <span className="text-xs uppercase">{orDash(row.trigger)}</span>,
+    },
+    {
+      header: 'Pool options',
+      key: 'poolopts',
+      width: 120,
+      render: (row) => <span className="text-xs text-secondary">{orDash(row.poolopts)}</span>,
+    },
+    {
+      // Membership tiers with per-member health — tier 1 is the highest
+      // priority; lower tiers only carry traffic when the trigger fires.
+      header: 'Members',
+      key: 'members',
+      width: 300,
+      exportValue: (row) => (Array.isArray(row.tiers) ? row.tiers : []).flat().map((m) => m.name).join(' > '),
+      render: (row) => {
+        const tiers = Array.isArray(row.tiers) ? row.tiers : [];
+        if (tiers.length === 0) return <span className="text-faint">—</span>;
+        return (
+          <div className="flex flex-col gap-1">
+            {tiers.map((tier, tierIdx) => (
+              <div key={tierIdx} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="w-11 shrink-0 text-[10px] uppercase tracking-wide text-faint">tier {tierIdx + 1}</span>
+                {tier.length === 0 && <span className="text-faint">—</span>}
+                {tier.map((m) => (
+                  <span
+                    key={m.name}
+                    className="flex flex-col text-xs leading-tight"
+                    title={`${m.name}: ${m.statusTranslated || m.status || 'unknown'}${m.loss !== null ? ` · loss ${m.loss}` : ''}${m.delay !== null ? ` · ${m.delay} ms` : ''}`}
+                  >
+                    <span className={`font-mono ${MEMBER_LABEL_TEXT[m.label] ?? 'text-secondary'}`}>{m.name}</span>
+                    {(m.statusTranslated || m.status) && (
+                      <span className="text-[10px] text-muted-foreground">{m.statusTranslated || m.status}</span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Device',
+      key: 'deviceName',
+      width: 220,
+      exportValue: (row) => `${row.deviceName ?? '?'} (${row.managementAddress ?? '?'})`,
+      render: (row) => (
+        <DeviceChip
+          deviceName={row.deviceName}
+          managementAddress={row.managementAddress}
+          pluginName={row.pluginName}
+          siteName={row.siteName}
+          interfaces={[]}
+        />
+      ),
+    },
+    {
+      header: 'Collected',
+      key: 'collectedAt',
+      width: 180,
+      sortAccessor: (row) => new Date(row.collectedAt).getTime(),
+      render: (row) => formatDateTime(row.collectedAt),
+    },
+  ];
+
   return (
     <Layout title="Routes">
 
@@ -147,6 +243,25 @@ export default function Routes() {
           emptyMessage="No routes collected yet — assign a routing plugin (e.g. OPNsense, LANCOM LCOS or LANCOM SX) to a device and wait for the next poll."
         />
       )}
+
+      <div className="mt-8">
+        <h2 className="mb-2 text-sm font-semibold text-foreground">Gateway Groups</h2>
+        {groupsQuery.isLoading && <p className="text-sm text-muted-foreground">Loading gateway groups...</p>}
+        {groupsQuery.isError && (
+          <p className="text-sm text-danger-fg">Failed to load gateway groups: {(groupsQuery.error as Error).message}</p>
+        )}
+        {groupsQuery.data && (
+          <DataTable
+            columns={groupColumns}
+            rows={groupsQuery.data}
+            rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
+            storageKey="gatewayGroups"
+            autoRefresh={{ intervalMs: 30_000, queries: [groupsQuery] }}
+            searchPlaceholder="Search gateway groups…"
+            emptyMessage="No gateway groups collected yet — assign an OPNsense device and wait for the next poll."
+          />
+        )}
+      </div>
     </Layout>
   );
 }
