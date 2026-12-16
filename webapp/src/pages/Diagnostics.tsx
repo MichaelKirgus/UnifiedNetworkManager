@@ -25,7 +25,7 @@ const TEST_TYPE_ORDER: DiagnosticsTestType[] = ['ping', 'port-check', 'tracerout
 
 const STATUS_ORDER: Array<'ok' | 'error' | 'timeout' | 'rejected'> = ['ok', 'error', 'timeout', 'rejected'];
 
-const selectClass = 'w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm';
+const selectClass = 'w-full rounded-md border border-strong bg-transparent px-2.5 py-1.5 text-sm focus:border-focus-ring focus:outline-none';
 
 /**
  * Top-level Diagnostics history — the AI/human audit trail over every probe/capture
