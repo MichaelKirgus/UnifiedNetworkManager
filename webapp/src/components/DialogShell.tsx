@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, type ElementType, type MouseEvent a
 import clsx from 'clsx';
 import { X } from 'lucide-react';
 import { RESIZE_HANDLES, useDragResize } from '../hooks/useDragResize';
+import { btnIconCls } from './styles';
 
 /**
  * Reusable modal-dialog shell — the standard "small/medium" dialog used across
@@ -150,7 +151,7 @@ export function DialogShell({
             </h2>
             {subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>}
           </div>
-          <button type="button" aria-label="Close dialog" onClick={onClose} className="shrink-0 rounded p-1 text-faint hover:bg-muted">
+          <button type="button" aria-label="Close dialog" onClick={onClose} className={`shrink-0 ${btnIconCls}`}>
             <X className="h-4 w-4" />
           </button>
         </header>

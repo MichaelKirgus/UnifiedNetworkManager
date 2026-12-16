@@ -14,6 +14,7 @@ import { useExecutionMode, runAction, READONLY_MESSAGE } from '../executionMode'
 import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** Canonical intent ids (plugin-sdk) for firewall rule writes. */
 const INTENT_ADD = 'firewall.rule.add';
@@ -801,7 +802,7 @@ export default function Firewall() {
           {!row.enabled && (
             <span
               title="Rule is disabled on the device — it never matches traffic"
-              className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide text-secondary"
+              className="shrink-0 rounded-full bg-muted px-1.5 py-px text-xs font-semibold uppercase tracking-wide text-secondary"
             >
               disabled
             </span>
@@ -834,7 +835,7 @@ export default function Firewall() {
                   type="button"
                   title={row.enabled ? 'Disable rule' : 'Enable rule'}
                   onClick={() => toggleRow(row)}
-                  className="rounded border border-border p-1.5 text-secondary hover:bg-muted"
+                  className={btnSecondaryCls}
                 >
                   {row.enabled ? <Power className="h-3.5 w-3.5" /> : <PowerOff className="h-3.5 w-3.5" />}
                 </button>
@@ -842,7 +843,7 @@ export default function Firewall() {
                   type="button"
                   title="Edit rule"
                   onClick={() => { setEditingRule(row); setSubmitError(null); }}
-                  className="rounded border border-border p-1.5 text-secondary hover:bg-muted"
+                  className={btnSecondaryCls}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -854,7 +855,7 @@ export default function Firewall() {
                       void deleteRow(row);
                     }
                   }}
-                  className="rounded border border-border p-1.5 text-danger-fg hover:bg-danger/10"
+                  className={btnSecondaryCls}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -962,7 +963,7 @@ export default function Firewall() {
                     id="fw-device-filter"
                     value={deviceFilter}
                     onChange={(e) => setDeviceFilter(e.target.value)}
-                    className="w-64 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+                    className="w-64 rounded-md border border-strong bg-transparent px-2 py-1.5 text-sm"
                   >
                     <option value="">All firewalls ({ruleDevices.length})</option>
                     {ruleDevices.map(([id, name]) => (
@@ -979,14 +980,14 @@ export default function Firewall() {
                   onClick={() => { setNewRuleOpen(true); setSubmitError(null); }}
                   disabled={isReadOnly || firewallTargets.length === 0}
                   title={isReadOnly ? READONLY_MESSAGE : 'Add a firewall rule on one of the selected firewalls'}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   <Plus className="h-4 w-4" />
                   New rule
                 </button>
               )}
               {mode !== 'readonly' && (
-                <span className="rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary">
+                <span className="rounded-full border border-border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-secondary">
                   {isPlanMode ? 'Plan mode — nothing executes' : 'Execute mode'}
                 </span>
               )}
@@ -997,7 +998,7 @@ export default function Firewall() {
             <div
               className={clsx(
                 'mb-3 rounded-md px-3 py-2 text-sm',
-                notice.kind === 'ok' && 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+                notice.kind === 'ok' && 'bg-success/10 text-success-fg',
                 notice.kind === 'info' && 'bg-muted text-secondary',
                 notice.kind === 'error' && 'bg-danger/10 text-danger-fg',
               )}
@@ -1133,7 +1134,7 @@ export default function Firewall() {
                   )}
                 </div>
                 <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
-                  <button onClick={() => { setCopyPickerOpen(false); setCopyRows(null); }} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background">Cancel</button>
+                  <button onClick={() => { setCopyPickerOpen(false); setCopyRows(null); }} className={btnSecondaryCls}>Cancel</button>
                 </div>
               </div>
             </div>
@@ -1147,7 +1148,7 @@ export default function Firewall() {
           <div className="mb-4 grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-3 shadow-sm sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-secondary">Device</label>
-              <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={sessionDevice} onChange={(e) => setSessionDevice(e.target.value)}>
+              <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={sessionDevice} onChange={(e) => setSessionDevice(e.target.value)}>
                 <option value="">All devices</option>
                 {sessionDevices.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -1160,7 +1161,7 @@ export default function Firewall() {
               <label className="mb-1 block text-xs font-medium text-secondary">Search</label>
               <input
                 type="text"
-                className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm"
                 placeholder="Source/destination IP, state or protocol…"
                 value={sessionSearchDraft}
                 onChange={(e) => setSessionSearchDraft(e.target.value)}

@@ -6,6 +6,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { api, Site, SiteCreateRequest } from '../api/client';
 import { can } from '../auth/permissions';
 import { COUNTRIES, countryName } from '../utils/countries';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls } from '../components/styles';
 
 // Latitude/longitude are kept as strings in form state (number inputs) and
 // parsed on submit; empty string = not set.
@@ -163,7 +164,7 @@ export default function Sites() {
                   type="button"
                   aria-label={`Edit ${row.name}`}
                   title="Edit site"
-                  className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                  className={btnIconCls}
                   onClick={() => openEdit(row)}
                 >
                   <Pencil className="h-4 w-4" />
@@ -192,7 +193,7 @@ export default function Sites() {
           <button
             type="button"
             onClick={() => setShowForm(true)}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Plus className="h-4 w-4" /> New site
           </button>
@@ -201,7 +202,7 @@ export default function Sites() {
     >
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* Inline create/edit panel */}
@@ -209,7 +210,7 @@ export default function Sites() {
         <div className="mb-4 rounded-md border border-border bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-foreground">{editingId ? 'Edit site' : 'New site'}</h2>
-            <button type="button" aria-label="Close form" onClick={resetForm} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label="Close form" onClick={resetForm} className={btnIconCls}>
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -233,7 +234,7 @@ export default function Sites() {
             <div>
               <label className="mb-1 block text-sm font-medium text-secondary">Country</label>
               <select
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 value={site.country}
                 onChange={(e) => setSite({ ...site, country: e.target.value })}
               >
@@ -256,7 +257,7 @@ export default function Sites() {
             <div className="sm:col-span-2">
               <label className="mb-1 block text-sm font-medium text-secondary">Description</label>
               <textarea
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 rows={2}
                 value={site.description}
                 onChange={(e) => setSite({ ...site, description: e.target.value })}
@@ -265,7 +266,7 @@ export default function Sites() {
             <div>
               <label className="mb-1 block text-sm font-medium text-secondary">Timezone</label>
               <select
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 value={site.timezone}
                 onChange={(e) => setSite({ ...site, timezone: e.target.value })}
               >
@@ -289,7 +290,7 @@ export default function Sites() {
                     step="0.000001"
                     min={-90}
                     max={90}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                     value={site.latitude}
                     onChange={(e) => setSite({ ...site, latitude: e.target.value })}
                     placeholder="51.165691"
@@ -302,7 +303,7 @@ export default function Sites() {
                     step="0.000001"
                     min={-180}
                     max={180}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                     value={site.longitude}
                     onChange={(e) => setSite({ ...site, longitude: e.target.value })}
                     placeholder="10.451526"
@@ -315,7 +316,7 @@ export default function Sites() {
               <button
                 type="submit"
                 disabled={createSite.isPending || updateSite.isPending}
-                className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 {editingId ? 'Save changes' : 'Create site'}
               </button>

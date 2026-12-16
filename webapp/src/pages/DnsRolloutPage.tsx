@@ -6,6 +6,7 @@ import clsx from 'clsx';
 import { api, CatalogEntry, Device, DnsRow, NetworkLayer, PreflightResultDto, Site, TopologyResponse } from '../api/client';
 import { useExecutionMode } from '../executionMode';
 import { WizardLayout } from '../components/Wizard';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * DnsRolloutPage — the fleet abstraction for "create static DNS entry NAME → IP
@@ -331,7 +332,7 @@ export default function DnsRolloutPage() {
       onExit={handleExit}
     >
       {formError && (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* ================= STEP 1 — scope + shared inputs ================= */}
@@ -349,25 +350,25 @@ export default function DnsRolloutPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Site</span>
-                <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
                   <option value="">All sites</option>
                   {sites.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
                 </select>
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Topology layer</span>
-                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
           <option value="">Any device group</option>
           {groupsList.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.memberCount})</option>)}
         </select>
-        <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+        <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
                   <option value="">All layers</option>
                   {layers.map((l) => (<option key={l.id} value={l.id}>{l.name}</option>))}
                 </select>
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Tags (comma-separated, OR)</span>
-                <input type="text" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="router, site-hq" className="w-full rounded-md border border-border px-2 py-2 text-sm" />
+                <input type="text" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="router, site-hq" className="w-full rounded-md border border-strong px-2 py-2 text-sm" />
               </label>
             </div>
 
@@ -401,16 +402,16 @@ export default function DnsRolloutPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Hostname *</span>
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="printer.local" className="w-full rounded-md border border-border px-3 py-2 font-mono text-sm" />
+                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="printer.local" className="w-full rounded-md border border-strong px-3 py-2 font-mono text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">IP address *</span>
-                <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="203.0.113.42 or 2001:db8::42 — one family per rollout" className="w-full rounded-md border border-border px-3 py-2 font-mono text-sm" />
+                <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="203.0.113.42 or 2001:db8::42 — one family per rollout" className="w-full rounded-md border border-strong px-3 py-2 font-mono text-sm" />
               </label>
             </div>
             <label className="mt-3 block text-sm">
               <span className="mb-1 block font-medium text-secondary">Description (optional)</span>
-              <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={255} placeholder="Free-text note — stored where the vendor has a native field (RouterOS comment), ignored elsewhere" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+              <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={255} placeholder="Free-text note — stored where the vendor has a native field (RouterOS comment), ignored elsewhere" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
             </label>
             <p className="mt-2 text-xs text-faint">
               One address per rollout (IPv4 or IPv6). If the name already exists on a device with a different address, the plugin replaces it in place; an identical entry is skipped as a no-op. Dual-stack entries are two rollouts. In the review step you can override the IP per target device.
@@ -430,7 +431,7 @@ export default function DnsRolloutPage() {
                 </div>
                 {/* Overall progress bar. */}
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} />
+                  <div className={btnPrimaryCls} style={{ width: `${progressPct}%` }} />
                 </div>
                 {/* Detail steps — one row per supporting plugin. */}
                 <ul className="mt-3 space-y-1">
@@ -451,7 +452,7 @@ export default function DnsRolloutPage() {
                 </ul>
                 <p className="mt-3 text-xs text-faint">Probing device state is read-only and can take a while on large fleets — you can cancel at any time.</p>
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={cancelResolve} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+                  <button type="button" onClick={cancelResolve} className={btnSecondaryCls}>Cancel</button>
                 </div>
               </div>
             ) : (
@@ -488,7 +489,7 @@ export default function DnsRolloutPage() {
                                 type="button"
                                 aria-label={expanded ? 'Collapse' : 'Expand'}
                                 onClick={() => setExpandedIds((prev) => { const next = new Set(prev); if (next.has(d.id)) next.delete(d.id); else next.add(d.id); return next; })}
-                                className="rounded p-0.5 text-faint hover:bg-muted"
+                                className={btnIconCls}
                               >
                                 <ChevronDown className={clsx('h-4 w-4 transition-transform', !expanded && '-rotate-90')} />
                               </button>
@@ -518,7 +519,7 @@ export default function DnsRolloutPage() {
                                     value={overrides[d.id] ?? ''}
                                     onChange={(e) => setOverrides((prev) => ({ ...prev, [d.id]: e.target.value }))}
                                     placeholder={`default: ${ip.trim()}`}
-                                    className="w-full rounded-md border border-border px-2 py-1 font-mono text-xs"
+                                    className="w-full rounded-md border border-strong px-2 py-1 font-mono text-xs"
                                   />
                                 </label>
                                 {r?.values.filter((v) => v.note).map((v) => (
@@ -559,7 +560,7 @@ export default function DnsRolloutPage() {
               })()}
 
               <div className="flex items-center gap-3">
-                <button type="button" onClick={handleBack} className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted">← Back</button>
+                <button type="button" onClick={handleBack} className={btnSecondaryCls}>← Back</button>
                 <button
                   type="button"
                   disabled={createPlans.isPending || isReadOnly}

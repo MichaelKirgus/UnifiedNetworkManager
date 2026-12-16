@@ -90,7 +90,7 @@ export function PlansCenter() {
       >
         <ListChecks className="h-5 w-5" />
         {activeCount > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-info px-1 text-[10px] font-bold leading-none text-white">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-info px-1 text-xs font-bold leading-none text-white">
             {activeCount > 99 ? '99+' : activeCount}
           </span>
         )}
@@ -138,7 +138,7 @@ export function PlansCenter() {
                     <p className="truncate text-sm font-medium capitalize text-foreground" title={p.intentActionId}>
                       {p.intentActionId}
                     </p>
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-faint">
+                    <div className="mt-1 flex items-center gap-2 text-xs text-faint">
                       <span className="capitalize">{p.status}</span>
                       {(p.status === 'executing' || p.status === 'succeeded' || p.status === 'failed') && total > 0 && (
                         <span className="tabular-nums text-secondary">
@@ -158,7 +158,7 @@ export function PlansCenter() {
 
           {/* Footer hint — the green tick is explained once, quietly. */}
           {rows.some((p) => p.status === 'succeeded') && (
-            <div className={clsx('border-t border-border px-3 py-1.5 text-[11px] text-faint')}>
+            <div className={clsx('border-t border-border px-3 py-1.5 text-xs text-faint')}>
               Recently finished plans stay listed for a few minutes, then disappear on their own.
             </div>
           )}

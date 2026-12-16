@@ -35,7 +35,7 @@ export function MetricView({
 function MetricText({ descriptor, value }: { descriptor: MetricDescriptor; value?: unknown }) {
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
-      <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+      <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
       <p className="mt-1 text-2xl font-semibold text-foreground">{formatValue(value, descriptor.unit, descriptor.format)}</p>
     </div>
   );
@@ -61,7 +61,7 @@ function Gauge({ descriptor, value }: { descriptor: MetricDescriptor; value?: un
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
       <div className="flex items-baseline justify-between">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
         <p className="text-lg font-semibold text-foreground">{valueText}</p>
       </div>
       <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted">
@@ -70,7 +70,7 @@ function Gauge({ descriptor, value }: { descriptor: MetricDescriptor; value?: un
           style={{ width: `${pct}%`, backgroundColor: color }}
         />
       </div>
-      <div className="mt-1 flex justify-between text-[10px] text-faint">
+      <div className="mt-1 flex justify-between text-xs text-faint">
         <span>{formatValue(min, descriptor.unit, descriptor.format)}</span>
         <span>{formatValue(max, descriptor.unit, descriptor.format)}</span>
       </div>
@@ -89,7 +89,7 @@ function Plot({
   if (points.length === 0) {
     return (
       <div className="rounded-md border border-border bg-card p-4 shadow-sm">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
         <p className="mt-1 text-sm text-faint">No history yet</p>
       </div>
     );
@@ -116,7 +116,7 @@ function Plot({
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
       <div className="flex items-baseline justify-between">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
         <p className="text-lg font-semibold text-foreground">
           {formatValue(points[points.length - 1].value, descriptor.unit, descriptor.format)}
         </p>
@@ -124,7 +124,7 @@ function Plot({
       <svg viewBox={`0 0 ${width} ${height}`} className="mt-3 h-20 w-full" preserveAspectRatio="none">
         <path d={path} fill="none" stroke={color} strokeWidth={2} />
       </svg>
-      <div className="mt-1 flex justify-between text-[10px] text-faint">
+      <div className="mt-1 flex justify-between text-xs text-faint">
         <span>{formatValue(min, descriptor.unit, descriptor.format)}</span>
         <span>{formatValue(max, descriptor.unit, descriptor.format)}</span>
       </div>
@@ -151,8 +151,8 @@ function MetricTable({ descriptor, value }: { descriptor: MetricDescriptor; valu
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
       <div className="flex items-baseline justify-between">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
-        {hasRows && <p className="text-[11px] text-faint">{isMap ? mapRows.length : arrayRows.length} rows</p>}
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
+        {hasRows && <p className="text-xs text-faint">{isMap ? mapRows.length : arrayRows.length} rows</p>}
       </div>
       {!hasRows ? (
         <p className="mt-1 text-sm text-faint">No rows</p>
@@ -161,7 +161,7 @@ function MetricTable({ descriptor, value }: { descriptor: MetricDescriptor; valu
           <table className="w-full text-sm">
             {columns.length > 0 && (
               <thead className="sticky top-0 bg-card">
-                <tr className="text-left text-[11px] uppercase tracking-wide text-faint">
+                <tr className="text-left text-xs uppercase tracking-wide text-faint">
                   {isMap && <th className="pb-1 pr-3 font-medium">Name</th>}
                   {columns.map((c) => (
                     <th key={c} className="pb-1 pl-3 text-right font-medium">

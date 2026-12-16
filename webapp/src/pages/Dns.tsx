@@ -10,6 +10,7 @@ import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, DnsRow } from '../api/client';
+import { bannerInfoCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
 /** Canonical intent ids the dns-capable plugins advertise (plugin-sdk). */
 const INTENT_DELETE = 'dns.delete';
@@ -169,7 +170,7 @@ function EditDnsIpsDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={() => onSave(items)}
@@ -189,10 +190,10 @@ function EditDnsIpsDialog({
           <li key={ip} className="flex items-center justify-between rounded border border-border bg-card px-2 py-1 text-sm">
             <span className="font-mono">{ip}</span>
             <span className="flex items-center gap-2">
-              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-[10px]', ipType(ip) === 'A' ? 'bg-muted text-secondary' : 'bg-info/20 text-info-fg')}>{ipType(ip)}</span>
+              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-xs', ipType(ip) === 'A' ? 'bg-muted text-secondary' : 'bg-info/20 text-info-fg')}>{ipType(ip)}</span>
               {member.ips.includes(ip)
                 ? <button type="button" aria-label={`Remove ${ip}`} onClick={() => setItems((prev) => prev.filter((x) => x !== ip))} className="rounded p-0.5 text-danger-fg hover:bg-muted"><X size={13} /></button>
-                : <span className="text-[10px] uppercase tracking-wide text-success-fg">new</span>}
+                : <span className="text-xs uppercase tracking-wide text-success-fg">new</span>}
             </span>
           </li>
         ))}
@@ -204,7 +205,7 @@ function EditDnsIpsDialog({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') addDraft(); }}
           placeholder="Add address, e.g. 10.0.0.5 or fd00::5"
-          className={clsx('flex-1 rounded-md border bg-background px-2 py-1.5 font-mono text-sm', draftError ? 'border-danger-border' : 'border-border')}
+          className={clsx('flex-1 font-mono', draftError ? fieldErrorCls : fieldCls)}
         />
         <button type="button" onClick={addDraft} disabled={!draft.trim() || !!draftError || items.includes(draft.trim())} className={clsx('rounded-md border border-border p-1.5 text-faint hover:bg-muted', (!draft.trim() || !!draftError) && 'cursor-not-allowed opacity-40')}><Plus size={14} /></button>
       </div>
@@ -243,7 +244,7 @@ function RenameDnsDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={() => onRename(normalized)}
@@ -264,7 +265,7 @@ function RenameDnsDialog({
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && changed && !error) onRename(normalized); }}
         autoFocus
-        className={clsx('w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', error ? 'border-danger-border' : 'border-border')}
+        className={clsx('font-mono', error ? fieldErrorCls : fieldCls)}
       />
       {error && <p className="mt-1 text-xs text-danger-fg">{error}</p>}
     </DialogShell>
@@ -692,7 +693,7 @@ export default function Dns() {
           <button
             type="button"
             onClick={() => navigate('/dns/rollout', { state: { from: '/dns' } })}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Globe2 className="h-4 w-4" /> Roll out DNS entry
           </button>
@@ -718,7 +719,7 @@ export default function Dns() {
       )}
 
       {Object.keys(pendingPlans).length > 0 && (
-        <div className="mb-3 flex items-center gap-2 rounded-md border border-info-border bg-info px-3 py-2 text-sm text-info-fg">
+        <div className={`mb-3 text-info-fg ${bannerInfoCls}`}>
           <Loader2 className="h-4 w-4 animate-spin" />
           Waiting for plan execution to settle — the table refreshes automatically.
         </div>

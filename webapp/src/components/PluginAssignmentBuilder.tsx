@@ -7,6 +7,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { allowedSecretTypes, api, CredentialSlotDescriptor, DevicePluginAssignmentInput, Plugin, Secret, pluginIconUrl } from '../api/client';
 import { newId } from '../utils/uuid';
 import { isDeviceAssignablePlugin, PluginCatalogPicker } from './PluginCatalogPicker';
+import { btnPrimaryCls, btnSecondaryCls } from './styles';
 
 interface RowState {
   /** Stable key for drag & drop (unique per row, independent of the plugin pick). */
@@ -44,7 +45,7 @@ function SelectedPluginCard({ plugin, onReopen }: { plugin: Plugin; onReopen: ()
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-1.5">
           <span className="truncate text-sm font-medium text-secondary">{plugin.name}</span>
-          <span className="shrink-0 font-mono text-[10px] text-faint">v{plugin.version}</span>
+          <span className="shrink-0 font-mono text-xs text-faint">v{plugin.version}</span>
         </span>
         {plugin.description ? (
           <span className="mt-0.5 line-clamp-1 block text-xs leading-snug text-muted-foreground">{plugin.description}</span>
@@ -160,7 +161,7 @@ function SortablePluginRow({
               Credentials{requiredTypes.length > 0 ? ` (${requiredTypes.join(' | ')})` : ''}
             </label>
             <select
-              className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+              className="w-full rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
               value={row.secretId}
               onChange={(e) => onUpdate({ secretId: e.target.value })}
             >
@@ -202,7 +203,7 @@ function SortablePluginRow({
                 {!slot.required && <span className="ml-1 font-normal text-faint">optional</span>}
               </label>
               <select
-                className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
                 value={row.slotSecrets[slot.name] ?? ''}
                 onChange={(e) => onSlotSecret(slot.name, e.target.value)}
               >
@@ -447,7 +448,7 @@ export const PluginAssignmentBuilder = forwardRef<PluginAssignmentBuilderHandle,
           type="button"
           onClick={() => setRows((rs) => [...rs, emptyRow()])}
           disabled={availablePlugins.length === 0 || usedPluginIds.size >= availablePlugins.length}
-          className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40"
+          className={btnSecondaryCls}
         >
           <Plus className="h-4 w-4" />
           Add plugin
@@ -456,7 +457,7 @@ export const PluginAssignmentBuilder = forwardRef<PluginAssignmentBuilderHandle,
           <button
             type="submit"
             disabled={busy}
-            className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {busy ? 'Saving…' : submitLabel}
           </button>

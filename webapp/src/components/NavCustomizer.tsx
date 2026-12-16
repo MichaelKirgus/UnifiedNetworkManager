@@ -7,6 +7,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { GripVertical, RotateCcw, X } from 'lucide-react';
 import { api, type NavPreferences } from '../api/client';
 import { orderedNavItems, type NavItem } from './navItems';
+import { btnIconCls } from './styles';
 
 interface Props {
   /** Permission-visible nav items (already in the user's current order). */
@@ -151,7 +152,7 @@ export function NavCustomizer({ items, initialOrder, initialHidden, onClose }: P
           >
             <RotateCcw className="h-3.5 w-3.5" /> Reset
           </button>
-          <button type="button" onClick={onClose} aria-label="Close" title="Close" className="rounded-md p-1 text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} aria-label="Close" title="Close" className={btnIconCls}>
             <X className="h-4 w-4" />
           </button>
         </div>

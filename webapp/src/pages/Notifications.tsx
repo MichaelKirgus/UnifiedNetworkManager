@@ -12,6 +12,7 @@ import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
 import { api, Notification, NotificationSeverity, NotificationSource } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { btnIconCls, btnPrimaryCls } from '../components/styles';
 
 /**
  * Full notification center — every row (all statuses) with filters: status,
@@ -244,7 +245,7 @@ export default function Notifications() {
               title="Mark as seen"
               aria-label="Mark as seen"
               onClick={() => ackMut.mutate([n.id])}
-              className="rounded p-1.5 text-faint hover:bg-muted hover:text-secondary"
+              className={btnIconCls}
             >
               <CheckCheck className="h-4 w-4" />
             </button>
@@ -315,24 +316,24 @@ export default function Notifications() {
 
         {/* Filter bar */}
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             {STATUSES.map((s) => (
               <option key={s.value} value={s.value}>{s.label}</option>
             ))}
           </select>
-          <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All severities</option>
             {SEVERITIES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
-          <select value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All sources</option>
             {SOURCES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All devices</option>
             {devices.map((d) => (
               <option key={d.id} value={d.id}>{d.name}</option>
@@ -343,7 +344,7 @@ export default function Notifications() {
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}
             placeholder="Search title or message…"
-            className="w-64 rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+            className="w-64 rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
           />
         </div>
 
@@ -472,7 +473,7 @@ function VisibilitySettings({ onDone }: { onDone: () => void }) {
           type="button"
           onClick={() => saveMut.mutate(visibility)}
           disabled={saveMut.isPending || !draft}
-          className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+          className={btnPrimaryCls}
         >
           {saveMut.isPending ? 'Saving…' : 'Save settings'}
         </button>

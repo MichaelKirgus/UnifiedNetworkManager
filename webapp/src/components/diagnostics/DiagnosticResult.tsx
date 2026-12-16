@@ -18,6 +18,7 @@ import type {
   DiagnosticsTestType,
 } from '../../api/client';
 import { STATUS_LABELS, formatByteCount, formatDurationMs, formatLatencyMs } from './format';
+import { bannerDangerCls, btnSecondaryCls } from '../styles';
 
 export interface DiagnosticResultProps {
   testType: DiagnosticsTestType;
@@ -33,7 +34,7 @@ export interface DiagnosticResultProps {
 /** Danger banner for run failure text — the same tokens the forms use. */
 function ErrorBanner({ text }: { text: string }) {
   return (
-    <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+    <div className={`text-danger-fg ${bannerDangerCls}`}>
       {text}
     </div>
   );
@@ -43,7 +44,7 @@ function ErrorBanner({ text }: { text: string }) {
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
-      <dt className="text-xs uppercase tracking-wide text-faint">{label}</dt>
+      <dt className="text-xs uppercase tracking-wide text-secondary">{label}</dt>
       <dd className="text-foreground">{children}</dd>
     </div>
   );
@@ -202,7 +203,7 @@ function CapturePanel({
       </dl>
       {result.topTalkers.length > 0 && (
         <div className="space-y-1">
-          <p className="text-xs uppercase tracking-wide text-faint">Top talkers</p>
+          <p className="text-xs uppercase tracking-wide text-secondary">Top talkers</p>
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border text-xs uppercase tracking-wide text-faint">
@@ -223,7 +224,7 @@ function CapturePanel({
       )}
       {result.protocols.length > 0 && (
         <div className="space-y-1">
-          <p className="text-xs uppercase tracking-wide text-faint">Protocols</p>
+          <p className="text-xs uppercase tracking-wide text-secondary">Protocols</p>
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border text-xs uppercase tracking-wide text-faint">
@@ -246,7 +247,7 @@ function CapturePanel({
         <button
           type="button"
           onClick={onDownloadArtifact}
-          className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted"
+          className={btnSecondaryCls}
         >
           Download pcap
         </button>

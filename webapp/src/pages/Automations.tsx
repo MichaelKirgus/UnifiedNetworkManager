@@ -9,6 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { useTimeFormat } from '../utils/time';
 import RuleBuilderDialog from './RuleBuilderDialog';
+import { btnPrimaryCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 
 /** Dry-run result panel — what a manual apply would do, per simulated firing. */
 function DryRunResults({ firings }: { firings: SimulatedFiring[] }) {
@@ -122,7 +123,7 @@ const TRIGGER_CHIP: Record<AutomationTriggerBlock['type'], string> = {
 function RunHistory({ runs, loading, formatDateTime }: { runs: AutomationRun[]; loading: boolean; formatDateTime: (iso: string) => string }) {
   return (
     <div className="px-4 py-2">
-      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Recent runs</div>
+      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Recent runs</div>
       {loading ? (
         <div className="text-sm text-faint">Loading…</div>
       ) : runs.length === 0 ? (
@@ -404,7 +405,7 @@ export default function Automations() {
     <Layout
       title="Actions & Schedules"
       actions={canWrite ? (
-        <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+        <button type="button" onClick={openCreate} className={btnPrimaryCls}>
           <Plus className="h-4 w-4" /> New Rule
         </button>
       ) : undefined}
@@ -424,10 +425,10 @@ export default function Automations() {
               <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-secondary hover:bg-muted/50">Templates — start from a ready-made rule (built-in + plugin-advertised)</summary>
               <div className="grid grid-cols-1 gap-2 border-t border-border p-3 md:grid-cols-2 xl:grid-cols-3">
                 {templatesQuery.data.templates.map((t) => (
-                  <button key={`${t.source}:${t.id}`} type="button" onClick={() => openFromTemplate(t)} className="rounded-md border border-border bg-muted/30 p-3 text-left hover:border-focus-ring hover:bg-muted/60">
+                  <button key={`${t.source}:${t.id}`} type="button" onClick={() => openFromTemplate(t)} className={btnSecondaryCls}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-foreground">{t.name}</span>
-                      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint">{t.sourceName}</span>
+                      <span className={`shrink-0 ${chipNeutralCls}`}>{t.sourceName}</span>
                     </div>
                     {t.description && <p className="mt-1 line-clamp-3 text-xs text-secondary">{t.description}</p>}
                   </button>

@@ -5,6 +5,7 @@ import { useTablePrefs } from './useTablePrefs';
 import { LoadingBar } from './LoadingBar';
 import { ALL_PAGES } from './useServerTable';
 import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
+import { btnSecondaryCls } from './styles';
 
 /** Context handed to `expandable.renderChild` for one child row. The page uses
  * this to build a FULL `<tr>` (one cell per visible column) so expanded children
@@ -783,7 +784,7 @@ export function DataTable<T>({
             onChange={(e) => updateSearch(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label="Quick search rows"
-            className="w-full rounded-md border border-border py-1 pl-7 pr-2 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+            className="w-full rounded-md border border-strong py-1 pl-7 pr-2 text-xs text-secondary focus:border-focus-ring focus:outline-none"
           />
         </div>
         )}
@@ -807,7 +808,7 @@ export function DataTable<T>({
           <Filter className="h-3.5 w-3.5" />
           Filter
           {(activeFilterCols.length + activeServerFilterCols.length) > 0 && (
-            <span className="rounded-full bg-primary-hover px-1.5 text-[10px] font-semibold leading-4 text-white">{activeFilterCols.length + activeServerFilterCols.length}</span>
+            <span className="rounded-full bg-primary-hover px-1.5 text-xs font-semibold leading-4 text-white">{activeFilterCols.length + activeServerFilterCols.length}</span>
           )}
         </button>
         )}
@@ -842,7 +843,7 @@ export function DataTable<T>({
           aria-expanded={menuOpen}
           aria-label="Toggle visible columns"
           title="Columns"
-          className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+          className={btnSecondaryCls}
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />
           Columns
@@ -854,7 +855,7 @@ export function DataTable<T>({
               aria-haspopup="true"
               aria-expanded={exportOpen}
               title="Export the current view as CSV or JSON"
-              className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+              className={btnSecondaryCls}
             >
               <Download className="h-3.5 w-3.5" />
               Export
@@ -864,7 +865,7 @@ export function DataTable<T>({
               // abspos child of a flex row is vertically CENTERED on it and gets
               // clipped by anything with overflow hidden.
               <div className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-border bg-card p-1 shadow-lg">
-                <p className="px-1.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-faint">
+                <p className="px-1.5 pb-1 pt-0.5 text-xs font-semibold uppercase tracking-wide text-faint">
                   Export {viewRows.length} row{viewRows.length === 1 ? '' : 's'} ({serverMode ? 'this page only' : 'current view'})
                 </p>
                 <button type="button" onClick={() => handleExport('csv')} className="block w-full rounded px-1.5 py-1 text-left text-sm text-secondary hover:bg-background">
@@ -880,7 +881,7 @@ export function DataTable<T>({
         {menuOpen && (
           // top-full: open below the toolbar (see export menu note above).
           <div className="absolute right-3 top-full z-20 mt-1 w-52 rounded-md border border-border bg-card p-2 shadow-lg">
-            <p className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Visible columns</p>
+            <p className="mb-1 px-1 text-xs font-semibold uppercase tracking-wide text-faint">Visible columns</p>
             {columns.map((col) => {
               // Effective state — a `hiddenByDefault` column reads as unchecked
               // even before the user has customized anything.
@@ -1078,7 +1079,7 @@ export function DataTable<T>({
                         className="group flex w-full items-center gap-1.5 text-left"
                       >
                         <span className="truncate">{col.header}</span>
-                        <span aria-hidden="true" className={clsx('text-[10px] leading-none', active ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
+                        <span aria-hidden="true" className={clsx('text-xs leading-none', active ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
                           {active === 'asc' ? '▲' : active === 'desc' ? '▼' : '↕'}
                         </span>
                       </button>
@@ -1119,7 +1120,7 @@ export function DataTable<T>({
                           onChange={(e) => setColFilters((f) => ({ ...f, [col.key]: e.target.value }))}
                           placeholder={`Filter ${col.header.toLowerCase()}`}
                           aria-label={`Filter by ${col.header}`}
-                          className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                          className="w-full rounded border border-strong px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                         />
                       ) : (
                         <span />
@@ -1143,7 +1144,7 @@ export function DataTable<T>({
                           onChange={(e) => updateServerFilter(col.key, e.target.value)}
                           placeholder={`Filter ${col.header.toLowerCase()}`}
                           aria-label={`Filter by ${col.header} (applied on the server)`}
-                          className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                          className="w-full rounded border border-strong px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                         />
                       ) : (
                         <span />
@@ -1252,7 +1253,7 @@ export function DataTable<T>({
                   value={serverPagination.pageSize}
                   onChange={(e) => serverPagination.onPageSizeChange?.(Number(e.target.value))}
                   aria-label="Rows per page"
-                  className="rounded-md border border-border bg-background px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                  className="rounded-md border border-strong bg-transparent px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                 >
                   {(serverPagination.pageSizeOptions ?? [...tablePageSizeOptions, ALL_PAGES]).map((n) => (
                     <option key={n} value={n}>{n === 0 ? 'All' : n}</option>

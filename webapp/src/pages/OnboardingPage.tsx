@@ -9,6 +9,7 @@ import { TimePreferencesCard } from '../components/TimePreferencesCard';
 import { useTimeFormat } from '../utils/time';
 import { api, BackupEntry, BackupManifest, SectionMergeReport, TotpEnrollment } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, fieldCls } from '../components/styles';
 
 /**
  * First-run setup wizard for the initial admin account.
@@ -263,7 +264,7 @@ export default function OnboardingPage() {
             ) : (
               <>
                 {pwError && (
-                  <div className="mt-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{pwError}</div>
+                  <div className={`mt-3 text-danger-fg ${bannerDangerCls}`}>{pwError}</div>
                 )}
 
                 <form className="mt-4 space-y-3" onSubmit={handlePasswordSubmit}>
@@ -271,7 +272,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">Current password</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
                       autoComplete="current-password"
@@ -282,7 +283,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">New password (min 8 chars)</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       autoComplete="new-password"
@@ -292,7 +293,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">Confirm new password</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={confirmNew}
                       onChange={(e) => setConfirmNew(e.target.value)}
                       autoComplete="new-password"
@@ -301,7 +302,7 @@ export default function OnboardingPage() {
                   <button
                     type="submit"
                     disabled={changePassword.isPending || !currentPassword || newPassword.length < 8 || newPassword !== confirmNew}
-                    className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     {changePassword.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                     Set password
@@ -333,7 +334,7 @@ export default function OnboardingPage() {
                     type="button"
                     disabled={enrollTotp.isPending}
                     onClick={() => enrollTotp.mutate()}
-                    className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     {enrollTotp.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                     Enroll authenticator app (TOTP) — show QR code
@@ -359,7 +360,7 @@ export default function OnboardingPage() {
                           type="button"
                           disabled={confirmTotp.isPending || totpCode.length !== 6}
                           onClick={() => confirmTotp.mutate()}
-                          className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                          className={btnPrimaryCls}
                         >
                           {confirmTotp.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                           Confirm code
@@ -370,7 +371,7 @@ export default function OnboardingPage() {
                 )}
 
                 {totpError && (
-                  <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{totpError}</div>
+                  <div className={`text-danger-fg ${bannerDangerCls}`}>{totpError}</div>
                 )}
 
                 {/* Passkey path */}
@@ -388,7 +389,7 @@ export default function OnboardingPage() {
             type="button"
             disabled={!securityComplete || completeOnboarding.isPending}
             onClick={() => setStep(1)}
-            className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             Continue <ArrowRight className="h-4 w-4" />
           </button>
@@ -413,7 +414,7 @@ export default function OnboardingPage() {
                 <input
                   type="text"
                   maxLength={64}
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                   value={instanceName}
                   onChange={(e) => {
                     setInstanceName(e.target.value);
@@ -425,7 +426,7 @@ export default function OnboardingPage() {
                 <button
                   type="submit"
                   disabled={saveName.isPending || !instanceName.trim()}
-                  className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   {saveName.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   Save & continue
@@ -443,7 +444,7 @@ export default function OnboardingPage() {
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover"
+                className={btnPrimaryCls}
               >
                 Continue <ArrowRight className="h-4 w-4" />
               </button>
@@ -500,7 +501,7 @@ export default function OnboardingPage() {
               <button
                 type="button"
                 onClick={() => setStep(3)}
-                className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 Continue <ArrowRight className="h-4 w-4" />
               </button>
@@ -547,7 +548,7 @@ export default function OnboardingPage() {
                       type="button"
                       disabled={stageUpload.isPending || !hasBackupPermission}
                       onClick={() => fileInputRef.current?.click()}
-                      className="flex items-center gap-2 rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50"
+                      className={btnSecondaryCls}
                     >
                       <Upload className="h-4 w-4" />
                       {stageUpload.isPending ? 'Reading archive…' : 'Choose a .unmbak.gz file'}
@@ -620,11 +621,11 @@ export default function OnboardingPage() {
                             className="accent-[var(--color-primary)]"
                           />
                           <span className="font-medium text-secondary">{b.name}</span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-faint">{b.scope}</span>
+                          <span className={chipNeutralCls}>{b.scope}</span>
                           <span className="text-xs tabular-nums text-faint">{(Number(b.sizeBytes) / 1024).toFixed(0)} KiB</span>
                           <span className="text-xs text-faint">{formatDateTime(b.createdAt)}</span>
                           {b.source === 'repo' && b.providerName ? (
-                            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-faint">{b.providerName}</span>
+                            <span className={chipNeutralCls}>{b.providerName}</span>
                           ) : null}
                         </label>
                       );
@@ -634,7 +635,7 @@ export default function OnboardingPage() {
               )}
 
               {restoreError && (
-                <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{restoreError}</div>
+                <div className={`text-danger-fg ${bannerDangerCls}`}>{restoreError}</div>
               )}
 
               <div className="flex items-center gap-4">
@@ -644,7 +645,7 @@ export default function OnboardingPage() {
                     applyRestore.isPending || !hasBackupPermission || restoreSource === 'none' || selectedSections.size === 0
                   }
                   onClick={() => applyRestore.mutate()}
-                  className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   {applyRestore.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   Apply restore
@@ -687,7 +688,7 @@ export default function OnboardingPage() {
                 <select
                   value={autoInterval}
                   onChange={(e) => setAutoInterval(Number(e.target.value))}
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className={fieldCls}
                 >
                   <option value={60}>Every hour</option>
                   <option value={360}>Every 6 hours</option>
@@ -730,7 +731,7 @@ export default function OnboardingPage() {
                     <select
                       value={autoProviderId}
                       onChange={(e) => setAutoProviderId(e.target.value)}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className={fieldCls}
                     >
                       <option value="">Choose an instance…</option>
                       {(providersQuery.data?.providers ?? []).filter((p) => p.online).map((p) => (
@@ -750,7 +751,7 @@ export default function OnboardingPage() {
               type="button"
               disabled={saveAutoBackup.isPending || (autoEnabled && autoDestination === 'repo' && !autoProviderId)}
               onClick={() => saveAutoBackup.mutate()}
-              className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saveAutoBackup.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               Save &amp; continue
@@ -777,7 +778,7 @@ export default function OnboardingPage() {
               type="button"
               onClick={() => finishAndExit('/devices?new=1')}
               disabled={completeOnboarding.isPending}
-              className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Server className="h-4 w-4" /> Register a device now
             </button>
@@ -815,7 +816,7 @@ export default function OnboardingPage() {
             type="button"
             onClick={() => finishAndExit('/')}
             disabled={completeOnboarding.isPending}
-            className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {completeOnboarding.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             Go to dashboard <ArrowRight className="h-4 w-4" />

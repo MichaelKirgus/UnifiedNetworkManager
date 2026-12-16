@@ -5,6 +5,7 @@ import { api, FlowMapInternationalPair, FlowMapNationalPair, MapBasemapFeature }
 import { can } from '../auth/permissions';
 import { formatBytes } from './formatMetric';
 import { LoadingBar } from './LoadingBar';
+import { btnPrimaryCls } from './styles';
 
 /**
  * WorldTrafficMap — world map of flow traffic (Flows page "Map" tab). No
@@ -345,17 +346,17 @@ export function WorldTrafficMap({ from, to, siteId, onLoadingChange }: {
 
       {/* Local filters — scope, minimum size, top-N. Global range/site stay above. */}
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <select className="rounded-md border border-border px-2 py-1" value={scope} onChange={(e) => setScope(e.target.value as Scope)} title="Traffic scope">
+        <select className="rounded-md border border-strong px-2 py-1" value={scope} onChange={(e) => setScope(e.target.value as Scope)} title="Traffic scope">
           <option value="all">All traffic</option>
           <option value="international">International only</option>
           <option value="national">National only</option>
         </select>
-        <select className="rounded-md border border-border px-2 py-1" value={minBytes} onChange={(e) => setMinBytes(Number(e.target.value))} title="Minimum pair size">
+        <select className="rounded-md border border-strong px-2 py-1" value={minBytes} onChange={(e) => setMinBytes(Number(e.target.value))} title="Minimum pair size">
           {MIN_BYTES_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>
-        <select className="rounded-md border border-border px-2 py-1" value={topN} onChange={(e) => setTopN(Number(e.target.value))} title="Number of pairs shown">
+        <select className="rounded-md border border-strong px-2 py-1" value={topN} onChange={(e) => setTopN(Number(e.target.value))} title="Number of pairs shown">
           {[10, 25, 50].map((n) => (
             <option key={n} value={n}>Top {n}</option>
           ))}
@@ -377,7 +378,7 @@ export function WorldTrafficMap({ from, to, siteId, onLoadingChange }: {
             <p className="max-w-lg text-center text-xs text-secondary">{basemapQuery.data.lastError}</p>
           )}
           {!building && can('system:write') && (
-            <button type="button" onClick={fetchNow} className="mt-1 flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={fetchNow} className={`mt-1 ${btnPrimaryCls}`}>
               <Download size={12} /> Fetch map now
             </button>
           )}
@@ -495,7 +496,7 @@ export function WorldTrafficMap({ from, to, siteId, onLoadingChange }: {
 
           {/* Data notes — pairs that could not be placed on the map. */}
           {(skippedIntl > 0 || skippedNat > 0 || (mapQuery.data?.unplacedInternationalBytes ?? 0) > 0) && hasMap && (
-            <div className="absolute bottom-2 left-2 rounded-md border border-border bg-card/95 px-3 py-1.5 text-[11px] text-secondary">
+            <div className="absolute bottom-2 left-2 rounded-md border border-border bg-card/95 px-3 py-1.5 text-xs text-secondary">
               {skippedIntl > 0 && <span>{skippedIntl} international pair(s) without map data · </span>}
               {skippedNat > 0 && <span>{skippedNat} national pair(s) with unplaced sites · </span>}
               {(mapQuery.data?.unplacedInternationalBytes ?? 0) > 0 && (

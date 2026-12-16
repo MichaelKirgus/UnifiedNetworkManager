@@ -6,6 +6,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceScopeEditor } from '../components/DeviceScopeEditor';
 import { api, Role, DeviceScope } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls } from '../components/styles';
 
 const emptyRole = { name: '', description: '' };
 
@@ -128,7 +129,7 @@ export default function Roles() {
                   type="button"
                   aria-label={`Edit ${row.name}`}
                   title="Edit role"
-                  className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                  className={btnIconCls}
                   onClick={() => openEdit(row)}
                 >
                   <Pencil className="h-4 w-4" />
@@ -160,7 +161,7 @@ export default function Roles() {
           <button
             type="button"
             onClick={() => setShowForm(true)}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Plus className="h-4 w-4" /> New role
           </button>
@@ -169,7 +170,7 @@ export default function Roles() {
     >
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* Inline create/edit panel */}
@@ -177,7 +178,7 @@ export default function Roles() {
         <div className="mb-4 rounded-md border border-border bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-foreground">{editingName ? `Edit role — ${editingName}` : 'New role'}</h2>
-            <button type="button" aria-label="Close form" onClick={resetForm} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label="Close form" onClick={resetForm} className={btnIconCls}>
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -243,7 +244,7 @@ export default function Roles() {
                 <button
                   type="submit"
                   disabled={createRole.isPending || updateRole.isPending}
-                  className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   {editingName ? 'Save changes' : 'Create role'}
                 </button>

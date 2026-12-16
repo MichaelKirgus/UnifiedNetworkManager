@@ -8,6 +8,7 @@ import { ClockSyncDialog } from '../components/ClockSyncDialog';
 import { api } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { btnPrimaryCls, chipNeutralCls } from '../components/styles';
 
 /** The `system.deviceTime` blob a plugin emits (telemetry or live probe). */
 interface ProbeDeviceTime {
@@ -370,7 +371,7 @@ export default function Time() {
       render: (row) => (
         <div className="flex flex-col">
           <span className="font-medium text-foreground">{row.name}</span>
-          <span className="font-mono text-[11px] text-faint">{row.managementAddress}</span>
+          <span className="font-mono text-xs text-faint">{row.managementAddress}</span>
         </div>
       ),
     },
@@ -388,7 +389,7 @@ export default function Time() {
             ) : (
               <span className="font-mono text-sm tabular-nums">{time}</span>
             )}
-            {date && <span className="font-mono text-[10px] text-faint">{date}</span>}
+            {date && <span className="font-mono text-xs text-faint">{date}</span>}
             {row.live && (
               <span title="Live probe (< 15 s old)" className="h-1.5 w-1.5 shrink-0 rounded-full bg-success-fg" />
             )}
@@ -403,7 +404,7 @@ export default function Time() {
       exportValue: (row) => row.timezone ?? (row.utcOffsetMinutes !== null ? fmtOffset(row.utcOffsetMinutes) : ''),
       render: (row) =>
         row.timezone ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-secondary">{row.timezone}</span>
+          <span className={chipNeutralCls}>{row.timezone}</span>
         ) : row.utcOffsetMinutes !== null ? (
           <span className="font-mono text-xs text-secondary" title="Fixed offset — no IANA zone reported">
             {fmtOffset(row.utcOffsetMinutes)} fixed
@@ -462,7 +463,7 @@ export default function Time() {
         return (
           <div className="flex flex-col" title={ref ? `Reference ID: ${ref}` : undefined}>
             <span className="font-mono text-xs tabular-nums">{stratumLabel(row.ntpStratum)}</span>
-            {ref && <span className="truncate font-mono text-[10px] text-faint">{ref}</span>}
+            {ref && <span className="truncate font-mono text-xs text-faint">{ref}</span>}
           </div>
         );
       },
@@ -523,7 +524,7 @@ export default function Time() {
             UNM clock
           </span>
           <span className="font-mono text-base tabular-nums text-foreground">{formatTime(nowMs)}</span>
-          <span className="font-mono text-[11px] text-faint">{formatDate(nowMs)}</span>
+          <span className="font-mono text-xs text-faint">{formatDate(nowMs)}</span>
           <span className="ml-auto flex items-center gap-3 text-xs text-secondary">
             <span>{availableCount} of {rows.length} devices reporting</span>
             <span className="text-success-fg">{ahead} ahead</span>
@@ -539,7 +540,7 @@ export default function Time() {
               type="button"
               onClick={() => setClockSyncOpen(true)}
               title="Re-trigger native NTP or push a specific time/timezone on the selected devices"
-              className="flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-primary-hover"
+              className={`shrink-0 ${btnPrimaryCls}`}
             >
               <RefreshCw size={13} />
               Re-sync devices
@@ -588,7 +589,7 @@ export default function Time() {
                     {r.server}{r.port && r.port !== 123 ? `:${r.port}` : ''}
                   </span>
                   <span className="w-24 shrink-0 font-mono text-faint">{stratumLabel(r.stratum ?? null)}</span>
-                  <span className="min-w-0 flex-1 truncate text-right font-mono text-[10px] text-faint" title={r.timeUtc ?? undefined}>
+                  <span className="min-w-0 flex-1 truncate text-right font-mono text-xs text-faint" title={r.timeUtc ?? undefined}>
                     {r.referenceId ? `ref ${r.referenceId}` : ''}
                   </span>
                   <span className="w-24 shrink-0 text-right">
@@ -669,7 +670,7 @@ export default function Time() {
               {spanOpen && (
                 <div className="flex min-h-0 flex-1 flex-col border-t border-border p-4">
                   {/* Legend: color scale + direction hint. */}
-                  <div className="mb-3 flex shrink-0 items-center gap-4 text-[11px] text-secondary">
+                  <div className="mb-3 flex shrink-0 items-center gap-4 text-xs text-secondary">
                     <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-status-ok" /> &lt; 1 s</span>
                     <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-status-warn" /> &lt; 1 min</span>
                     <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-status-critical" /> ≥ 1 min</span>
@@ -683,7 +684,7 @@ export default function Time() {
                       {ticks.map((v) => (
                         <span
                           key={v}
-                          className="absolute -translate-x-1/2 font-mono text-[10px] tabular-nums text-faint"
+                          className="absolute -translate-x-1/2 font-mono text-xs tabular-nums text-faint"
                           style={{ left: `${50 + (v / span.halfMs) * 50}%` }}
                         >
                           {fmtDrift(v)}
@@ -733,7 +734,7 @@ export default function Time() {
                                 />
                               </>
                             ) : (
-                              <span className="absolute inset-y-0 left-1/2 -translate-x-1/2 text-[10px] leading-4 text-faint">no clock data</span>
+                              <span className="absolute inset-y-0 left-1/2 -translate-x-1/2 text-xs leading-4 text-faint">no clock data</span>
                             )}
                           </div>
                           <div className={clsx('w-[92px] shrink-0 text-right font-mono text-xs tabular-nums transition-opacity duration-150', dimmed && 'opacity-30')}>

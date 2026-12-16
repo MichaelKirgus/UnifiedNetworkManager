@@ -7,6 +7,7 @@ import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { ChevronDown, ChevronRight, Download, Layers, RotateCcw, Save, Settings2, Upload, X } from 'lucide-react';
 import { COUNTRIES, countryName } from '../utils/countries';
+import { btnPrimaryCls, btnSecondaryCls, chipWarningCls } from '../components/styles';
 
 /** Compact duration for seconds values ("1 h" / "30 min"). */
 function fmtSeconds(s: number): string {
@@ -135,7 +136,7 @@ function SettingEditor({
           value={draft}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-72 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-72 rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">Auto — built-in / first online instance</option>
           {providers.map((p) => (
@@ -151,7 +152,7 @@ function SettingEditor({
               type="button"
               onClick={() => onSave(draft)}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Save className="h-4 w-4" />
               {saving ? 'Saving…' : 'Save'}
@@ -160,7 +161,7 @@ function SettingEditor({
               type="button"
               onClick={() => setDraft(String(setting.value))}
               disabled={saving}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               <X className="h-4 w-4" />
               Cancel
@@ -184,7 +185,7 @@ function SettingEditor({
           value={draft}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-96 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-96 rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">All sites</option>
           {sites.map((s) => (
@@ -200,7 +201,7 @@ function SettingEditor({
               type="button"
               onClick={() => onSave(draft)}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Save className="h-4 w-4" />
               {saving ? 'Saving…' : 'Save'}
@@ -209,7 +210,7 @@ function SettingEditor({
               type="button"
               onClick={() => setDraft(String(setting.value))}
               disabled={saving}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               <X className="h-4 w-4" />
               Cancel
@@ -234,7 +235,7 @@ function SettingEditor({
           value={draft}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-96 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-96 rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">None — files without an explicit policy are kept forever</option>
           {policies.map((p) => (
@@ -250,7 +251,7 @@ function SettingEditor({
               type="button"
               onClick={() => onSave(draft)}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Save className="h-4 w-4" />
               {saving ? 'Saving…' : 'Save'}
@@ -259,7 +260,7 @@ function SettingEditor({
               type="button"
               onClick={() => setDraft(String(setting.value))}
               disabled={saving}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               <X className="h-4 w-4" />
               Cancel
@@ -281,14 +282,14 @@ function SettingEditor({
           step={setting.unit === 'ms' ? 1000 : setting.unit === 's' ? 60 : 1}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-40 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-40 rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         />
       ) : opts ? (
         <select
           value={draft}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-48 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-48 rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           {opts.map((o) => (<option key={o} value={o}>{o}</option>))}
         </select>
@@ -297,7 +298,7 @@ function SettingEditor({
           value={draft}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-64 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-64 rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">(none — leave unattributed)</option>
           {COUNTRIES.map((c) => (
@@ -312,7 +313,7 @@ function SettingEditor({
           value={draft}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-64 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-64 rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         />
       )}
       {setting.unit && <span className="text-xs text-faint">{setting.unit}</span>}
@@ -322,7 +323,7 @@ function SettingEditor({
             type="button"
             onClick={() => onSave(isInt ? parsed : draft)}
             disabled={saving || invalid}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             <Save className="h-4 w-4" />
             {saving ? 'Saving…' : 'Save'}
@@ -331,7 +332,7 @@ function SettingEditor({
             type="button"
             onClick={() => setDraft(String(setting.value))}
             disabled={saving}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted disabled:opacity-50"
+            className={btnSecondaryCls}
           >
             <X className="h-4 w-4" />
             Cancel
@@ -511,7 +512,7 @@ export default function Settings() {
                   <span title="Modified from default" className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
                 )}
               </div>
-              <div className="truncate font-mono text-[11px] text-faint">{row.key}</div>
+              <div className="truncate font-mono text-xs text-faint">{row.key}</div>
             </div>
           </div>
         );
@@ -539,7 +540,7 @@ export default function Settings() {
             : row.retentionPolicyPicker && typeof row.value === 'string' ? retentionLabel(row.value)
               : row.sitePicker && typeof row.value === 'string' ? siteLabel(row.value)
               : fmtValue(row.value, row.unit)}
-          {row.isModified && <span className="ml-1.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg">modified</span>}
+          {row.isModified && <span className={`ml-1.5 ${chipWarningCls}`}>modified</span>}
         </span>
       ),
     },
@@ -568,7 +569,7 @@ export default function Settings() {
             onClick={() => resetMutation.mutate(row.key)}
             disabled={!row.isModified || resetMutation.isPending}
             title={row.isModified ? 'Reset to default' : 'Already at default'}
-            className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-secondary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+            className={btnSecondaryCls}
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Reset
@@ -601,7 +602,7 @@ export default function Settings() {
                 aria-label="Settings profile"
                 value={effectiveProfile}
                 onChange={(e) => setProfilePick(e.target.value)}
-                className="rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+                className="rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
               >
                 {(profilesQ.data?.profiles ?? []).map((p) => (
                   <option key={p.key} value={p.key}>
@@ -613,7 +614,7 @@ export default function Settings() {
                 type="button"
                 onClick={() => applyMutation.mutate(effectiveProfile)}
                 disabled={!canWrite || applyMutation.isPending || !effectiveProfile}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 {applyMutation.isPending ? 'Applying…' : 'Apply profile'}
               </button>
@@ -630,14 +631,14 @@ export default function Settings() {
               <button
                 type="button"
                 onClick={() => void downloadSettings('non-default')}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+                className={btnSecondaryCls}
               >
                 <Download className="h-4 w-4" /> Export modified
               </button>
               <button
                 type="button"
                 onClick={() => void downloadSettings('all')}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+                className={btnSecondaryCls}
               >
                 <Download className="h-4 w-4" /> Export all
               </button>

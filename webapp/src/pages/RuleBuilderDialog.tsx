@@ -14,6 +14,7 @@ import { DialogShell } from '../components/DialogShell';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { useTimeFormat } from '../utils/time';
 import { newId } from '../utils/uuid';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCls, helpCls, labelCls } from '../components/styles';
 
 /** {{…}} tokens available in webhook/notification templates (see engine renderTemplate). */
 const TEMPLATE_TOKENS = '{{automation.name}}, {{trigger.type}}, {{run.at}}, {{device.name}}, {{device.address}}, {{metric.key}}, {{metric.value}}, {{log.message}}';
@@ -185,9 +186,6 @@ function validateDraft(draft: AutomationDraft): string[] {
 
 // ── Small shared bits ─────────────────────────────────────────────────────────
 
-const inputCls = 'w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50';
-const labelCls = 'mb-1 block text-sm font-medium text-secondary';
-const hintCls = 'mt-1 text-xs text-faint';
 
 /** Human byte formatting for the flow-threshold helper (≈ 100 MB). */
 function formatBytes(bytes: number): string {
@@ -259,11 +257,11 @@ function ScopeEditor({ scope, onChange }: { scope?: { siteIds?: string[]; tags?:
       )}
       <div className="mt-2">
         <span className={labelCls}>Tags (comma-separated)</span>
-        <input className={inputCls} value={tagsText} placeholder="e.g. core, lab" onChange={(e) => { const tags = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); onChange({ ...scope, tags: tags.length ? tags : undefined }); }} />
+        <input className={fieldCls} value={tagsText} placeholder="e.g. core, lab" onChange={(e) => { const tags = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); onChange({ ...scope, tags: tags.length ? tags : undefined }); }} />
       </div>
       <div className="mt-2">
         <span className={labelCls}>Device IDs (comma-separated)</span>
-        <input className={inputCls} placeholder="optional — explicit device ids" value={(scope?.deviceIds ?? []).join(', ')} onChange={(e) => { const ids = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); onChange({ ...scope, deviceIds: ids.length ? ids : undefined }); }} />
+        <input className={fieldCls} placeholder="optional — explicit device ids" value={(scope?.deviceIds ?? []).join(', ')} onChange={(e) => { const ids = e.target.value.split(',').map((t) => t.trim()).filter(Boolean); onChange({ ...scope, deviceIds: ids.length ? ids : undefined }); }} />
       </div>
     </details>
   );
@@ -291,9 +289,9 @@ function SchedulePreview({ kind, expr }: { kind: 'cron' | 'interval' | 'dailyAt'
     return () => { cancelled = true; clearTimeout(t); };
   }, [kind, expr]);
 
-  if (error) return <p className={hintCls}>Schedule check: {error}</p>;
+  if (error) return <p className={helpCls}>Schedule check: {error}</p>;
   if (!runs || runs.length === 0) return null;
-  return <p className={hintCls}>Next runs: {runs.map((r) => formatDateTime(r)).join(' · ')}</p>;
+  return <p className={helpCls}>Next runs: {runs.map((r) => formatDateTime(r)).join(' · ')}</p>;
 }
 
 // ── Trigger editors ───────────────────────────────────────────────────────────
@@ -305,7 +303,7 @@ function ScheduleSpecFields({ spec, onChange }: { spec: AutomationScheduleSpec; 
     <>
       <div>
         <span className={labelCls}>Kind</span>
-        <select className={inputCls} value={spec.kind} onChange={(e) => {
+        <select className={fieldCls} value={spec.kind} onChange={(e) => {
           const kind = e.target.value as 'cron' | 'interval' | 'dailyAt';
           onChange(kind === 'cron' ? { kind, expr: spec.kind === 'cron' ? spec.expr : '' } : kind === 'interval' ? { kind, everyMinutes: spec.kind === 'interval' ? spec.everyMinutes : 5 } : { kind, time: spec.kind === 'dailyAt' ? spec.time : '09:00' });
         }}>
@@ -317,19 +315,19 @@ function ScheduleSpecFields({ spec, onChange }: { spec: AutomationScheduleSpec; 
       {spec.kind === 'cron' && (
         <div>
           <span className={labelCls}>Cron expression</span>
-          <input className={inputCls} value={spec.expr} placeholder="*/5 * * * *" onChange={(e) => onChange({ kind: 'cron', expr: e.target.value })} />
+          <input className={fieldCls} value={spec.expr} placeholder="*/5 * * * *" onChange={(e) => onChange({ kind: 'cron', expr: e.target.value })} />
         </div>
       )}
       {spec.kind === 'interval' && (
         <div>
           <span className={labelCls}>Every (minutes)</span>
-          <input type="number" min={1} className={inputCls} value={Number.isFinite(spec.everyMinutes) ? spec.everyMinutes : ''} onChange={(e) => onChange({ kind: 'interval', everyMinutes: Number(e.target.value) })} />
+          <input type="number" min={1} className={fieldCls} value={Number.isFinite(spec.everyMinutes) ? spec.everyMinutes : ''} onChange={(e) => onChange({ kind: 'interval', everyMinutes: Number(e.target.value) })} />
         </div>
       )}
       {spec.kind === 'dailyAt' && (
         <div>
           <span className={labelCls}>Time (24h, server local)</span>
-          <input type="time" className={inputCls} value={spec.time} onChange={(e) => onChange({ kind: 'dailyAt', time: e.target.value })} />
+          <input type="time" className={fieldCls} value={spec.time} onChange={(e) => onChange({ kind: 'dailyAt', time: e.target.value })} />
         </div>
       )}
       <div className="sm:col-span-2">
@@ -352,19 +350,19 @@ function MetricTriggerEditor({ block, onChange, plugins }: { block: Extract<Auto
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Metric key</span>
-        <input className={inputCls} value={block.metricKey} placeholder="e.g. ping.latency, cpu.load" onChange={(e) => onChange({ ...block, metricKey: e.target.value })} />
-        <p className={hintCls}>Dot-notation key as it appears in the device's telemetry metrics.</p>
+        <input className={fieldCls} value={block.metricKey} placeholder="e.g. ping.latency, cpu.load" onChange={(e) => onChange({ ...block, metricKey: e.target.value })} />
+        <p className={helpCls}>Dot-notation key as it appears in the device's telemetry metrics.</p>
       </div>
       <div>
         <span className={labelCls}>Plugin (optional)</span>
-        <select className={inputCls} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined })}>
+        <select className={fieldCls} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined })}>
           <option value="">Any plugin</option>
           {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </div>
       <div>
         <span className={labelCls}>Mode</span>
-        <select className={inputCls} value={block.mode} onChange={(e) => onChange({ ...block, mode: e.target.value as 'compare' | 'regex' })}>
+        <select className={fieldCls} value={block.mode} onChange={(e) => onChange({ ...block, mode: e.target.value as 'compare' | 'regex' })}>
           <option value="compare">Numeric compare</option>
           <option value="regex">Regex match (string values)</option>
         </select>
@@ -373,25 +371,25 @@ function MetricTriggerEditor({ block, onChange, plugins }: { block: Extract<Auto
         <>
           <div>
             <span className={labelCls}>Comparator</span>
-            <select className={inputCls} value={block.comparator ?? ''} onChange={(e) => onChange({ ...block, comparator: e.target.value as MetricComparator })}>
+            <select className={fieldCls} value={block.comparator ?? ''} onChange={(e) => onChange({ ...block, comparator: e.target.value as MetricComparator })}>
               {METRIC_COMPARATORS.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
           <div>
             <span className={labelCls}>Value</span>
-            <input type="number" step="any" className={inputCls} value={block.value === undefined || block.value === null ? '' : String(block.value)} onChange={(e) => onChange({ ...block, value: e.target.value })} />
+            <input type="number" step="any" className={fieldCls} value={block.value === undefined || block.value === null ? '' : String(block.value)} onChange={(e) => onChange({ ...block, value: e.target.value })} />
           </div>
         </>
       ) : (
         <div className="sm:col-span-2">
           <span className={labelCls}>Regex pattern</span>
-          <input className={inputCls} value={block.pattern ?? ''} placeholder="e.g. ^up$" onChange={(e) => onChange({ ...block, pattern: e.target.value })} />
+          <input className={fieldCls} value={block.pattern ?? ''} placeholder="e.g. ^up$" onChange={(e) => onChange({ ...block, pattern: e.target.value })} />
         </div>
       )}
       <div>
         <span className={labelCls}>Sustained for (seconds)</span>
-        <input type="number" min={0} className={inputCls} value={block.durationSec ?? 0} onChange={(e) => onChange({ ...block, durationSec: Math.max(0, Number(e.target.value) || 0) })} />
-        <p className={hintCls}>0 = fire immediately; &gt;0 requires the condition to hold continuously for that long.</p>
+        <input type="number" min={0} className={fieldCls} value={block.durationSec ?? 0} onChange={(e) => onChange({ ...block, durationSec: Math.max(0, Number(e.target.value) || 0) })} />
+        <p className={helpCls}>0 = fire immediately; &gt;0 requires the condition to hold continuously for that long.</p>
       </div>
       <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
     </div>
@@ -433,7 +431,7 @@ function LogTriggerEditor({ block, onChange, plugins }: { block: Extract<Automat
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Source</span>
-        <select className={inputCls} value={block.source} onChange={(e) => { const source = e.target.value as 'plugin' | 'firewall' | 'security'; setTestResult(null); onChange({ ...block, source, pluginId: source === 'plugin' ? block.pluginId : undefined }); }}>
+        <select className={fieldCls} value={block.source} onChange={(e) => { const source = e.target.value as 'plugin' | 'firewall' | 'security'; setTestResult(null); onChange({ ...block, source, pluginId: source === 'plugin' ? block.pluginId : undefined }); }}>
           <option value="plugin">Plugin logs</option>
           <option value="firewall">Firewall events</option>
           <option value="security">Security events (syslog)</option>
@@ -442,7 +440,7 @@ function LogTriggerEditor({ block, onChange, plugins }: { block: Extract<Automat
       {block.source === 'plugin' && (
         <div>
           <span className={labelCls}>Plugin (optional)</span>
-          <select className={inputCls} value={block.pluginId ?? ''} onChange={(e) => { setTestResult(null); onChange({ ...block, pluginId: e.target.value || undefined }); }}>
+          <select className={fieldCls} value={block.pluginId ?? ''} onChange={(e) => { setTestResult(null); onChange({ ...block, pluginId: e.target.value || undefined }); }}>
             <option value="">Any plugin</option>
             {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -462,12 +460,12 @@ function LogTriggerEditor({ block, onChange, plugins }: { block: Extract<Automat
       <div className="sm:col-span-2">
         <span className={labelCls}>Regex pattern (search on the message)</span>
         <div className="flex gap-2">
-          <input className={inputCls} value={block.pattern} placeholder="e.g. monitoring failed|auth-failures" onChange={(e) => { setTestResult(null); onChange({ ...block, pattern: e.target.value }); }} />
-          <button type="button" disabled={!block.pattern.trim() || testing} onClick={() => void runPatternTest()} className="shrink-0 rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50">
+          <input className={fieldCls} value={block.pattern} placeholder="e.g. monitoring failed|auth-failures" onChange={(e) => { setTestResult(null); onChange({ ...block, pattern: e.target.value }); }} />
+          <button type="button" disabled={!block.pattern.trim() || testing} onClick={() => void runPatternTest()} className={`shrink-0 ${btnSecondaryCls}`}>
             {testing ? 'Testing…' : 'Test pattern'}
           </button>
         </div>
-        <p className={hintCls}>Scans only NEW log rows since the last evaluation (first run covers the previous 24 h).</p>
+        <p className={helpCls}>Scans only NEW log rows since the last evaluation (first run covers the previous 24 h).</p>
         {testError && <p className="mt-1 text-xs text-danger">{testError}</p>}
         {testResult && (
           <div className="mt-2 rounded-md border border-border bg-muted/30 p-2 text-sm">
@@ -499,7 +497,7 @@ function DeviceStatusTriggerEditor({ block, onChange }: { block: Extract<Automat
           </label>
         ))}
       </div>
-      <p className={hintCls}>Fires on the settled status (after the 60 s hysteresis window), not transient probe noise.</p>
+      <p className={helpCls}>Fires on the settled status (after the 60 s hysteresis window), not transient probe noise.</p>
       <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
     </div>
   );
@@ -510,41 +508,41 @@ function FlowTriggerEditor({ block, onChange }: { block: Extract<AutomationTrigg
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Direction</span>
-        <select className={inputCls} value={block.direction ?? 'any'} onChange={(e) => onChange({ ...block, direction: e.target.value as FlowDirectionValue })}>
+        <select className={fieldCls} value={block.direction ?? 'any'} onChange={(e) => onChange({ ...block, direction: e.target.value as FlowDirectionValue })}>
           {FLOW_DIRECTIONS.map((d) => <option key={d} value={d}>{d === 'any' ? 'Either endpoint' : d.toUpperCase()}</option>)}
         </select>
       </div>
       <div>
         <span className={labelCls}>Endpoint class (optional)</span>
-        <select className={inputCls} value={block.endpointClass ?? ''} onChange={(e) => onChange({ ...block, endpointClass: e.target.value === '' ? undefined : (e.target.value as FlowClassValue) })}>
+        <select className={fieldCls} value={block.endpointClass ?? ''} onChange={(e) => onChange({ ...block, endpointClass: e.target.value === '' ? undefined : (e.target.value as FlowClassValue) })}>
           <option value="">Any</option>
           {FLOW_CLASSES.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
       </div>
       <div>
         <span className={labelCls}>IP (optional)</span>
-        <input className={inputCls} value={block.ip ?? ''} placeholder="e.g. 10.0.0.5 — empty = any endpoint" onChange={(e) => onChange({ ...block, ip: e.target.value.trim() || undefined })} />
+        <input className={fieldCls} value={block.ip ?? ''} placeholder="e.g. 10.0.0.5 — empty = any endpoint" onChange={(e) => onChange({ ...block, ip: e.target.value.trim() || undefined })} />
       </div>
       <div>
         <span className={labelCls}>Window (seconds)</span>
-        <input type="number" min={60} max={3_600_000} className={inputCls} value={block.windowSec ?? 300} onChange={(e) => onChange({ ...block, windowSec: e.target.value === '' ? undefined : Number(e.target.value) })} />
-        <p className={hintCls}>Sliding window over the flow aggregates (default 300 s).</p>
+        <input type="number" min={60} max={3_600_000} className={fieldCls} value={block.windowSec ?? 300} onChange={(e) => onChange({ ...block, windowSec: e.target.value === '' ? undefined : Number(e.target.value) })} />
+        <p className={helpCls}>Sliding window over the flow aggregates (default 300 s).</p>
       </div>
       <div>
         <span className={labelCls}>Comparator</span>
-        <select className={inputCls} value={block.comparator} onChange={(e) => onChange({ ...block, comparator: e.target.value as MetricComparator })}>
+        <select className={fieldCls} value={block.comparator} onChange={(e) => onChange({ ...block, comparator: e.target.value as MetricComparator })}>
           {METRIC_COMPARATORS.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
       </div>
       <div>
         <span className={labelCls}>Threshold (bytes)</span>
-        <input type="number" min={0} step="any" className={inputCls} value={Number.isFinite(block.thresholdBytes) ? block.thresholdBytes : ''} onChange={(e) => onChange({ ...block, thresholdBytes: e.target.value === '' ? NaN : Number(e.target.value) })} />
-        <p className={hintCls}>≈ {formatBytes(Number(block.thresholdBytes) || 0)} per window (estimated bytes, summed across matching tuples).</p>
+        <input type="number" min={0} step="any" className={fieldCls} value={Number.isFinite(block.thresholdBytes) ? block.thresholdBytes : ''} onChange={(e) => onChange({ ...block, thresholdBytes: e.target.value === '' ? NaN : Number(e.target.value) })} />
+        <p className={helpCls}>≈ {formatBytes(Number(block.thresholdBytes) || 0)} per window (estimated bytes, summed across matching tuples).</p>
       </div>
       <div>
         <span className={labelCls}>Sustained for (seconds)</span>
-        <input type="number" min={0} className={inputCls} value={block.durationSec ?? 0} onChange={(e) => onChange({ ...block, durationSec: Math.max(0, Number(e.target.value) || 0) })} />
-        <p className={hintCls}>0 = fire immediately; &gt;0 requires the condition to hold continuously for that long.</p>
+        <input type="number" min={0} className={fieldCls} value={block.durationSec ?? 0} onChange={(e) => onChange({ ...block, durationSec: Math.max(0, Number(e.target.value) || 0) })} />
+        <p className={helpCls}>0 = fire immediately; &gt;0 requires the condition to hold continuously for that long.</p>
       </div>
       <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
     </div>
@@ -583,7 +581,7 @@ function SecurityFindingTriggerEditor({ block, onChange }: { block: Extract<Auto
             </label>
           ))}
         </div>
-        <p className={hintCls}>Nothing (or all) selected = every kind. Fires on NEW open findings only — the first run seeds a watermark and never replays history.</p>
+        <p className={helpCls}>Nothing (or all) selected = every kind. Fires on NEW open findings only — the first run seeds a watermark and never replays history.</p>
       </div>
       <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
     </div>
@@ -609,15 +607,15 @@ function ContainerLogTriggerEditor({ block, onChange, plugins }: { block: Extrac
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Plugin</span>
-        <select className={inputCls} value={block.pluginId} onChange={(e) => onChange({ ...block, pluginId: e.target.value })}>
+        <select className={fieldCls} value={block.pluginId} onChange={(e) => onChange({ ...block, pluginId: e.target.value })}>
           <option value="" disabled>Select a plugin</option>
           {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
-        <p className={hintCls}>Must expose the containers.logs.read action (e.g. TrueNAS SCALE, Docker).</p>
+        <p className={helpCls}>Must expose the containers.logs.read action (e.g. TrueNAS SCALE, Docker).</p>
       </div>
       <div>
         <span className={labelCls}>App / container name</span>
-        <input className={inputCls} list={`cl-apps-${block.id}`} value={block.appName} placeholder="as shown on the Containers page" onChange={(e) => onChange({ ...block, appName: e.target.value })} />
+        <input className={fieldCls} list={`cl-apps-${block.id}`} value={block.appName} placeholder="as shown on the Containers page" onChange={(e) => onChange({ ...block, appName: e.target.value })} />
         {appNames.length > 0 && (
           <datalist id={`cl-apps-${block.id}`}>
             {appNames.map((n) => <option key={n} value={n} />)}
@@ -626,16 +624,16 @@ function ContainerLogTriggerEditor({ block, onChange, plugins }: { block: Extrac
       </div>
       <div>
         <span className={labelCls}>Tail (lines)</span>
-        <input type="number" min={20} max={5000} className={inputCls} value={block.tail ?? 300} onChange={(e) => onChange({ ...block, tail: e.target.value === '' ? undefined : Number(e.target.value) })} />
-        <p className={hintCls}>Recent lines re-scanned each tick (20–5000, default 300).</p>
+        <input type="number" min={20} max={5000} className={fieldCls} value={block.tail ?? 300} onChange={(e) => onChange({ ...block, tail: e.target.value === '' ? undefined : Number(e.target.value) })} />
+        <p className={helpCls}>Recent lines re-scanned each tick (20–5000, default 300).</p>
       </div>
       <div>
         <span className={labelCls}>Regex pattern</span>
-        <input className={inputCls} value={block.pattern} placeholder="e.g. error|fatal|OOM" onChange={(e) => onChange({ ...block, pattern: e.target.value })} />
+        <input className={fieldCls} value={block.pattern} placeholder="e.g. error|fatal|OOM" onChange={(e) => onChange({ ...block, pattern: e.target.value })} />
         {regexError && <p className="mt-1 text-xs text-danger">Invalid regex — {regexError}</p>}
       </div>
       <div className="sm:col-span-2">
-        <p className={hintCls}>Fires on NEW lines only — a persisted seen-line ring buffer dedupes, and the first run seeds without firing. At most one firing per tick, attributed to the device whose log matched.</p>
+        <p className={helpCls}>Fires on NEW lines only — a persisted seen-line ring buffer dedupes, and the first run seeds without firing. At most one firing per tick, attributed to the device whose log matched.</p>
       </div>
       <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
     </div>
@@ -652,28 +650,28 @@ function UpdateTriggerEditor({ block, onChange, plugins }: { block: Extract<Auto
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Condition</span>
-        <select className={inputCls} value={block.condition} onChange={(e) => onChange({ ...block, condition: e.target.value as 'available' | 'resolved' })}>
+        <select className={fieldCls} value={block.condition} onChange={(e) => onChange({ ...block, condition: e.target.value as 'available' | 'resolved' })}>
           <option value="available">Update appeared / advanced</option>
           <option value="resolved">Update disappeared (applied/withdrawn)</option>
         </select>
       </div>
       <div>
         <span className={labelCls}>Plugin (optional)</span>
-        <select className={inputCls} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined })}>
+        <select className={fieldCls} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined })}>
           <option value="">Any plugin</option>
           {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </div>
       <div>
         <span className={labelCls}>Kinds (comma-separated, optional)</span>
-        <input className={inputCls} value={(block.kinds ?? []).join(', ')} placeholder="firmware, os-package, docker-image, app" onChange={(e) => {
+        <input className={fieldCls} value={(block.kinds ?? []).join(', ')} placeholder="firmware, os-package, docker-image, app" onChange={(e) => {
           const kinds = e.target.value.split(',').map((k) => k.trim()).filter(Boolean);
           onChange({ ...block, kinds: kinds.length ? kinds : undefined });
         }} />
       </div>
       <div>
         <span className={labelCls}>Name pattern (regex, optional)</span>
-        <input className={inputCls} value={block.namePattern ?? ''} placeholder="e.g. ^os$" onChange={(e) => onChange({ ...block, namePattern: e.target.value || undefined })} />
+        <input className={fieldCls} value={block.namePattern ?? ''} placeholder="e.g. ^os$" onChange={(e) => onChange({ ...block, namePattern: e.target.value || undefined })} />
         {regexError && <p className="mt-1 text-xs text-danger">Invalid regex — {regexError}</p>}
       </div>
       <div className="flex items-center gap-2">
@@ -692,19 +690,19 @@ function UpdateTriggerEditor({ block, onChange, plugins }: { block: Extract<Auto
             <ScheduleSpecFields spec={block.defer.schedule} onChange={(s) => setDefer({ ...block.defer!, schedule: s })} />
             <div>
               <span className={labelCls}>Max wait (hours, optional)</span>
-              <input type="number" min={0.5} step={0.5} className={inputCls} value={block.defer.maxWaitHours ?? ''} placeholder="unbounded — run-asap on the slot" onChange={(e) => setDefer({ ...block.defer!, maxWaitHours: e.target.value === '' ? undefined : Number(e.target.value) })} />
-              <p className={hintCls}>Fire immediately once an event has waited this long, even if no slot has passed yet.</p>
+              <input type="number" min={0.5} step={0.5} className={fieldCls} value={block.defer.maxWaitHours ?? ''} placeholder="unbounded — run-asap on the slot" onChange={(e) => setDefer({ ...block.defer!, maxWaitHours: e.target.value === '' ? undefined : Number(e.target.value) })} />
+              <p className={helpCls}>Fire immediately once an event has waited this long, even if no slot has passed yet.</p>
             </div>
           </div>
         </details>
       )}
       {!block.defer && (
-        <button type="button" onClick={() => setDefer({ schedule: { kind: 'dailyAt', time: '02:00' } })} className="justify-self-start rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-muted">
+        <button type="button" onClick={() => setDefer({ schedule: { kind: 'dailyAt', time: '02:00' } })} className={btnSecondaryCls}>
           + Add deferral window
         </button>
       )}
       <div className="sm:col-span-2">
-        <p className={hintCls}>Fires on TRANSITIONS only — a row that stays listed does not re-fire. With a deferral window, firings are held until the next slot (version advances refresh the snapshot without moving the slot; an 'available' update disappearing cancels its pending firing).</p>
+        <p className={helpCls}>Fires on TRANSITIONS only — a row that stays listed does not re-fire. With a deferral window, firings are held until the next slot (version advances refresh the snapshot without moving the slot; an 'available' update disappearing cancels its pending firing).</p>
       </div>
       <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
     </div>
@@ -741,14 +739,14 @@ function IntentActionEditor({ block, onChange, plugins }: { block: Extract<Autom
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Plugin</span>
-        <select className={`${inputCls} disabled:opacity-50`} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined, actionId: '', input: {}, devices: { all: true } })} disabled={fromTrigger}>
+        <select className={fieldCls} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined, actionId: '', input: {}, devices: { all: true } })} disabled={fromTrigger}>
           <option value="" disabled>Select a plugin</option>
           {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       </div>
       <div>
         <span className={labelCls}>Action (catalog)</span>
-        <select className={`${inputCls} disabled:opacity-50`} disabled={!block.pluginId || catalog.length === 0 || fromTrigger} value={block.actionId ?? ''} onChange={(e) => {
+        <select className={fieldCls} disabled={!block.pluginId || catalog.length === 0 || fromTrigger} value={block.actionId ?? ''} onChange={(e) => {
           const next = catalog.find((c) => c.id === e.target.value);
           onChange({ ...block, actionId: e.target.value, input: next?.inputSchema ? defaultValues(next.inputSchema) : {} });
         }}>
@@ -757,7 +755,7 @@ function IntentActionEditor({ block, onChange, plugins }: { block: Extract<Autom
             <option key={c.id} value={c.id}>{c.label ?? c.id}{c.riskLevel === 'dangerous' ? ' ⚠' : ''}</option>
           ))}
         </select>
-        {entry?.description && <p className={hintCls}>{entry.description}</p>}
+        {entry?.description && <p className={helpCls}>{entry.description}</p>}
       </div>
       {entry?.inputSchema && Object.keys(entry.inputSchema).length > 0 && (
         <div className="sm:col-span-2">
@@ -773,7 +771,7 @@ function IntentActionEditor({ block, onChange, plugins }: { block: Extract<Autom
       <div className="sm:col-span-2">
         <span className={labelCls}>Target devices ({eligibleDevices.length} with this plugin)</span>
         {fromTrigger ? (
-          <p className={hintCls}>Ignored in trigger-resolved mode — the firing row's own device is always the target.</p>
+          <p className={helpCls}>Ignored in trigger-resolved mode — the firing row's own device is always the target.</p>
         ) : (
           <>
             <label className="mb-2 flex items-center gap-2 text-sm text-secondary">
@@ -781,9 +779,9 @@ function IntentActionEditor({ block, onChange, plugins }: { block: Extract<Autom
               All devices with this plugin (incl. future assignments)
             </label>
             {isAll ? (
-              <p className={hintCls}>Targets every device currently assigned to this plugin plus any assigned later — no per-device selection needed.</p>
+              <p className={helpCls}>Targets every device currently assigned to this plugin plus any assigned later — no per-device selection needed.</p>
             ) : eligibleDevices.length === 0 ? (
-              <p className={hintCls}>{block.pluginId ? 'No device has this plugin assigned yet.' : 'Pick a plugin first.'}</p>
+              <p className={helpCls}>{block.pluginId ? 'No device has this plugin assigned yet.' : 'Pick a plugin first.'}</p>
             ) : (
               <div className="max-h-40 overflow-y-auto rounded-md border border-border p-2">
                 {eligibleDevices.map((d) => (
@@ -827,18 +825,18 @@ function WebhookActionEditor({ block, onChange }: { block: Extract<AutomationAct
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_140px]">
       <div>
         <span className={labelCls}>URL</span>
-        <input className={inputCls} value={block.url} placeholder="https://hooks.example.com/unm" onChange={(e) => onChange({ ...block, url: e.target.value })} />
+        <input className={fieldCls} value={block.url} placeholder="https://hooks.example.com/unm" onChange={(e) => onChange({ ...block, url: e.target.value })} />
       </div>
       <div>
         <span className={labelCls}>Method</span>
-        <select className={inputCls} value={block.method ?? 'POST'} onChange={(e) => onChange({ ...block, method: e.target.value as 'GET' | 'POST' | 'PUT' | 'PATCH' })}>
+        <select className={fieldCls} value={block.method ?? 'POST'} onChange={(e) => onChange({ ...block, method: e.target.value as 'GET' | 'POST' | 'PUT' | 'PATCH' })}>
           {(['GET', 'POST', 'PUT', 'PATCH'] as const).map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
       </div>
       <div className="sm:col-span-2">
         <span className={labelCls}>Body template (JSON or raw text; empty = no body)</span>
-        <textarea rows={3} className={`${inputCls} font-mono text-xs`} value={block.bodyTemplate ?? ''} placeholder='{"event": "{{trigger.type}}", "device": "{{device.name}}"}' onChange={(e) => onChange({ ...block, bodyTemplate: e.target.value })} />
-        <p className={hintCls}>Tokens: {TEMPLATE_TOKENS}</p>
+        <textarea rows={3} className={`${fieldCls} font-mono`} value={block.bodyTemplate ?? ''} placeholder='{"event": "{{trigger.type}}", "device": "{{device.name}}"}' onChange={(e) => onChange({ ...block, bodyTemplate: e.target.value })} />
+        <p className={helpCls}>Tokens: {TEMPLATE_TOKENS}</p>
       </div>
     </div>
   );
@@ -849,18 +847,18 @@ function NotificationActionEditor({ block, onChange }: { block: Extract<Automati
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-[160px_1fr]">
       <div>
         <span className={labelCls}>Severity</span>
-        <select className={inputCls} value={block.severity} onChange={(e) => onChange({ ...block, severity: e.target.value as AutomationNotificationSeverity })}>
+        <select className={fieldCls} value={block.severity} onChange={(e) => onChange({ ...block, severity: e.target.value as AutomationNotificationSeverity })}>
           {AUTOMATION_NOTIFICATION_SEVERITIES.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
       </div>
       <div>
         <span className={labelCls}>Title</span>
-        <input className={inputCls} maxLength={300} value={block.titleTemplate} onChange={(e) => onChange({ ...block, titleTemplate: e.target.value })} />
+        <input className={fieldCls} maxLength={300} value={block.titleTemplate} onChange={(e) => onChange({ ...block, titleTemplate: e.target.value })} />
       </div>
       <div className="sm:col-span-2">
         <span className={labelCls}>Message</span>
-        <textarea rows={3} maxLength={2000} className={inputCls} value={block.messageTemplate} onChange={(e) => onChange({ ...block, messageTemplate: e.target.value })} />
-        <p className={hintCls}>Tokens: {TEMPLATE_TOKENS}</p>
+        <textarea rows={3} maxLength={2000} className={fieldCls} value={block.messageTemplate} onChange={(e) => onChange({ ...block, messageTemplate: e.target.value })} />
+        <p className={helpCls}>Tokens: {TEMPLATE_TOKENS}</p>
       </div>
     </div>
   );
@@ -872,7 +870,7 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Operation</span>
-        <select className={inputCls} value={block.kind} onChange={(e) => { const kind = e.target.value as 'backup' | 'replicationSync' | 'retentionSweep'; onChange({ ...block, kind, preset: kind === 'backup' ? (block.preset ?? 'config') : undefined, targetId: kind === 'replicationSync' ? block.targetId : undefined }); }}>
+        <select className={fieldCls} value={block.kind} onChange={(e) => { const kind = e.target.value as 'backup' | 'replicationSync' | 'retentionSweep'; onChange({ ...block, kind, preset: kind === 'backup' ? (block.preset ?? 'config') : undefined, targetId: kind === 'replicationSync' ? block.targetId : undefined }); }}>
           <option value="backup">Backup UNM database</option>
           <option value="replicationSync">Replication sync push</option>
           <option value="retentionSweep">File retention sweep</option>
@@ -882,7 +880,7 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
         <>
           <div>
             <span className={labelCls}>Preset</span>
-            <select className={inputCls} value={block.preset ?? 'config'} onChange={(e) => onChange({ ...block, preset: e.target.value as typeof block.preset })}>
+            <select className={fieldCls} value={block.preset ?? 'config'} onChange={(e) => onChange({ ...block, preset: e.target.value as typeof block.preset })}>
               {BACKUP_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
           </div>
@@ -895,7 +893,7 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
       {block.kind === 'replicationSync' && (
         <div>
           <span className={labelCls}>Target</span>
-          <select className={`${inputCls} disabled:opacity-50`} disabled={(targetsQuery.data?.targets ?? []).length === 0} value={block.targetId ?? ''} onChange={(e) => onChange({ ...block, targetId: e.target.value })}>
+          <select className={fieldCls} disabled={(targetsQuery.data?.targets ?? []).length === 0} value={block.targetId ?? ''} onChange={(e) => onChange({ ...block, targetId: e.target.value })}>
             <option value="" disabled>{targetsQuery.isLoading ? 'Loading…' : 'Select a replication target'}</option>
             {(targetsQuery.data?.targets ?? []).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.baseUrl})</option>)}
           </select>
@@ -1128,8 +1126,8 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
       onSubmit={handleSubmit}
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">Cancel</button>
-          <button type="submit" disabled={save.isPending} className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
+          <button type="submit" disabled={save.isPending} className={btnPrimaryCls}>
             {save.isPending ? 'Saving…' : existing ? 'Save changes' : 'Create rule'}
           </button>
         </div>
@@ -1137,7 +1135,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
     >
       <div className="space-y-4">
         {(draftErrors.length > 0 || save.error || apiDetails) && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+          <div className={`text-danger-fg ${bannerDangerCls}`}>
             {apiDetails ? apiDetails.map((d, i) => <div key={i}>{d}</div>) : draftErrors.length > 0 ? draftErrors.map((d, i) => <div key={i}>{d}</div>) : <div>{(save.error as Error).message}</div>}
           </div>
         )}
@@ -1146,15 +1144,15 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
         <section className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_140px]">
           <div>
             <label className={labelCls} htmlFor="rule-name">Name</label>
-            <input id="rule-name" autoFocus maxLength={200} className={inputCls} value={name} placeholder="e.g. Alert on core router offline" onChange={(e) => setName(e.target.value)} />
+            <input id="rule-name" autoFocus maxLength={200} className={fieldCls} value={name} placeholder="e.g. Alert on core router offline" onChange={(e) => setName(e.target.value)} />
           </div>
           <div>
             <label className={labelCls} htmlFor="rule-cooldown">Cooldown (s)</label>
-            <input id="rule-cooldown" type="number" min={0} className={inputCls} value={cooldownSec} onChange={(e) => setCooldownSec(e.target.value)} />
+            <input id="rule-cooldown" type="number" min={0} className={fieldCls} value={cooldownSec} onChange={(e) => setCooldownSec(e.target.value)} />
           </div>
           <div className="sm:col-span-2">
             <label className={labelCls} htmlFor="rule-desc">Description (optional)</label>
-            <input id="rule-desc" maxLength={500} className={inputCls} value={description} placeholder="What this rule is for" onChange={(e) => setDescription(e.target.value)} />
+            <input id="rule-desc" maxLength={500} className={fieldCls} value={description} placeholder="What this rule is for" onChange={(e) => setDescription(e.target.value)} />
           </div>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
@@ -1165,7 +1163,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           {/* Triggers */}
           <section>
-            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-faint">Triggers — any one firing runs the actions</h3>
+            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-secondary">Triggers — any one firing runs the actions</h3>
             <ZoneDrop id={ZONE_TRIGGERS}>
               {triggers.length === 0 && (
                 <p className="px-1 py-4 text-center text-xs text-faint">No triggers yet — drag a chip in, or click one to add it.</p>
@@ -1187,7 +1185,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
                 </div>
               </SortableContext>
               <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                <span className="mr-1 text-[11px] font-medium uppercase tracking-wide text-faint">Add:</span>
+                <span className="mr-1 text-xs font-medium uppercase tracking-wide text-faint">Add:</span>
                 {TRIGGER_PALETTE.map((p) => (
                   <PaletteChip key={p.type} zone="triggers" entry={p} onAdd={() => setTriggers((prev) => [...prev, p.make()])} />
                 ))}
@@ -1197,7 +1195,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
 
           {/* Actions */}
           <section>
-            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-faint">Actions — run in order on every firing</h3>
+            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-secondary">Actions — run in order on every firing</h3>
             <ZoneDrop id={ZONE_ACTIONS}>
               {actions.length === 0 && (
                 <p className="px-1 py-4 text-center text-xs text-faint">No actions yet — drag a chip in, or click one to add it.</p>
@@ -1215,7 +1213,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
                 </div>
               </SortableContext>
               <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                <span className="mr-1 text-[11px] font-medium uppercase tracking-wide text-faint">Add:</span>
+                <span className="mr-1 text-xs font-medium uppercase tracking-wide text-faint">Add:</span>
                 {ACTION_PALETTE.map((p) => (
                   <PaletteChip key={p.type} zone="actions" entry={p} onAdd={() => addAction(p.make())} />
                 ))}

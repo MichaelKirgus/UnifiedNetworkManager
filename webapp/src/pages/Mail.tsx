@@ -11,6 +11,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
+import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Action-id mapping (GENERIC contract — a button only renders when the row's
@@ -180,13 +181,13 @@ function DeviceSelect({ devices, value, onChange }: { devices: MailDevice[]; val
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+        className={fieldCls}
       >
         {devices.map((d) => (
           <option key={`${d.deviceId}|${d.pluginId}`} value={d.deviceId}>{d.deviceName ?? d.deviceId}</option>
         ))}
       </select>
-      {current && <p className="mt-1 text-[11px] text-faint">{current.deviceName ?? current.deviceId}</p>}
+      {current && <p className="mt-1 text-xs text-faint">{current.deviceName ?? current.deviceId}</p>}
     </div>
   );
 }
@@ -196,13 +197,11 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
     <div>
       <label className="mb-1 block text-xs font-medium text-secondary">{label}</label>
       {children}
-      {hint && <p className="mt-1 text-[11px] text-faint">{hint}</p>}
+      {hint && <p className="mt-1 text-xs text-faint">{hint}</p>}
     </div>
   );
 }
 
-const inputCls = 'w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint';
-const inputClsPlain = 'w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-faint';
 
 // --- Domain dialog -----------------------------------------------------------
 
@@ -285,9 +284,9 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
   if (saved) {
     return (
       <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
       }>
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Domain change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -310,7 +309,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
             disabled={saving || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             onClick={() => void submit()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saving && <Loader2 size={12} className="animate-spin" />}
             {isPlanMode ? 'Save as plan' : state.mode === 'edit' ? 'Save changes' : 'Create domain'}
@@ -340,7 +339,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
             disabled={state.mode === 'edit'}
             onChange={(e) => setForm((f) => ({ ...f, domain: e.target.value }))}
             placeholder="mail.example.org"
-            className={clsx(inputCls, state.mode === 'edit' && 'opacity-60')}
+            className={clsx(`${fieldCls} font-mono`, state.mode === 'edit' && 'opacity-60')}
           />
         </Field>
 
@@ -350,28 +349,28 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
             value={form.description}
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
             placeholder="Optional description"
-            className={inputClsPlain}
+            className={fieldCls}
           />
         </Field>
 
         <div className="grid grid-cols-3 gap-3">
           <Field label="Total quota (MB)" hint="0 = unlimited">
-            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="10240" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="10240" className={`${fieldCls} font-mono`} />
           </Field>
           <Field label="Max per mailbox (MB)">
-            <input type="text" inputMode="numeric" value={form.maxQuotaPerMailboxMB} onChange={(e) => setForm((f) => ({ ...f, maxQuotaPerMailboxMB: e.target.value }))} placeholder="2048" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.maxQuotaPerMailboxMB} onChange={(e) => setForm((f) => ({ ...f, maxQuotaPerMailboxMB: e.target.value }))} placeholder="2048" className={`${fieldCls} font-mono`} />
           </Field>
           <Field label="Default per mailbox (MB)">
-            <input type="text" inputMode="numeric" value={form.defaultQuotaMB} onChange={(e) => setForm((f) => ({ ...f, defaultQuotaMB: e.target.value }))} placeholder="1024" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.defaultQuotaMB} onChange={(e) => setForm((f) => ({ ...f, defaultQuotaMB: e.target.value }))} placeholder="1024" className={`${fieldCls} font-mono`} />
           </Field>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Max mailboxes">
-            <input type="text" inputMode="numeric" value={form.mailboxLimit} onChange={(e) => setForm((f) => ({ ...f, mailboxLimit: e.target.value }))} placeholder="50" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.mailboxLimit} onChange={(e) => setForm((f) => ({ ...f, mailboxLimit: e.target.value }))} placeholder="50" className={`${fieldCls} font-mono`} />
           </Field>
           <Field label="Max aliases">
-            <input type="text" inputMode="numeric" value={form.aliasLimit} onChange={(e) => setForm((f) => ({ ...f, aliasLimit: e.target.value }))} placeholder="50" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.aliasLimit} onChange={(e) => setForm((f) => ({ ...f, aliasLimit: e.target.value }))} placeholder="50" className={`${fieldCls} font-mono`} />
           </Field>
         </div>
 
@@ -500,9 +499,9 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
   if (saved) {
     return (
       <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
       }>
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Mailbox change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -525,7 +524,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
             disabled={saving || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             onClick={() => void submit()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saving && <Loader2 size={12} className="animate-spin" />}
             {isPlanMode ? 'Save as plan' : state.mode === 'edit' ? 'Save changes' : 'Create mailbox'}
@@ -556,14 +555,14 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
               disabled={state.mode === 'edit'}
               onChange={(e) => setForm((f) => ({ ...f, localPart: e.target.value }))}
               placeholder="info"
-              className={clsx(inputCls, state.mode === 'edit' && 'opacity-60')}
+              className={clsx(`${fieldCls} font-mono`, state.mode === 'edit' && 'opacity-60')}
             />
             <span className="text-sm text-faint">@</span>
             {state.mode === 'create' ? (
               <select
                 value={form.domain}
                 onChange={(e) => setForm((f) => ({ ...f, domain: e.target.value }))}
-                className="w-full rounded-md border border-border bg-background px-2 py-2 font-mono text-sm text-foreground"
+                className={`${fieldCls} font-mono`}
               >
                 {domainOptions.length === 0 && <option value="">no domains known</option>}
                 {domainOptions.map((d) => (
@@ -577,7 +576,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
         </Field>
 
         <Field label="Full name">
-          <input type="text" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Optional display name" className={inputClsPlain} />
+          <input type="text" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Optional display name" className={fieldCls} />
         </Field>
 
         <Field
@@ -589,13 +588,13 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
             value={form.password}
             onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
             placeholder={state.mode === 'create' ? '••••••••' : 'unchanged'}
-            className={inputCls}
+            className={`${fieldCls} font-mono`}
           />
         </Field>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Quota (MB)" hint="0 = unlimited">
-            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="2048" className={inputCls} />
+            <input type="text" inputMode="numeric" value={form.quotaMB} onChange={(e) => setForm((f) => ({ ...f, quotaMB: e.target.value }))} placeholder="2048" className={`${fieldCls} font-mono`} />
           </Field>
         </div>
 
@@ -715,9 +714,9 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
   if (saved) {
     return (
       <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
       }>
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Alias change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -740,7 +739,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             disabled={saving || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             onClick={() => void submit()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saving && <Loader2 size={12} className="animate-spin" />}
             {isPlanMode ? 'Save as plan' : state.mode === 'edit' ? 'Save changes' : 'Create alias'}
@@ -770,7 +769,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             disabled={state.mode === 'edit'}
             onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
             placeholder="info@example.org or @example.org"
-            className={clsx(inputCls, state.mode === 'edit' && 'opacity-60')}
+            className={clsx(`${fieldCls} font-mono`, state.mode === 'edit' && 'opacity-60')}
           />
         </Field>
 
@@ -783,7 +782,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             value={form.goto}
             onChange={(e) => setForm((f) => ({ ...f, goto: e.target.value }))}
             placeholder={form.internal ? 'mailbox@example.org' : 'admin@example.org, backup@other.org'}
-            className={inputCls}
+            className={`${fieldCls} font-mono`}
           />
         </Field>
 
@@ -802,7 +801,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             </label>
             {form.internal && (
               <div className="pl-5">
-                <p className="mb-2 text-[11px] text-faint">Attaches this address to the mailbox above instead of pure forwarding.</p>
+                <p className="mb-2 text-xs text-faint">Attaches this address to the mailbox above instead of pure forwarding.</p>
                 <label className="flex items-center gap-2 text-xs text-secondary" title="If disabled, this alias can only receive mail. Use a sender ACL on the mailbox to grant specific senders permission.">
                   <input type="checkbox" checked={form.senderAllowed} onChange={(e) => setForm((f) => ({ ...f, senderAllowed: e.target.checked }))} />
                   Allow sending as this alias (otherwise receive-only)
@@ -1114,17 +1113,17 @@ export default function Mail() {
       render: (row) => (
         <div className="flex items-center gap-0.5">
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.mailbox.create) && (
-            <button type="button" aria-label={`Add mailbox to ${row.domain}`} title={`New mailbox in ${row.domain}`} onClick={() => setDialog({ kind: 'mailbox', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetDomain: row.domain })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Add mailbox to ${row.domain}`} title={`New mailbox in ${row.domain}`} onClick={() => setDialog({ kind: 'mailbox', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetDomain: row.domain })} className={btnIconCls}>
               <Plus size={14} />
             </button>
           )}
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.alias.create) && (
-            <button type="button" aria-label={`Add alias to ${row.domain}`} title={`New alias in ${row.domain}`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName } })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Add alias to ${row.domain}`} title={`New alias in ${row.domain}`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName } })} className={btnIconCls}>
               <ChevronRight size={14} />
             </button>
           )}
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.domain.update) && (
-            <button type="button" aria-label={`Edit ${row.domain}`} title={`Edit this domain`} onClick={() => setDialog({ kind: 'domain', mode: 'edit', row })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Edit ${row.domain}`} title={`Edit this domain`} onClick={() => setDialog({ kind: 'domain', mode: 'edit', row })} className={btnIconCls}>
               <Pencil size={14} />
             </button>
           )}
@@ -1168,8 +1167,8 @@ export default function Mail() {
       excludeFromExport: true,
       render: (row) => (
         <div className="flex items-center gap-1">
-          {row.forcePwUpdate && <span title="Password change forced on next login" className="rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg">PW</span>}
-          {row.forceTfa && <span title="2FA enrollment forced at next login" className="rounded bg-accent-indigo px-1 py-0.5 text-[10px] font-semibold text-accent-indigo-fg">2FA</span>}
+          {row.forcePwUpdate && <span title="Password change forced on next login" className={chipWarningCls}>PW</span>}
+          {row.forceTfa && <span title="2FA enrollment forced at next login" className="rounded bg-accent-indigo px-1 py-0.5 text-xs font-semibold text-accent-indigo-fg">2FA</span>}
         </div>
       ),
     },
@@ -1181,12 +1180,12 @@ export default function Mail() {
       render: (row) => (
         <div className="flex items-center gap-0.5">
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.alias.create) && (
-            <button type="button" aria-label={`Add alias to ${row.username}`} title={`Attach a new address to this mailbox (mailbox-bound alias)`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetMailbox: { username: row.localPart ?? row.username.split('@')[0], domain: row.domain } })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Add alias to ${row.username}`} title={`Attach a new address to this mailbox (mailbox-bound alias)`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetMailbox: { username: row.localPart ?? row.username.split('@')[0], domain: row.domain } })} className={btnIconCls}>
               <AtSign size={14} />
             </button>
           )}
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.mailbox.update) && (
-            <button type="button" aria-label={`Edit ${row.username}`} title={`Edit this mailbox`} onClick={() => setDialog({ kind: 'mailbox', mode: 'edit', row })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Edit ${row.username}`} title={`Edit this mailbox`} onClick={() => setDialog({ kind: 'mailbox', mode: 'edit', row })} className={btnIconCls}>
               <Pencil size={14} />
             </button>
           )}
@@ -1232,7 +1231,7 @@ export default function Mail() {
       width: 130,
       exportValue: (r) => (r.isMailboxBound ? `yes${r.senderAllowed ? '' : ' (receive-only)'}` : 'no'),
       render: (row) => row.isMailboxBound
-        ? <span title={row.senderAllowed ? 'Internal alias — the mailbox may send as this address' : 'Internal alias — receive-only'} className="rounded bg-accent-sky px-1.5 py-0.5 text-[10px] font-semibold text-accent-sky-fg">{row.senderAllowed ? 'mailbox' : 'receive-only'}</span>
+        ? <span title={row.senderAllowed ? 'Internal alias — the mailbox may send as this address' : 'Internal alias — receive-only'} className="rounded bg-accent-sky px-1.5 py-0.5 text-xs font-semibold text-accent-sky-fg">{row.senderAllowed ? 'mailbox' : 'receive-only'}</span>
         : <span className="text-faint">—</span>,
     },
     {
@@ -1249,7 +1248,7 @@ export default function Mail() {
               title={row.mailcowId != null ? 'Edit this alias' : 'No numeric mailcow id available — refresh the device to enable editing'}
               disabled={row.mailcowId === null || row.mailcowId === undefined}
               onClick={() => setDialog({ kind: 'alias', mode: 'edit', row })}
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+              className={btnIconCls}
             >
               <Pencil size={14} />
             </button>
@@ -1298,17 +1297,17 @@ export default function Mail() {
           !isReadOnly && mailDevices.length > 0 ? (
             <>
               {tab === 'domains' && hasAction(mailDevices[0].pluginId, ACTION_IDS.domain.create) && (
-                <button type="button" onClick={() => setDialog({ kind: 'domain', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                <button type="button" onClick={() => setDialog({ kind: 'domain', mode: 'create' })} className={btnPrimaryCls}>
                   <Plus size={12} /> New domain
                 </button>
               )}
               {tab === 'mailboxes' && hasAction(mailDevices[0].pluginId, ACTION_IDS.mailbox.create) && (
-                <button type="button" onClick={() => setDialog({ kind: 'mailbox', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                <button type="button" onClick={() => setDialog({ kind: 'mailbox', mode: 'create' })} className={btnPrimaryCls}>
                   <Plus size={12} /> New mailbox
                 </button>
               )}
               {tab === 'aliases' && hasAction(mailDevices[0].pluginId, ACTION_IDS.alias.create) && (
-                <button type="button" onClick={() => setDialog({ kind: 'alias', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                <button type="button" onClick={() => setDialog({ kind: 'alias', mode: 'create' })} className={btnPrimaryCls}>
                   <Plus size={12} /> New alias
                 </button>
               )}
@@ -1322,7 +1321,7 @@ export default function Mail() {
         <div className="mb-3 flex items-center gap-2">
           <label className="flex items-center gap-2 text-sm text-secondary">
             Domain
-            <select value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)} className="rounded border border-border bg-background px-2 py-1 font-mono text-sm">
+            <select value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)} className="rounded border border-strong bg-transparent px-2 py-1 font-mono text-sm">
               <option value="">All</option>
               {Array.from(new Set(allDomains.map((d) => d.domain))).sort().map((d) => (
                 <option key={d} value={d}>{d}</option>

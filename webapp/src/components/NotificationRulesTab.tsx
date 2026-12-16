@@ -7,6 +7,7 @@ import { DialogShell } from './DialogShell';
 import { ChipInput } from './ChipInput';
 import { api, NotificationRule, NotificationRuleAudience, NotificationRuleFilter, NotificationSeverity, NotificationSource } from '../api/client';
 import { can } from '../auth/permissions';
+import { btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from './styles';
 
 /**
  * Rules tab of the Notifications page — "when a notification matches this
@@ -155,7 +156,7 @@ export function NotificationRulesTab() {
         <div className="flex items-center justify-end gap-1">
           {can('notifications:write') && (
             <>
-              <button type="button" title="Edit rule" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r)} className="rounded p-1.5 text-faint hover:bg-muted hover:text-secondary">
+              <button type="button" title="Edit rule" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r)} className={btnIconCls}>
                 <Pencil className="h-4 w-4" />
               </button>
               <button
@@ -183,7 +184,7 @@ export function NotificationRulesTab() {
           Rules decide which notifications are delivered, to which channels, and what they say. An empty filter matches everything; the cooldown suppresses re-firing after each delivery.
         </p>
         {can('notifications:write') && (
-          <button type="button" onClick={() => setCreating(true)} className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover">
+          <button type="button" onClick={() => setCreating(true)} className={btnPrimaryCls}>
             <Plus className="h-4 w-4" /> New rule
           </button>
         )}
@@ -352,13 +353,13 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
       bodyMaxHeight="min(75vh, 720px)"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             Cancel
           </button>
           <button
             type="submit"
             disabled={saveMut.isPending || !validName || !validTitleTemplate || !validCooldown || !!titleRegexError || !!messageRegexError || !audienceValid}
-            className="rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saveMut.isPending ? 'Saving…' : initial ? 'Save rule' : 'Create rule'}
           </button>
@@ -369,11 +370,11 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_120px]">
           <div>
             <label className="mb-1.5 block text-sm font-medium text-secondary">Name</label>
-            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Critical device alerts → ops email" className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Critical device alerts → ops email" className={fieldCls} />
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium text-secondary">Cooldown (s)</label>
-            <input type="number" min={0} value={cooldownSec} onChange={(e) => setCooldownSec(e.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+            <input type="number" min={0} value={cooldownSec} onChange={(e) => setCooldownSec(e.target.value)} className={fieldCls} />
           </div>
         </div>
 
@@ -412,12 +413,12 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-secondary">Title regex (case-insensitive)</label>
-                <input type="text" value={titleRegex} onChange={(e) => setTitleRegex(e.target.value)} placeholder="e.g. ^.*link down$" className={clsx('w-full rounded-md border bg-background px-3 py-2 font-mono text-xs', titleRegexError ? 'border-danger' : 'border-border')} />
+                <input type="text" value={titleRegex} onChange={(e) => setTitleRegex(e.target.value)} placeholder="e.g. ^.*link down$" className={clsx('w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs', titleRegexError ? 'border-danger-border' : 'border-strong')} />
                 {titleRegexError && <p className="mt-1 text-xs text-danger-fg">{titleRegexError}</p>}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-secondary">Message regex (case-insensitive)</label>
-                <input type="text" value={messageRegex} onChange={(e) => setMessageRegex(e.target.value)} placeholder="e.g. carrier|timeout" className={clsx('w-full rounded-md border bg-background px-3 py-2 font-mono text-xs', messageRegexError ? 'border-danger' : 'border-border')} />
+                <input type="text" value={messageRegex} onChange={(e) => setMessageRegex(e.target.value)} placeholder="e.g. carrier|timeout" className={clsx('w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs', messageRegexError ? 'border-danger-border' : 'border-strong')} />
                 {messageRegexError && <p className="mt-1 text-xs text-danger-fg">{messageRegexError}</p>}
               </div>
             </div>
@@ -497,7 +498,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
         {/* ── Templates ──────────────────────────────────────────────────── */}
         <div>
           <label className="mb-1.5 block text-sm font-medium text-secondary">Title template</label>
-          <textarea value={titleTemplate} onChange={(e) => setTitleTemplate(e.target.value)} rows={2} placeholder="{{notification.title}}" className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+          <textarea value={titleTemplate} onChange={(e) => setTitleTemplate(e.target.value)} rows={2} placeholder="{{notification.title}}" className="w-full rounded-md border border-strong bg-transparent px-3 py-2 font-mono text-xs" />
           <div className="mt-1.5 flex flex-wrap gap-1">
             {TEMPLATE_TOKENS.map((t) => (
               <button key={t} type="button" onClick={() => insertToken('title', t)} title={`Insert {{${t}}}`} className="rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground hover:border-focus-ring hover:bg-background hover:text-secondary">
@@ -509,7 +510,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
 
         <div>
           <label className="mb-1.5 block text-sm font-medium text-secondary">Body template (empty = the raw notification message)</label>
-          <textarea value={bodyTemplate} onChange={(e) => setBodyTemplate(e.target.value)} rows={4} placeholder={'{{device.name}}: {{notification.message}}\nSeverity: {{notification.severity}} · Occurrences: {{notification.occurrences}}'} className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+          <textarea value={bodyTemplate} onChange={(e) => setBodyTemplate(e.target.value)} rows={4} placeholder={'{{device.name}}: {{notification.message}}\nSeverity: {{notification.severity}} · Occurrences: {{notification.occurrences}}'} className="w-full rounded-md border border-strong bg-transparent px-3 py-2 font-mono text-xs" />
           <div className="mt-1.5 flex flex-wrap gap-1">
             {TEMPLATE_TOKENS.map((t) => (
               <button key={t} type="button" onClick={() => insertToken('body', t)} title={`Insert {{${t}}}`} className="rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground hover:border-focus-ring hover:bg-background hover:text-secondary">
@@ -521,7 +522,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
 
         {/* Live preview with sample values */}
         <div className="rounded-md border border-border bg-background p-3">
-          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Preview (sample data)</p>
+          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Preview (sample data)</p>
           <p className="text-sm font-medium text-foreground">{previewTemplate(titleTemplate) || '—'}</p>
           {bodyTemplate.trim() !== '' && <pre className="mt-2 whitespace-pre-wrap font-mono text-xs text-secondary">{previewTemplate(bodyTemplate)}</pre>}
         </div>

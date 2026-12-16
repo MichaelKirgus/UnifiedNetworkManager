@@ -10,6 +10,7 @@ import {
 } from '../api/client';
 import { can } from '../auth/permissions';
 import { ReauthDialog } from './ReauthDialog';
+import { btnIconCls, btnSecondaryCls, chipNeutralCls, fieldCompactCls, labelCls } from './styles';
 
 /** True when an error is a 401 (expired 2FA) — callers open the reauth dialog. */
 function isReauthError(err: unknown): boolean {
@@ -34,7 +35,7 @@ function statusBadge(status: WifiCertInviteView['status']) {
           ? 'bg-warning/15 text-warning-fg'
           : 'bg-danger/15 text-danger-fg';
   return (
-    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${cls}`}>
+    <span className={`rounded px-1.5 py-0.5 text-xs font-semibold uppercase ${cls}`}>
       {status}
     </span>
   );
@@ -58,19 +59,19 @@ function TokenPanel({ result, onClose }: { result: WifiCertInviteCreateResult; o
         </button>
       </div>
       <div className="flex items-center gap-1.5">
-        <code className="flex-1 select-all break-all rounded bg-muted/50 px-2 py-1.5 font-mono text-[11px]">
+        <code className="flex-1 select-all break-all rounded bg-muted/50 px-2 py-1.5 font-mono text-xs">
           {result.url}
         </code>
         <button
           type="button"
           onClick={() => void copyToClipboard(result.url)}
           title="Copy link"
-          className="rounded-md border p-1.5 hover:bg-muted/40"
+          className={btnIconCls}
         >
           <Copy className="h-3.5 w-3.5" />
         </button>
       </div>
-      <p className="mt-1.5 text-[10px] text-faint">
+      <p className="mt-1.5 text-xs text-faint">
         Recipient opens the link, optionally enters a 6-digit emailed code, and downloads the .p12 +
         root certificate for the enrolled device.
       </p>
@@ -209,7 +210,6 @@ export function CaInvitesPanel() {
   const certs = certsQuery.data?.certificates ?? [];
   const channels: NotificationChannel[] = (channelsQuery.data ?? []).filter((c) => c.enabled);
   const entries = auditQuery.data?.entries ?? [];
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
 
   return (
     <section className="mb-6 space-y-3">
@@ -217,7 +217,7 @@ export function CaInvitesPanel() {
         <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
           <KeyRound className="h-4 w-4" /> Enrollment invites
           {invites.length > 0 && (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold">
+            <span className={chipNeutralCls}>
               {invites.length}
             </span>
           )}
@@ -227,7 +227,7 @@ export function CaInvitesPanel() {
             <button
               type="button"
               onClick={() => setCreateOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40"
+              className={btnSecondaryCls}
             >
               <Plus className="h-3.5 w-3.5" /> New invite
             </button>
@@ -236,7 +236,7 @@ export function CaInvitesPanel() {
             type="button"
             onClick={() => void invitesQuery.refetch()}
             title="Refresh invites"
-            className="rounded-md border p-1.5 hover:bg-muted/40"
+            className={btnIconCls}
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
@@ -251,11 +251,11 @@ export function CaInvitesPanel() {
       )}
 
       {createOpen && canManage && (
-        <div className="space-y-2 rounded-md border p-3">
+        <div className="space-y-2 rounded-md border border-border p-3">
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="text-xs">
-              <span className="mb-1 block font-medium">Certificate *</span>
-              <select value={serial} onChange={(e) => setSerial(e.target.value)} className={inputCls}>
+              <span className={labelCls}>Certificate *</span>
+              <select value={serial} onChange={(e) => setSerial(e.target.value)} className={fieldCompactCls}>
                 <option value="">— pick an enrolled certificate —</option>
                 {certs
                   .filter((c) => c.status !== 'revoked')
@@ -272,7 +272,7 @@ export function CaInvitesPanel() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Defaults to the cert CN"
-                className={inputCls}
+                className={fieldCompactCls}
               />
             </label>
             <label className="text-xs">
@@ -281,7 +281,7 @@ export function CaInvitesPanel() {
                 value={contactEmail}
                 onChange={(e) => setContactEmail(e.target.value)}
                 type="email"
-                className={inputCls}
+                className={fieldCompactCls}
               />
             </label>
             <label className="text-xs">
@@ -292,14 +292,14 @@ export function CaInvitesPanel() {
                 type="number"
                 min={1}
                 max={720}
-                className={inputCls}
+                className={fieldCompactCls}
               />
             </label>
             <label className="text-xs">
               <span className="mb-1 block font-medium">
                 Notification channel (optional — enables resend + OTP mail)
               </span>
-              <select value={channelId} onChange={(e) => setChannelId(e.target.value)} className={inputCls}>
+              <select value={channelId} onChange={(e) => setChannelId(e.target.value)} className={fieldCompactCls}>
                 <option value="">— link only —</option>
                 {channels.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -323,19 +323,19 @@ export function CaInvitesPanel() {
               type="button"
               onClick={() => void submitCreate()}
               disabled={busy}
-              className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40 disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               Create invite
             </button>
             <button
               type="button"
               onClick={() => setCreateOpen(false)}
-              className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
           </div>
-          <p className="text-[10px] text-faint">
+          <p className="text-xs text-faint">
             An invite binds a single-use portal link to an already-enrolled certificate — enroll
             first (plan-gated), then invite. The raw token is returned once; re-showing needs fresh
             2FA.
@@ -344,10 +344,10 @@ export function CaInvitesPanel() {
       )}
 
       {canRead && (
-        <div className="overflow-x-auto rounded-md border">
+        <div className="overflow-x-auto rounded-md border border-border">
           <table className="w-full text-xs">
             <thead>
-              <tr className="border-b bg-muted/30 text-left text-[10px] uppercase tracking-wide text-secondary">
+              <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-secondary">
                 <th className="px-2 py-1.5">Invite</th>
                 <th className="px-2 py-1.5">Serial</th>
                 <th className="px-2 py-1.5">Status</th>
@@ -368,28 +368,28 @@ export function CaInvitesPanel() {
                 <tr key={row.id} className="border-b last:border-0">
                   <td className="px-2 py-1.5">
                     <div className="font-medium">{row.name}</div>
-                    <div className="text-[10px] text-faint">
+                    <div className="text-xs text-faint">
                       {row.contactEmail ?? 'no contact'} · by {row.createdBy}
                     </div>
                   </td>
                   <td className="px-2 py-1.5">
-                    <span className="font-mono text-[10px]" title={row.serial}>
+                    <span className="font-mono text-xs" title={row.serial}>
                       {row.serial.length > 12 ? `${row.serial.slice(0, 9)}…` : row.serial}
                     </span>
                   </td>
                   <td className="px-2 py-1.5">
                     {statusBadge(row.status)}
                     {row.revokedReason && (
-                      <div className="mt-0.5 text-[10px] text-faint">{row.revokedReason}</div>
+                      <div className="mt-0.5 text-xs text-faint">{row.revokedReason}</div>
                     )}
                     {row.redeemedAt && (
-                      <div className="mt-0.5 text-[10px] text-faint">
+                      <div className="mt-0.5 text-xs text-faint">
                         used {new Date(row.redeemedAt).toLocaleString()}
                       </div>
                     )}
                   </td>
-                  <td className="px-2 py-1.5 text-[10px]">{new Date(row.expiresAt).toLocaleString()}</td>
-                  <td className="px-2 py-1.5 text-[10px]">
+                  <td className="px-2 py-1.5 text-xs">{new Date(row.expiresAt).toLocaleString()}</td>
+                  <td className="px-2 py-1.5 text-xs">
                     {row.otpEnabled ? `on (${row.otpSends} sends)` : '—'}
                   </td>
                   {canManage && (
@@ -403,7 +403,7 @@ export function CaInvitesPanel() {
                               title="Show the portal link (fresh 2FA + audited)"
                               onClick={() => void showLink(row.id)}
                               disabled={busy}
-                              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                              className={btnIconCls}
                             >
                               <Eye className="h-3.5 w-3.5" />
                             </button>
@@ -414,7 +414,7 @@ export function CaInvitesPanel() {
                                 title="Re-email the link via the notification channel"
                                 onClick={() => void resend(row.id)}
                                 disabled={busy}
-                                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                                className={btnIconCls}
                               >
                                 <Mail className="h-3.5 w-3.5" />
                               </button>
@@ -444,11 +444,11 @@ export function CaInvitesPanel() {
       )}
 
       {canRead && (
-        <details className="rounded-md border">
+        <details className="rounded-md border border-border">
           <summary className="cursor-pointer px-3 py-2 text-xs font-semibold">
             CA security audit trail
             {entries.length > 0 && (
-              <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold">
+              <span className={`ml-1 ${chipNeutralCls}`}>
                 {entries.length}
               </span>
             )}
@@ -456,7 +456,7 @@ export function CaInvitesPanel() {
           <div className="overflow-x-auto border-t">
             <table className="w-full text-xs">
               <thead>
-                <tr className="border-b bg-muted/30 text-left text-[10px] uppercase tracking-wide text-secondary">
+                <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-secondary">
                   <th className="px-2 py-1.5">When</th>
                   <th className="px-2 py-1.5">Actor</th>
                   <th className="px-2 py-1.5">Action</th>
@@ -474,16 +474,16 @@ export function CaInvitesPanel() {
                 )}
                 {entries.map((e) => (
                   <tr key={e.id} className="border-b last:border-0">
-                    <td className="whitespace-nowrap px-2 py-1.5 text-[10px]">
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">
                       {new Date(e.tsMs).toLocaleString()}
                     </td>
-                    <td className="px-2 py-1.5 font-mono text-[10px]">{e.actor}</td>
+                    <td className="px-2 py-1.5 font-mono text-xs">{e.actor}</td>
                     <td className="px-2 py-1.5">{e.action}</td>
-                    <td className="px-2 py-1.5 text-[10px] text-secondary">
+                    <td className="px-2 py-1.5 text-xs text-secondary">
                       {e.targetType}/
                       {e.targetId.length > 12 ? `${e.targetId.slice(0, 9)}…` : e.targetId}
                     </td>
-                    <td className="px-2 py-1.5 font-mono text-[10px]">{e.ip ?? '—'}</td>
+                    <td className="px-2 py-1.5 font-mono text-xs">{e.ip ?? '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -493,7 +493,7 @@ export function CaInvitesPanel() {
             <button
               type="button"
               onClick={() => void auditQuery.refetch()}
-              className="text-[10px] font-medium text-secondary hover:text-foreground"
+              className="text-xs font-medium text-secondary hover:text-foreground"
             >
               Refresh audit trail
             </button>

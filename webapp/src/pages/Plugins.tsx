@@ -9,6 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { api, DeviceSupportProfile, Plugin, PluginSelfMetricsSample, SupportCondition } from '../api/client';
 import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
+import { btnIconCls, chipNeutralCls } from '../components/styles';
 
 // A plugin is considered online if it was seen within the last 5 minutes.
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
@@ -213,7 +214,7 @@ function PluginDetailsModal({ pluginId, onClose }: { pluginId: string; onClose: 
           {/* Default capabilities (effective on every device of this plugin) */}
           {(support.defaultCapabilities?.length ?? 0) > 0 && (
             <section className="mb-4">
-              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Default capabilities</h3>
+              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Default capabilities</h3>
               <div className="flex flex-wrap gap-1.5">
                 {support.defaultCapabilities!.map((g) => (
                   <span key={g.name} title={conditionSummary(g.conditions)} className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs">
@@ -227,7 +228,7 @@ function PluginDetailsModal({ pluginId, onClose }: { pluginId: string; onClose: 
           {/* Supported-device matrix */}
           {(support.profiles?.length ?? 0) > 0 && (
             <section className="mb-2">
-              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Supported devices</h3>
+              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Supported devices</h3>
               <div className="space-y-2">
                 {support.profiles!.map((p, i) => (
                   <div key={i} className="rounded-md border border-border p-2.5">
@@ -311,7 +312,7 @@ function RenewTlsButton({ plugin }: { plugin: Plugin }) {
               : 'This plugin is not serving mTLS yet — re-enrollment will fail until its listener is live'
           }
           onClick={() => setConfirming(true)}
-          className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+          className={btnIconCls}
         >
           <RefreshCw className={`h-4 w-4 ${mutation.isPending ? 'animate-spin' : ''}`} />
         </button>
@@ -365,7 +366,7 @@ export default function Plugins() {
           // build their descriptors per /monitoring poll from what the specific
           // device returned — no fixed fleet-wide count exists to show.
           <span
-            className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-faint"
+            className={`inline-flex items-center ${chipNeutralCls}`}
             title="Metric descriptors are built dynamically on each monitoring poll from what this specific device reports, so there is no fixed declared count."
           >
             dynamic
@@ -415,7 +416,7 @@ export default function Plugins() {
               type="button"
               aria-label={`Details for ${row.name}`}
               title="License, documentation & supported devices"
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+              className={btnIconCls}
               onClick={() => setDetailsId(row.id)}
             >
               <BookOpen className="h-4 w-4" />
@@ -426,7 +427,7 @@ export default function Plugins() {
               type="button"
               aria-label={`Configure ${row.name}`}
               title="Configure plugin settings"
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+              className={btnIconCls}
               onClick={() => setConfigureId(row.id)}
             >
               <Settings className="h-4 w-4" />

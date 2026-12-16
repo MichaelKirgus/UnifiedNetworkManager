@@ -84,7 +84,7 @@ export default function Tunnels() {
             <span className="font-mono text-xs">{row.localAddress}</span>
           )}
           {row.subnet && (
-            <span className="inline-flex w-fit rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-secondary">
+            <span className="inline-flex w-fit rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
               {row.subnet}
             </span>
           )}

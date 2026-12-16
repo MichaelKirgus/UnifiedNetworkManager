@@ -14,6 +14,7 @@ import { api, ApiError, CatalogEntry, Device, Plan } from '../api/client';
 import { can } from '../auth/permissions';
 import { activePlanCount, usePlanActivity } from '../planActivity';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** True when the user lacks a 2FA-completed session (server returns this on execute/create). */
 function isTwoFactorError(err: unknown): boolean {
@@ -237,7 +238,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
           <span className="flex items-center gap-1.5 text-xs" title={`Policy: ${row.schedulePolicy === 'skip' ? 'skip if UNM/plugin is down when due' : 'retry as soon as possible if down when due'}`}>
             <CalendarClock className="h-3.5 w-3.5 shrink-0 text-primary" />
             <span>{fmtTime(row.scheduledAt)}</span>
-            <span className={clsx('rounded border px-1 py-px text-[10px] font-medium', row.schedulePolicy === 'skip' ? 'border-warning-border bg-warning text-warning-fg' : 'border-info-border bg-info text-info-fg')}>
+            <span className={clsx('rounded border px-1 py-px text-xs font-medium', row.schedulePolicy === 'skip' ? 'border-warning-border bg-warning text-warning-fg' : 'border-info-border bg-info text-info-fg')}>
               {row.schedulePolicy === 'skip' ? 'skip if down' : 'retry if down'}
             </span>
           </span>
@@ -367,7 +368,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
           {onCreate && (
             <button
               type="button"
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
               onClick={onCreate}
             >
               <Plus className="h-4 w-4" /> New Plan
@@ -382,7 +383,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
         <p className="text-sm text-danger-fg">Failed to load plans: {(plansQuery.error as Error).message}</p>
       )}
       {notice && (
-        <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>
           {notice}{' '}
           <button onClick={() => setNotice(null)} className="font-medium underline">Dismiss</button>
         </div>
@@ -469,7 +470,7 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
         <div className="space-y-3 py-1">
           {steps.length > 0 && (
             <div>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">Step progress</p>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-secondary">Step progress</p>
               <div className="flex items-center gap-3">
                 <StepSegments steps={steps} className="max-w-md" />
                 <span className="text-xs tabular-nums text-faint">{doneSteps}/{steps.length}</span>
@@ -477,15 +478,15 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
             </div>
           )}
           <div>
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">Intent inputs</p>
-            <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-secondary">Intent inputs</p>
+            <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
               {Object.keys(plan.intentInputs ?? {}).length > 0
                 ? JSON.stringify(plan.intentInputs, null, 2)
                 : '{}'}
             </pre>
           </div>
           <div>
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">Step payloads</p>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-secondary">Step payloads</p>
             {detailQuery.isLoading && <p className="text-xs text-faint">Loading steps…</p>}
             {!detailQuery.isLoading && (detailQuery.data?.steps ?? []).length === 0 && (
               <p className="text-xs text-faint">No steps.</p>
@@ -498,7 +499,7 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
                     <span className="ml-2 text-faint">{deviceName(s.deviceId)} ({pluginName(plan.pluginId)})</span>
                     <StatusBadge status={s.status} />
                   </summary>
-                  <pre className="mt-1.5 max-h-40 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+                  <pre className="mt-1.5 max-h-40 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
                     {JSON.stringify(s.input ?? {}, null, 2)}
                   </pre>
                 </details>
@@ -600,7 +601,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
       <div className="mb-4 flex items-center justify-between">
         <h1 className="text-xl font-bold text-foreground">New Plan</h1>
         <button
-          className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted"
+          className={btnSecondaryCls}
           onClick={onCancel}
         >
           <X className="h-4 w-4" /> Cancel
@@ -609,7 +610,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
 
       <form onSubmit={handleSubmit} className="space-y-5">
         {formError && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{formError}</div>
         )}
 
         {/* Step 1: plugin + intent */}
@@ -618,7 +619,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
             <label className="mb-1 block text-sm font-medium text-secondary">Plugin</label>
             <select
               required
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               value={pluginId}
               onChange={(e) => {
                 setPluginId(e.target.value);
@@ -638,7 +639,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
             <select
               required
               disabled={!pluginId || intents.length === 0}
-              className="w-full rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50"
+              className="w-full rounded-md border border-strong px-3 py-2 text-sm disabled:opacity-50"
               value={intentId}
               onChange={(e) => handleIntentChange(e.target.value)}
             >
@@ -709,7 +710,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
                 value={retryMax}
                 onChange={(e) => setRetryMax(e.target.value)}
                 placeholder="inherit global default"
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               />
             </label>
             <label className="block text-sm">
@@ -719,7 +720,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
                 value={retryWaitS}
                 onChange={(e) => setRetryWaitS(e.target.value)}
                 placeholder="inherit global default"
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               />
             </label>
           </div>
@@ -729,7 +730,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
           <button
             type="submit"
             disabled={createPlan.isPending || !pluginId || !intentId || selectedDeviceIds.length === 0}
-            className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {createPlan.isPending ? 'Creating…' : 'Create Plan'}
           </button>

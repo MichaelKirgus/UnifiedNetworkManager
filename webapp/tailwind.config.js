@@ -19,6 +19,9 @@ export default {
           foreground: 'rgb(var(--muted-foreground) / <alpha-value>)',
         },
         border: 'rgb(var(--border) / <alpha-value>)',
+        // Form-control borders — ≥3:1 vs card/background in all themes
+        // (WCAG 1.4.11). Decorative borders/separators use `border` above.
+        strong: 'rgb(var(--border-strong) / <alpha-value>)',
         secondary: 'rgb(var(--secondary) / <alpha-value>)',
         faint: 'rgb(var(--faint) / <alpha-value>)',
         primary: {

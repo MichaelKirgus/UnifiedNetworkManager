@@ -105,7 +105,7 @@ function BandPanel({
         {[0, 50, 100].map((v) => (
           <div key={v} className="absolute left-0 right-0" style={{ bottom: 20 + (v / 100) * 76 }}>
             <div className="h-px bg-muted" />
-            <span className="absolute -top-1.5 left-0 text-[9px] font-mono text-faint">{v}%</span>
+            <span className="absolute -top-1.5 left-0 text-xs font-mono text-faint">{v}%</span>
           </div>
         ))}
         {/* One bar per channel — height ∝ airtime utilization (worst case across devices). */}
@@ -137,13 +137,13 @@ function BandPanel({
         {/* Noise floor line (annotation — dBm is not on the % axis). */}
         {view.noiseFloorDbm !== null && view.noiseFloorDbm !== undefined && !empty && (
           <div className="absolute left-0 right-0 border-t border-dashed border-status-warn/70" style={{ bottom: 21 }}>
-            <span className="absolute -top-3.5 right-0 text-[9px] font-mono text-warning-fg">noise {Math.round(view.noiseFloorDbm)} dBm</span>
+            <span className="absolute -top-3.5 right-0 text-xs font-mono text-warning-fg">noise {Math.round(view.noiseFloorDbm)} dBm</span>
           </div>
         )}
         {/* Channel axis + ticks */}
         <div className="absolute bottom-0 left-0 right-0 h-px bg-muted" />
         {ticks.map((ch) => (
-          <div key={ch} className="absolute -bottom-4 -translate-x-1/2 text-[9px] font-mono text-faint" style={{ left: leftPct(ch) }}>
+          <div key={ch} className="absolute -bottom-4 -translate-x-1/2 text-xs font-mono text-faint" style={{ left: leftPct(ch) }}>
             {ch}
           </div>
         ))}
@@ -179,18 +179,18 @@ function NeighborList({ neighbors }: { neighbors: WifiNeighborRef[] }) {
                 <span className={clsx('w-40 truncate text-xs', n.ssid ? 'font-medium text-secondary' : 'italic text-faint')}>
                   {n.ssid || `hidden (${n.bssid.slice(-5)})`}
                 </span>
-                <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-secondary">
+                <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
                   {n.band || '—'}G · ch {n.channel ?? '?'}
                 </span>
-                <span className="w-12 shrink-0 text-right font-mono text-[10px] text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[10px] text-faint">{n.deviceName ?? n.managementAddress ?? ''}</span>
+                <span className="w-12 shrink-0 text-right font-mono text-xs text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-xs text-faint">{n.deviceName ?? n.managementAddress ?? ''}</span>
               </li>
             );
           })}
         </ul>
       )}
       {neighbors.length > MAX_SHOWN && (
-        <p className="mt-2 text-center text-[10px] text-faint">+{neighbors.length - MAX_SHOWN} more (weakest signals hidden)</p>
+        <p className="mt-2 text-center text-xs text-faint">+{neighbors.length - MAX_SHOWN} more (weakest signals hidden)</p>
       )}
     </div>
   );
@@ -299,7 +299,7 @@ export default function Wifi() {
         <div className="flex flex-wrap gap-1">
           {row.channels.length === 0 && <span className="text-faint">—</span>}
           {row.channels.map((c, i) => (
-            <span key={i} className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-secondary">
+            <span key={i} className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
               ch {c.channel ?? '?'} · {c.band || '—'}G
             </span>
           ))}
@@ -471,7 +471,7 @@ export default function Wifi() {
                     onClick={() => setBandsOpen((o) => !o)}
                     title={bandsOpen ? 'Collapse the band diagrams' : 'Show the band diagrams'}
                     aria-label={bandsOpen ? 'Collapse the band diagrams' : 'Show the band diagrams'}
-                    className={clsx('rounded px-1.5 py-0.5 text-[11px] font-medium', bandsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
+                    className={clsx('rounded px-1.5 py-0.5 text-xs font-medium', bandsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
                   >
                     {bandsOpen ? '▸ Diagrams' : '◂ Diagrams'}
                   </button>
@@ -480,7 +480,7 @@ export default function Wifi() {
                     onClick={() => setNeighborsOpen((o) => !o)}
                     title={neighborsOpen ? 'Collapse the neighbor list' : 'Show the neighbor list'}
                     aria-label={neighborsOpen ? 'Collapse the neighbor list' : 'Show the neighbor list'}
-                    className={clsx('rounded px-1.5 py-0.5 text-[11px] font-medium', neighborsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
+                    className={clsx('rounded px-1.5 py-0.5 text-xs font-medium', neighborsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
                   >
                     {neighborsOpen ? 'Neighbors ▸' : '◂ Neighbors'}
                   </button>
