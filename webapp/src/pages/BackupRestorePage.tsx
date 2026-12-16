@@ -6,7 +6,7 @@ import { ArchiveRestore, Check, FileUp, Loader2 } from 'lucide-react';
 import { api, BackupEntry, BackupManifest, SectionMergeReport } from '../api/client';
 import { takePendingRestoreFile } from '../pendingRestoreFile';
 import { WizardLayout } from '../components/Wizard';
-import { fieldCompactCls, labelCls } from '../components/styles';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCompactCls, labelCls } from '../components/styles';
 
 /**
  * BackupRestorePage — full-page restore wizard (3 steps on the shared shell):
@@ -191,7 +191,7 @@ export default function BackupRestorePage() {
             ) : (
               <>
                 <p className="mb-2 text-xs text-faint">A .unmbak.gz archive exported from any UNM instance. If you picked one on the Backups page it is staged automatically — no second selection needed.</p>
-                <button type="button" onClick={() => fileInputRef.current?.click()} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">
+                <button type="button" onClick={() => fileInputRef.current?.click()} className={btnSecondaryCls}>
                   Choose archive…
                 </button>
               </>
@@ -223,7 +223,7 @@ export default function BackupRestorePage() {
                 ) : (
                   <div className="max-h-56 space-y-1 overflow-y-auto">
                     {(backupsQuery.data?.backups ?? []).map((b) => (
-                      <label key={b.id} className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm hover:bg-muted">
+                      <label key={b.id} className={btnSecondaryCls}>
                         <input type="radio" name="stored-backup" checked={storedEntry?.id === b.id} onChange={() => { setStoredEntry(b); setSourceType('stored'); }} />
                         <span className="font-medium">{b.name}</span>
                         <span className="text-xs text-faint">{new Date(b.createdAt).toLocaleDateString()}</span>
@@ -236,7 +236,7 @@ export default function BackupRestorePage() {
           </div>
 
           {(stageUpload.isError || applyMutation.isError) && (
-            <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{((stageUpload.error ?? applyMutation.error) as Error).message}</p>
+            <p className={`text-danger-fg ${bannerDangerCls}`}>{((stageUpload.error ?? applyMutation.error) as Error).message}</p>
           )}
 
           {stageUpload.isPending && (
@@ -249,7 +249,7 @@ export default function BackupRestorePage() {
               type="button"
               disabled={sourceType === 'none' || stageUpload.isPending}
               onClick={() => setStep(2)}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               Preview <Check className="h-4 w-4" />
             </button>
@@ -265,7 +265,7 @@ export default function BackupRestorePage() {
           </p>
 
           {versionWarning && (
-            <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <p className={`text-danger-fg ${bannerDangerCls}`}>
               This archive uses schema version {manifest?.schemaVersion} — this instance only understands version 1. The API will refuse to apply it.
             </p>
           )}
@@ -275,7 +275,7 @@ export default function BackupRestorePage() {
 
           {/* Apply failures must be visible HERE — step 1's banner never shows once the user is on Preview. */}
           {applyMutation.isError && (
-            <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`text-danger-fg ${bannerDangerCls}`}>
               <p className="font-medium">Apply failed</p>
               <p>{(applyMutation.error as Error).message}</p>
               <p className="mt-1 text-xs opacity-80">Sections applied before the failure stay merged (each section is its own transaction) — uncheck the failing section and retry.</p>
@@ -333,7 +333,7 @@ export default function BackupRestorePage() {
                 type="button"
                 disabled={selectedSections.size === 0 || !!versionWarning || (needsPassphrase && restorePassphrase === '')}
                 onClick={() => applyMutation.mutate()}
-                className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 <ArchiveRestore className="h-4 w-4" /> Apply restore ({selectedSections.size} section(s))
               </button>
@@ -347,7 +347,7 @@ export default function BackupRestorePage() {
         <div className="space-y-4">
           {/* Sections that failed rolled back on their own — the rest applied. Say so loudly. */}
           {report.some((r) => r.error) && (
-            <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`text-danger-fg ${bannerDangerCls}`}>
               <p className="font-medium">Some sections failed and were rolled back — the others applied.</p>
               <ul className="mt-1 list-inside list-disc space-y-0.5 text-xs">
                 {report.filter((r) => r.error).map((r) => (
@@ -397,7 +397,7 @@ export default function BackupRestorePage() {
           )}
 
           <div className="flex justify-end border-t border-border pt-3">
-            <button type="button" onClick={() => navigate(from)} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={() => navigate(from)} className={btnPrimaryCls}>
               Done
             </button>
           </div>

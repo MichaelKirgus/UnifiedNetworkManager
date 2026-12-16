@@ -4,7 +4,7 @@ import { CalendarClock } from 'lucide-react';
 import { api, ApiError, Plan } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 import { DialogShell } from './DialogShell';
-import { fieldCls } from './styles';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from './styles';
 
 /**
  * Reusable "schedule this plan" dialog — used by the Plans list (single + bulk)
@@ -133,13 +133,13 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
       zIndex="z-[70]"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             Cancel
           </button>
           <button
             type="submit"
             disabled={busy || !validDue}
-            className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             <CalendarClock className="h-4 w-4" />
             {busy ? 'Scheduling…' : isBulk ? `Schedule ${plans.length} plans` : 'Schedule'}
@@ -251,7 +251,7 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
         </div>
 
         {error && (
-          <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+          <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
 
     </DialogShell>

@@ -6,6 +6,7 @@ import { DeviceChip } from '../components/DeviceChip';
 import { api, CertificateRow, CertificateHistoryRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { btnPrimaryCls, chipDangerCls, chipNeutralCls, chipSuccessCls } from '../components/styles';
 
 /** Short fingerprint for inline display ("SHA256:abc…xyz"). */
 function shortFp(fp?: string | null): string {
@@ -65,7 +66,7 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
             onClick={() => acceptMutation.mutate(undefined)}
             disabled={acceptMutation.isPending}
             title="Set the trusted fingerprint to the key currently presented by the endpoint"
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             <Check className="h-3.5 w-3.5" />
             {acceptMutation.isPending ? 'Accepting…' : 'Accept new key (re-pin)'}
@@ -104,10 +105,10 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
                     <td className="px-2 py-1.5 font-mono text-xs break-all">
                       {shortFp(h.fingerprint)}
                       {h.fingerprint === row.trustedFingerprint && (
-                        <span className="ml-1.5 rounded bg-success/20 px-1 py-0.5 text-xs font-semibold uppercase text-success-fg">trusted</span>
+                        <span className={`ml-1.5 ${chipSuccessCls}`}>trusted</span>
                       )}
                       {h.fingerprint !== row.trustedFingerprint && h.fingerprint === row.fingerprint && (
-                        <span className="ml-1.5 rounded bg-danger/20 px-1 py-0.5 text-xs font-semibold uppercase text-danger-fg">observed</span>
+                        <span className={`ml-1.5 ${chipDangerCls}`}>observed</span>
                       )}
                     </td>
                     <td className="whitespace-nowrap px-2 py-1.5 font-mono text-xs">{h.keyAlgorithm || '—'}{h.keySizeBits ? ` ${h.keySizeBits}` : ''}</td>
@@ -184,17 +185,17 @@ function ValidBadge({ row }: { row: CertificateRow }) {
   if (row.type === 'ssh') return <span className="text-faint">—</span>;
   if (row.revoked) {
     return (
-      <span title={row.invalidReason ?? undefined} className="inline-flex cursor-help rounded bg-danger/15 px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-danger-fg">
+      <span title={row.invalidReason ?? undefined} className={`inline-flex cursor-help ${chipDangerCls}`}>
         revoked
       </span>
     );
   }
   if (row.valid === true) {
-    return <span className="inline-flex rounded bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success-fg">valid</span>;
+    return <span className={`inline-flex ${chipSuccessCls}`}>valid</span>;
   }
   if (row.valid === false) {
     return (
-      <span title={row.invalidReason ?? undefined} className="inline-flex cursor-help rounded bg-danger/15 px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-danger-fg">
+      <span title={row.invalidReason ?? undefined} className={`inline-flex cursor-help ${chipDangerCls}`}>
         invalid
       </span>
     );
@@ -310,7 +311,7 @@ export default function Certificates() {
             {orDash(row.issuer)}
           </span>
           {row.selfSigned && row.type === 'https' && (
-            <span className="inline-flex w-fit rounded bg-muted px-1 py-0.5 text-xs uppercase tracking-wide text-secondary">self-signed</span>
+            <span className={`inline-flex w-fit ${chipNeutralCls}`}>self-signed</span>
           )}
         </div>
       ),
@@ -347,7 +348,7 @@ export default function Certificates() {
             {row.fingerprintMismatch && (
               <span
                 title={`Trusted ${row.trustedFingerprint} — observed ${row.fingerprint}. Strict pinning refuses connections until the new key is accepted.`}
-                className="inline-flex w-fit cursor-help items-center gap-1 rounded bg-danger/15 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-danger-fg"
+                className={`inline-flex w-fit cursor-help items-center gap-1 ${chipDangerCls}`}
               >
                 <ShieldAlert className="h-3 w-3" /> key changed
               </span>

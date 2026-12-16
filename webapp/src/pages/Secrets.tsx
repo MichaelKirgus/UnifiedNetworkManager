@@ -5,6 +5,7 @@ import { DataTable } from '../components/DataTable';
 import { Layout } from '../components/Layout';
 import { can, getUsername } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** Secret types that can authenticate an interactive SSH/SFTP session. */
 const SESSION_CAPABLE_TYPES = new Set(['usernamePassword', 'sshKeyPair']);
@@ -342,7 +343,7 @@ export default function Secrets() {
           <button
             type="button"
             onClick={() => (showForm ? closeForm() : openCreateForm())}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             {showForm ? 'Cancel' : 'Add Secret'}
@@ -422,7 +423,7 @@ export default function Secrets() {
             </div>
 
             {mode === 'edit' && !formType && (
-              <p className="col-span-full rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+              <p className={`col-span-full text-warning-fg ${bannerWarningCls}`}>
                 The owning provider is not reachable right now, so the field values can't be loaded. Label and
                 expiration can still be edited; try again once the provider is back online.
               </p>
@@ -516,7 +517,7 @@ export default function Secrets() {
                   type="submit"
                   disabled={savingEdit}
                   title="Saves in place — the secret keeps its ID, so bound assignments keep working"
-                  className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   <Save className="h-4 w-4" />
                   {savingEdit ? 'Saving…' : 'Save Changes'}
@@ -526,7 +527,7 @@ export default function Secrets() {
                   <button
                     type="submit"
                     title="Enter the key material yourself instead of generating it"
-                    className="flex items-center gap-1.5 rounded-md border border-border bg-card px-4 py-2 text-sm font-medium text-secondary hover:bg-background"
+                    className={btnSecondaryCls}
                   >
                     <Save className="h-4 w-4" />
                     Save Manually
@@ -536,7 +537,7 @@ export default function Secrets() {
                     onClick={handleGenerate}
                     disabled={generating || !label.trim()}
                     title="The provider creates the key material for you — no manual entry needed. Context fields (e.g. username) are kept."
-                    className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     <Wand2 className="h-4 w-4" />
                     {generating ? 'Generating…' : 'Generate Key Material'}
@@ -545,7 +546,7 @@ export default function Secrets() {
               ) : (
                 <button
                   type="submit"
-                  className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover"
+                  className={btnPrimaryCls}
                 >
                   <Save className="h-4 w-4" />
                   Save Secret
@@ -557,7 +558,7 @@ export default function Secrets() {
       )}
 
       {generatedInfo && (
-        <div className="mb-4 rounded-md border border-success-border bg-success p-3">
+        <div className={`mb-4 ${bannerSuccessCls}`}>
           <div className="flex items-start justify-between gap-3">
             <p className="text-sm font-medium text-success-fg">
               Secret “{generatedInfo.label}” created — the provider generated this public material. Copy it to the device
@@ -582,7 +583,7 @@ export default function Secrets() {
       )}
 
       {loading && <div className="text-center text-muted-foreground">Loading secrets...</div>}
-      {error && <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>}
+      {error && <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{error}</div>}
       
       {!loading && !error && (
         <DataTable
@@ -636,7 +637,7 @@ export default function Secrets() {
                         aria-label={`Edit secret ${s.label ?? s.id}`}
                         title="Edit secret fields"
                         onClick={() => openEdit(s)}
-                        className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                        className={btnIconCls}
                       >
                         <Pencil className="h-4 w-4" />
                       </button>
@@ -646,7 +647,7 @@ export default function Secrets() {
                         aria-label={`Regenerate key material for ${s.label ?? s.id}`}
                         title="Re-generate key material (same ID — bound assignments keep working)"
                         onClick={() => handleRegenerate(s)}
-                        className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                        className={btnIconCls}
                       >
                         <RefreshCw className="h-4 w-4" />
                       </button>

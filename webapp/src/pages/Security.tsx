@@ -9,7 +9,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { PageTabs } from '../components/PageTabs';
-import { fieldCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
 import { api, ApiError, SecurityCheckRow, CvePackageRow, CveVulnerabilityRow, ThreatIntelSource, ThreatIntelSourceInput, ThreatIntelSourceTemplate, LogRule, LogRuleFeed, FeedSyncResult, LogRuleImportResult, DnsQueryEvent } from '../api/client';
 
 /** Check-kind pill — the vocabulary is shared across all plugins (SDK contract). */
@@ -55,20 +55,20 @@ function KindBadge({ kind }: { kind: string }) {
 function StatusBadge({ status }: { status: string }) {
   if (status === 'critical') {
     return (
-      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-danger text-danger-fg">
+      <span className={`inline-flex items-center gap-1 ${chipDangerCls}`}>
         <ShieldX className="h-3 w-3" /> critical
       </span>
     );
   }
   if (status === 'warning') {
     return (
-      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-warning text-warning-fg">
+      <span className={`inline-flex items-center gap-1 ${chipWarningCls}`}>
         <ShieldAlert className="h-3 w-3" /> warning
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-info text-info-fg">
+    <span className={`inline-flex items-center gap-1 ${chipInfoCls}`}>
       <Info className="h-3 w-3" /> info
     </span>
   );
@@ -537,7 +537,7 @@ export default function Security() {
               onClick={() => void refreshAdvisories()}
               disabled={refreshingCves}
               title="Fetch the latest advisories from OSV and re-match all installed packages (~3.5 min)"
-              className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-60"
+              className={btnSecondaryCls}
             >
               {refreshingCves ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Refresh advisories
             </button>
@@ -783,7 +783,7 @@ function ThreatIntelSourceDialog({ source, preset, onClose }: { source: ThreatIn
       maxWidth="max-w-lg"
     >
       <div className="space-y-3">
-        {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
+        {error && <p className={`text-danger-fg ${bannerDangerCls}`}>{error}</p>}
         <div>
           <label className="mb-1 block text-sm font-medium text-secondary">Name</label>
           <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder="e.g. Emerging Threats" className={fieldCls} />
@@ -831,7 +831,7 @@ function ThreatIntelSourceDialog({ source, preset, onClose }: { source: ThreatIn
             type="button"
             onClick={() => void save()}
             disabled={saving || !canSave}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
             {source ? 'Save changes' : 'Add feed'}
@@ -928,7 +928,7 @@ function ThreatIntelSection() {
       render: (row) =>
         row.url === '' ? (
           <span
-            className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary"
+            className={chipNeutralCls}
             title={`Manual source — ${(row.content ?? '').length.toLocaleString()} characters of pasted content, no network download`}
           >
             manual
@@ -987,33 +987,33 @@ function ThreatIntelSection() {
         if (!row.enabled) {
           return row.failCount > 0 ? (
             <span
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-danger/20 text-danger-fg"
+              className={`inline-flex items-center gap-1 ${chipDangerCls}`}
               title={`Auto-paused after ${row.failCount} consecutive failures${err ? ` — last error: ${err}` : ''}. Enable the feed to resume fetching.`}
             >
               auto-paused ({row.failCount}× failed)
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-muted text-secondary" title={err || undefined}>
+            <span className={`inline-flex items-center gap-1 ${chipNeutralCls}`} title={err || undefined}>
               disabled
             </span>
           );
         }
         if (row.health === 'down') {
           return (
-            <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-danger/20 text-danger-fg" title={err || undefined}>
+            <span className={`inline-flex items-center gap-1 ${chipDangerCls}`} title={err || undefined}>
               {row.failCount}× failed{err ? ` — ${err.slice(0, 60)}${err.length > 60 ? '…' : ''}` : ''}
             </span>
           );
         }
         if (row.health === 'degraded') {
           return (
-            <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-warning/20 text-warning-fg" title={err || undefined}>
+            <span className={`inline-flex items-center gap-1 ${chipWarningCls}`} title={err || undefined}>
               1 consecutive failure
             </span>
           );
         }
         return (
-          <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-success/20 text-success-fg">
+          <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`}>
             ok
           </span>
         );
@@ -1030,7 +1030,7 @@ function ThreatIntelSection() {
               type="button"
               onClick={() => void downloadSnapshot(row)}
               title="Download the raw feed snapshot of the last successful fetch (from the file repo)"
-              className="rounded p-1 text-secondary hover:bg-muted"
+              className={btnIconCls}
             >
               <Download className="h-3.5 w-3.5" />
             </button>
@@ -1039,7 +1039,7 @@ function ThreatIntelSection() {
             type="button"
             onClick={() => setEditing(row)}
             title={`Edit "${row.name}" (URL, format, severity)`}
-            className="rounded p-1 text-secondary hover:bg-muted"
+            className={btnIconCls}
           >
             <Pencil className="h-3.5 w-3.5" />
           </button>
@@ -1074,7 +1074,7 @@ function ThreatIntelSection() {
             onClick={() => void fetchNow()}
             disabled={fetching}
             title="Fetch all enabled feeds now (bypasses the interval)"
-            className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-60"
+            className={btnSecondaryCls}
           >
             {fetching ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Fetch now
           </button>
@@ -1127,7 +1127,7 @@ function ThreatIntelSection() {
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium">{t.name}</span>
                       <span
-                        className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-faint"
+                        className={chipNeutralCls}
                         title={`Format: ${t.format}`}
                       >
                         {t.format === 'ip-list' ? 'IP list' : 'Domain list'}
@@ -1154,7 +1154,7 @@ function ThreatIntelSection() {
                         setCreating(true);
                       }}
                       title={`Pre-fill the create dialog with "${t.name}"`}
-                      className="shrink-0 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-secondary hover:bg-muted"
+                      className={`shrink-0 ${btnSecondaryCls}`}
                     >
                       Use
                     </button>
@@ -1185,7 +1185,7 @@ function ThreatIntelSection() {
           type="button"
           onClick={() => setCreating(true)}
           title="Add an IOC feed source — pick a template above, or use a public URL / pasted blocklist / STIX bundle"
-          className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted"
+          className={btnSecondaryCls}
         >
           <Plus className="h-4 w-4" /> Add feed
         </button>
@@ -1284,7 +1284,7 @@ function LogRulesSection() {
         <span className="flex items-center gap-1.5">
           <span className="text-sm font-medium">{row.name}</span>
           {row.source === 'builtin' && (
-            <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Seeded by UNM — the YAML is managed; disable the rule or override its severity instead">
+            <span className={chipNeutralCls} title="Seeded by UNM — the YAML is managed; disable the rule or override its severity instead">
               builtin
             </span>
           )}
@@ -1330,13 +1330,13 @@ function LogRulesSection() {
       width: 240,
       render: (row) =>
         row.lastError ? (
-          <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-danger/20 text-danger-fg" title={String(row.lastError)}>
+          <span className={`inline-flex items-center gap-1 ${chipDangerCls}`} title={String(row.lastError)}>
             {String(row.lastError).slice(0, 60)}{String(row.lastError).length > 60 ? '…' : ''}
           </span>
         ) : row.enabled ? (
-          <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-success/20 text-success-fg">active</span>
+          <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`}>active</span>
         ) : (
-          <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-muted text-secondary">disabled</span>
+          <span className={`inline-flex items-center gap-1 ${chipNeutralCls}`}>disabled</span>
         ),
     },
     {
@@ -1345,11 +1345,11 @@ function LogRulesSection() {
       width: 170,
       render: (row) => (
         <div className="flex items-center justify-end gap-1">
-          <button type="button" onClick={() => setViewingId(row.id)} title={`View the Sigma YAML of "${row.name}"`} className="rounded p-1 text-secondary hover:bg-muted">
+          <button type="button" onClick={() => setViewingId(row.id)} title={`View the Sigma YAML of "${row.name}"`} className={btnIconCls}>
             <Eye className="h-3.5 w-3.5" />
           </button>
           {row.source === 'user' && (
-            <button type="button" onClick={() => setViewingId(row.id)} title={`Edit the Sigma YAML of "${row.name}"`} className="rounded p-1 text-secondary hover:bg-muted">
+            <button type="button" onClick={() => setViewingId(row.id)} title={`Edit the Sigma YAML of "${row.name}"`} className={btnIconCls}>
               <Pencil className="h-3.5 w-3.5" />
             </button>
           )}
@@ -1376,15 +1376,15 @@ function LogRulesSection() {
         </div>
         {view === 'rules' ? (
           <div className="flex gap-2">
-            <button type="button" onClick={() => setImporting(true)} title="Paste one or more Sigma documents separated by ---" className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+            <button type="button" onClick={() => setImporting(true)} title="Paste one or more Sigma documents separated by ---" className={btnSecondaryCls}>
               Import YAML
             </button>
-            <button type="button" onClick={() => setCreating(true)} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-fg hover:opacity-90">
+            <button type="button" onClick={() => setCreating(true)} className={btnPrimaryCls}>
               New rule
             </button>
           </div>
         ) : (
-          <button type="button" onClick={() => setEditingFeed({ mode: 'create' })} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={() => setEditingFeed({ mode: 'create' })} className={btnPrimaryCls}>
             <Rss className="h-4 w-4" /> New feed
           </button>
         )}
@@ -1543,7 +1543,7 @@ function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) =
       sortAccessor: (row) => Date.parse(row.lastSyncAt ?? '') || 0,
       render: (row) =>
         row.lastError ? (
-          <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-danger/20 text-danger-fg" title={String(row.lastError)}>
+          <span className={`inline-flex items-center gap-1 ${chipDangerCls}`} title={String(row.lastError)}>
             {String(row.lastError).slice(0, 60)}{String(row.lastError).length > 60 ? '…' : ''}
           </span>
         ) : row.lastSyncAt ? (
@@ -1558,9 +1558,9 @@ function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) =
       width: 90,
       render: (row) =>
         row.enabled ? (
-          <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-success/20 text-success-fg">active</span>
+          <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`}>active</span>
         ) : (
-          <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-muted text-secondary">disabled</span>
+          <span className={`inline-flex items-center gap-1 ${chipNeutralCls}`}>disabled</span>
         ),
     },
     {
@@ -1569,10 +1569,10 @@ function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) =
       width: 180,
       render: (row) => (
         <div className="flex items-center justify-end gap-1">
-          <button type="button" onClick={() => void syncNow(row)} disabled={syncingId === row.id} title={`Sync "${row.name}" now`} className="rounded p-1 text-secondary hover:bg-muted disabled:opacity-40">
+          <button type="button" onClick={() => void syncNow(row)} disabled={syncingId === row.id} title={`Sync "${row.name}" now`} className={btnIconCls}>
             {syncingId === row.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
           </button>
-          <button type="button" onClick={() => onEditFeed(row)} title={`Edit "${row.name}"`} className="rounded p-1 text-secondary hover:bg-muted">
+          <button type="button" onClick={() => onEditFeed(row)} title={`Edit "${row.name}"`} className={btnIconCls}>
             <Pencil className="h-3.5 w-3.5" />
           </button>
           <button type="button" onClick={() => void toggleFeed(row)} title={row.enabled ? 'Disable this feed' : 'Enable this feed'} className="rounded px-2 py-1 text-xs font-medium text-secondary hover:bg-muted">
@@ -1605,7 +1605,7 @@ function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) =
       )}
 
       {syncError && (
-        <div className="mt-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">Sync failed: {syncError}</div>
+        <div className={`mt-3 text-danger-fg ${bannerDangerCls}`}>Sync failed: {syncError}</div>
       )}
       {lastSync && (
         <div className="mt-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-secondary">
@@ -1670,7 +1670,7 @@ function FeedDialog({ feed, onClose }: { feed: LogRuleFeed | null; onClose: () =
     <DialogShell title={feed ? `Edit feed — ${feed.name}` : 'New log rule feed'} subtitle="Sync Sigma rules from a YAML URL or GitHub repository. The raw snapshot of each sync is stored in the file repo (tagged log-rules)." onClose={onClose} maxWidth="max-w-xl">
       <div className="space-y-3">
         {error && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
         <label className="block text-sm font-medium text-secondary">
           Name
@@ -1700,9 +1700,9 @@ function FeedDialog({ feed, onClose }: { feed: LogRuleFeed | null; onClose: () =
           </label>
         )}
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button type="button" onClick={() => void save()} disabled={saving || !name.trim() || !url.trim()}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">
+            className={btnPrimaryCls}>
             {saving && <Loader2 className="h-4 w-4 animate-spin" />}
             {feed ? 'Save feed' : 'Add feed'}
           </button>
@@ -1743,7 +1743,7 @@ function LogRuleCreateDialog({ onClose }: { onClose: () => void }) {
     <DialogShell title="New log rule" subtitle="One Sigma document — the single-line subset UNM supports." onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-3">
         {error && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+          <div className={`text-danger-fg ${bannerDangerCls}`}>
             <p>{error}</p>
             {details.length > 0 && (
               <ul className="mt-1 list-disc pl-4">
@@ -1768,7 +1768,7 @@ function LogRuleCreateDialog({ onClose }: { onClose: () => void }) {
         </p>
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
           <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">Cancel</button>
-          <button type="button" onClick={() => void save()} disabled={saving || !yaml.trim()} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
+          <button type="button" onClick={() => void save()} disabled={saving || !yaml.trim()} className={btnPrimaryCls}>
             {saving && <Loader2 size={14} className="animate-spin" />}
             Create rule
           </button>
@@ -1804,7 +1804,7 @@ function LogRuleImportDialog({ onClose }: { onClose: () => void }) {
   return (
     <DialogShell title="Import log rules" subtitle="Paste one or more Sigma documents separated by ---. Each document is validated independently." onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-3">
-        {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
+        {error && <p className={`text-danger-fg ${bannerDangerCls}`}>{error}</p>}
         <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} placeholder={'title: First rule\n…\n---\ntitle: Second rule\n…'} className={`${fieldCls} font-mono`} />
         {results && (
           <div>
@@ -1825,7 +1825,7 @@ function LogRuleImportDialog({ onClose }: { onClose: () => void }) {
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
           <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">{results ? 'Close' : 'Cancel'}</button>
           {!results && (
-            <button type="button" onClick={() => void run()} disabled={saving || !yaml.trim()} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
+            <button type="button" onClick={() => void run()} disabled={saving || !yaml.trim()} className={btnPrimaryCls}>
               {saving && <Loader2 size={14} className="animate-spin" />}
               Import
             </button>
@@ -1868,7 +1868,7 @@ function LogRuleYamlDialog({ rule, onClose }: { rule: LogRule; onClose: () => vo
   return (
     <DialogShell title={rule.source === 'user' ? `Edit rule "${rule.name}"` : `Rule "${rule.name}"`} subtitle={rule.source === 'builtin' ? 'Built-in rules are managed by UNM — the YAML is read-only; disable the rule or override its severity.' : 'The stored name stays stable when you replace the YAML.'} onClose={onClose} maxWidth="max-w-2xl">
       <div className="space-y-3">
-        {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
+        {error && <p className={`text-danger-fg ${bannerDangerCls}`}>{error}</p>}
         {rule.source === 'user' ? (
           <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} className={`${fieldCls} font-mono`} />
         ) : (
@@ -1888,7 +1888,7 @@ function LogRuleYamlDialog({ rule, onClose }: { rule: LogRule; onClose: () => vo
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
           <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">{yamlChanged || sevChanged ? 'Cancel' : 'Close'}</button>
           {(yamlChanged || sevChanged) && (
-            <button type="button" onClick={() => void save()} disabled={saving} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50">
+            <button type="button" onClick={() => void save()} disabled={saving} className={btnPrimaryCls}>
               {saving && <Loader2 size={14} className="animate-spin" />}
               Save changes
             </button>
@@ -1902,12 +1902,12 @@ function LogRuleYamlDialog({ rule, onClose }: { rule: LogRule; onClose: () => vo
 /** Resolver action pill — pass (normal), block (DNSBL hit), drop (policy). */
 function DnsActionBadge({ action }: { action: string }) {
   if (action === 'block') {
-    return <span className="inline-flex rounded px-1.5 py-0.5 text-xs font-medium bg-danger/20 text-danger-fg">block</span>;
+    return <span className={`inline-flex ${chipDangerCls}`}>block</span>;
   }
   if (action === 'drop') {
-    return <span className="inline-flex rounded px-1.5 py-0.5 text-xs font-medium bg-warning/20 text-warning-fg">drop</span>;
+    return <span className={`inline-flex ${chipWarningCls}`}>drop</span>;
   }
-  return <span className="inline-flex rounded px-1.5 py-0.5 text-xs font-medium bg-muted text-secondary">pass</span>;
+  return <span className={`inline-flex ${chipNeutralCls}`}>pass</span>;
 }
 
 /** DNS section — per-query resolver log from appliances (OPNsense unbound qstats)

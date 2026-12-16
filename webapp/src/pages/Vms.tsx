@@ -15,7 +15,7 @@ import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } fro
 import { api, ApiError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 import type { CreateVmTarget } from './CreateVmPage';
-import { fieldCls } from '../components/styles';
+import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // State badge (case-tolerant — live probe states are lowercase libvirt strings)
@@ -189,7 +189,7 @@ function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActi
                 title={blockedByReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : `Edit ${node.dtype?.toLowerCase() ?? 'device'} ${node.label ?? ''}`}
                 disabled={blockedByReadOnly}
                 onClick={() => actions.editDevice(node)}
-                className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                className={btnIconCls}
               >
                 <Pencil size={13} />
               </button>
@@ -620,10 +620,10 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Device attach saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -646,7 +646,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
               disabled={!selectedType || saving || isReadOnly || needsStopped}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : selectedType ? `Attach ${selectedType.label}` : 'Attach'}
@@ -1059,10 +1059,10 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Device edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -1085,7 +1085,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
               disabled={!descriptor?.editInputSchema || saving || isReadOnly || needsStopped || changedKeys.length === 0 || (isCdrom && !cdromCanSubmit)}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : `Edit ${descriptor?.label ?? 'device'}`}
@@ -1408,10 +1408,10 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           VM edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -1471,7 +1471,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
               disabled={saving || isReadOnly || needsStopped || pinVcpusBroken || changedKeys.length === 0}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first (renaming requires it)' : pinVcpusBroken ? 'Set a cpuset for Pin vCPUs, or untick it' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : 'Edit VM'}
@@ -2056,7 +2056,7 @@ export default function Vms() {
                 disabled={!serialEligible}
                 onClick={() => setSerialConsoleRow(r)}
                 className={clsx(
-                  'rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground',
+                  btnIconCls,
                   !serialEligible && 'cursor-not-allowed opacity-30',
                 )}
               >
@@ -2160,7 +2160,7 @@ export default function Vms() {
           <button
             type="button"
             onClick={() => navigate('/vms/create-vm?from=/vms')}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Monitor size={14} />
             Create VM

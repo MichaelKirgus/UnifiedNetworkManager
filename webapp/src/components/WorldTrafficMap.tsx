@@ -5,6 +5,7 @@ import { api, FlowMapInternationalPair, FlowMapNationalPair, MapBasemapFeature }
 import { can } from '../auth/permissions';
 import { formatBytes } from './formatMetric';
 import { LoadingBar } from './LoadingBar';
+import { btnPrimaryCls } from './styles';
 
 /**
  * WorldTrafficMap — world map of flow traffic (Flows page "Map" tab). No
@@ -377,7 +378,7 @@ export function WorldTrafficMap({ from, to, siteId, onLoadingChange }: {
             <p className="max-w-lg text-center text-xs text-secondary">{basemapQuery.data.lastError}</p>
           )}
           {!building && can('system:write') && (
-            <button type="button" onClick={fetchNow} className="mt-1 flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={fetchNow} className={`mt-1 ${btnPrimaryCls}`}>
               <Download size={12} /> Fetch map now
             </button>
           )}

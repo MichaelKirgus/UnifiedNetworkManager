@@ -4,7 +4,7 @@ import { Loader2, Pencil, Plus } from 'lucide-react';
 import type { CatalogEntry, FirewallRuleRow, InputSchema } from '../api/client';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { DialogShell } from '../components/DialogShell';
-import { fieldCls } from '../components/styles';
+import { btnPrimaryCls, btnSecondaryCls, fieldCls } from '../components/styles';
 
 /**
  * RuleFormDialog — add/edit form for a firewall rule, rendered generically
@@ -185,7 +185,7 @@ export function RuleFormDialog({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
@@ -194,7 +194,7 @@ export function RuleFormDialog({
               form="rule-form"
               disabled={submitDisabled}
               className={clsx(
-                'rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover',
+                btnPrimaryCls,
                 submitDisabled && 'cursor-not-allowed opacity-50',
               )}
             >

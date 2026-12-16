@@ -10,7 +10,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
 import { PageTabs } from '../components/PageTabs';
-import { fieldCls, fieldErrorCls } from '../components/styles';
+import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Validation patterns (mirror the plugins' action input schemas)
@@ -276,7 +276,7 @@ function AddReservationDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -392,7 +392,7 @@ function EditReservationDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -484,7 +484,7 @@ function AddNetworkDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -1143,7 +1143,7 @@ export default function Dhcp() {
       )}
 
       {busy && (
-        <div className="mb-3 flex items-center gap-2 rounded-md border border-info-border bg-info px-3 py-2 text-sm text-info-fg">
+        <div className={`mb-3 text-info-fg ${bannerInfoCls}`}>
           <Loader2 className="h-4 w-4 animate-spin" />
           Waiting for plan execution to settle — the tables refresh automatically.
         </div>

@@ -7,7 +7,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { WizardLayout } from '../components/Wizard';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, Device, InputSchema } from '../api/client';
-import { fieldCls } from '../components/styles';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from '../components/styles';
 
 /**
  * CreateVmPage — "Create VM" as a full-page wizard on the shared <WizardLayout>
@@ -152,7 +152,7 @@ export default function CreateVmPage() {
               first — the wizard will appear here automatically.
             </p>
             <div className="flex justify-end border-t border-border pt-3">
-              <button type="button" onClick={() => navigate(from)} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+              <button type="button" onClick={() => navigate(from)} className={btnPrimaryCls}>
                 Back to VMs
               </button>
             </div>
@@ -173,7 +173,7 @@ export default function CreateVmPage() {
       {step === 2 && result && (
         <div className="space-y-4">
           {result.kind === 'saved' ? (
-            <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-sm text-success-fg">
+            <div className={`text-success-fg ${bannerSuccessCls}`}>
               <Monitor size={16} className="mt-0.5 shrink-0" />
               <span>
                 VM creation for <span className="font-mono font-medium">{result.name}</span> on {result.deviceName} was saved as a plan — it was NOT executed.
@@ -181,7 +181,7 @@ export default function CreateVmPage() {
               </span>
             </div>
           ) : (
-            <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-sm text-success-fg">
+            <div className={`text-success-fg ${bannerSuccessCls}`}>
               <Monitor size={16} className="mt-0.5 shrink-0" />
               <span>
                 VM creation for <span className="font-mono font-medium">{result.name}</span> on {result.deviceName} started — the plan is running in the background.
@@ -208,7 +208,7 @@ export default function CreateVmPage() {
             <button
               type="button"
               onClick={() => navigate(from)}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
             >
               Back to VMs
             </button>
@@ -395,7 +395,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
       </p>
 
       {isReadOnly && (
-        <div className="flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+        <div className={`text-warning-fg ${bannerWarningCls}`}>
           Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
         </div>
       )}
@@ -403,7 +403,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
         <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading VM creation form…</p>
       )}
       {error && !reauth && (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+        <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
       )}
 
       {!loading && !error && schema && target && (
@@ -515,7 +515,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
                   pattern="^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$" placeholder="MAC address (auto-generated)"
                   className="flex-1 rounded-md border border-border bg-transparent px-3 py-1.5 font-mono text-sm text-foreground placeholder:text-faint" />
                 <button type="button" onClick={() => setField('mac', generateMac())} title="Generate a new MAC address" aria-label="Generate a new MAC address"
-                  className="rounded-md border border-border bg-background p-1.5 text-secondary hover:bg-muted">
+                  className={btnSecondaryCls}>
                   <RefreshCw size={13} />
                 </button>
               </div>
@@ -534,7 +534,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
           disabled={!schema || saving || isReadOnly}
           title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
           onClick={() => void submit()}
-          className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+          className={btnPrimaryCls}
         >
           {saving && <Loader2 size={14} className="animate-spin" />}
           {isPlanMode ? 'Save as plan' : 'Create VM'}

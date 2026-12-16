@@ -6,6 +6,7 @@ import { SchemaForm, validateSchema, defaultValues } from './SchemaForm';
 import { DialogShell } from './DialogShell';
 import { api, ApiError, CatalogEntry } from '../api/client';
 import { runAction, savedPlanIdOf, useExecutionMode } from '../executionMode';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /**
  * ActionDialog — the bridge between the device Config page and the plan
@@ -100,17 +101,17 @@ export function ActionDialog({ deviceId, pluginId, entry, prefill, onClose }: Ac
         onClose={onClose}
         footer={
           <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background">
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>
               Close
             </button>
-            <button type="button" onClick={() => navigate(`/plans/${savedPlanId}`)} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={() => navigate(`/plans/${savedPlanId}`)} className={btnPrimaryCls}>
               Open in Plans
             </button>
           </div>
         }
       >
         <div className="space-y-3">
-          <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+          <div className={`text-success-fg ${bannerSuccessCls}`}>
             <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             Plan saved — it was NOT executed. Open the Plans center to run it later (or schedule it).
           </div>
@@ -124,14 +125,14 @@ export function ActionDialog({ deviceId, pluginId, entry, prefill, onClose }: Ac
     <DialogShell title={entry.label} subtitle={entry.description || undefined} onClose={onClose}>
       <div>
           {isReadOnly && (
-            <div className="mb-3 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+            <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
               <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               Read-only mode is active — this action cannot be executed or saved. Switch to Plan or Execute in the top bar.
             </div>
           )}
 
           {dangerous && (
-            <div className="mb-3 flex items-start gap-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+            <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               Dangerous action — this may disrupt traffic or services on the device. It runs as a plan step and is
               recorded in the audit trail.
@@ -148,14 +149,14 @@ export function ActionDialog({ deviceId, pluginId, entry, prefill, onClose }: Ac
             >
               <SchemaForm schema={entry.inputSchema ?? {}} values={values} onChange={setValues} fieldErrors={fieldErrors} />
               {submitError && (
-                <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{submitError}</div>
+                <div className={`text-danger-fg ${bannerDangerCls}`}>{submitError}</div>
               )}
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={onClose}
                   disabled={pending}
-                  className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40"
+                  className={btnSecondaryCls}
                 >
                   Cancel
                 </button>
@@ -182,7 +183,7 @@ export function ActionDialog({ deviceId, pluginId, entry, prefill, onClose }: Ac
             // Actions without an input schema (e.g. system.reboot) — direct confirm.
             <div className="space-y-3">
               {submitError && (
-                <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{submitError}</div>
+                <div className={`text-danger-fg ${bannerDangerCls}`}>{submitError}</div>
               )}
               <p className="text-sm text-secondary">
                 {isPlanMode
@@ -194,7 +195,7 @@ export function ActionDialog({ deviceId, pluginId, entry, prefill, onClose }: Ac
                   type="button"
                   onClick={onClose}
                   disabled={pending}
-                  className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40"
+                  className={btnSecondaryCls}
                 >
                   Cancel
                 </button>

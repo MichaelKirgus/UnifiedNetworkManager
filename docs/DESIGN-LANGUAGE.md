@@ -63,6 +63,16 @@ The December 2026 readability audit found:
 8. **Class strings must be static literals.** Tailwind JIT scans source text;
    interpolated names like `` `border-${tone}-border` `` are never generated.
    That is why tone-parameterized styles exist as one constant per tone.
+9. **Compose, don't re-write.** Manifest constants are complete chassis.
+   Additive tokens — margins (`mb-4`, `mt-2`), `w-full`, `justify-center`,
+   `shrink-0`, `break-all`, a `font-mono` suffix, a chip hover affordance —
+   are composed onto the constant in a template literal:
+   `` `mb-4 ${bannerDangerCls}` ``, `` `${chipWarningCls} hover:opacity-80` ``.
+   Never append a second chassis of the same family (two border colors or
+   fills = a rule-5 race). Families with no manifest chassis (ghost
+   borderless buttons, drag handles, `rounded-full` pills, runtime-tone
+   `clsx` maps, fixed-size tiles) stay ad-hoc — the kept list lives in
+   audit §6.5; anything new must be added there, not sprinkled silently.
 
 ## Control manifest
 
@@ -169,11 +179,24 @@ is deliberately *not* bundled into the readability fix.
   captions; topology/rack exceptions). Re-scan: every remaining
   D4-fingerprint string is an accounted role.
 
+- **P5 batch (83 files, audit §6.5):** chips/banners/buttons normalized —
+  75 chips → `chip*Cls` (`chipInfoCls` added to the manifest; the info tone
+  had no constant), 115 solid-tone banners → `banner*Cls`, 434 buttons →
+  `btn{Primary,Secondary,Icon}Cls`. The corrected scan showed the true
+  button population is ~2× the audit's 233 (the old scanner truncated
+  attribute blocks at `=>` in `onClick` expressions). Additive tokens are
+  composed onto constants (rule 9). **Latent defect fixed:**
+  `text-primary-fg` was never defined in `tailwind.config.js` — 14 compact
+  primary buttons carried a dead class and inherited `--foreground`, which
+  equals `--primary` (15 23 42) in the light theme: dark-on-dark text. All
+  now render `text-white` via `btnPrimaryCls`. Kept families (dynamic-tone
+  `clsx` maps, ghost borderless buttons, drag handles, `rounded-full`
+  pills, fixed-size tiles, floating map controls, compact info strip) are
+  listed in audit §6.5. All 6 badges deferred from P4 migrated.
+
 **Pending batches (constants are ready; pages follow — full plan in
 `DESIGN-LANGUAGE-AUDIT.md` §6):**
 
-1. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
-   (consumes the currently-unused button/banner exports).
-2. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
+1. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
    Radius' 4 residual chips.
-3. Border-token 3:1 decision (see deferred item above).
+2. Border-token 3:1 decision (see deferred item above).

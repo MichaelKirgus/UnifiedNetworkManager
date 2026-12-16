@@ -15,7 +15,7 @@ import { OptionForm } from '../components/OptionForm';
 import { useNavLock } from '../components/NavLock';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
-import { fieldCls, fieldErrorCls, labelCls, helpCls, bannerDangerCls } from '../components/styles';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls, helpCls, labelCls } from '../components/styles';
 
 // Derive the list of selectable vendors from the discovered plugins so that
 // adding/renaming a plugin is reflected in the GUI without code changes.
@@ -626,7 +626,7 @@ export default function Devices() {
           <button
             aria-label={`View ${row.name}`}
             title="View details"
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
             onClick={() => navigate(`/devices/${row.id}`)}
           >
             <Eye className="h-4 w-4" />
@@ -635,7 +635,7 @@ export default function Devices() {
             <button
               aria-label={`Configure ${row.name}`}
               title="Open config page"
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+              className={btnIconCls}
               onClick={() => navigate(`/devices/${row.id}/config`)}
             >
               <Settings2 className="h-4 w-4" />
@@ -646,7 +646,7 @@ export default function Devices() {
               <button
                 aria-label={`Refresh ${row.name}`}
                 title="Force refresh — re-poll metrics + inventory now (diagnostics)"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40"
+                className={btnIconCls}
                 onClick={() => handleRefresh(row)}
                 disabled={refreshDevices.isPending && refreshDevices.variables?.includes(row.id)}
               >
@@ -655,7 +655,7 @@ export default function Devices() {
               <button
                 aria-label={`Edit ${row.name}`}
                 title="Edit device"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                className={btnIconCls}
                 onClick={() => openEdit(row)}
               >
                 <Pencil className="h-4 w-4" />
@@ -663,7 +663,7 @@ export default function Devices() {
               <button
                 aria-label={`Clone ${row.name}`}
                 title="Clone device (reuses all settings)"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                className={btnIconCls}
                 onClick={() => handleClone(row)}
               >
                 <Copy className="h-4 w-4" />
@@ -692,7 +692,7 @@ export default function Devices() {
         canWriteDevices && (
           <button
             type="button"
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
             onClick={() => { setShowForm((v) => !v); if (showForm) resetForm(); }}
           >
             {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
@@ -932,7 +932,7 @@ export default function Devices() {
               <button
                 type="button"
                 onClick={addSecondaryIp}
-                className="rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 Add
               </button>
@@ -1046,7 +1046,7 @@ export default function Devices() {
               type="button"
               onClick={resetForm}
               disabled={createDevice.isPending || updateDevice.isPending}
-              className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-background disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
@@ -1067,7 +1067,7 @@ export default function Devices() {
                 builderRef.current?.submit();
               }}
               disabled={createDevice.isPending || updateDevice.isPending}
-              className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Save className="h-4 w-4" />
               {createDevice.isPending || updateDevice.isPending ? 'Saving…' : editingId ? 'Save Changes' : 'Create Device'}

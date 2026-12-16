@@ -11,6 +11,7 @@ import { runAction, useExecutionMode, type ExecutionMode } from '../executionMod
 import { api, ApiError, UpdateRow, FixesSummary } from '../api/client';
 import { can } from '../auth/permissions';
 import { updateRowsForRepoFiles } from '../utils/updateRows';
+import { btnIconCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Kind badge + helpers (same visual language as the other inventory pages)
@@ -36,7 +37,7 @@ function KindBadge({ kind }: { kind: string }) {
  * pages (no text label; the tooltip + aria-label carry it). */
 function ActionIconButton({ label, onClick, icon }: { label: string; onClick: () => void; icon: ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} onClick={onClick} className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground">
+    <button type="button" aria-label={label} title={label} onClick={onClick} className={btnIconCls}>
       {icon}
     </button>
   );
@@ -815,7 +816,7 @@ export default function Updates() {
       render: (n) => {
         const b = branchOf(n);
         return b ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-secondary" title={`Current update branch of ${n.isDevice ? n.deviceName ?? 'device' : n.row?.name}`}>{b}</span>
+          <span className={chipNeutralCls} title={`Current update branch of ${n.isDevice ? n.deviceName ?? 'device' : n.row?.name}`}>{b}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -918,17 +919,17 @@ export default function Updates() {
           <span className="inline-flex items-center gap-1.5">
             <span className="font-medium text-foreground">{row.name}</span>
             {held && (
-              <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
+              <span className={chipNeutralCls} title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
                 held
               </span>
             )}
             {phased && (
-              <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
+              <span className={chipNeutralCls} title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
                 phased
               </span>
             )}
             {keptBack && (
-              <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
+              <span className={chipNeutralCls} title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
                 kept back
               </span>
             )}
@@ -944,7 +945,7 @@ export default function Updates() {
       case 'branch': {
         const b = row.branch ?? null;
         return b ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-secondary" title={`Current update branch of ${row.name}`}>{b}</span>
+          <span className={chipNeutralCls} title={`Current update branch of ${row.name}`}>{b}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -985,7 +986,7 @@ export default function Updates() {
             type="button"
             onClick={() => void checkNow()}
             disabled={checking}
-            className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-60"
+            className={btnSecondaryCls}
           >
             {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Check now
           </button>
@@ -1049,7 +1050,7 @@ export default function Updates() {
               aria-label="Clear file filter — show all updates"
               title="Show all updates"
               onClick={() => setSearchParams({}, { replace: true })}
-              className="ml-auto rounded p-1 text-secondary hover:bg-muted"
+              className={btnIconCls}
             >
               <X size={14} />
             </button>
@@ -1091,7 +1092,7 @@ export default function Updates() {
                 type="button"
                 onClick={createAutomationFromSelection}
                 title="Open the Automations page with a pre-filled rule for these updates (editable before saving)"
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 <Workflow className="h-3.5 w-3.5" /> Create automation
               </button>

@@ -5,6 +5,7 @@ import { can } from '../auth/permissions';
 import { api, type DeviceGroup } from '../api/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Trash2, Users, Star, X, ChevronDown, ChevronUp } from 'lucide-react';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls } from '../components/styles';
 
 const emptyForm = { name: '', description: '', siteId: '' };
 
@@ -191,7 +192,7 @@ export default function Groups() {
             type="button"
             aria-label={`Manage ${row.name}`}
             title="Manage members + source"
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
             onClick={() => openManaged(row)}
           >
             <Users className="h-4 w-4" />
@@ -200,7 +201,7 @@ export default function Groups() {
             type="button"
             aria-label={`Edit ${row.name}`}
             title="Edit group"
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
             onClick={() => openEdit(row)}
           >
             <Pencil className="h-4 w-4" />
@@ -235,7 +236,7 @@ export default function Groups() {
           <button
             type="button"
             onClick={openCreate}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Plus className="h-4 w-4" /> New group
           </button>
@@ -243,7 +244,7 @@ export default function Groups() {
       }
     >
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
           {formError}
         </div>
       )}
@@ -253,7 +254,7 @@ export default function Groups() {
         <div className="mb-4 rounded-md border border-border bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-foreground">{editingId ? 'Edit group' : 'New group'}</h2>
-            <button type="button" aria-label="Close form" onClick={resetForm} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label="Close form" onClick={resetForm} className={btnIconCls}>
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -305,7 +306,7 @@ export default function Groups() {
               <button
                 type="submit"
                 disabled={createGroup.isPending || updateGroup.isPending}
-                className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 {editingId ? 'Save changes' : 'Create group'}
               </button>
@@ -328,7 +329,7 @@ export default function Groups() {
               type="button"
               aria-label="Close manage"
               onClick={() => setManagedId(null)}
-              className="rounded p-1 text-faint hover:bg-muted"
+              className={btnIconCls}
             >
               <X className="h-4 w-4" />
             </button>
@@ -391,7 +392,7 @@ export default function Groups() {
               type="button"
               onClick={saveManaged}
               disabled={setMembers.isPending}
-              className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {setMembers.isPending ? 'Saving…' : 'Save membership'}
             </button>

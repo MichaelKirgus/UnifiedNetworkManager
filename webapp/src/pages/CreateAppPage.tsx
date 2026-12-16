@@ -8,7 +8,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { WizardLayout } from '../components/Wizard';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, ContainerRow, InputSchema } from '../api/client';
-import { fieldCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, bannerSuccessCls, btnPrimaryCls, fieldCls, fieldCompactCls } from '../components/styles';
 
 /**
  * CreateAppPage — "Create app" as a full-page wizard on the shared <WizardLayout>
@@ -239,7 +239,7 @@ export default function CreateAppPage() {
               (TrueNAS, Docker host…) to a device first — the wizard will appear here automatically.
             </p>
             <div className="flex justify-end border-t border-border pt-3">
-              <button type="button" onClick={() => navigate(from)} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+              <button type="button" onClick={() => navigate(from)} className={btnPrimaryCls}>
                 Back to Containers
               </button>
             </div>
@@ -260,7 +260,7 @@ export default function CreateAppPage() {
       {step === 2 && result && (
         <div className="space-y-4">
           {result.kind === 'saved' ? (
-            <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-sm text-success-fg">
+            <div className={`text-success-fg ${bannerSuccessCls}`}>
               <Boxes size={16} className="mt-0.5 shrink-0" />
               <span>
                 App creation for <span className="font-mono font-medium">{result.name}</span> was saved as a plan — it was NOT executed.
@@ -268,7 +268,7 @@ export default function CreateAppPage() {
               </span>
             </div>
           ) : (
-            <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-sm text-success-fg">
+            <div className={`text-success-fg ${bannerSuccessCls}`}>
               <Boxes size={16} className="mt-0.5 shrink-0" />
               <span>
                 App creation for <span className="font-mono font-medium">{result.name}</span> started — the plan is running in the background.
@@ -290,7 +290,7 @@ export default function CreateAppPage() {
             <button
               type="button"
               onClick={() => navigate(from)}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
             >
               Back to Containers
             </button>
@@ -935,7 +935,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
 
           {/* Template gallery */}
           {catalogError && (
-            <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{catalogError}</p>
+            <p className={`text-danger-fg ${bannerDangerCls}`}>{catalogError}</p>
           )}
           {!templates && !catalogError && (
             <p className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
@@ -1153,7 +1153,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
       )}
 
       {submitError && (
-        <p className="flex items-start gap-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+        <p className={`text-danger-fg ${bannerDangerCls}`}>
           <AlertTriangle size={14} className="mt-0.5 shrink-0" /> {submitError}
         </p>
       )}
@@ -1168,7 +1168,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
           disabled={pending || !candidate || readOnly}
           title={readOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
           onClick={() => void handleSubmit()}
-          className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+          className={btnPrimaryCls}
         >
           {pending && <Loader2 size={14} className="animate-spin" />}
           Create app

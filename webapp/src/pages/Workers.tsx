@@ -8,7 +8,7 @@ import { formatMs } from '../components/formatMetric';
 import { useTimeFormat } from '../utils/time';
 import { can } from '../auth/permissions';
 import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset, AlertTriangle, Clock, TrendingUp } from 'lucide-react';
-import { fieldCls } from '../components/styles';
+import { btnPrimaryCls, btnSecondaryCls, chipInfoCls, fieldCls } from '../components/styles';
 
 /** Window duration in compact form (ms → "15 min" / "2 h" / "90 s"). */
 function fmtWindow(ms?: number | null): string {
@@ -236,7 +236,7 @@ export default function Workers() {
               onClick={() => triggerMutation.mutate(row.name)}
               disabled={busy}
               title={`Fire one manual beat of "${row.name}" now (troubleshooting)`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-muted disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               {busy ? (
                 <span className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
@@ -265,7 +265,7 @@ export default function Workers() {
       render: (row) =>
         row.isPartitioned ? (
           <span className="inline-flex items-center gap-1.5">
-            <span className="rounded bg-info px-1.5 py-0.5 text-xs font-medium text-info-fg">{row.partitionCount}</span>
+            <span className={chipInfoCls}>{row.partitionCount}</span>
             {row.partitionKey && (
               <span className="font-mono text-xs text-faint" title={row.partitionKey}>{row.partitionKey}</span>
             )}
@@ -524,7 +524,7 @@ export default function Workers() {
                   })
                 }
                 disabled={saveMutation.isPending}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 <Save className="h-4 w-4" />
                 {saveMutation.isPending ? 'Saving…' : 'Apply settings'}

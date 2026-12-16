@@ -12,6 +12,7 @@ import { VirtualSwitch } from '../components/VirtualSwitch';
 import { EnclosureTray } from '../components/EnclosureTray';
 import { api, CatalogEntry, DeviceStateResponse, StateItem, StateSection } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * DeviceConfig — the per-device "Config" page. Renders the DYNAMIC device-state
@@ -123,7 +124,7 @@ export default function DeviceConfig() {
               type="button"
               onClick={() => stateQuery.refetch()}
               disabled={stateQuery.isFetching}
-              className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-40"
+              className={btnSecondaryCls}
             >
               <RefreshCw className={clsx('h-4 w-4', stateQuery.isFetching && 'animate-spin')} /> Refresh
             </button>
@@ -140,7 +141,7 @@ export default function DeviceConfig() {
           No assigned plugin supports live device configuration for this device.
         </div>
       ) : stateQuery.isError ? (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`text-danger-fg ${bannerDangerCls}`}>
           {(stateQuery.error as Error).message}
         </div>
       ) : !state ? (

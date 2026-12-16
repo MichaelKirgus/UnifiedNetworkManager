@@ -6,6 +6,7 @@ import clsx from 'clsx';
 import { api, CatalogEntry, Device, DocumentedNetwork, NetworkCheckResultDto, NetworkLayer, PreflightInterfaceOptionDto, PreflightPortDto, PreflightResultDto, Site, TopologyResponse } from '../api/client';
 import { useExecutionMode } from '../executionMode';
 import { WizardLayout } from '../components/Wizard';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * NetworkRolloutPage — the fleet abstraction for "create Network XY with VLAN
@@ -545,7 +546,7 @@ export default function NetworkRolloutPage() {
       onExit={handleExit}
     >
       {formError && (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* ================= STEP 1 — scope + shared inputs ================= */}
@@ -703,7 +704,7 @@ export default function NetworkRolloutPage() {
                 </div>
                 {/* Overall progress bar. */}
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} />
+                  <div className={btnPrimaryCls} style={{ width: `${progressPct}%` }} />
                 </div>
                 {/* Detail steps — one row per supporting plugin. */}
                 <ul className="mt-3 space-y-1">
@@ -724,7 +725,7 @@ export default function NetworkRolloutPage() {
                 </ul>
                 <p className="mt-3 text-xs text-faint">Probing device state is read-only and can take a while on large fleets — you can cancel at any time.</p>
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={cancelResolve} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+                  <button type="button" onClick={cancelResolve} className={btnSecondaryCls}>Cancel</button>
                 </div>
               </div>
             ) : (
@@ -782,7 +783,7 @@ export default function NetworkRolloutPage() {
                                 type="button"
                                 aria-label={expanded ? 'Collapse' : 'Expand'}
                                 onClick={() => setExpandedIds((prev) => { const next = new Set(prev); if (next.has(d.id)) next.delete(d.id); else next.add(d.id); return next; })}
-                                className="rounded p-0.5 text-faint hover:bg-muted"
+                                className={btnIconCls}
                               >
                                 <ChevronDown className={clsx('h-4 w-4 transition-transform', !expanded && '-rotate-90')} />
                               </button>
@@ -859,7 +860,7 @@ export default function NetworkRolloutPage() {
                                               type="button"
                                               onClick={(e) => { e.stopPropagation(); setRoleMenu(roleMenu === menuKey ? null : menuKey); }}
                                               title={p.uplink ? 'Marked uplink — click to change/clear' : p.trunk ? 'Trunk (live) — click to mark persistently' : 'Click to mark as uplink/trunk'}
-                                              className="rounded p-0.5 text-faint hover:bg-muted"
+                                              className={btnIconCls}
                                             >
                                               <Settings2 className={clsx('h-3 w-3', (p.uplink || p.trunk) && 'text-secondary')} />
                                             </button>
@@ -937,7 +938,7 @@ export default function NetworkRolloutPage() {
               })()}
 
               <div className="flex items-center gap-3">
-                <button type="button" onClick={handleBack} className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted">← Back</button>
+                <button type="button" onClick={handleBack} className={btnSecondaryCls}>← Back</button>
                 <button
                   type="button"
                   disabled={createPlans.isPending || isReadOnly}

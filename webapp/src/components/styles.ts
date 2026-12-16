@@ -19,6 +19,9 @@
  *  - Class strings here must stay static literals: Tailwind JIT scans source
  *    text, so interpolated names like `border-${tone}-border` are never
  *    generated. That is why banners come as one constant per tone.
+ *  - Additive tokens (margins, `w-full`, `justify-center`, `font-mono`, hover
+ *    affordances) are composed onto a constant in a template literal — never
+ *    re-write the chassis (docs/DESIGN-LANGUAGE.md rule 9).
  */
 
 // ---------------------------------------------------------------------------
@@ -78,6 +81,8 @@ export const chipDangerCls =
   'rounded bg-danger/15 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-danger-fg';
 export const chipWarningCls =
   'rounded bg-warning/15 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-warning-fg';
+export const chipInfoCls =
+  'rounded bg-info/15 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-info-fg';
 export const chipPrimaryCls =
   'rounded bg-primary/10 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-primary';
 /** Chips with a leading icon: compose at the call site, e.g.

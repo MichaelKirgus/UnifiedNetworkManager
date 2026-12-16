@@ -4,6 +4,7 @@ import { KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
 import { toCreationOptions } from '../utils/webauthn';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /**
  * Manages the passkeys (WebAuthn credentials) of one user — multiple allowed,
@@ -74,7 +75,7 @@ export function PasskeyManager({ userId, username }: { userId: string; username:
   return (
     <div className="space-y-3">
       {error && (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+        <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
       )}
 
       {/* Enrolled passkeys */}
@@ -125,7 +126,7 @@ export function PasskeyManager({ userId, username }: { userId: string; username:
               type="button"
               disabled={startEnrollment.isPending}
               onClick={() => startEnrollment.mutate()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {startEnrollment.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
               Continue enrollment
@@ -133,7 +134,7 @@ export function PasskeyManager({ userId, username }: { userId: string; username:
             <button
               type="button"
               onClick={() => setEnrolling(false)}
-              className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-card"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
@@ -153,7 +154,7 @@ export function PasskeyManager({ userId, username }: { userId: string; username:
               setError(null);
               setEnrolling(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted"
+            className={btnSecondaryCls}
           >
             <Plus className="h-4 w-4" /> Add passkey
           </button>

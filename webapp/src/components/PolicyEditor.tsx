@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CredentialPolicy } from '../api/client';
+import { btnPrimaryCls } from './styles';
 
 /**
  * Editor for a credential policy: which 2nd factors are required at login
@@ -269,7 +270,7 @@ export function PolicyEditor({
         type="button"
         disabled={!dirty}
         onClick={() => onChange(next)}
-        className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+        className={btnPrimaryCls}
       >
         Save policy
       </button>

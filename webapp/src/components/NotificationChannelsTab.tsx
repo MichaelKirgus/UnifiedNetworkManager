@@ -7,7 +7,7 @@ import { DialogShell } from './DialogShell';
 import { api, NotificationChannel, NotificationChannelDescriptor, NotificationDelivery, Plugin, Secret } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
-import { fieldCls } from './styles';
+import { btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from './styles';
 
 /**
  * Channels tab of the Notifications page — configured delivery endpoints.
@@ -129,7 +129,7 @@ export function NotificationChannelsTab() {
               >
                 <Send className="h-4 w-4" />
               </button>
-              <button type="button" title="Edit channel" aria-label={`Edit ${c.name}`} onClick={() => setEditing(c)} className="rounded p-1.5 text-faint hover:bg-muted hover:text-secondary">
+              <button type="button" title="Edit channel" aria-label={`Edit ${c.name}`} onClick={() => setEditing(c)} className={btnIconCls}>
                 <Pencil className="h-4 w-4" />
               </button>
               <button
@@ -159,7 +159,7 @@ export function NotificationChannelsTab() {
           Delivery endpoints for notification rules. Config fields are declared by the sender plugin; credentials come from bound secrets.
         </p>
         {can('notifications:write') && (
-          <button type="button" onClick={() => setCreating(true)} className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover">
+          <button type="button" onClick={() => setCreating(true)} className={btnPrimaryCls}>
             <Plus className="h-4 w-4" /> New channel
           </button>
         )}
@@ -324,13 +324,13 @@ function ChannelDialog({ initial, onClose }: { initial?: NotificationChannel; on
       maxWidth="max-w-xl"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             Cancel
           </button>
           <button
             type="submit"
             disabled={saveMut.isPending || !validName || missingRequired.length > 0 || senderPlugins.length === 0}
-            className="rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saveMut.isPending ? 'Saving…' : initial ? 'Save channel' : 'Create channel'}
           </button>

@@ -29,6 +29,7 @@ import { ScheduleDialog } from '../components/ScheduleDialog';
 import { api, ApiError, CatalogEntry, Device, PlanDetail as PlanDetailType, PlanStep } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, bannerInfoCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipSuccessCls, chipWarningCls } from '../components/styles';
 
 /** Statuses from which a plan can be (re-)scheduled — saved, already scheduled, or finished. */
 const SCHEDULABLE_STATUSES = ['draft', 'ready', 'scheduled', 'succeeded', 'unverified', 'failed', 'cancelled', 'skipped'];
@@ -166,26 +167,26 @@ export default function PlanDetail() {
           {canApply && plan.status !== 'executing' && SCHEDULABLE_STATUSES.includes(plan.status) && (
             <button onClick={() => setShowSchedule(true)}
               title={plan.status === 'scheduled' ? 'Change the schedule for this plan' : 'Schedule this plan to run later (relative or absolute time)'}
-              className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+              className={btnSecondaryCls}>
               <CalendarClock className="h-4 w-4" /> {plan.status === 'scheduled' ? 'Reschedule' : 'Schedule'}
             </button>
           )}
           {canApply && plan.status === 'scheduled' && (
             <button onClick={() => unscheduleMutation.mutate()} disabled={unscheduleMutation.isPending}
               title="Remove the schedule — the plan returns to its previous state"
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50">
+              className={btnSecondaryCls}>
               <X className="h-4 w-4" /> Unschedule
             </button>
           )}
           {canApply && plan.status !== 'executing' && (
             <button onClick={handleRetry} title="Duplicates this plan (same payload + secrets) and executes the copy"
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+              className={btnSecondaryCls}>
               <RotateCcw className="h-4 w-4" /> Retry
             </button>
           )}
           {canApply && plan.status === 'executing' && (
             <button onClick={() => cancelMutation.mutate()} disabled={cancelMutation.isPending}
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50">
+              className={btnSecondaryCls}>
               <Square className="h-4 w-4" /> Cancel
             </button>
           )}
@@ -202,18 +203,18 @@ export default function PlanDetail() {
       <Link to="/plans" className="mb-3 inline-block text-xs text-faint hover:text-secondary">← Plans</Link>
 
       {(executeMutation.error || cancelMutation.error || unscheduleMutation.error) && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
           {describeError(executeMutation.error ?? cancelMutation.error ?? unscheduleMutation.error)}
         </div>
       )}
       {retryError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{retryError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{retryError}</div>
       )}
 
       {/* Saved via the top-bar Plan mode (or created without executing) — never
           run yet. The Execute button in the header runs it; Schedule defers it. */}
       {editable && !plan.startedAt && plan.status !== 'scheduled' && (
-        <div className="mb-4 flex items-start gap-2 rounded-md border border-info-border bg-info px-3 py-2 text-sm text-info-fg">
+        <div className={`mb-4 text-info-fg ${bannerInfoCls}`}>
           <ClipboardList className="mt-0.5 h-4 w-4 shrink-0" />
           This plan is saved but has NOT been executed yet. Use “Execute” to run it now — or use “Schedule” to run it later
           (relative or absolute time).
@@ -233,14 +234,14 @@ export default function PlanDetail() {
       )}
       {/* Skipped — a due schedule was skipped per policy. */}
       {plan.status === 'skipped' && (
-        <div className="mb-4 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-sm text-warning-fg">
+        <div className={`mb-4 text-warning-fg ${bannerWarningCls}`}>
           <X className="mt-0.5 h-4 w-4 shrink-0" />
           This plan was skipped{plan.error ? `: ${plan.error}` : '.'} You can re-schedule it or retry it.
         </div>
       )}
       {/* Unverified — applied without error, but the device state could not be confirmed. */}
       {plan.status === 'unverified' && (
-        <div className="mb-4 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-sm text-warning-fg">
+        <div className={`mb-4 text-warning-fg ${bannerWarningCls}`}>
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
             This plan was applied without errors, but UNM could not verify the resulting device state (see the per-step “unverified” chips below).{' '}
@@ -261,7 +262,7 @@ export default function PlanDetail() {
                 onClick={() => retryMutation.mutate()}
                 disabled={retryMax === null && retryWaitS === null}
                 title={retryMax === null && retryWaitS === null ? 'Nothing to change — the plan uses the global defaults' : 'Save this plan’s retry policy'}
-                className="rounded-md bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 Save
               </button>
@@ -384,7 +385,7 @@ export default function PlanDetail() {
 
       {/* Generic error bar — skipped/unverified have their own banners that already show the message. */}
       {plan.error && plan.status !== 'skipped' && plan.status !== 'unverified' && (
-        <div className="mt-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{plan.error}</div>
+        <div className={`mt-4 text-danger-fg ${bannerDangerCls}`}>{plan.error}</div>
       )}
 
       {showSchedule && (
@@ -471,7 +472,7 @@ function StepRow({ step, position, total, editable, deviceName, actionLabel, onM
     <li className="px-4 py-3">
       <div className="flex items-center gap-3">
         <button onClick={() => setExpanded((v) => !v)} aria-label={expanded ? 'Collapse step' : 'Expand step'}
-          className="rounded p-0.5 text-faint hover:bg-muted hover:text-secondary">
+          className={btnIconCls}>
           <ChevronRight className={clsx('h-4 w-4 transition-transform', expanded && 'rotate-90')} />
         </button>
         <span className="w-8 shrink-0 text-right font-mono text-xs text-faint">#{step.stepIndex}</span>
@@ -479,7 +480,7 @@ function StepRow({ step, position, total, editable, deviceName, actionLabel, onM
           <p className="truncate text-sm font-medium text-foreground">{actionLabel}</p>
           <p className="text-xs text-muted-foreground">
             {deviceName}
-            {step.bestEffort && <span className="ml-2 rounded bg-warning px-1.5 py-0.5 text-xs font-medium text-warning-fg">best effort</span>}
+            {step.bestEffort && <span className={`ml-2 ${chipWarningCls}`}>best effort</span>}
           </p>
         </div>
         {(step.dependsOn?.length ?? 0) > 0 && (
@@ -493,11 +494,11 @@ function StepRow({ step, position, total, editable, deviceName, actionLabel, onM
             that flag was acknowledged but not confirmed. */}
         {step.status === 'succeeded' && !step.bestEffort && (
           (step.result?.['result'] as Record<string, unknown> | undefined)?.['verified'] === true ? (
-            <span className="inline-flex items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success-fg" title="The plugin re-read the device state and confirmed the change.">
+            <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`} title="The plugin re-read the device state and confirmed the change.">
               <CheckCircle2 className="h-3 w-3" /> verified
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-fg" title="The device acknowledged the change, but UNM could not confirm the resulting state.">
+            <span className={`inline-flex items-center gap-1 ${chipWarningCls}`} title="The device acknowledged the change, but UNM could not confirm the resulting state.">
               <HelpCircle className="h-3 w-3" /> unverified
             </span>
           )
@@ -505,15 +506,15 @@ function StepRow({ step, position, total, editable, deviceName, actionLabel, onM
         {editable && (
           <div className="flex shrink-0 items-center gap-0.5">
             <button onClick={() => moveMutation.mutate(position - 1)} disabled={position === 0 || moveMutation.isPending} title="Move up" aria-label="Move step up"
-              className="rounded p-1 text-faint hover:bg-muted hover:text-secondary disabled:opacity-30">
+              className={btnIconCls}>
               <ArrowUp className="h-3.5 w-3.5" />
             </button>
             <button onClick={() => moveMutation.mutate(position + 1)} disabled={position === total - 1 || moveMutation.isPending} title="Move down" aria-label="Move step down"
-              className="rounded p-1 text-faint hover:bg-muted hover:text-secondary disabled:opacity-30">
+              className={btnIconCls}>
               <ArrowDown className="h-3.5 w-3.5" />
             </button>
             <button onClick={() => setEditing(true)} title="Edit step" aria-label="Edit step"
-              className="rounded p-1 text-faint hover:bg-muted hover:text-secondary">✎</button>
+              className={btnIconCls}>✎</button>
             <button onClick={() => { if (window.confirm('Remove this step?')) removeMutation.mutate(); }} title="Remove step" aria-label="Remove step"
               className="rounded p-1 text-faint hover:bg-danger hover:text-danger-fg">
               <Trash2 className="h-3.5 w-3.5" />
@@ -582,7 +583,7 @@ function StepEditor({ step, planId, onSaved, onClose }: {
       bodyMaxHeight="85vh"
       footer={
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">Cancel</button>
+          <button onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button
             onClick={() => {
               const entry = (actionsQuery.data ?? []).find((c) => c.id === actionId);
@@ -593,14 +594,14 @@ function StepEditor({ step, planId, onSaved, onClose }: {
               saveMutation.mutate();
             }}
             disabled={saveMutation.isPending}
-            className="rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50">
+            className={btnPrimaryCls}>
             {saveMutation.isPending ? 'Saving…' : 'Save'}
           </button>
         </div>
       }
     >
         <div className="space-y-4">
-          {error && <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>}
+          {error && <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>}
 
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Action</label>
@@ -688,7 +689,7 @@ function AddStepButton({ plan, onAdded }: { plan: PlanDetailType; onAdded: () =>
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button onClick={() => setOpen(true)} className="flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-secondary hover:bg-muted">
+      <button onClick={() => setOpen(true)} className={btnSecondaryCls}>
         <Plus className="h-3.5 w-3.5" /> Add step
       </button>
       {open && (
@@ -726,7 +727,7 @@ function AddStepModal({ plan, onDone, onClose }: { plan: PlanDetailType; onDone:
       bodyMaxHeight="85vh"
       footer={
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">Cancel</button>
+          <button onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button
             onClick={() => {
               const entry = (actionsQuery.data ?? []).find((c) => c.id === actionId);
@@ -738,14 +739,14 @@ function AddStepModal({ plan, onDone, onClose }: { plan: PlanDetailType; onDone:
               addMutation.mutate();
             }}
             disabled={addMutation.isPending || !deviceId || !actionId}
-            className="rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50">
+            className={btnPrimaryCls}>
             {addMutation.isPending ? 'Adding…' : 'Add Step'}
           </button>
         </div>
       }
     >
         <div className="space-y-4">
-          {error && <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>}
+          {error && <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>}
 
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Device</label>

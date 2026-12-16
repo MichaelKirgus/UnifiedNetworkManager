@@ -5,6 +5,7 @@ import { Layout } from '../components/Layout';
 import { PolicyEditor } from '../components/PolicyEditor';
 import { api, CredentialPolicy } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls } from '../components/styles';
 
 /**
  * Global credential policy + per-user overrides.
@@ -55,7 +56,7 @@ export default function CredentialPolicies() {
     <Layout title="Credential Policies">
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* Global default */}

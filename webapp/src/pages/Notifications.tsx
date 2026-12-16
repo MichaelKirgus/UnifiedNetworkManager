@@ -12,6 +12,7 @@ import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
 import { api, Notification, NotificationSeverity, NotificationSource } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { btnIconCls, btnPrimaryCls } from '../components/styles';
 
 /**
  * Full notification center — every row (all statuses) with filters: status,
@@ -244,7 +245,7 @@ export default function Notifications() {
               title="Mark as seen"
               aria-label="Mark as seen"
               onClick={() => ackMut.mutate([n.id])}
-              className="rounded p-1.5 text-faint hover:bg-muted hover:text-secondary"
+              className={btnIconCls}
             >
               <CheckCheck className="h-4 w-4" />
             </button>
@@ -472,7 +473,7 @@ function VisibilitySettings({ onDone }: { onDone: () => void }) {
           type="button"
           onClick={() => saveMut.mutate(visibility)}
           disabled={saveMut.isPending || !draft}
-          className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+          className={btnPrimaryCls}
         >
           {saveMut.isPending ? 'Saving…' : 'Save settings'}
         </button>

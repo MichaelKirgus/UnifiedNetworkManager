@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, ExternalLink, KeyRound, Loader2, ShieldCheck } f
 import { api, ApiError } from '../api/client';
 import { setPermissions, setUsername } from '../auth/permissions';
 import { toRequestOptions } from '../utils/webauthn';
+import { bannerDangerCls, bannerWarningCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 type Flow = 'password' | 'oauth2' | 'ldap' | 'saml' | 'unknown';
 
@@ -258,13 +259,13 @@ export default function Login() {
         <p className="mb-6 text-sm text-muted-foreground">Sign in to manage your network.</p>
 
         {flowError && (
-          <div className="mb-4 rounded-md border border-warning-border bg-warning px-3 py-2 text-sm text-warning-fg">
+          <div className={`mb-4 text-warning-fg ${bannerWarningCls}`}>
             {flowError}
           </div>
         )}
 
         {error && (
-          <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+          <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
             {error}
           </div>
         )}
@@ -304,7 +305,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={`w-full justify-center ${btnPrimaryCls}`}
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                 {loading ? 'Saving…' : 'Set new password & continue'}
@@ -336,7 +337,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={`w-full justify-center ${btnPrimaryCls}`}
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
                 {loading ? 'Signing in...' : 'Continue'}
@@ -361,7 +362,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={`w-full justify-center ${btnPrimaryCls}`}
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                 {loading ? 'Verifying...' : 'Verify & Sign in'}
@@ -377,7 +378,7 @@ export default function Login() {
                     type="button"
                     onClick={handlePasskeySignin}
                     disabled={loading}
-                    className="flex w-full items-center justify-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm font-semibold text-secondary hover:bg-background disabled:opacity-50"
+                    className={`w-full justify-center ${btnSecondaryCls}`}
                   >
                     {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
                     Sign in with passkey
@@ -405,7 +406,7 @@ export default function Login() {
               type="button"
               onClick={handleExternalSignIn}
               disabled={loading}
-              className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={`w-full justify-center ${btnPrimaryCls}`}
             >
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
               {loading ? 'Redirecting…' : flowLabel(flow)}

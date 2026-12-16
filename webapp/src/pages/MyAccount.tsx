@@ -7,6 +7,7 @@ import { PasskeyManager } from '../components/PasskeyManager';
 import { TimePreferencesCard } from '../components/TimePreferencesCard';
 import { api, TotpEnrollment } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * Self-service portal — visible to every signed-in user. Shows the account's
@@ -55,7 +56,7 @@ export default function MyAccount() {
     <Layout title="My Account">
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {meQuery.isLoading && <p className="text-sm text-muted-foreground">Loading profile...</p>}
@@ -149,7 +150,7 @@ export default function MyAccount() {
                   <button
                     type="submit"
                     disabled={changePassword.isPending}
-                    className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     Change password
                   </button>
@@ -168,7 +169,7 @@ export default function MyAccount() {
                           type="button"
                           disabled={enrollTotp.isPending}
                           onClick={() => enrollTotp.mutate()}
-                          className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50"
+                          className={btnSecondaryCls}
                         >
                           Re-enroll (new QR code)
                         </button>
@@ -192,7 +193,7 @@ export default function MyAccount() {
                         type="button"
                         disabled={enrollTotp.isPending}
                         onClick={() => enrollTotp.mutate()}
-                        className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                        className={btnPrimaryCls}
                       >
                         Enroll TOTP (show QR code)
                       </button>

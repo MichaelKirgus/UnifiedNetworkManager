@@ -13,7 +13,7 @@ import { useTimeFormat } from '../utils/time';
 import { isIpLiteral } from '../utils/address';
 import { ipFamily, ipv4FromInt, ipv6FromBigInt, splitCidr } from '../utils/ip';
 import { NETWORK_CSV_IMPORT_FIELDS, NetworkCsvImportField, parseCsv, splitCellValues, suggestNetworkHeaderMapping } from '../utils/csv';
-import { fieldCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
 
 /**
  * Documented networks — the user-maintained network documentation page. The
@@ -231,17 +231,17 @@ function StatusCell({ row }: { row: DocumentedNetwork }) {
       {!row.isActive && (
         <span
           title="Marked as not in active use — the entry stays documented but is treated as a stale item"
-          className="inline-flex items-center gap-1 rounded bg-warning px-1.5 py-0.5 text-xs font-medium text-warning-fg"
+          className={`inline-flex items-center gap-1 ${chipWarningCls}`}
         >
           <Archive className="h-3 w-3" /> Stale
         </span>
       )}
       {row.discovered ? (
-        <span className="inline-flex items-center gap-1 rounded bg-success px-1.5 py-0.5 text-xs font-medium text-success-fg">
+        <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`}>
           <CircleCheck className="h-3 w-3" /> Discovered
         </span>
       ) : (
-        <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">
+        <span className={`inline-flex items-center gap-1 ${chipNeutralCls}`}>
           <CircleX className="h-3 w-3" /> Not seen
         </span>
       )}
@@ -467,13 +467,13 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
     <div className="mb-4 rounded-md border border-border bg-card p-4">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-sm font-semibold text-foreground">{initial ? `Edit documented network — ${initial.name}` : 'New documented network'}</h2>
-        <button type="button" aria-label="Close form" onClick={onClose} className="rounded p-1 text-faint hover:bg-muted">
+        <button type="button" aria-label="Close form" onClick={onClose} className={btnIconCls}>
           <X className="h-4 w-4" />
         </button>
       </div>
 
       {error && (
-        <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+        <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
       )}
 
       <form
@@ -526,7 +526,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                       className={`${fieldCls} font-mono`}
                     />
                     {form.subnets.length > 1 && (
-                      <button type="button" aria-label={`Remove subnet ${s || i + 1}`} onClick={() => removeSubnetRow(i)} className="rounded p-1 text-faint hover:bg-muted">
+                      <button type="button" aria-label={`Remove subnet ${s || i + 1}`} onClick={() => removeSubnetRow(i)} className={btnIconCls}>
                         <X className="h-4 w-4" />
                       </button>
                     )}
@@ -534,14 +534,14 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                 </Fragment>
               ))}
               <div className="flex items-center gap-2 self-start">
-                <button type="button" onClick={addSubnetRow} className="rounded-md border border-border px-2 py-1 text-xs text-secondary hover:bg-muted">
+                <button type="button" onClick={addSubnetRow} className={btnSecondaryCls}>
                   + Add subnet
                 </button>
                 <button
                   type="button"
                   onClick={handleNextFree}
                   title="Finds the next free network of the chosen size that does not overlap any documented or live-inventory subnet, and adds it as a row."
-                  className="rounded-md border border-border px-2 py-1 text-xs text-secondary hover:bg-muted"
+                  className={btnSecondaryCls}
                 >
                   Next free
                 </button>
@@ -605,7 +605,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                         placeholder={'198.51.100.1'}
                         className={`${fieldCls} font-mono`}
                       />
-                      <button type="button" aria-label={`Remove ${kind === 'gateways' ? 'gateway' : kind === 'dnsServers' ? 'DNS server' : 'NTP server'} ${v || i + 1}`} onClick={() => removeIpRow(kind, i)} className="rounded p-1 text-faint hover:bg-muted">
+                      <button type="button" aria-label={`Remove ${kind === 'gateways' ? 'gateway' : kind === 'dnsServers' ? 'DNS server' : 'NTP server'} ${v || i + 1}`} onClick={() => removeIpRow(kind, i)} className={btnIconCls}>
                         <X className="h-4 w-4" />
                       </button>
                     </div>
@@ -614,7 +614,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                 {form[kind].length === 0 && (
                   <p className="text-xs text-faint">None documented.</p>
                 )}
-                <button type="button" onClick={() => addIpRow(kind)} className="self-start rounded-md border border-border px-2 py-1 text-xs text-secondary hover:bg-muted">
+                <button type="button" onClick={() => addIpRow(kind)} className={btnSecondaryCls}>
                   + Add {kind === 'gateways' ? 'gateway' : kind === 'dnsServers' ? 'DNS server' : 'NTP server'}
                 </button>
               </div>
@@ -671,7 +671,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
           <button
             type="submit"
             disabled={createNetwork.isPending || updateNetwork.isPending}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {initial ? 'Save changes' : 'Create network'}
           </button>
@@ -868,7 +868,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
             <button
               type="button"
               onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }}
-              className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted"
+              className={btnSecondaryCls}
             >
               Import another file
             </button>
@@ -882,7 +882,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
               type="button"
               disabled={importMutation.isPending}
               onClick={runImport}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Upload className="h-4 w-4" /> Import {rows.length} row(s)
             </button>
@@ -977,7 +977,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
               {result.skipped > 0 && <span className="rounded bg-muted px-2 py-1 font-medium text-secondary">{result.skipped} skipped</span>}
             </div>
             {[...localErrors, ...result.errors].length > 0 && (
-              <div className="mb-4 max-h-48 overflow-y-auto rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+              <div className={`mb-4 max-h-48 overflow-y-auto text-warning-fg ${bannerWarningCls}`}>
                 {[...localErrors, ...result.errors].slice(0, 50).map((e, i) => (
                   <p key={i}>Line {e.index}: {e.error}</p>
                 ))}
@@ -1038,7 +1038,7 @@ function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPi
             type="button"
             disabled={!value}
             onClick={apply}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             Apply to {ids.length} network{ids.length === 1 ? '' : 's'}
           </button>
@@ -1212,7 +1212,7 @@ export default function DocumentedNetworks() {
                 type="button"
                 title={`${dups.length} documented networks share overlapping subnets — click to select them all, then use “Merge selected”`}
                 onClick={() => tableSelection.current?.(dups.map((n) => n.id))}
-                className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg hover:opacity-80"
+                className={`ml-1 inline-flex items-center gap-0.5 ${chipWarningCls} hover:opacity-80`}
               >
                 <GitMerge className="h-3 w-3" /> {dups.length}
               </button>
@@ -1245,7 +1245,7 @@ export default function DocumentedNetworks() {
       exportValue: (row) => String(row.vlanId ?? ''),
       render: (row) =>
         row.vlanId != null ? (
-          <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">V{row.vlanId}</span>
+          <span className={`inline-flex ${chipNeutralCls}`}>V{row.vlanId}</span>
         ) : (
           <span className="text-faint">—</span>
         ),
@@ -1464,7 +1464,7 @@ export default function DocumentedNetworks() {
                 >
                   <Archive className="h-4 w-4" />
                 </button>
-                <button type="button" aria-label={`Edit ${row.name}`} title="Edit network" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground" onClick={() => openEdit(row)}>
+                <button type="button" aria-label={`Edit ${row.name}`} title="Edit network" className={btnIconCls} onClick={() => openEdit(row)}>
                   <Pencil className="h-4 w-4" />
                 </button>
                 <button type="button" aria-label={`Delete ${row.name}`} title="Delete network" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg" onClick={() => handleDelete(row)}>
@@ -1488,13 +1488,13 @@ export default function DocumentedNetworks() {
       actions={
         canWrite && (
           <>
-            <button type="button" onClick={() => navigate('/documented-networks/import-from-inventory?from=/documented-networks')} title="Copy the live network inventory into the documented networks (additive merge)" className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted">
+            <button type="button" onClick={() => navigate('/documented-networks/import-from-inventory?from=/documented-networks')} title="Copy the live network inventory into the documented networks (additive merge)" className={btnSecondaryCls}>
               <DatabaseZap className="h-4 w-4" /> Import from Inventory
             </button>
-            <button type="button" onClick={() => setImportOpen(true)} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted">
+            <button type="button" onClick={() => setImportOpen(true)} className={btnSecondaryCls}>
               <Upload className="h-4 w-4" /> Import CSV
             </button>
-            <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={openCreate} className={btnPrimaryCls}>
               <Plus className="h-4 w-4" /> New network
             </button>
           </>

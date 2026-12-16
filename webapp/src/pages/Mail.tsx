@@ -11,7 +11,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
-import { fieldCls } from '../components/styles';
+import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Action-id mapping (GENERIC contract — a button only renders when the row's
@@ -284,9 +284,9 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
   if (saved) {
     return (
       <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
       }>
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Domain change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -309,7 +309,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
             disabled={saving || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             onClick={() => void submit()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saving && <Loader2 size={12} className="animate-spin" />}
             {isPlanMode ? 'Save as plan' : state.mode === 'edit' ? 'Save changes' : 'Create domain'}
@@ -499,9 +499,9 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
   if (saved) {
     return (
       <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
       }>
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Mailbox change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -524,7 +524,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
             disabled={saving || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             onClick={() => void submit()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saving && <Loader2 size={12} className="animate-spin" />}
             {isPlanMode ? 'Save as plan' : state.mode === 'edit' ? 'Save changes' : 'Create mailbox'}
@@ -714,9 +714,9 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
   if (saved) {
     return (
       <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
       }>
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Alias change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -739,7 +739,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             disabled={saving || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
             onClick={() => void submit()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saving && <Loader2 size={12} className="animate-spin" />}
             {isPlanMode ? 'Save as plan' : state.mode === 'edit' ? 'Save changes' : 'Create alias'}
@@ -1113,17 +1113,17 @@ export default function Mail() {
       render: (row) => (
         <div className="flex items-center gap-0.5">
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.mailbox.create) && (
-            <button type="button" aria-label={`Add mailbox to ${row.domain}`} title={`New mailbox in ${row.domain}`} onClick={() => setDialog({ kind: 'mailbox', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetDomain: row.domain })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Add mailbox to ${row.domain}`} title={`New mailbox in ${row.domain}`} onClick={() => setDialog({ kind: 'mailbox', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetDomain: row.domain })} className={btnIconCls}>
               <Plus size={14} />
             </button>
           )}
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.alias.create) && (
-            <button type="button" aria-label={`Add alias to ${row.domain}`} title={`New alias in ${row.domain}`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName } })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Add alias to ${row.domain}`} title={`New alias in ${row.domain}`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName } })} className={btnIconCls}>
               <ChevronRight size={14} />
             </button>
           )}
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.domain.update) && (
-            <button type="button" aria-label={`Edit ${row.domain}`} title={`Edit this domain`} onClick={() => setDialog({ kind: 'domain', mode: 'edit', row })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Edit ${row.domain}`} title={`Edit this domain`} onClick={() => setDialog({ kind: 'domain', mode: 'edit', row })} className={btnIconCls}>
               <Pencil size={14} />
             </button>
           )}
@@ -1167,7 +1167,7 @@ export default function Mail() {
       excludeFromExport: true,
       render: (row) => (
         <div className="flex items-center gap-1">
-          {row.forcePwUpdate && <span title="Password change forced on next login" className="rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg">PW</span>}
+          {row.forcePwUpdate && <span title="Password change forced on next login" className={chipWarningCls}>PW</span>}
           {row.forceTfa && <span title="2FA enrollment forced at next login" className="rounded bg-accent-indigo px-1 py-0.5 text-xs font-semibold text-accent-indigo-fg">2FA</span>}
         </div>
       ),
@@ -1180,12 +1180,12 @@ export default function Mail() {
       render: (row) => (
         <div className="flex items-center gap-0.5">
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.alias.create) && (
-            <button type="button" aria-label={`Add alias to ${row.username}`} title={`Attach a new address to this mailbox (mailbox-bound alias)`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetMailbox: { username: row.localPart ?? row.username.split('@')[0], domain: row.domain } })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Add alias to ${row.username}`} title={`Attach a new address to this mailbox (mailbox-bound alias)`} onClick={() => setDialog({ kind: 'alias', mode: 'create', presetDevice: { deviceId: row.deviceId, pluginId: row.pluginId, deviceName: row.deviceName }, presetMailbox: { username: row.localPart ?? row.username.split('@')[0], domain: row.domain } })} className={btnIconCls}>
               <AtSign size={14} />
             </button>
           )}
           {!isReadOnly && hasAction(row.pluginId, ACTION_IDS.mailbox.update) && (
-            <button type="button" aria-label={`Edit ${row.username}`} title={`Edit this mailbox`} onClick={() => setDialog({ kind: 'mailbox', mode: 'edit', row })} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+            <button type="button" aria-label={`Edit ${row.username}`} title={`Edit this mailbox`} onClick={() => setDialog({ kind: 'mailbox', mode: 'edit', row })} className={btnIconCls}>
               <Pencil size={14} />
             </button>
           )}
@@ -1248,7 +1248,7 @@ export default function Mail() {
               title={row.mailcowId != null ? 'Edit this alias' : 'No numeric mailcow id available — refresh the device to enable editing'}
               disabled={row.mailcowId === null || row.mailcowId === undefined}
               onClick={() => setDialog({ kind: 'alias', mode: 'edit', row })}
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+              className={btnIconCls}
             >
               <Pencil size={14} />
             </button>
@@ -1297,17 +1297,17 @@ export default function Mail() {
           !isReadOnly && mailDevices.length > 0 ? (
             <>
               {tab === 'domains' && hasAction(mailDevices[0].pluginId, ACTION_IDS.domain.create) && (
-                <button type="button" onClick={() => setDialog({ kind: 'domain', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                <button type="button" onClick={() => setDialog({ kind: 'domain', mode: 'create' })} className={btnPrimaryCls}>
                   <Plus size={12} /> New domain
                 </button>
               )}
               {tab === 'mailboxes' && hasAction(mailDevices[0].pluginId, ACTION_IDS.mailbox.create) && (
-                <button type="button" onClick={() => setDialog({ kind: 'mailbox', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                <button type="button" onClick={() => setDialog({ kind: 'mailbox', mode: 'create' })} className={btnPrimaryCls}>
                   <Plus size={12} /> New mailbox
                 </button>
               )}
               {tab === 'aliases' && hasAction(mailDevices[0].pluginId, ACTION_IDS.alias.create) && (
-                <button type="button" onClick={() => setDialog({ kind: 'alias', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                <button type="button" onClick={() => setDialog({ kind: 'alias', mode: 'create' })} className={btnPrimaryCls}>
                   <Plus size={12} /> New alias
                 </button>
               )}

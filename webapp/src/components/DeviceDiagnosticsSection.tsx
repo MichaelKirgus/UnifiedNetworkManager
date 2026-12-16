@@ -13,6 +13,7 @@ import {
 import { can } from '../auth/permissions';
 import { DiagnosticResult } from './diagnostics/DiagnosticResult';
 import { initialParamsFor } from './diagnostics/params';
+import { bannerDangerCls, btnPrimaryCls } from './styles';
 
 export { findDiagnosticsPlugin } from './diagnostics/params';
 
@@ -325,7 +326,7 @@ export default function DeviceDiagnosticsSection({
       </div>
 
       {mutation.isError && mutation.error && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
           {mutation.error.message}
         </div>
       )}
@@ -395,7 +396,7 @@ export default function DeviceDiagnosticsSection({
           <button
             type="submit"
             disabled={busy}
-            className="mt-4 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={`mt-4 ${btnPrimaryCls}`}
           >
             {busy ? 'Run in progress…' : 'Run test'}
           </button>
@@ -412,7 +413,7 @@ export default function DeviceDiagnosticsSection({
             onDownloadArtifact={canCapture ? handleDownload : undefined}
           />
           {downloadError && (
-            <div className="mt-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`mt-2 text-danger-fg ${bannerDangerCls}`}>
               {downloadError}
             </div>
           )}

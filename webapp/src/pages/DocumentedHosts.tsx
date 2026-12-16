@@ -27,7 +27,7 @@ import {
   suggestFreeIp,
 } from '../utils/hostAutofill';
 import { CsvImportField, CSV_IMPORT_FIELDS, parseCsv, splitCellValues, suggestHeaderMapping } from '../utils/csv';
-import { fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
 
 /**
  * Documented hosts — the user-maintained host documentation page. Permanent
@@ -98,17 +98,17 @@ function StatusCell({ row }: { row: DocumentedHost }) {
       {!row.isActive && (
         <span
           title="Marked as not in active use — the entry stays documented but is treated as a stale item"
-          className="inline-flex items-center gap-1 rounded bg-warning px-1.5 py-0.5 text-xs font-medium text-warning-fg"
+          className={`inline-flex items-center gap-1 ${chipWarningCls}`}
         >
           <Archive className="h-3 w-3" /> Stale
         </span>
       )}
       {row.discovered ? (
-        <span className="inline-flex items-center gap-1 rounded bg-success px-1.5 py-0.5 text-xs font-medium text-success-fg">
+        <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`}>
           <CircleCheck className="h-3 w-3" /> Discovered
         </span>
       ) : (
-        <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">
+        <span className={`inline-flex items-center gap-1 ${chipNeutralCls}`}>
           <CircleX className="h-3 w-3" /> Not seen
         </span>
       )}
@@ -130,7 +130,7 @@ function IpBlock({ row }: { row: DocumentedHost }) {
           <span className={`font-mono text-xs ${ip.version === 'v6' ? 'text-accent-purple-fg' : ''}`}>
             {ip.address}
             {ip.vlanId != null && (
-              <span title={`VLAN ${ip.vlanId}`} className="ml-1 rounded bg-muted px-1 py-0.5 text-xs font-semibold text-secondary">
+              <span title={`VLAN ${ip.vlanId}`} className={`ml-1 ${chipNeutralCls}`}>
                 V{ip.vlanId}
               </span>
             )}
@@ -184,7 +184,7 @@ function VlanCell({ row }: { row: DocumentedHost }) {
         <span key={i} className="font-mono text-xs" title={`${l.addr}${l.vlanId != null ? ` — VLAN ${l.vlanId}` : ''}`}>
           <span className="text-faint">{l.addr}</span>{' '}
           {l.vlanId != null ? (
-            <span className="rounded bg-muted px-1 py-0.5 text-xs font-semibold text-secondary">V{l.vlanId}</span>
+            <span className={chipNeutralCls}>V{l.vlanId}</span>
           ) : (
             <span className="text-faint">—</span>
           )}
@@ -465,13 +465,13 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
     <div className="mb-4 rounded-md border border-border bg-card p-4">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-sm font-semibold text-foreground">{initial ? `Edit documented host — ${initial.dnsNames[0]}` : 'New documented host'}</h2>
-          <button type="button" aria-label="Close form" onClick={onClose} className="rounded p-1 text-faint hover:bg-muted">
+          <button type="button" aria-label="Close form" onClick={onClose} className={btnIconCls}>
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {error && (
-          <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+          <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
 
         <form
@@ -533,7 +533,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
                   </div>
                 )}
               </div>
-              <button type="button" onClick={() => addDnsName()} className="shrink-0 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">
+              <button type="button" onClick={() => addDnsName()} className={`shrink-0 ${btnSecondaryCls}`}>
                 Add
               </button>
             </div>
@@ -578,7 +578,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
               type="button"
               onClick={applyFromDevice}
               title={`This name matches the registered device "${matchedDevices[0].name}" — copies its site, layer and tags into this row. Existing values are kept; tags are merged.`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted"
+              className={btnSecondaryCls}
             >
               <DatabaseZap className="h-4 w-4" /> Apply from device “{matchedDevices[0].name}” (site, layer, tags)
             </button>
@@ -695,7 +695,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
                             title={`First free ${resolveNetworkCidr(ip.networkLabel, networksForMatch)?.includes(':') ? 'IPv6' : 'IPv4'} address in the selected network — skips every live and documented address`}
                             disabled={!resolveNetworkCidr(ip.networkLabel, networksForMatch)}
                             onClick={() => pickFreeIp(i)}
-                            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-primary disabled:opacity-30"
+                            className={btnIconCls}
                           >
                             <Dices className="h-4 w-4" />
                           </button>
@@ -735,7 +735,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
             <button
               type="button"
               onClick={() => addIpRow()}
-              className="mt-2 inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted"
+              className={`mt-2 ${btnSecondaryCls}`}
             >
               <Plus className="h-4 w-4" /> Add IP address
             </button>
@@ -749,7 +749,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
             <button
               type="submit"
               disabled={createHost.isPending || updateHost.isPending}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {initial ? 'Save changes' : 'Create host'}
             </button>
@@ -892,7 +892,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
             <button
               type="button"
               onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }}
-              className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted"
+              className={btnSecondaryCls}
             >
               Import another file
             </button>
@@ -906,7 +906,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
               type="button"
               disabled={importMutation.isPending}
               onClick={runImport}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Upload className="h-4 w-4" /> Import {rows.length} row(s)
             </button>
@@ -1001,7 +1001,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
               {result.skipped > 0 && <span className="rounded bg-muted px-2 py-1 font-medium text-secondary">{result.skipped} skipped</span>}
             </div>
 {[...localErrors, ...result.errors].length > 0 && (
-              <div className="mb-4 max-h-48 overflow-y-auto rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+              <div className={`mb-4 max-h-48 overflow-y-auto text-warning-fg ${bannerWarningCls}`}>
                 {[...localErrors, ...result.errors].slice(0, 50).map((e, i) => (
                   <p key={i}>Line {e.index}: {e.error}</p>
                 ))}
@@ -1064,7 +1064,7 @@ function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPi
             type="button"
             disabled={!value}
             onClick={apply}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             Apply to {ids.length} host{ids.length === 1 ? '' : 's'}
           </button>
@@ -1341,7 +1341,7 @@ export default function DocumentedHosts() {
           <div className="leading-tight">
             <span className="font-medium text-foreground">{row.dnsNames[0]}</span>
             {row.dnsNames.length > 1 && (
-              <span title={row.dnsNames.slice(1).join(', ')} className="ml-1 rounded bg-muted px-1 py-0.5 text-xs font-semibold text-secondary">
+              <span title={row.dnsNames.slice(1).join(', ')} className={`ml-1 ${chipNeutralCls}`}>
                 +{row.dnsNames.length - 1}
               </span>
             )}
@@ -1350,7 +1350,7 @@ export default function DocumentedHosts() {
                 type="button"
                 title={`${dups.length} documented hosts share this name — click to select them all, then use “Merge selected”`}
                 onClick={() => tableSelection.current?.(dups.map((h) => h.id))}
-                className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg hover:opacity-80"
+                className={`ml-1 inline-flex items-center gap-0.5 ${chipWarningCls} hover:opacity-80`}
               >
                 <GitMerge className="h-3 w-3" /> {dups.length}
               </button>
@@ -1495,7 +1495,7 @@ export default function DocumentedHosts() {
                 >
                   <Archive className="h-4 w-4" />
                 </button>
-                <button type="button" aria-label={`Edit ${row.dnsNames[0]}`} title="Edit host" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground" onClick={() => openEdit(row)}>
+                <button type="button" aria-label={`Edit ${row.dnsNames[0]}`} title="Edit host" className={btnIconCls} onClick={() => openEdit(row)}>
                   <Pencil className="h-4 w-4" />
                 </button>
                 <button type="button" aria-label={`Delete ${row.dnsNames[0]}`} title="Delete host" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg" onClick={() => handleDelete(row)}>
@@ -1519,13 +1519,13 @@ export default function DocumentedHosts() {
       actions={
         canWrite && (
           <>
-            <button type="button" onClick={() => navigate('/documented-hosts/import-from-inventory?from=/documented-hosts')} title="Copy the live host inventory into the documented hosts (additive merge)" className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted">
+            <button type="button" onClick={() => navigate('/documented-hosts/import-from-inventory?from=/documented-hosts')} title="Copy the live host inventory into the documented hosts (additive merge)" className={btnSecondaryCls}>
               <DatabaseZap className="h-4 w-4" /> Import from Inventory
             </button>
-            <button type="button" onClick={() => setImportOpen(true)} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted">
+            <button type="button" onClick={() => setImportOpen(true)} className={btnSecondaryCls}>
               <Upload className="h-4 w-4" /> Import CSV
             </button>
-            <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={openCreate} className={btnPrimaryCls}>
               <Plus className="h-4 w-4" /> New host
             </button>
           </>

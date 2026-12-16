@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { Bell, CheckCheck, Info, Link as LinkIcon, OctagonX, Settings2, TriangleAlert, X } from 'lucide-react';
 import { api, Notification, NotificationSeverity } from '../api/client';
 import { can } from '../auth/permissions';
+import { btnIconCls } from './styles';
 
 /**
  * Top-right notification bell with an unread badge + dropdown panel.
@@ -192,7 +193,7 @@ export function NotificationCenter() {
                         title="Mark as seen"
                         aria-label="Mark as seen"
                         onClick={() => ackMut.mutate({ ids: [n.id] })}
-                        className="rounded p-1 text-faint hover:bg-muted hover:text-secondary"
+                        className={btnIconCls}
                       >
                         <CheckCheck className="h-3.5 w-3.5" />
                       </button>
@@ -202,7 +203,7 @@ export function NotificationCenter() {
                       title="Resolve (condition fixed)"
                       aria-label="Resolve notification"
                       onClick={() => resolveMut.mutate(n.id)}
-                      className="rounded p-1 text-faint hover:bg-muted hover:text-success-fg"
+                      className={btnIconCls}
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>

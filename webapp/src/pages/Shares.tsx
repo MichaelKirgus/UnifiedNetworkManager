@@ -11,7 +11,7 @@ import { formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, ShareRow, ShareSessionRow } from '../api/client';
-import { fieldCls } from '../components/styles';
+import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Badges + helpers (same visual language as the Storage page)
@@ -213,12 +213,12 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Share change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -241,7 +241,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
               disabled={saving || (mode === 'edit' && !row) || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : mode === 'edit' ? 'Save changes' : 'Create share'}
@@ -536,7 +536,7 @@ export default function Shares() {
             aria-label={`Edit ${row.name}`}
             title={`Edit this ${TYPE_LABELS[row.type] ?? row.type} share`}
             onClick={() => setDialog({ mode: 'edit', type: row.type, row })}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
           >
             <Pencil size={14} />
           </button>
@@ -754,7 +754,7 @@ export default function Shares() {
             <button
               type="button"
               onClick={() => setDialog({ mode: 'create', type: 'smb' })}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90"
+              className={btnPrimaryCls}
             >
               <Plus size={14} /> New share
             </button>

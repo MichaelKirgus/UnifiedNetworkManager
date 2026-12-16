@@ -5,7 +5,7 @@ import { DatabaseZap, GitMerge, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, DocumentedHostInventoryImportResult } from '../api/client';
 import { WizardLayout } from '../components/Wizard';
-import { fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, btnPrimaryCls, chipInfoCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
 
 /**
  * DocumentedHostImportPage — "Import from live inventory" (documented hosts) as a
@@ -192,7 +192,7 @@ export default function DocumentedHostImportPage() {
           </div>
 
           {(previewMutation.isError || applyMutation.isError) && (
-            <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`text-danger-fg ${bannerDangerCls}`}>
               {((previewMutation.error ?? applyMutation.error) as Error).message}
             </div>
           )}
@@ -205,7 +205,7 @@ export default function DocumentedHostImportPage() {
               type="button"
               disabled={previewMutation.isPending}
               onClick={handlePreview}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <DatabaseZap className="h-4 w-4" /> Preview what would change
             </button>
@@ -312,7 +312,7 @@ export default function DocumentedHostImportPage() {
                           {(p.mergedFrom ?? []).length > 0 && (
                             <span
                               title={`Folded into one host by hostname — also covers MAC ${p.mergedFrom!.join(', ')}`}
-                              className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg"
+                              className={`ml-1 inline-flex items-center gap-0.5 ${chipWarningCls}`}
                             >
                               <GitMerge className="h-3 w-3" /> +{p.mergedFrom!.length}
                             </span>
@@ -329,19 +329,19 @@ export default function DocumentedHostImportPage() {
                         </td>
                         <td className="px-2 py-1">
                           {(p.macReplaced ?? 0) > 0 && (
-                            <span title={`${p.macReplaced} documented MAC(s) would be replaced with the observed one`} className="mr-1 rounded bg-warning px-1.5 py-0.5 text-xs font-semibold text-warning-fg">
+                            <span title={`${p.macReplaced} documented MAC(s) would be replaced with the observed one`} className={`mr-1 ${chipWarningCls}`}>
                               {p.macReplaced} mac → replace
                             </span>
                           )}
                           {(p.macAdded ?? 0) > 0 && (
-                            <span title={`${p.macAdded} observed MAC(s) would be added as additional identities of this host`} className="rounded bg-info px-1.5 py-0.5 text-xs font-semibold text-info-fg">
+                            <span title={`${p.macAdded} observed MAC(s) would be added as additional identities of this host`} className={chipInfoCls}>
                               {p.macAdded} mac → add
                             </span>
                           )}
                         </td>
                         <td className="px-2 py-1">
-                          {p.action === 'create' && <span className="rounded bg-success px-1.5 py-0.5 text-xs font-semibold text-success-fg">create</span>}
-                          {p.action === 'update' && <span className="rounded bg-info px-1.5 py-0.5 text-xs font-semibold text-info-fg">merge</span>}
+                          {p.action === 'create' && <span className={chipSuccessCls}>create</span>}
+                          {p.action === 'update' && <span className={chipInfoCls}>merge</span>}
                           {p.action === 'skip' && (
                             <span title={p.reason} className="text-faint">skip{p.reason ? ` — ${p.reason}` : ''}</span>
                           )}
@@ -371,7 +371,7 @@ export default function DocumentedHostImportPage() {
                     type="button"
                     disabled={plannedCreates + plannedUpdates === 0}
                     onClick={() => applyMutation.mutate()}
-                    className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     <DatabaseZap className="h-4 w-4" /> Import {plannedCreates + plannedUpdates} host(s)
                   </button>
@@ -414,7 +414,7 @@ export default function DocumentedHostImportPage() {
             <button
               type="button"
               onClick={() => navigate(from)}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
             >
               Back to Documented Hosts
             </button>

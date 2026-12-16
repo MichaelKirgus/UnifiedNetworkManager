@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { FolderOpen, X } from 'lucide-react';
 import { FileBrowser } from '../components/FileBrowserDialog';
+import { btnIconCls } from '../components/styles';
 
 /**
  * Standalone full-window file browser — the destination of the FileBrowserDialog's
@@ -35,7 +36,7 @@ export default function FileBrowserPage() {
           <FolderOpen size={16} className="shrink-0 text-secondary" />
           <h1 className="truncate text-sm font-semibold text-foreground">File browser — {deviceId ? `device ${deviceId.slice(0, 8)}` : ''}</h1>
         </div>
-        <button type="button" aria-label="Close file browser window" title="Close (ends the session)" onClick={closeWindow} className="rounded p-1 text-faint hover:bg-muted">
+        <button type="button" aria-label="Close file browser window" title="Close (ends the session)" onClick={closeWindow} className={btnIconCls}>
           <X size={16} />
         </button>
       </header>

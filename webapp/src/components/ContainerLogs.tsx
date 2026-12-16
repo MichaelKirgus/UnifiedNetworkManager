@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Loader2, RotateCw } from 'lucide-react';
 import { api, ContainerRow } from '../api/client';
-import { fieldCompactCls } from './styles';
+import { bannerDangerCls, btnSecondaryCls, fieldCompactCls } from './styles';
 
 /** One container's log section as returned by `containers.logs.read`. Both the
  * TrueNAS plugin (SSH docker logs) and the Docker plugin (Engine API) emit this
@@ -60,7 +60,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
         >
           {[100, 300, 500, 1000].map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
-        <button type="button" onClick={() => setRefreshTick((t) => t + 1)} disabled={loading} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40">
+        <button type="button" onClick={() => setRefreshTick((t) => t + 1)} disabled={loading} className={btnSecondaryCls}>
           {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCw className="h-3 w-3" />} Refresh
         </button>
         {!loading && !error && sections !== null && (
@@ -76,7 +76,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
         )}
 
         {!loading && error && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
 
         {!loading && !error && sections !== null && sections.length === 0 && (
@@ -94,7 +94,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
                   </div>
                 )}
                 {s.error ? (
-                  <div className="rounded-md border border-danger-border bg-danger px-3 py-2 font-mono text-xs text-danger-fg">{s.error}</div>
+                  <div className={`font-mono text-danger-fg ${bannerDangerCls}`}>{s.error}</div>
                 ) : s.logs === '' ? (
                   <div className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-faint">(no output)</div>
                 ) : (

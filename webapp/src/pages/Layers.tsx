@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { Layout } from '../components/Layout';
 import { api, NetworkLayer } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls } from '../components/styles';
 
 /**
  * Layers — the registry behind the topology view's horizontal bands. Seeded
@@ -97,7 +98,7 @@ export default function Layers() {
             <button
               type="submit"
               disabled={!newName.trim() || createLayer.isPending}
-              className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40"
+              className={btnPrimaryCls}
             >
               <Plus className="h-3.5 w-3.5" /> Add layer
             </button>
@@ -105,7 +106,7 @@ export default function Layers() {
         )}
 
         {formError && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{formError}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{formError}</div>
         )}
 
         {/* Layer list */}
@@ -133,7 +134,7 @@ export default function Layers() {
                             onClick={() => move(i, -1)}
                             disabled={i === 0}
                             title="Move up"
-                            className="rounded p-1 text-faint hover:bg-muted hover:text-secondary disabled:opacity-30"
+                            className={btnIconCls}
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
                           </button>
@@ -142,7 +143,7 @@ export default function Layers() {
                             onClick={() => move(i, 1)}
                             disabled={i === layers.length - 1}
                             title="Move down"
-                            className="rounded p-1 text-faint hover:bg-muted hover:text-secondary disabled:opacity-30"
+                            className={btnIconCls}
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
                           </button>

@@ -115,7 +115,7 @@ were already token-driven).
 class at once — same work, different order. P1 should go first regardless: it fixes the only shared-component defect
 (`IpCidrInput`) and deletes 8 duplicate constants.
 
-### 6.1 P1 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+### 6.1 P1 status — ✅ executed 2026-12-16 (commit `9222f7d`)
 
 All six P1 files migrated; gates green (tsc clean · vitest 24 files/165 tests · `npm run build` OK). Diff: 7 files,
 +124/−134 (net −10 — the manifest absorbed the duplication).
@@ -138,7 +138,7 @@ Deferred as planned: CaInvites' 17 sub-12px strings (P3) and dynamic `${cls}` ch
 `btnDangerCls`, `cardCls`, `bannerWarning/Success/InfoCls` — these are the documented button/banner API reserved for
 P5 (~70 files) and P2 cards; they are consumed the moment those batches land. Remove-on-demand is also an option.
 
-### 6.2 P2 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+### 6.2 P2 status — ✅ executed 2026-12-16 (commit `3c14de8`)
 
 **154/154 `bg-background` field holes migrated across 31 files** (verification re-scan: 0 remaining control holes).
 Diff: 31 files, +175/−158. Gates green: tsc 0 errors · vitest 24/165 · build OK. 21 files gained a `styles` import;
@@ -170,7 +170,7 @@ Diff: 31 files, +175/−158. Gates green: tsc 0 errors · vitest 24/165 · build
 **Leftover hygiene:** two unused style imports introduced by the migration were removed (NRT `fieldErrorCls`,
 Containers both) — verified zero unused imports app-wide.
 
-### 6.3 P3 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+### 6.3 P3 status — ✅ executed 2026-12-16 (commit `1d81a6b`)
 
 **12px floor enforced: 224 sub-12px strings → `text-xs` across 61 files** (re-scan inventory found 250 in 70 files —
 the audit baseline of 229/68 undercounted strings inside `clsx`/template contexts; the re-scan is authoritative).
@@ -189,7 +189,7 @@ By value: `text-[10px]` ×119-ish, `text-[11px]` ×108-ish, `text-[9px]`, `text-
 Page-level UI inside those areas was still raised (Topology.tsx legend/captions ×4, WorldTrafficMap legend card ×1) —
 only strings inside node/port geometry are exempt.
 
-### 6.4 P4 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+### 6.4 P4 status — ✅ executed 2026-12-16 (commit `70dbf7f`)
 
 **Old-style labels (`uppercase tracking-wide text-faint`) split by element role — 53 migrated across 18 files**
 (re-scan inventory: 86 hits / 29 files; audit baseline 87/30 — the delta were labels P1 had already migrated).
@@ -206,6 +206,40 @@ Diff: 18 files. Gates green: tsc 0 errors · vitest 24/165 · build OK.
 
 All 25 replacement ops ran full-attribute-string with count assertions (0 mismatches); post-scan remainder = 33,
 each line accounted for by K/B/I/X.
+
+### 6.5 P5 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+
+**Chips, banners, buttons normalized onto the manifest.** All replacements were content-based with per-file count
+assertions; gates green (tsc 0 errors · vitest 24 files/165 tests · build ✓ 3.9s). Diff: 85 files (83 source +
+2 docs), +743/−638.
+
+| Family | Migrated | Files | Notes |
+|---|---|---|---|
+| **Chips (D7)** | 75 | 22 | tone chassis → `chip{Neutral,Success,Danger,Warning,Info}Cls`. **`chipInfoCls` added to the manifest** — the info tone had no constant. Non-chassis prefix tokens (margins, `inline-flex`, `gap-*`, `break-all`, `shrink-0`) and a `hover:opacity-80` affordance are composed onto the constant (rule 9). All 6 badges deferred from P4 (Automations ×1, Security ×2, Updates ×3) migrated. |
+| **Banners (D8)** | 115 | 47 | solid-tone chassis → `banner{Danger,Warning,Success,Info}Cls`; margin prefixes and a `font-mono` suffix composed. Audit baseline was 195 — the remainder are dynamic-tone `clsx` strips, dialog header strips (`border-b`/`justify-between`), soft `/5`–`/10` panels, and `p-3`/`py-1.5` geometry variants (kept, below). |
+| **Buttons (D2 tail)** | 434 | ~75 | primary/secondary/icon chassis → `btn{Primary,Secondary,Icon}Cls`; `w-full`/`justify-center`/margin prefixes composed. The corrected scan found the true button population is **~2× the audit's 233**: the original tag scanner truncated attribute blocks at the `>` in `onClick={() => …}` arrows, so any button with a handler before `className` was invisible to inventory. File-truth replacement (exact full-string match, all four attr forms) closed the gap. |
+
+**Latent contrast defect fixed:** `text-primary-fg` was never defined in `tailwind.config.js` — 14 compact primary
+buttons (`text-xs … text-primary-fg hover:opacity-90`) carried a dead class, inherited `--foreground`, and in the
+light theme `--foreground` **equals** `--primary` (15 23 42): dark-on-dark text. All now render `text-white` via
+`btnPrimaryCls` (AA per the manifest's measured table).
+
+**Kept families (documented exceptions — no manifest chassis, tokens already canonical):**
+- dynamic-tone maps: `clsx`/`${}` conditional banners & buttons (`dangerous ? … : …`, `isReadOnly ? …`) — a static
+  chassis cannot express a runtime tone without a rule-5 race;
+- ghost borderless buttons (`rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted` family, ~30 hits) —
+  candidate for a future `btnGhostCls` if unification is wanted;
+- danger-hover icon buttons (`hover:bg-danger hover:text-danger-fg`), drag handles (`cursor-grab` + `touch-none`),
+  fixed-size `h-6 w-6`/`h-8 w-8` tiles, floating `bg-card/95` map controls, `bg-card` chips, pulse indicators
+  (loading bars, tab dots), `rounded-full` pills, `font-mono`/bordered chips, accent chips, link-style buttons
+  (`text-primary hover:underline`), `hover:bg-white/10` surface buttons, inline mini-buttons, and the Plans.tsx
+  compact info strip (`px-3 py-1.5 text-xs` — banner geometry without `py-2`/`text-sm`).
+
+**Manifest usage after P5:** `btnPrimaryCls` 225 · `btnSecondaryCls` 190 · `btnIconCls` 135 · `bannerDangerCls` 121 ·
+`bannerSuccessCls` 34 · `bannerWarningCls` 23 · `bannerInfoCls` 6 · `chipNeutralCls` 54 · `chipSuccessCls` 30 ·
+`chipWarningCls` 27 · `chipDangerCls` 23 · `chipInfoCls` 11 · `chipPrimaryCls` 2. **Zero-use remainders:
+`btnDangerCls`, `cardCls`** — complete-family API with no consumer yet; flagged for a keep/remove decision
+(the leftovers rule says remove; the API-completeness view says keep until the first consumer exists).
 
 ## 7. Per-file appendix
 

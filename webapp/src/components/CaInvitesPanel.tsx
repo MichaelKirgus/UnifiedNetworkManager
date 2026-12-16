@@ -10,7 +10,7 @@ import {
 } from '../api/client';
 import { can } from '../auth/permissions';
 import { ReauthDialog } from './ReauthDialog';
-import { fieldCompactCls, btnIconCls, btnSecondaryCls, labelCls } from './styles';
+import { btnIconCls, btnSecondaryCls, chipNeutralCls, fieldCompactCls, labelCls } from './styles';
 
 /** True when an error is a 401 (expired 2FA) — callers open the reauth dialog. */
 function isReauthError(err: unknown): boolean {
@@ -217,7 +217,7 @@ export function CaInvitesPanel() {
         <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
           <KeyRound className="h-4 w-4" /> Enrollment invites
           {invites.length > 0 && (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-semibold">
+            <span className={chipNeutralCls}>
               {invites.length}
             </span>
           )}
@@ -403,7 +403,7 @@ export function CaInvitesPanel() {
                               title="Show the portal link (fresh 2FA + audited)"
                               onClick={() => void showLink(row.id)}
                               disabled={busy}
-                              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                              className={btnIconCls}
                             >
                               <Eye className="h-3.5 w-3.5" />
                             </button>
@@ -414,7 +414,7 @@ export function CaInvitesPanel() {
                                 title="Re-email the link via the notification channel"
                                 onClick={() => void resend(row.id)}
                                 disabled={busy}
-                                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                                className={btnIconCls}
                               >
                                 <Mail className="h-3.5 w-3.5" />
                               </button>
@@ -448,7 +448,7 @@ export function CaInvitesPanel() {
           <summary className="cursor-pointer px-3 py-2 text-xs font-semibold">
             CA security audit trail
             {entries.length > 0 && (
-              <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs font-semibold">
+              <span className={`ml-1 ${chipNeutralCls}`}>
                 {entries.length}
               </span>
             )}

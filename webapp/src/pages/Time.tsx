@@ -8,6 +8,7 @@ import { ClockSyncDialog } from '../components/ClockSyncDialog';
 import { api } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { btnPrimaryCls, chipNeutralCls } from '../components/styles';
 
 /** The `system.deviceTime` blob a plugin emits (telemetry or live probe). */
 interface ProbeDeviceTime {
@@ -403,7 +404,7 @@ export default function Time() {
       exportValue: (row) => row.timezone ?? (row.utcOffsetMinutes !== null ? fmtOffset(row.utcOffsetMinutes) : ''),
       render: (row) =>
         row.timezone ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-secondary">{row.timezone}</span>
+          <span className={chipNeutralCls}>{row.timezone}</span>
         ) : row.utcOffsetMinutes !== null ? (
           <span className="font-mono text-xs text-secondary" title="Fixed offset — no IANA zone reported">
             {fmtOffset(row.utcOffsetMinutes)} fixed
@@ -539,7 +540,7 @@ export default function Time() {
               type="button"
               onClick={() => setClockSyncOpen(true)}
               title="Re-trigger native NTP or push a specific time/timezone on the selected devices"
-              className="flex shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 py-1 text-xs font-semibold text-white hover:bg-primary-hover"
+              className={`shrink-0 ${btnPrimaryCls}`}
             >
               <RefreshCw size={13} />
               Re-sync devices

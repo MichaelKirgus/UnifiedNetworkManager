@@ -9,7 +9,7 @@ import { formatBytes } from '../components/formatMetric';
 import { api, BackupEntry, ReplicationTarget, ReplicationTargetInput } from '../api/client';
 import { setPendingRestoreFile } from '../pendingRestoreFile';
 import { useTimeFormat } from '../utils/time';
-import { fieldCls, fieldCompactCls, labelCls } from '../components/styles';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, fieldCls, fieldCompactCls, labelCls } from '../components/styles';
 
 /**
  * Backups — backup / restore / replication of UNM's own database.
@@ -49,10 +49,10 @@ function backupSections(b: BackupEntry): string[] {
 function SyncStatusChip({ t }: { t: ReplicationTarget }) {
   if (!t.lastSyncAt) return <span className="text-faint">never synced</span>;
   if (t.lastSyncStatus === 'ok') {
-    return <span className="rounded bg-success px-1.5 py-0.5 text-xs font-semibold text-success-fg" title={String(t.lastReport?.at ?? '')}>ok</span>;
+    return <span className={chipSuccessCls} title={String(t.lastReport?.at ?? '')}>ok</span>;
   }
   return (
-    <span className="rounded bg-danger px-1.5 py-0.5 text-xs font-semibold text-danger-fg" title={t.lastError ?? undefined}>
+    <span className={chipDangerCls} title={t.lastError ?? undefined}>
       error
     </span>
   );
@@ -116,7 +116,7 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
             type="button"
             disabled={save.isPending || !name.trim() || !baseUrl.trim() || !token.trim() || (includeSecrets && !passphrase.trim())}
             onClick={() => save.mutate()}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
             Save target
@@ -125,7 +125,7 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
       }
     >
       <div className="space-y-3 text-sm">
-        {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
+        {error && <p className={`text-danger-fg ${bannerDangerCls}`}>{error}</p>}
         <label className="block">
           <span className={labelCls}>Name</span>
           <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-unm" />
@@ -351,7 +351,7 @@ export default function Backups() {
                       : { name: backupName.trim() || undefined, sections: effectiveSections, destination: 'local' as const, ...(includesSecrets ? { passphrase: secretsPassphrase } : {}) };
                     createBackup.mutate(body);
                   }}
-                  className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   {createBackup.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
                   Create backup
@@ -378,7 +378,7 @@ export default function Backups() {
               )}
 
               {(createBackup.isError || deleteBackup.isError) && (
-                <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+                <p className={`text-danger-fg ${bannerDangerCls}`}>
                   {((createBackup.error ?? deleteBackup.error) as Error).message}
                 </p>
               )}
@@ -413,7 +413,7 @@ export default function Backups() {
                       <td className="px-2 py-1.5">
                         <span className="flex flex-wrap gap-1">
                           {secs.map((s) => (
-                            <span key={s} className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">{s}</span>
+                            <span key={s} className={chipNeutralCls}>{s}</span>
                           ))}
                         </span>
                       </td>
@@ -421,7 +421,7 @@ export default function Backups() {
                         {b.source === 'local' ? (
                           b.fileMissing
                             ? <span className="text-danger-fg" title="Metadata exists but the bytes are gone — delete this row to clean up.">bytes missing</span>
-                            : <span className="rounded bg-info px-1.5 py-0.5 text-xs font-semibold text-info-fg">local volume</span>
+                            : <span className={chipInfoCls}>local volume</span>
                         ) : (
                           <span className="text-secondary" title={b.providerId ?? undefined}>{b.providerName ?? 'unknown provider'}</span>
                         )}
@@ -430,12 +430,12 @@ export default function Backups() {
                       <td className="whitespace-nowrap px-2 py-1.5 text-faint">{formatDateTime(b.createdAt)}</td>
                       <td className="px-2 py-1.5">
                         <span className="flex items-center justify-end gap-1">
-                          <button type="button" title="Download archive" onClick={() => void downloadBackup(b)} className="rounded p-1 text-secondary hover:bg-muted"><Download className="h-3.5 w-3.5" /></button>
+                          <button type="button" title="Download archive" onClick={() => void downloadBackup(b)} className={btnIconCls}><Download className="h-3.5 w-3.5" /></button>
                           <button
                             type="button"
                             title="Restore from this backup"
                             onClick={() => navigate(`/backups/restore?backupId=${encodeURIComponent(b.id)}`)}
-                            className="rounded p-1 text-secondary hover:bg-muted"
+                            className={btnIconCls}
                           >
                             <ArchiveRestore className="h-3.5 w-3.5" />
                           </button>
@@ -452,11 +452,11 @@ export default function Backups() {
           {/* Restore entry point */}
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-3 text-sm">
             <span className="text-xs font-medium uppercase tracking-wide text-secondary">Restore</span>
-            <button type="button" onClick={() => fileInputRef.current?.click()} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">
+            <button type="button" onClick={() => fileInputRef.current?.click()} className={btnSecondaryCls}>
               Upload archive…
             </button>
             <input ref={fileInputRef} type="file" accept=".unmbak.gz,application/gzip,application/octet-stream" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) { setPendingRestoreFile(f); navigate('/backups/restore'); } e.target.value = ''; }} />
-            <button type="button" onClick={() => navigate('/backups/restore')} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">
+            <button type="button" onClick={() => navigate('/backups/restore')} className={btnSecondaryCls}>
               Restore from stored backup…
             </button>
             <span className="text-xs text-faint">Opens the restore wizard — preview first, then a safe merge (upsert by id; absent rows untouched).</span>
@@ -474,13 +474,13 @@ export default function Backups() {
           </p>
 
           <div className="mb-3 flex justify-end">
-            <button type="button" onClick={() => setTargetDialog({ open: true, existing: null })} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={() => setTargetDialog({ open: true, existing: null })} className={btnPrimaryCls}>
               <Plus className="h-4 w-4" /> Add target
             </button>
           </div>
 
           {targetsQuery.isError && (
-            <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{(targetsQuery.error as Error).message}</p>
+            <p className={`text-danger-fg ${bannerDangerCls}`}>{(targetsQuery.error as Error).message}</p>
           )}
 
           <div className="overflow-x-auto rounded-md border border-border">
@@ -523,11 +523,11 @@ export default function Backups() {
                           title={syncingId === t.id ? 'Syncing…' : 'Sync now'}
                           disabled={syncingId !== null}
                           onClick={() => { setSyncingId(t.id); syncNow.mutate(t.id); }}
-                          className="rounded p-1 text-secondary hover:bg-muted disabled:opacity-50"
+                          className={btnIconCls}
                         >
                           <RefreshCw className={clsx('h-3.5 w-3.5', syncingId === t.id && 'animate-spin')} />
                         </button>
-                        <button type="button" title="Edit target" onClick={() => setTargetDialog({ open: true, existing: t })} className="rounded p-1 text-secondary hover:bg-muted">
+                        <button type="button" title="Edit target" onClick={() => setTargetDialog({ open: true, existing: t })} className={btnIconCls}>
                           <span className="text-xs font-semibold uppercase">edit</span>
                         </button>
                         <button type="button" title="Delete target" onClick={() => { if (window.confirm(`Delete replication target "${t.name}"?`)) deleteTarget.mutate(t.id); }} className="rounded p-1 text-danger-fg hover:bg-muted"><Trash2 className="h-3.5 w-3.5" /></button>
@@ -540,7 +540,7 @@ export default function Backups() {
           </div>
 
           {syncNow.isError && (
-            <p className="mt-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+            <p className={`mt-2 text-danger-fg ${bannerDangerCls}`}>
               Sync failed: {(syncNow.error as Error).message} — see the target's last-sync status for details.
             </p>
           )}

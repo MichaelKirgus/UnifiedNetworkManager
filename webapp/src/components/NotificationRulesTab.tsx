@@ -7,7 +7,7 @@ import { DialogShell } from './DialogShell';
 import { ChipInput } from './ChipInput';
 import { api, NotificationRule, NotificationRuleAudience, NotificationRuleFilter, NotificationSeverity, NotificationSource } from '../api/client';
 import { can } from '../auth/permissions';
-import { fieldCls } from './styles';
+import { btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from './styles';
 
 /**
  * Rules tab of the Notifications page — "when a notification matches this
@@ -156,7 +156,7 @@ export function NotificationRulesTab() {
         <div className="flex items-center justify-end gap-1">
           {can('notifications:write') && (
             <>
-              <button type="button" title="Edit rule" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r)} className="rounded p-1.5 text-faint hover:bg-muted hover:text-secondary">
+              <button type="button" title="Edit rule" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r)} className={btnIconCls}>
                 <Pencil className="h-4 w-4" />
               </button>
               <button
@@ -184,7 +184,7 @@ export function NotificationRulesTab() {
           Rules decide which notifications are delivered, to which channels, and what they say. An empty filter matches everything; the cooldown suppresses re-firing after each delivery.
         </p>
         {can('notifications:write') && (
-          <button type="button" onClick={() => setCreating(true)} className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover">
+          <button type="button" onClick={() => setCreating(true)} className={btnPrimaryCls}>
             <Plus className="h-4 w-4" /> New rule
           </button>
         )}
@@ -353,13 +353,13 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
       bodyMaxHeight="min(75vh, 720px)"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             Cancel
           </button>
           <button
             type="submit"
             disabled={saveMut.isPending || !validName || !validTitleTemplate || !validCooldown || !!titleRegexError || !!messageRegexError || !audienceValid}
-            className="rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {saveMut.isPending ? 'Saving…' : initial ? 'Save rule' : 'Create rule'}
           </button>

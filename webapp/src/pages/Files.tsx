@@ -10,7 +10,7 @@ import { formatBytes } from '../components/formatMetric';
 import { api, ApiError, RepoFileEntry, RepoFileUse, RetentionPolicy, RetentionPolicyInput } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
-import { fieldCls, labelCls } from '../components/styles';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, labelCls } from '../components/styles';
 
 /**
  * Files — the central file repository. A DEVICE-INDEPENDENT store of ISOs,
@@ -153,7 +153,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
     <DialogShell title="Retention policies" subtitle="Lifecycle templates for repo files — a file with no policy is kept forever." onClose={onClose} maxWidth="max-w-2xl" bodyMaxHeight="70vh">
       <div className="space-y-3">
         {error && (
-          <div className="flex items-center gap-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+          <div className={`text-danger-fg ${bannerDangerCls}`}>
             <span className="flex-1">{error}</span>
             <button type="button" aria-label="Dismiss error" onClick={() => setError(null)}><X size={12} /></button>
           </div>
@@ -179,8 +179,8 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
                       <>
                         <button type="button" title="Apply to matching unassigned files (backfill)" disabled={applyMutation.isPending}
                           onClick={() => { if (window.confirm(`Assign "${p.name}" to all currently UNASSIGNED ${matcherSummary(p)}? They will then be cleaned up by this policy.`)) applyMutation.mutate(p.id); }}
-                          className="rounded-md p-1.5 text-secondary hover:bg-muted disabled:opacity-40"><Timer size={13} /></button>
-                        <button type="button" title="Edit" onClick={() => openEdit(p)} className="rounded-md p-1.5 text-secondary hover:bg-muted"><Pencil size={13} /></button>
+                          className={btnIconCls}><Timer size={13} /></button>
+                        <button type="button" title="Edit" onClick={() => openEdit(p)} className={btnIconCls}><Pencil size={13} /></button>
                         <button type="button" title={'Delete (files become "no policy → kept forever")'} disabled={deleteMutation.isPending}
                           onClick={() => { if (window.confirm(`Delete policy "${p.name}"? Its ${p.fileCount ?? 0} file(s) are unassigned and KEPT FOREVER — nothing is deleted.`)) deleteMutation.mutate(p.id); }}
                           className="rounded-md p-1.5 text-danger-fg hover:bg-muted disabled:opacity-40"><Trash2 size={13} /></button>
@@ -230,7 +230,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
             <p className="text-xs text-faint">At least one of max age / keep-newest is required. The matchers decide which files the policy applies to (default assignment + backfill) — the sweep only ever touches ASSIGNED files.</p>
             <div className="flex items-center gap-2">
               <button type="submit" disabled={saveMutation.isPending}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-50">
+                className={btnPrimaryCls}>
                 {saveMutation.isPending && <Loader2 size={12} className="animate-spin" />}
                 {editingId === 'new' ? 'Create policy' : 'Save changes'}
               </button>
@@ -239,7 +239,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
           </form>
         ) : (
           canWrite && (
-            <button type="button" onClick={openCreate} className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">
+            <button type="button" onClick={openCreate} className={btnSecondaryCls}>
               <Plus size={12} /> New policy
             </button>
           )
@@ -249,7 +249,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
         {canWrite && (
           <div className="flex items-center gap-3 border-t border-border pt-3">
             <button type="button" onClick={() => sweepMutation.mutate()} disabled={sweepMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted disabled:opacity-50">
+              className={btnSecondaryCls}>
               {sweepMutation.isPending ? <Loader2 size={12} className="animate-spin" /> : <Timer size={12} />}
               Run sweep now
             </button>
@@ -297,7 +297,7 @@ function FileRetentionDialog({ entry, onClose }: { entry: RepoFileEntry; onClose
         </select>
         <div className="flex items-center gap-2">
           <button type="button" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-50">
+            className={btnPrimaryCls}>
             {saveMutation.isPending && <Loader2 size={12} className="animate-spin" />}
             Save
           </button>
@@ -600,21 +600,21 @@ export default function Files() {
       render: (row) => (
         <div className="flex items-center justify-end gap-0.5">
           <button type="button" aria-label={`Download ${row.name}`} title="Download" onClick={() => void download(row)}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"><Download size={14} /></button>
+            className={btnIconCls}><Download size={14} /></button>
           <button type="button" aria-label={`Usage history of ${row.name}`} title="Usage history" onClick={() => setUsesEntry(row)}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"><History size={14} /></button>
+            className={btnIconCls}><History size={14} /></button>
           {row.category === 'firmware' && (
             <button type="button" aria-label={`Flash devices with ${row.name}`} title="Flash devices… — pick which device(s) get this image (opens the Updates page filtered to it)" onClick={() => flashDevices([row.id])}
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"><Rocket size={14} /></button>
+              className={btnIconCls}><Rocket size={14} /></button>
           )}
           {canWrite && (
             <>
               <button type="button" aria-label={`Rename or recategorize ${row.name}`} title="Edit name & category (metadata only — stored bytes untouched)" onClick={() => setEditEntry(row)}
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"><Pencil size={13} /></button>
+                className={btnIconCls}><Pencil size={13} /></button>
               <button type="button" aria-label={`Tags for ${row.name}`} title="Edit tags (flat feature metadata — never part of the storage path)" onClick={() => setTagsEntry(row)}
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"><Tag size={13} /></button>
+                className={btnIconCls}><Tag size={13} /></button>
               <button type="button" aria-label={`Retention policy for ${row.name}`} title="Set retention policy (no policy = kept forever)" onClick={() => setRetentionEntry(row)}
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"><Timer size={13} /></button>
+                className={btnIconCls}><Timer size={13} /></button>
               <button type="button" aria-label={`Delete ${row.name}`} title="Delete" onClick={() => remove(row)} disabled={deleteMutation.isPending}
                 className="rounded-md p-1.5 text-danger-fg hover:bg-muted hover:text-danger-fg disabled:opacity-40"><Trash2 size={13} /></button>
             </>
@@ -636,7 +636,7 @@ export default function Files() {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={busy || uploadMutation.isPending}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 {busy || uploadMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : <FileUp size={13} />}
                 Upload file
@@ -683,7 +683,7 @@ export default function Files() {
           <button
             type="button"
             onClick={() => setPoliciesOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted"
+            className={btnSecondaryCls}
           >
             <Timer size={13} />
             Retention policies
@@ -870,7 +870,7 @@ function TagsDialog({ entry, onClose }: { entry: RepoFileEntry; onClose: () => v
     <DialogShell title={`Tags — ${entry.name}`} subtitle="Flat feature tags group files by the feature that produced them (e.g. log-rules, threat-intel). Comma-separated; leave empty to clear." onClose={onClose} maxWidth="max-w-md">
       <div className="space-y-3">
         {error && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
         <label className={labelCls}>
           Tags
@@ -882,9 +882,9 @@ function TagsDialog({ entry, onClose }: { entry: RepoFileEntry; onClose: () => v
           />
         </label>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button type="button" onClick={() => void save()} disabled={saving}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">
+            className={btnPrimaryCls}>
             {saving && <Loader2 size={12} className="animate-spin" />}
             Save tags
           </button>
@@ -929,7 +929,7 @@ function EditFileDialog({ entry, onClose }: { entry: RepoFileEntry; onClose: () 
     <DialogShell title={`Edit file — ${entry.name}`} subtitle="Rename and/or recategorize. Metadata only — the stored bytes are never touched." onClose={onClose} maxWidth="max-w-md">
       <div className="space-y-3">
         {error && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
         <label className={labelCls}>
           Name
@@ -948,9 +948,9 @@ function EditFileDialog({ entry, onClose }: { entry: RepoFileEntry; onClose: () 
           </select>
         </label>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button type="button" onClick={() => void save()} disabled={saving || name.trim().length === 0}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">
+            className={btnPrimaryCls}>
             {saving && <Loader2 size={12} className="animate-spin" />}
             Save changes
           </button>
@@ -992,7 +992,7 @@ function BulkTagsDialog({ mode, count, busy, onApply, onClose }: {
     >
       <div className="space-y-3">
         {error && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
         <label className={labelCls}>
           Tags
@@ -1004,9 +1004,9 @@ function BulkTagsDialog({ mode, count, busy, onApply, onClose }: {
           />
         </label>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button type="button" onClick={apply} disabled={busy}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">
+            className={btnPrimaryCls}>
             {busy && <Loader2 size={12} className="animate-spin" />}
             {mode === 'add' ? 'Add tags' : 'Remove tags'}
           </button>
@@ -1043,9 +1043,9 @@ function BulkCategoryDialog({ rows, busy, onApply, onClose }: {
           </select>
         </label>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button type="button" onClick={() => onApply(category)} disabled={busy}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">
+            className={btnPrimaryCls}>
             {busy && <Loader2 size={12} className="animate-spin" />}
             Set category
           </button>

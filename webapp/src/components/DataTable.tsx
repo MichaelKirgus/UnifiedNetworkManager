@@ -5,6 +5,7 @@ import { useTablePrefs } from './useTablePrefs';
 import { LoadingBar } from './LoadingBar';
 import { ALL_PAGES } from './useServerTable';
 import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
+import { btnSecondaryCls } from './styles';
 
 /** Context handed to `expandable.renderChild` for one child row. The page uses
  * this to build a FULL `<tr>` (one cell per visible column) so expanded children
@@ -842,7 +843,7 @@ export function DataTable<T>({
           aria-expanded={menuOpen}
           aria-label="Toggle visible columns"
           title="Columns"
-          className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+          className={btnSecondaryCls}
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />
           Columns
@@ -854,7 +855,7 @@ export function DataTable<T>({
               aria-haspopup="true"
               aria-expanded={exportOpen}
               title="Export the current view as CSV or JSON"
-              className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+              className={btnSecondaryCls}
             >
               <Download className="h-3.5 w-3.5" />
               Export

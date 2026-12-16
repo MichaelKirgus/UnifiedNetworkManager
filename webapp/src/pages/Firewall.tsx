@@ -14,6 +14,7 @@ import { useExecutionMode, runAction, READONLY_MESSAGE } from '../executionMode'
 import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** Canonical intent ids (plugin-sdk) for firewall rule writes. */
 const INTENT_ADD = 'firewall.rule.add';
@@ -834,7 +835,7 @@ export default function Firewall() {
                   type="button"
                   title={row.enabled ? 'Disable rule' : 'Enable rule'}
                   onClick={() => toggleRow(row)}
-                  className="rounded border border-border p-1.5 text-secondary hover:bg-muted"
+                  className={btnSecondaryCls}
                 >
                   {row.enabled ? <Power className="h-3.5 w-3.5" /> : <PowerOff className="h-3.5 w-3.5" />}
                 </button>
@@ -842,7 +843,7 @@ export default function Firewall() {
                   type="button"
                   title="Edit rule"
                   onClick={() => { setEditingRule(row); setSubmitError(null); }}
-                  className="rounded border border-border p-1.5 text-secondary hover:bg-muted"
+                  className={btnSecondaryCls}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -854,7 +855,7 @@ export default function Firewall() {
                       void deleteRow(row);
                     }
                   }}
-                  className="rounded border border-border p-1.5 text-danger-fg hover:bg-danger/10"
+                  className={btnSecondaryCls}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -979,7 +980,7 @@ export default function Firewall() {
                   onClick={() => { setNewRuleOpen(true); setSubmitError(null); }}
                   disabled={isReadOnly || firewallTargets.length === 0}
                   title={isReadOnly ? READONLY_MESSAGE : 'Add a firewall rule on one of the selected firewalls'}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   <Plus className="h-4 w-4" />
                   New rule
@@ -1133,7 +1134,7 @@ export default function Firewall() {
                   )}
                 </div>
                 <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
-                  <button onClick={() => { setCopyPickerOpen(false); setCopyRows(null); }} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background">Cancel</button>
+                  <button onClick={() => { setCopyPickerOpen(false); setCopyRows(null); }} className={btnSecondaryCls}>Cancel</button>
                 </div>
               </div>
             </div>

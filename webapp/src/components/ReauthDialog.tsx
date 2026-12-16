@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { api, ApiError, RevalidateChallenge, setAccessToken } from '../api/client';
 import { toRequestOptions } from '../utils/webauthn';
 import { DialogShell } from './DialogShell';
+import { bannerDangerCls, btnSecondaryCls } from './styles';
 
 /**
  * ReauthDialog — in-session two-factor re-validation. Shown when a privileged
@@ -122,7 +123,7 @@ export function ReauthDialog({ contextLabel, onClose, onSuccess }: ReauthDialogP
           )}
 
           {error && (
-            <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+            <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
           )}
 
           {challenge && (
@@ -148,7 +149,7 @@ export function ReauthDialog({ contextLabel, onClose, onSuccess }: ReauthDialogP
                   type="button"
                   onClick={handlePasskey}
                   disabled={loading}
-                  className="flex w-full items-center justify-center gap-2 rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary hover:bg-background disabled:opacity-50"
+                  className={`w-full justify-center ${btnSecondaryCls}`}
                 >
                   <KeyRound className="h-4 w-4" /> Use a passkey instead
                 </button>
@@ -159,7 +160,7 @@ export function ReauthDialog({ contextLabel, onClose, onSuccess }: ReauthDialogP
                   type="button"
                   onClick={onClose}
                   disabled={loading}
-                  className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40"
+                  className={btnSecondaryCls}
                 >
                   Cancel
                 </button>

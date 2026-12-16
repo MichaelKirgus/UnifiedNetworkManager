@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { Check, X } from 'lucide-react';
 import { Layout } from './Layout';
 import { useNavLock } from './NavLock';
+import { btnSecondaryCls } from './styles';
 
 /**
  * Reusable multi-step wizard shell.
@@ -104,7 +105,7 @@ export function WizardLayout({ title, icon, steps, current, onExit, hideCancel, 
             <button
               type="button"
               onClick={onExit}
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted"
+              className={btnSecondaryCls}
             >
               <X className="h-4 w-4" /> Cancel
             </button>

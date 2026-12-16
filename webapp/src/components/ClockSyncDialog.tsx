@@ -5,6 +5,7 @@ import { CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react';
 import { api, ApiError, CatalogEntry, DeviceTimeRow } from '../api/client';
 import { ReauthDialog } from './ReauthDialog';
 import { DialogShell } from './DialogShell';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 // The single shared clock action id — every plugin that can change a device's
 // time exposes it under this exact id (see the actions modules in plugins/).
@@ -245,14 +246,14 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
         zIndex="z-[70]"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>
               {done ? 'Done' : 'Cancel'}
             </button>
             {!done && (
               <button
                 type="submit"
                 disabled={busy || catalogsLoading || eligible.length === 0}
-                className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 <Clock className="h-4 w-4" />
                 {busy ? 'Executing…' : mode === 'sync' ? 'Re-sync clocks' : 'Apply time'}
@@ -385,7 +386,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
           )}
 
           {error && (
-            <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+            <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
           )}
 
       </DialogShell>

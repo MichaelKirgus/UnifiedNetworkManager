@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { KeyRound, Loader2 } from 'lucide-react';
 import { api, SessionCredentialCandidate, SessionPurpose } from '../api/client';
 import { ResizableDialog } from './ResizableDialog';
+import { btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /**
  * Credential picker for interactive sessions (SSH console / SFTP file access).
@@ -107,14 +108,14 @@ export function CredentialPicker({
             Remember as my default for this device
           </label>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="rounded border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>
               Cancel
             </button>
             <button
               type="button"
               disabled={!selected || saving}
               onClick={() => void submit()}
-              className="flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               Connect with this credential

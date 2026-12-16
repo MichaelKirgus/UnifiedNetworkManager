@@ -3,6 +3,7 @@ import QRCode from 'react-qr-code';
 import { Check, Copy } from 'lucide-react';
 import { TotpEnrollment } from '../api/client';
 import { DialogShell } from './DialogShell';
+import { btnPrimaryCls, btnSecondaryCls } from './styles';
 
 interface Props {
   /** The user this enrollment belongs to (shown in the title). */
@@ -38,7 +39,7 @@ export function TotpEnrollmentDialog({ username, enrollment, onClose }: Props) {
       maxWidth="max-w-sm"
       footer={
         <div className="flex justify-end">
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Done
           </button>
         </div>
@@ -60,7 +61,7 @@ export function TotpEnrollmentDialog({ username, enrollment, onClose }: Props) {
           <button
             type="button"
             onClick={copySecret}
-            className="flex items-center gap-1.5 rounded-md border border-border px-2.5 py-2 text-sm font-medium text-secondary hover:bg-muted"
+            className={btnSecondaryCls}
           >
             {copied ? <Check className="h-4 w-4 text-success-fg" /> : <Copy className="h-4 w-4" />}
             {copied ? 'Copied' : 'Copy'}

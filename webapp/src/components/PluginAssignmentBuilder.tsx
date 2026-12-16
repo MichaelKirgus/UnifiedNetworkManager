@@ -7,6 +7,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { allowedSecretTypes, api, CredentialSlotDescriptor, DevicePluginAssignmentInput, Plugin, Secret, pluginIconUrl } from '../api/client';
 import { newId } from '../utils/uuid';
 import { isDeviceAssignablePlugin, PluginCatalogPicker } from './PluginCatalogPicker';
+import { btnPrimaryCls, btnSecondaryCls } from './styles';
 
 interface RowState {
   /** Stable key for drag & drop (unique per row, independent of the plugin pick). */
@@ -447,7 +448,7 @@ export const PluginAssignmentBuilder = forwardRef<PluginAssignmentBuilderHandle,
           type="button"
           onClick={() => setRows((rs) => [...rs, emptyRow()])}
           disabled={availablePlugins.length === 0 || usedPluginIds.size >= availablePlugins.length}
-          className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40"
+          className={btnSecondaryCls}
         >
           <Plus className="h-4 w-4" />
           Add plugin
@@ -456,7 +457,7 @@ export const PluginAssignmentBuilder = forwardRef<PluginAssignmentBuilderHandle,
           <button
             type="submit"
             disabled={busy}
-            className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {busy ? 'Saving…' : submitLabel}
           </button>

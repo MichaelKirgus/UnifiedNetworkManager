@@ -14,7 +14,7 @@ import { DialogShell } from '../components/DialogShell';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { useTimeFormat } from '../utils/time';
 import { newId } from '../utils/uuid';
-import { fieldCls, helpCls, labelCls } from '../components/styles';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCls, helpCls, labelCls } from '../components/styles';
 
 /** {{…}} tokens available in webhook/notification templates (see engine renderTemplate). */
 const TEMPLATE_TOKENS = '{{automation.name}}, {{trigger.type}}, {{run.at}}, {{device.name}}, {{device.address}}, {{metric.key}}, {{metric.value}}, {{log.message}}';
@@ -461,7 +461,7 @@ function LogTriggerEditor({ block, onChange, plugins }: { block: Extract<Automat
         <span className={labelCls}>Regex pattern (search on the message)</span>
         <div className="flex gap-2">
           <input className={fieldCls} value={block.pattern} placeholder="e.g. monitoring failed|auth-failures" onChange={(e) => { setTestResult(null); onChange({ ...block, pattern: e.target.value }); }} />
-          <button type="button" disabled={!block.pattern.trim() || testing} onClick={() => void runPatternTest()} className="shrink-0 rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50">
+          <button type="button" disabled={!block.pattern.trim() || testing} onClick={() => void runPatternTest()} className={`shrink-0 ${btnSecondaryCls}`}>
             {testing ? 'Testing…' : 'Test pattern'}
           </button>
         </div>
@@ -697,7 +697,7 @@ function UpdateTriggerEditor({ block, onChange, plugins }: { block: Extract<Auto
         </details>
       )}
       {!block.defer && (
-        <button type="button" onClick={() => setDefer({ schedule: { kind: 'dailyAt', time: '02:00' } })} className="justify-self-start rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-muted">
+        <button type="button" onClick={() => setDefer({ schedule: { kind: 'dailyAt', time: '02:00' } })} className={btnSecondaryCls}>
           + Add deferral window
         </button>
       )}
@@ -1126,8 +1126,8 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
       onSubmit={handleSubmit}
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">Cancel</button>
-          <button type="submit" disabled={save.isPending} className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
+          <button type="submit" disabled={save.isPending} className={btnPrimaryCls}>
             {save.isPending ? 'Saving…' : existing ? 'Save changes' : 'Create rule'}
           </button>
         </div>
@@ -1135,7 +1135,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
     >
       <div className="space-y-4">
         {(draftErrors.length > 0 || save.error || apiDetails) && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+          <div className={`text-danger-fg ${bannerDangerCls}`}>
             {apiDetails ? apiDetails.map((d, i) => <div key={i}>{d}</div>) : draftErrors.length > 0 ? draftErrors.map((d, i) => <div key={i}>{d}</div>) : <div>{(save.error as Error).message}</div>}
           </div>
         )}

@@ -14,6 +14,7 @@ import { api, ApiError, CatalogEntry, Device, Plan } from '../api/client';
 import { can } from '../auth/permissions';
 import { activePlanCount, usePlanActivity } from '../planActivity';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** True when the user lacks a 2FA-completed session (server returns this on execute/create). */
 function isTwoFactorError(err: unknown): boolean {
@@ -367,7 +368,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
           {onCreate && (
             <button
               type="button"
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
               onClick={onCreate}
             >
               <Plus className="h-4 w-4" /> New Plan
@@ -382,7 +383,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
         <p className="text-sm text-danger-fg">Failed to load plans: {(plansQuery.error as Error).message}</p>
       )}
       {notice && (
-        <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>
           {notice}{' '}
           <button onClick={() => setNotice(null)} className="font-medium underline">Dismiss</button>
         </div>
@@ -600,7 +601,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
       <div className="mb-4 flex items-center justify-between">
         <h1 className="text-xl font-bold text-foreground">New Plan</h1>
         <button
-          className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted"
+          className={btnSecondaryCls}
           onClick={onCancel}
         >
           <X className="h-4 w-4" /> Cancel
@@ -609,7 +610,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
 
       <form onSubmit={handleSubmit} className="space-y-5">
         {formError && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{formError}</div>
         )}
 
         {/* Step 1: plugin + intent */}
@@ -729,7 +730,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
           <button
             type="submit"
             disabled={createPlan.isPending || !pluginId || !intentId || selectedDeviceIds.length === 0}
-            className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {createPlan.isPending ? 'Creating…' : 'Create Plan'}
           </button>

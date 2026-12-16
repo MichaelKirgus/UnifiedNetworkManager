@@ -12,18 +12,7 @@ import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnF
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
-import {
-  chipDangerCls,
-  chipNeutralCls,
-  chipPrimaryCls,
-  chipSuccessCls,
-  chipWarningCls,
-  fieldCls,
-  fieldCompactCls,
-  fieldErrorCls,
-  labelCls,
-  labelStackedCls,
-} from '../components/styles';
+import { bannerDangerCls, bannerSuccessCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipNeutralCls, chipPrimaryCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls, fieldErrorCls, labelCls, labelStackedCls } from '../components/styles';
 
 /**
  * Every mutation on this page (NAS clients, user profiles, EAP-TLS client-cert
@@ -36,7 +25,7 @@ import {
 /** Inline "plan saved, not executed" notice for Plan mode. */
 function SavedPlanNotice({ text }: { text: string }) {
   return (
-    <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+    <div className={`text-success-fg ${bannerSuccessCls}`}>
       <Check size={14} className="mt-0.5 shrink-0" />
       {text}
     </div>
@@ -190,7 +179,7 @@ function P12PasswordPanel({ password }: { password: string }) {
           type="button"
           onClick={() => copy(password)}
           title="Copy password"
-          className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1.5 text-xs font-medium hover:bg-muted/40"
+          className={`shrink-0 ${btnSecondaryCls}`}
         >
           {copied ? <Check className="h-3 w-3 text-success-fg" /> : <Copy className="h-3 w-3" />}
           {copied ? 'Copied' : 'Copy'}
@@ -255,7 +244,7 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
           type="button"
           onClick={() => void download()}
           disabled={busy}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+          className={`w-full justify-center ${btnPrimaryCls}`}
         >
           <Download className={`h-3.5 w-3.5 ${busy ? 'animate-pulse' : ''}`} />
           {busy ? 'Preparing…' : `Download ${platform.format === 'p12' ? '.p12 file' : 'PEM bundle'}`}
@@ -344,7 +333,7 @@ function WifiCertsSection() {
           <button
             type="button"
             onClick={() => persistForceShow(true)}
-            className="rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-muted/40"
+            className={btnSecondaryCls}
           >
             Show anyway (external RADIUS)
           </button>
@@ -682,9 +671,9 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
       width: 100,
       render: (row) =>
         row.status === 'revoked' ? (
-          <span className="rounded bg-danger/15 px-1.5 py-0.5 text-xs font-semibold uppercase text-danger-fg">revoked</span>
+          <span className={chipDangerCls}>revoked</span>
         ) : (
-          <span className="rounded bg-success/15 px-1.5 py-0.5 text-xs font-semibold uppercase text-success-fg">issued</span>
+          <span className={chipSuccessCls}>issued</span>
         ),
     },
     ...(canReadPasswords
@@ -703,7 +692,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
                   aria-label={`Reveal P12 password for ${row.name}`}
                   onClick={() => void revealPassword(row.serial)}
                   title="Reveal the stored P12 import password (fresh 2FA + audited)"
-                  className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                  className={btnIconCls}
                 >
                   <Eye className="h-4 w-4" />
                 </button>
@@ -739,7 +728,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
                   ) : null)
                 : (canManage ? (
                     <div className="flex gap-1">
-                      <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+                      <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className={btnIconCls}>
                         <Download className="h-4 w-4" />
                       </button>
                       <button type="button" aria-label={`Revoke certificate ${row.name}`} onClick={() => void revokeWifi(row)} title="Revoke this certificate" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg">
@@ -768,14 +757,14 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
             <span className={chipWarningCls}>no RADIUS plugin</span>
           )}
           {!radiusLoaded && (
-            <button type="button" onClick={onHide} title="Hide this section again — it reappears automatically when a RADIUS plugin is loaded" className="rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-muted/40">
+            <button type="button" onClick={onHide} title="Hide this section again — it reappears automatically when a RADIUS plugin is loaded" className={btnSecondaryCls}>
               Hide
             </button>
           )}
         </div>
         {canManage && (
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => setTemplatesOpen(true)} title="Reusable enrollment presets — fill the form with one click" className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
+            <button type="button" onClick={() => setTemplatesOpen(true)} title="Reusable enrollment presets — fill the form with one click" className={btnSecondaryCls}>
               <KeyRound className="h-3.5 w-3.5" /> Templates{templates.length ? ` (${templates.length})` : ''}
             </button>
             <div className="inline-flex items-center gap-1">
@@ -790,7 +779,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
                 <option value="cer">DER (.cer)</option>
                 <option value="p7b">PKCS#7 (.p7b)</option>
               </select>
-              <button type="button" onClick={downloadRoot} className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
+              <button type="button" onClick={downloadRoot} className={btnSecondaryCls}>
                 <Download className="h-3.5 w-3.5" /> Root bundle
               </button>
             </div>
@@ -799,7 +788,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
               onClick={() => renewMutation.mutate()}
               disabled={renewMutation.isPending}
               title="Renew the intermediate CA now — same key, new validity window clamped to the root expiry minus 7 days (the chain can never break)"
-              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/40 disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${renewMutation.isPending ? 'animate-spin' : ''}`} />
               {renewMutation.isPending ? 'Renewing… (up to 90s)' : 'Renew intermediate'}
@@ -895,7 +884,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
                 onClick={() => void submitEnroll()}
                 disabled={!name.trim() || busy || isReadOnly}
                 title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
                 {isPlanMode ? 'Save as plan' : busy ? 'Enrolling…' : 'Enroll'}
@@ -953,7 +942,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
 
       {/* Plan-mode notice for revokes (enroll has its own inline notice). */}
       {notice && !savedPlan && (
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <Check size={14} className="mt-0.5 shrink-0" />
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
@@ -1033,10 +1022,10 @@ function TemplatesDialog({
       maxWidth="max-w-xl"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onNew} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+          <button type="button" onClick={onNew} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" /> New template
           </button>
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Done</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Done</button>
         </div>
       }
     >
@@ -1057,10 +1046,10 @@ function TemplatesDialog({
               </div>
               <span className="shrink-0 font-mono text-xs text-secondary">{t.keyType}</span>
               <span className="shrink-0 font-mono text-xs text-faint">{t.days == null ? 'CA default' : `${t.days}d`}</span>
-              <button type="button" onClick={() => onEdit(t)} title={`Edit "${t.name}"`} className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs font-medium hover:bg-muted/40">
+              <button type="button" onClick={() => onEdit(t)} title={`Edit "${t.name}"`} className={`shrink-0 ${btnSecondaryCls}`}>
                 <Pencil className="h-3 w-3" /> Edit
               </button>
-              <button type="button" onClick={() => onDelete(t)} title={`Delete "${t.name}"`} className="inline-flex shrink-0 items-center gap-1 rounded border border-border px-2 py-1 text-xs font-medium text-danger-fg hover:bg-danger/10">
+              <button type="button" onClick={() => onDelete(t)} title={`Delete "${t.name}"`} className={`shrink-0 ${btnSecondaryCls}`}>
                 <Trash2 className="h-3 w-3" /> Delete
               </button>
             </div>
@@ -1122,13 +1111,13 @@ function TemplateFormDialog({
           {mutation.isError && (
             <span className="mr-auto text-xs text-danger-fg">{(mutation.error as Error).message}</span>
           )}
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={() => mutation.mutate()}
             disabled={!name.trim() || nameClash || mutation.isPending}
             title={nameClash ? 'A template with this name already exists' : undefined}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {mutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {template ? 'Save changes' : 'Create template'}
@@ -1544,7 +1533,7 @@ function RadiusSlavesSection() {
                 <button
                   type="button"
                   onClick={() => setOpenTargetId(isOpen ? null : s.targetId)}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium hover:bg-muted/40"
+                  className={`mt-2 ${btnSecondaryCls}`}
                 >
                   {isOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />} Recent attempts on this slave
                 </button>
@@ -1654,7 +1643,7 @@ function RadiusNasClientsSection() {
             {row.secretType && <span className={`${chipNeutralCls} font-mono`}>{row.secretType}</span>}
           </span>
         ) : (
-          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide text-warning-fg">no secret</span>
+          <span className={chipWarningCls}>no secret</span>
         ),
     },
     ...(canWrite
@@ -1668,7 +1657,7 @@ function RadiusNasClientsSection() {
             excludeFromExport: true,
             render: (row: RadiusNasClient) => (
               <div className="flex gap-1">
-                <button type="button" aria-label={`Edit NAS client ${row.name || row.ip}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this NAS client" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+                <button type="button" aria-label={`Edit NAS client ${row.name || row.ip}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this NAS client" className={btnIconCls}>
                   <Pencil className="h-4 w-4" />
                 </button>
                 <RadiusDeleteButton id={row.id} label={`${row.name || row.ip}`} onError={(msg) => setRowError(msg)} />
@@ -1687,7 +1676,7 @@ function RadiusNasClientsSection() {
             <span className={chipWarningCls}>no RADIUS plugin</span>
           )}
           {canWrite && (
-            <button type="button" onClick={() => setDialog({ mode: 'create' })} className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={() => setDialog({ mode: 'create' })} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" /> Add NAS client
             </button>
           )}
@@ -1701,7 +1690,7 @@ function RadiusNasClientsSection() {
       </p>
 
       {rowError && (
-        <div className="flex items-start gap-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+        <div className={`text-danger-fg ${bannerDangerCls}`}>
           <span>{rowError}</span>
           <button type="button" onClick={() => setRowError(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
         </div>
@@ -1733,7 +1722,7 @@ function RadiusNasClientsSection() {
       />
 
       {bulkNotice && (
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <Check size={14} className="mt-0.5 shrink-0" />
           <span>{bulkNotice}</span>
           <button type="button" onClick={() => setBulkNotice(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
@@ -1874,7 +1863,7 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
@@ -1894,13 +1883,13 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         maxWidth="max-w-md"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
             <button
               type="submit"
               form="nas-client-form"
               disabled={!ip.trim() || busy || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Check className="h-3.5 w-3.5" />}
               {isPlanMode ? 'Save as plan' : busy ? 'Saving…' : initial ? 'Save changes' : 'Add client'}
@@ -2073,7 +2062,7 @@ function RadiusUserProfilesSection() {
             excludeFromExport: true,
             render: (row: RadiusUserProfile) => (
               <div className="flex gap-1">
-                <button type="button" aria-label={`Edit profile ${row.certName || row.name || row.serial.slice(0, 16)}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this profile" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+                <button type="button" aria-label={`Edit profile ${row.certName || row.name || row.serial.slice(0, 16)}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this profile" className={btnIconCls}>
                   <Pencil className="h-4 w-4" />
                 </button>
                 <RadiusProfileDeleteButton id={row.id} label={row.certName || row.name || row.serial.slice(0, 16)} onError={(msg) => setRowError(msg)} />
@@ -2092,7 +2081,7 @@ function RadiusUserProfilesSection() {
             <span className={chipWarningCls}>no RADIUS plugin</span>
           )}
           {canWrite && (
-            <button type="button" onClick={() => setDialog({ mode: 'create' })} className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={() => setDialog({ mode: 'create' })} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" /> Add profile
             </button>
           )}
@@ -2106,7 +2095,7 @@ function RadiusUserProfilesSection() {
       </p>
 
       {rowError && (
-        <div className="flex items-start gap-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+        <div className={`text-danger-fg ${bannerDangerCls}`}>
           <span>{rowError}</span>
           <button type="button" onClick={() => setRowError(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
         </div>
@@ -2138,7 +2127,7 @@ function RadiusUserProfilesSection() {
       />
 
       {bulkNotice && (
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <Check size={14} className="mt-0.5 shrink-0" />
           <span>{bulkNotice}</span>
           <button type="button" onClick={() => setBulkNotice(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
@@ -2297,7 +2286,7 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
@@ -2317,13 +2306,13 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button
             type="submit"
             form="radius-user-profile-form"
             disabled={!serial.trim() || busy || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Check className="h-3.5 w-3.5" />}
             {isPlanMode ? 'Save as plan' : busy ? 'Saving…' : initial ? 'Save changes' : 'Add profile'}
@@ -2873,7 +2862,7 @@ export function CaSection() {
           type="button"
           onClick={() => void identityQuery.refetch()}
           title="Refresh CA identity"
-          className="rounded-md border border-border p-1.5 hover:bg-muted/40"
+          className={btnSecondaryCls}
         >
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
@@ -3044,7 +3033,7 @@ export function CaSection() {
               type="button"
               disabled={isReadOnly || importBusy || !importSecretId || caChainSecrets.length === 0}
               onClick={() => setConfirmImportOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+              className={btnPrimaryCls}
             >
               {importBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               {importBusy ? 'Importing…' : 'Import chain…'}
@@ -3196,7 +3185,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => setConfirmOpen(false)}
                 disabled={busy}
-                className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+                className={btnSecondaryCls}
               >
                 Cancel
               </button>
@@ -3237,7 +3226,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => setConfirmImportOpen(false)}
                 disabled={importBusy}
-                className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+                className={btnSecondaryCls}
               >
                 Cancel
               </button>
@@ -3245,7 +3234,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => void doImport()}
                 disabled={importBusy || isReadOnly || !importSecretId}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+                className={btnPrimaryCls}
               >
                 {importBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Import now
@@ -3278,7 +3267,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => setConfirmRemoveOpen(false)}
                 disabled={removeBusy}
-                className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+                className={btnSecondaryCls}
               >
                 Cancel
               </button>

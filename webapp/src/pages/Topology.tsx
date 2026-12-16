@@ -24,6 +24,7 @@ import { SegmentNode } from '../components/topology/SegmentNode';
 import { HostNode } from '../components/topology/HostNode';
 import { RemoteNode } from '../components/topology/RemoteNode';
 import { TrunkEdge } from '../components/topology/TrunkEdge';
+import { btnSecondaryCls } from '../components/styles';
 
 const nodeTypes = {
   device: DeviceNode,
@@ -480,7 +481,7 @@ function TagFilter({ allTags, value, onChange }: { allTags: string[]; value: str
           <button
             type="button"
             onClick={() => setOpen((o) => !o)}
-            className="ml-1 rounded-md border border-border bg-muted px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+            className={`ml-1 ${btnSecondaryCls}`}
             title={`${value.length} tag filter${value.length > 1 ? 's' : ''} (AND)`}
           >
             {value.length} tag{value.length > 1 ? 's' : ''}

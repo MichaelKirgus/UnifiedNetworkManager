@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Terminal as TerminalIcon, X } from 'lucide-react';
 import { ConsoleStatusPill, useConsoleSession, type CredentialPrompt } from '../components/ConsoleDialog';
 import { CredentialPicker } from '../components/CredentialPicker';
+import { btnIconCls } from '../components/styles';
 
 /**
  * Standalone full-window SSH console — the destination of the dialog's "open in a
@@ -54,7 +55,7 @@ export default function ConsolePage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <ConsoleStatusPill status={status} exitCode={exitCode} />
-          <button type="button" aria-label="Close console window" title="Close (ends the session)" onClick={closeWindow} className="rounded p-1 text-faint hover:bg-muted">
+          <button type="button" aria-label="Close console window" title="Close (ends the session)" onClick={closeWindow} className={btnIconCls}>
             <X size={16} />
           </button>
         </div>

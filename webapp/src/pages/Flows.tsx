@@ -11,6 +11,7 @@ import { formatBytes, formatNumber } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
+import { chipNeutralCls } from '../components/styles';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
 const PORT_NAMES: Record<number, string> = {
@@ -343,7 +344,7 @@ export default function Flows() {
       render: (row) => (row.networkName || row.vlanId != null ? (
         <span className="text-xs">
           {row.networkName ?? '—'}
-          {row.vlanId != null && <span className="ml-1 rounded bg-muted px-1 py-0.5 text-xs font-medium">{row.vlanId}</span>}
+          {row.vlanId != null && <span className={`ml-1 ${chipNeutralCls}`}>{row.vlanId}</span>}
         </span>
       ) : (
         <span className="text-faint">—</span>
@@ -523,7 +524,7 @@ export default function Flows() {
       render: (row) => (
         <div className="flex flex-col">
           {row.name === '(external)' ? (
-            <span className="w-fit rounded bg-muted px-1.5 py-0.5 text-xs font-medium">External</span>
+            <span className={`w-fit ${chipNeutralCls}`}>External</span>
           ) : (
             <span className={row.name === '(unknown)' ? 'text-faint' : 'font-medium text-foreground'}>{row.name}</span>
           )}
@@ -543,7 +544,7 @@ export default function Flows() {
       key: 'vlanId',
       width: 80,
       sortAccessor: (row) => row.vlanId ?? -1,
-      render: (row) => (row.vlanId != null ? <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium">{row.vlanId}</span> : <span className="text-faint">—</span>),
+      render: (row) => (row.vlanId != null ? <span className={chipNeutralCls}>{row.vlanId}</span> : <span className="text-faint">—</span>),
     },
     {
       header: 'Inbound',

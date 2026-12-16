@@ -10,7 +10,7 @@ import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, DnsRow } from '../api/client';
-import { fieldCls, fieldErrorCls } from '../components/styles';
+import { bannerInfoCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
 /** Canonical intent ids the dns-capable plugins advertise (plugin-sdk). */
 const INTENT_DELETE = 'dns.delete';
@@ -170,7 +170,7 @@ function EditDnsIpsDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={() => onSave(items)}
@@ -244,7 +244,7 @@ function RenameDnsDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={() => onRename(normalized)}
@@ -693,7 +693,7 @@ export default function Dns() {
           <button
             type="button"
             onClick={() => navigate('/dns/rollout', { state: { from: '/dns' } })}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Globe2 className="h-4 w-4" /> Roll out DNS entry
           </button>
@@ -719,7 +719,7 @@ export default function Dns() {
       )}
 
       {Object.keys(pendingPlans).length > 0 && (
-        <div className="mb-3 flex items-center gap-2 rounded-md border border-info-border bg-info px-3 py-2 text-sm text-info-fg">
+        <div className={`mb-3 text-info-fg ${bannerInfoCls}`}>
           <Loader2 className="h-4 w-4 animate-spin" />
           Waiting for plan execution to settle — the table refreshes automatically.
         </div>
