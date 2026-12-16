@@ -1,0 +1,134 @@
+# UNM Web Design Language
+
+The contract for how controls look in the webapp. One style per control type,
+defined once, imported everywhere — no more mixed ad-hoc class strings.
+
+- **Tokens** (colors): `webapp/src/index.css` — three theme blocks:
+  `:root` (light), `.theme-black` (dark, default), `.theme-slate` (dark).
+- **Classes** (controls): `webapp/src/components/styles.ts` — the canonical
+  constants. This document explains them; the constants are the source of truth.
+- **Reference implementation**: the *Devices → Register device* form
+  (`webapp/src/pages/Devices.tsx`). When in doubt, match that form.
+
+## Why this exists
+
+The December 2026 readability audit found:
+
+- **55 distinct input class strings** across 234 usages — every page invented
+  its own field style (some with `bg-background`, some without; some with
+  `text-xs`, some `text-sm`; some themed borders, some not).
+- **`--faint` failed WCAG AA in all three themes** (2.4–4.2:1 against card
+  surfaces) — every hint, caption and placeholder was hard to read.
+- **396 text elements below 12px** (`text-[7px]`…`text-[11px]`), including the
+  RADIUS "Authentication log" caption at 11px.
+- **Bare `border` classes** fall back to Tailwind's default gray-200 (there is
+  no `borderColor` override in `tailwind.config.js`) — off-palette and nearly
+  invisible in the dark themes.
+- **RADIUS form fields used `bg-background`** — a darker "hole" punched through
+  the `bg-card` dialog surface in dark themes.
+
+## Rules
+
+1. **Import the canonical constants** from `components/styles.ts`. Never
+   hand-write a class string for a control type covered by the manifest.
+2. **Fields are transparent** (`bg-transparent`): they sit on whatever surface
+   they are placed on (card, dialog, page). Never give a field its own
+   `bg-background`/`bg-card` fill.
+3. **Borders always name a token**: `border-border`, `border-danger-border`,
+   `border-success-border`, … A bare `border` is Tailwind gray-200 — forbidden.
+4. **Error states use the danger _border_ token** (`border-danger-border`).
+   `--danger` is a pale red *fill*; as a border it vanishes on dark themes.
+5. **Error variants are swapped, never appended**:
+   `className={hasError ? fieldErrorCls : fieldCls}`. Appending a second
+   border-color utility on top of `fieldCls` creates a CSS race — which color
+   wins depends on stylesheet order, not on your class order.
+6. **12px is the floor.** `text-xs` is the smallest text size in the app;
+   `text-[7px]`…`text-[11px]` are deprecated. (Shared `StatusBadge` already
+   complies.)
+7. **Text hierarchy colors**: labels use `text-secondary`; help/caption text
+   and placeholders use `text-faint` (AA-compliant in every theme since the
+   December 2026 token bump). Keep the ladder ordered per theme:
+   `foreground` > `secondary` > `muted-foreground` > `faint`.
+8. **Class strings must be static literals.** Tailwind JIT scans source text;
+   interpolated names like `` `border-${tone}-border` `` are never generated.
+   That is why tone-parameterized styles exist as one constant per tone.
+
+## Control manifest
+
+| Constant | Use for |
+|---|---|
+| `fieldCls` | Standard `<input>` / `<select>` / `<textarea>` in forms and dialogs. `w-full rounded-md border border-border bg-transparent px-3 py-2 text-sm text-foreground` + themed placeholder + focus ring + disabled state. |
+| `fieldErrorCls` | Same, error state (`border-danger-border`). Swap, don't append (rule 5). |
+| `fieldCompactCls` | Dense toolbars / table filters only — never forms. No `w-full` (hugs content), `px-2 py-1.5 text-xs`. |
+| `labelCls` | Field label above an input: `mb-1 block text-sm font-medium text-secondary`. |
+| `labelStackedCls` | Field label inside a `flex flex-col gap-1` stacked layout (constant carries the wrapper). |
+| `helpCls` | Helper line under a field: `mt-1 text-xs text-faint`. Standalone captions without margin: `text-xs text-faint` verbatim. |
+| `chipNeutralCls` | Neutral status pill (muted fill, secondary text). |
+| `chipSuccessCls` / `chipDangerCls` / `chipWarningCls` / `chipPrimaryCls` | Semantic status pills (translucent tone fill + tone fg). Icons: compose `` `inline-flex items-center gap-1 ${chipSuccessCls}` ``. |
+| `btnPrimaryCls` | Primary action (save / register / create). White on `--primary`, AA in all themes. |
+| `btnSecondaryCls` | Secondary action / dialog cancel. Outline on `border-border`. |
+| `btnDangerCls` | Destructive action, outline variant. For *filled* destructive buttons the theme provides `bg-danger-solid text-white hover:bg-danger-solid-hover`. |
+| `btnIconCls` | Icon-only button (toolbars, table rows). Pair with `title` + `aria-label`. |
+| `cardCls` | Standalone card / form panel: `rounded-md border border-border bg-card p-4 shadow-sm`. Dialogs bring their own chrome via `DialogShell` — never wrap dialog content in this. |
+| `bannerDangerCls` / `bannerWarningCls` / `bannerSuccessCls` / `bannerInfoCls` | Feedback banners, one per tone (rule 8). |
+
+Additive, non-conflicting utilities may be composed at the call site
+(``${fieldCls} font-mono`` for IP/serial/numeric fields). Border-/text-color
+utilities may not.
+
+## Tokens & contrast (measured, WCAG 2.1)
+
+Text targets **4.5:1** on card surfaces; borders target **3:1** (UI component).
+
+| Token | Light | Black | Slate | On-card, before → after |
+|---|---|---|---|---|
+| `--foreground` | slate-900 | #cccccc | slate-100 | 17.9 / 9.5 / 16.3 — pass |
+| `--secondary` | slate-600 | #9d9d9d | slate-300 | 7.6 / 5.7 / 12.0 — pass |
+| `--muted-foreground` | slate-500 | **#969696** (was #8b8b8b) | slate-400 | 4.8 / **5.1** / 7.0 — pass |
+| `--faint` | **slate-500** (was slate-400) | **#909090** (was #7a7a7a) | **#7d8ba1** (was slate-500) | **4.8 / 4.8 / 5.2** (was 2.6 / 3.6 / 3.8) — pass |
+
+The `--faint` bump heals every existing `text-faint` usage app-wide (850+
+occurrences in 101 files) without touching a single component.
+
+**Known deferred item — border contrast.** `--border` still measures below the
+3:1 UI threshold in all themes (light 1.2, black 1.6, slate 1.7 on card).
+Darkening candidates were measured and still fall short (light slate-300 →
+1.5, black #525252 → 2.3, slate slate-600 → 2.4); reaching 3:1 needs a design
+decision (e.g. heavier borders or a dedicated "control outline" token), so it
+is deliberately *not* bundled into the readability fix.
+
+## Anti-patterns found in the audit (do not reintroduce)
+
+- `bg-background` on a field inside a dialog/card → visible "hole" in dark themes.
+- Bare `border` → Tailwind gray-200 default, off-palette in dark themes.
+- `border-danger` as a border color → that's the pale red *fill* token.
+- `text-[7px]`…`text-[11px]` anywhere → below the 12px floor.
+- 10px `uppercase tracking-wide text-faint` labels → the old RADIUS label
+  style; unreadable in every theme. Now `labelStackedCls`.
+- `` `${fieldCls}${err ? ' border-danger-border' : ''}` `` → color-utility race.
+- `` `border-${tone}-border` `` → Tailwind JIT never generates it.
+
+## Migration status
+
+**Done (this change, branch `feat/ui-form-unification`):**
+
+- `index.css`: `--faint` bumped to AA in all three themes; black-theme
+  `--muted-foreground` #8b8b8b → #969696.
+- `components/styles.ts`: new — the canonical constants above.
+- `pages/Radius.tsx`: all 34 field usages → `fieldCls`/`fieldCompactCls`
+  (6 duplicate local `inputCls` constants removed); 28 labels →
+  `labelCls`/`labelStackedCls`; 25 status chips → `chip*Cls`; every caption
+  and label raised to the 12px floor; bare borders → `border-border`;
+  error border race → `fieldErrorCls` swap. Zero sub-12px text remains.
+- `pages/Devices.tsx` (reference page): 9 fields → `fieldCls`/`fieldErrorCls`,
+  13 labels → `labelCls`, 5 help lines → `helpCls`.
+
+**Pending batches (constants are ready; pages follow):**
+
+1. Remaining local `inputCls` definitions: `pages/Mail.tsx`,
+   `pages/RuleBuilderDialog.tsx`, `components/CaInvitesPanel.tsx`.
+2. Button normalization app-wide → `btn*Cls` (fixes remaining bare borders).
+3. Remaining 254 sub-12px texts in 71 files (top offenders: `CaInvitesPanel`
+   19, `Containers` 14, `Certificates` 13, `Files` 12, `Wifi` 10,
+   `topology/HubNode` 9).
+4. Border-token 3:1 decision (see deferred item above).
