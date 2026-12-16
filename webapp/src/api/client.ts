@@ -3091,6 +3091,25 @@ export interface RadiusServerCertSummary {
   clamped?: boolean;
 }
 
+/** GET /ca/radius-server-cert — status of the RADIUS server TLS identity the
+ *  API rendered onto the shared volume. present:false or selfSigned:true = the
+ *  radius container is still on its self-signed fallback (clients that imported
+ *  the UNM root will NOT trust it). */
+export interface RadiusServerCertStatus {
+  present: boolean;
+  certPath: string;
+  keyPath: string;
+  serial?: string;
+  subject?: string;
+  issuer?: string;
+  notBefore?: string;
+  notAfter?: string;
+  sanDns?: string[];
+  /** True when subject === issuer (i.e. still the self-signed fallback). */
+  selfSigned?: boolean;
+  parseError?: boolean;
+}
+
 /** POST /ca/import — result of a successful external-chain import. Mirrors the
  *  rebootstrap result (the same post-handling runs), plus the RADIUS server
  *  identity re-issue. A 200 always means the import itself succeeded; the
@@ -6464,6 +6483,19 @@ export const api = {
     apiFetch<CaImportRemoveResult>('/ca/import/remove', {
       method: 'POST',
       body: JSON.stringify({ confirm: true }),
+    }),
+  /** GET /ca/radius-server-cert — status of the RADIUS server TLS identity the
+   *  API rendered onto the shared volume (selfSigned/present:false = the radius
+   *  container is still on its self-signed fallback clients will not trust). */
+  caRadiusServerCertStatus: () => apiFetch<RadiusServerCertStatus>('/ca/radius-server-cert'),
+  /** POST /ca/radius-server-cert — issue/re-issue the RADIUS server certificate
+   *  from UNM's CA, replacing the container's self-signed server.crt, and write
+   *  the restart marker so FreeRADIUS adopts it (full restart). ADDITIVE and
+   *  fail-safe: on any CA error nothing is written and radius keeps its current
+   *  certificate — a broken CA can never take RADIUS auth down. */
+  caRadiusServerCertIssue: () =>
+    apiFetch<RadiusServerCertSummary & { ok: boolean }>('/ca/radius-server-cert', {
+      method: 'POST',
     }),
   // --- RADIUS NAS clients (unm-radius sidecar) -------------------------------
   // NOTE: there are deliberately NO direct mutation methods for NAS clients or

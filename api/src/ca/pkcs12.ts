@@ -44,8 +44,13 @@ export function generateP12Password(): string {
  * Build a PKCS#12 bundle from the leaf+intermediate chain PEM and the PKCS#8
  * private key PEM. Throws with a readable message when openssl is missing or
  * fails (the route maps that to a 500).
+ *
+ * `friendlyName` (the enrollment name) is stamped on the leaf bag — Windows
+ * shows it as the certificate's display name. The CA bags deliberately get no
+ * -caname: they must display their real subject CNs (e.g. "Kirgus IT
+ * Intermediate CA") instead of a generic placeholder (prod report 2026-12-16).
  */
-export async function buildPkcs12(chainPem: string, keyPem: string, password?: string): Promise<Pkcs12Bundle> {
+export async function buildPkcs12(chainPem: string, keyPem: string, password?: string, friendlyName?: string): Promise<Pkcs12Bundle> {
   // A caller-provided password is used as-is (p12Vault.ts holds the stable
   // per-cert password); without one a fresh random password is generated.
   const pw = password ?? generateP12Password();
@@ -80,8 +85,9 @@ export async function buildPkcs12(chainPem: string, keyPem: string, password?: s
         'openssl',
         [
           ...args,
-          '-name', 'unm-eaptls-client',
-          '-caname', 'unm-ca-intermediate',
+          // Windows shows the P12 friendlyName as the certificate's display
+          // name — stamp the enrollment name (fallback: the legacy default).
+          '-name', friendlyName?.trim() || 'unm-eaptls-client',
           '-password', `pass:${pw}`,
           '-out', outPath,
           // Modern crypto — required for current Windows/macOS import dialogs.

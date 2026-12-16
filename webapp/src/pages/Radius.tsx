@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2, TriangleAlert, Upload } from 'lucide-react';
+import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldCheck, ShieldOff, Trash2, TriangleAlert, Upload } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { DialogShell } from '../components/DialogShell';
@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
+import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
@@ -2588,6 +2588,13 @@ export function CaSection() {
     queryFn: () => api.caImportStatus(),
     enabled: canRead || canManage,
   });
+  // The RADIUS server TLS identity rendered onto the shared volume (self-signed
+  // fallback vs CA-issued) — backs the server-identity card below.
+  const serverCertQuery = useQuery({
+    queryKey: ['caRadiusServerCert'],
+    queryFn: () => api.caRadiusServerCertStatus(),
+    enabled: canRead,
+  });
 
   // null = "not edited yet" → show the configured name; typing seeds local state.
   const [caName, setCaName] = useState<string | null>(null);
@@ -2620,6 +2627,15 @@ export function CaSection() {
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removeNote, setRemoveNote] = useState<string | null>(null);
+  // --- RADIUS server TLS identity (GET/POST /ca/radius-server-cert) ----------
+  // The identity FreeRADIUS presents to EAP-TLS clients + the additive issue/
+  // re-issue action. No 2FA/reauth: the POST route is ca:manage-only and
+  // fail-safe (a CA error writes nothing; radius keeps its current cert).
+  const [serverCertBusy, setServerCertBusy] = useState(false);
+  const [serverCertError, setServerCertError] = useState<string | null>(null);
+  const [serverCertResult, setServerCertResult] = useState<
+    (RadiusServerCertSummary & { ok: boolean }) | null
+  >(null);
   const pollDeadlineRef = useRef(0);
   /** When the current status watch started. GET /ca/import-status data with an
    *  older dataUpdatedAt predates the import POST and can still hold the
@@ -2771,6 +2787,27 @@ export function CaSection() {
       else setRemoveError((err as Error).message);
     } finally {
       setRemoveBusy(false);
+    }
+  }
+
+  /** Issue/re-issue the RADIUS server certificate from UNM's CA. Additive and
+   *  fail-safe (the route writes nothing on CA error — a broken CA can never
+   *  take RADIUS auth down); on success the status query refetches so the card
+   *  flips to the CA-issued state. Not 2FA-gated (the POST route is
+   *  ca:manage-only), so no ReauthDialog retry path here. */
+  async function doIssueServerCert() {
+    if (isReadOnly) return;
+    setServerCertBusy(true);
+    setServerCertError(null);
+    setServerCertResult(null);
+    try {
+      const res = await api.caRadiusServerCertIssue();
+      setServerCertResult(res);
+      void serverCertQuery.refetch();
+    } catch (err) {
+      setServerCertError((err as Error).message);
+    } finally {
+      setServerCertBusy(false);
     }
   }
 
@@ -3122,6 +3159,77 @@ export function CaSection() {
               <div className="mt-2 text-[10px] text-faint">
                 Devices keep their existing keys — re-download the client certificate bundle so it chains to the new CA.
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(canRead || canManage) && (
+        <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
+          <div>
+            <div className="text-xs font-semibold text-secondary">RADIUS server TLS identity</div>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              The certificate FreeRADIUS presents to EAP-TLS clients. Clients trust it only when it chains to the root they imported — the self-signed fallback (or a certificate from a previous CA generation) is rejected out of the box. Issuing is additive and fail-safe: on any CA error nothing is written and radius keeps its current certificate.
+            </p>
+          </div>
+
+          {canRead && serverCertQuery.isLoading && (
+            <div className="text-[11px] text-muted-foreground">Loading server identity…</div>
+          )}
+          {canRead && serverCertQuery.data && (serverCertQuery.data.selfSigned || !serverCertQuery.data.present) && (
+            <div className="rounded border border-warning-border bg-warning/10 px-3 py-2 text-[11px] text-warning-fg">
+              Serving the self-signed fallback — clients that imported the UNM root will not trust it until a CA-issued certificate is rendered.
+            </div>
+          )}
+          {canRead && serverCertQuery.data && serverCertQuery.data.present && !serverCertQuery.data.selfSigned && !serverCertQuery.data.parseError && (
+            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+              CA-issued — issuer <span className="font-mono">{serverCertQuery.data.issuer}</span> · serial{' '}
+              <span className="font-mono">{serverCertQuery.data.serial}</span> · valid to{' '}
+              {formatDateTime(serverCertQuery.data.notAfter)}
+            </div>
+          )}
+          {canRead && serverCertQuery.data?.parseError && (
+            <div className="rounded border border-warning-border bg-warning/10 px-3 py-2 text-[11px] text-warning-fg">
+              The rendered server certificate could not be parsed — check the API logs; issuing below replaces it.
+            </div>
+          )}
+
+          {canManage && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isReadOnly || serverCertBusy}
+                onClick={() => void doIssueServerCert()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+              >
+                {serverCertBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                )}
+                {serverCertBusy
+                  ? 'Issuing…'
+                  : serverCertQuery.data && serverCertQuery.data.present && !serverCertQuery.data.selfSigned
+                    ? 'Re-issue from UNM CA'
+                    : 'Issue from UNM CA'}
+              </button>
+              <span className="text-[10px] text-muted-foreground">
+                FreeRADIUS adopts the new certificate with a full restart (briefly interrupting EAP-TLS auth).
+              </span>
+            </div>
+          )}
+
+          {serverCertResult && (
+            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+              Server certificate issued — serial <span className="font-mono">{serverCertResult.serial}</span>, issuer{' '}
+              <span className="font-mono">{serverCertResult.issuer}</span>, valid to{' '}
+              {formatDateTime(serverCertResult.notAfter)}.
+              {serverCertResult.clamped && ' Validity was clamped to the CA chain expiry.'}
+            </div>
+          )}
+          {serverCertError && (
+            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-[11px] text-danger-fg">
+              {serverCertError}
             </div>
           )}
         </div>
