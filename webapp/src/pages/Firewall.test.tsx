@@ -226,4 +226,80 @@ describe('Firewall page — OpenWrt + netcup-scp rows', () => {
     const identity = await screen.findByText(/fw4:@rule\[3\]/, undefined, { timeout: 5000 });
     expect(identity).toBeInTheDocument();
   });
+
+  it('renders Gateway and Reply-to columns and values, with a dash when unset', async () => {
+    defaultApiMocks([
+      { ...openwrtRow, gateway: 'V6_GROUP', replyTo: '' },
+      { ...scpRow, gateway: '', replyTo: 'GW_BACKUP' },
+    ]);
+    renderPage();
+
+    // Column headers render...
+    expect(await screen.findByText('Gateway')).toBeInTheDocument();
+    expect(screen.getByText('Reply-to')).toBeInTheDocument();
+    // ...and carry the row values; unset cells fall back to the dash idiom.
+    expect(screen.getByText('V6_GROUP')).toBeInTheDocument();
+    expect(screen.getByText('GW_BACKUP')).toBeInTheDocument();
+    const v6Row = screen.getByText('V6_GROUP').closest('tr') as HTMLElement;
+    expect(within(v6Row).getAllByText('—').length).toBeGreaterThan(0);
+  });
+
+  it('renders Gateway health and Reply-to health columns with verdict states', async () => {
+    const okVerdict = {
+      state: 'ok' as const,
+      kind: 'group' as const,
+      note: '1/1 members online',
+      members: [{ name: 'GW_A', tier: 0, status: 'online', loss: 0, delay: 9.2, statusTranslated: 'Online', label: 'success' }],
+    };
+    const unresolvedVerdict = {
+      state: 'unresolved' as const,
+      kind: 'gateway' as const,
+      note: 'No gateway group or gateway named "GHOST" on this device',
+      members: [],
+    };
+    defaultApiMocks([
+      { ...openwrtRow, description: 'gw-ok', gateway: 'V6_GROUP', replyTo: '', gatewayVerdict: okVerdict, replyToVerdict: null },
+      { ...scpRow, description: 'gw-ghost', gateway: '', replyTo: 'GHOST', gatewayVerdict: null, replyToVerdict: unresolvedVerdict },
+      { ...openwrtRow, description: 'gw-none', gateway: '', replyTo: '', gatewayVerdict: null, replyToVerdict: null },
+    ]);
+    renderPage();
+
+    // Rows render...
+    expect(await screen.findByText('gw-ok')).toBeInTheDocument();
+
+    // Column-scoped helpers: locate the header, then the matching cell per body row.
+    const colIndex = (headerText: string): number => {
+      const th = Array.from(document.querySelectorAll('thead th')).find((h) => h.textContent?.includes(headerText));
+      if (!th) throw new Error(`header not found: ${headerText}`);
+      return Array.from(th.parentElement!.children).indexOf(th);
+    };
+    const rowFor = (desc: string): HTMLElement => {
+      const tr = Array.from(document.querySelectorAll('tbody tr')).find((r) => r.textContent?.includes(desc)) as HTMLElement | undefined;
+      if (!tr) throw new Error(`row not found: ${desc}`);
+      return tr;
+    };
+
+    // 'Gateway health' / 'Reply-to health' headers render...
+    expect(screen.getByText('Gateway health')).toBeInTheDocument();
+    expect(screen.getByText('Reply-to health')).toBeInTheDocument();
+
+    const gwIdx = colIndex('Gateway health');
+    const rtIdx = colIndex('Reply-to health');
+
+    // ...ok badge with tooltip note + member breakdown...
+    const okBadge = within(rowFor('gw-ok').querySelectorAll('td')[gwIdx]).getByText('ok');
+    expect(okBadge).toHaveAttribute('title', expect.stringContaining('1/1 members online'));
+    expect(okBadge.getAttribute('title')).toContain('GW_A');
+    expect(okBadge.getAttribute('title')).toContain('Online');
+
+    // ...unresolved badge with tooltip naming the dangling reference...
+    const unresBadge = within(rowFor('gw-ghost').querySelectorAll('td')[rtIdx]).getByText('unresolved');
+    expect(unresBadge).toHaveAttribute('title', expect.stringContaining('GHOST'));
+
+    // ...null verdicts render '—' in both health columns.
+    expect(rowFor('gw-ok').querySelectorAll('td')[rtIdx].textContent).toBe('—');
+    expect(rowFor('gw-ghost').querySelectorAll('td')[gwIdx].textContent).toBe('—');
+    expect(rowFor('gw-none').querySelectorAll('td')[gwIdx].textContent).toBe('—');
+    expect(rowFor('gw-none').querySelectorAll('td')[rtIdx].textContent).toBe('—');
+  });
 });

@@ -164,6 +164,25 @@ describe('mapFilterRule', () => {
     expect(row?.states).toBe(2);
     expect(mapFilterRule({ source_net: 'x' }, 0, resolverFor([]))).toBeNull(); // no uuid → null
   });
+
+  it('maps gateway + replyto onto the canonical fields (trim; empty/absent/non-string → "")', () => {
+    const row = mapFilterRule({ ...base, gateway: ' V6_GROUP ', replyto: 'WAN_GW' }, 0, resolverFor([]));
+    expect(row?.gateway).toBe('V6_GROUP');
+    expect(row?.replyTo).toBe('WAN_GW');
+    const empty = mapFilterRule({ ...base, gateway: '', replyto: '' }, 0, resolverFor([]));
+    expect(empty?.gateway).toBe('');
+    expect(empty?.replyTo).toBe('');
+    const absent = mapFilterRule({ ...base }, 0, resolverFor([]));
+    expect(absent?.gateway).toBe('');
+    expect(absent?.replyTo).toBe('');
+    const weird = mapFilterRule(
+      { ...base, gateway: { a: 1 }, replyto: 42 },
+      0,
+      resolverFor([]),
+    );
+    expect(weird?.gateway).toBe('');
+    expect(weird?.replyTo).toBe('');
+  });
 });
 
 describe('mapDnatRule', () => {

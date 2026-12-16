@@ -92,3 +92,15 @@ export function reconfigureGateways(client: AxiosInstance): Promise<OpnsenseApiR
 export function getGatewayStatus(client: AxiosInstance): Promise<OpnsenseApiResult> {
   return get(client, '/api/routes/gateway/status');
 }
+
+// --- Gateway groups (routing/groupsettings) ------------------------------------
+
+/**
+ * GET /api/routing/groupsettings/search — gateway groups with config + live
+ * per-member health pre-joined by the controller (rows[].gateways[tier][]).
+ * Slug derived from GroupSettingsController.php + searchAction; pin against a
+ * live appliance before trusting (see gatewayGroups.ts).
+ */
+export function searchGatewayGroups(client: AxiosInstance): Promise<OpnsenseApiResult> {
+  return get(client, '/api/routing/groupsettings/search');
+}

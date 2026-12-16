@@ -1658,6 +1658,11 @@ export const firewallRules = pgTable(
     description: text('description').notNull().default(''),
     // Where the rule applies (OPNsense interface, RouterOS chain + iface lists).
     scope: text('scope').notNull().default(''),
+    // Per-rule policy routing (OPNsense filter rules): gateway or gateway
+    // group this rule's traffic is routed through ('' = default/unset).
+    gateway: text('gateway').notNull().default(''),
+    // Reply-to gateway override ('' = unset); OPNsense filter rules only.
+    replyTo: text('replyTo').notNull().default(''),
     // Live per-rule traffic counters (null when the vendor doesn't expose them):
     // packets/bytes matched by this rule since boot; states = active pf states
     // (OPNsense only — RouterOS/LCOS have no stateful counter).
@@ -1679,6 +1684,80 @@ export const firewallRules = pgTable(
       idxFirewallRulesDevice: index('idx_firewall_rules_device').on(table.deviceId),
       // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
       idxFirewallRulesCollectedAt: index('idx_firewall_rules_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// One row per gateway group on one device, as reported by a plugin's
+// `gatewayGroups` metric. Same upsert-per-poll + delete-on-absent + 24h-sweep
+// lifecycle as firewall_rules. OPNsense pre-joins per-member live health into
+// the tier structure at collection time (GroupSettingsController::searchAction);
+// `tiers` is the plugin-normalized JSON array-of-arrays (tiers[tierIdx] = member
+// objects with {name, tier, status, loss, delay, statusTranslated, label}) —
+// the API's read-time verdict join parses it.
+export const gatewayGroups = pgTable(
+  'gateway_groups',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Group name (OPNsense gateway_group name). Part of the PK.
+    name: text('name').notNull(),
+    // Failover trigger: down | downloss | downlatency | downlosslatency; '' = unknown (appliance did not report one).
+    trigger: text('trigger').notNull().default('down'),
+    // Pool mode: '' (default) | roundrobin | roundrobinsticky.
+    poolopts: text('poolopts').notNull().default(''),
+    // Group description ('' = none).
+    descr: text('descr').notNull().default(''),
+    // JSON: tiers[tierIdx][] = member objects with live health; '[]' = no members.
+    tiers: text('tiers').notNull().default('[]'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkGatewayGroups: primaryKey({
+        name: 'gateway_groups_pkey',
+        columns: [table.deviceId, table.pluginId, table.name],
+      }),
+      idxGatewayGroupsDevice: index('idx_gateway_groups_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxGatewayGroupsCollectedAt: index('idx_gateway_groups_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// One row per configured gateway on one device, as reported by a plugin's
+// `gateways` metric. Same lifecycle as gateway_groups. `extra` is a JSON object
+// with the live status joined in at collection time ({status, loss, delay,
+// statusTranslated}; '' / null when the status endpoint failed or the gateway
+// has no live state). Lets rule.gateway/replyTo references that name a plain
+// gateway resolve (and dangling references be called out) at read time.
+export const gateways = pgTable(
+  'gateways',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Gateway name (OPNsense gateway_item name). Part of the PK.
+    name: text('name').notNull(),
+    // Interface the gateway is bound to ('' = unknown).
+    iface: text('iface').notNull().default(''),
+    // Next-hop gateway address.
+    gateway: text('gateway').notNull().default(''),
+    // v4 | v6 | '' (unknown).
+    ipProtocol: text('ipProtocol').notNull().default(''),
+    disabled: boolean('disabled').notNull().default(false),
+    // JSON object: {status, loss, delay, statusTranslated} ('' / null = no live data).
+    extra: text('extra').notNull().default('{}'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkGateways: primaryKey({
+        name: 'gateways_pkey',
+        columns: [table.deviceId, table.pluginId, table.name],
+      }),
+      idxGatewaysDevice: index('idx_gateways_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxGatewaysCollectedAt: index('idx_gateways_collected_at').on(table.collectedAt),
     };
   }
 );

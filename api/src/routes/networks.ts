@@ -7,7 +7,8 @@ import { allowedDeviceIds } from '../deviceAccess';
 import { ipScope, subnetOf } from '@unm/plugin-sdk';
 import { consensusDrift } from '../workers/ntpReferences';
 import { suggestFreeRanges } from '../utils/networkCheck';
-import { buildFirewallInventoryIndex, enrichFirewallAddress, getCachedFirewallIndex } from '../utils/firewallEnrichment';
+import { buildFirewallInventoryIndex, buildGatewayVerdict, enrichFirewallAddress, getCachedFirewallIndex } from '../utils/firewallEnrichment';
+import { loadGatewayRefIndex } from '../utils/gatewayRefIndex';
 import type { FirewallAddressResolution } from '../utils/firewallEnrichment';
 import { loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
 import { envelopePage, hasPaginationParams, limitOffset, parsePagination, type ParsedPagination } from '../utils/pagination';
@@ -1360,6 +1361,156 @@ router.get('/routes', requireAuth, requirePermission('routes:read'), async (_req
   }
 });
 
+// GET /gateway-groups - All gateway groups across devices (Routes page section).
+// Query params: deviceId (exact), siteId (filter by device's site).
+// No cross-device merge — a row is one group on one device. OPNsense
+// pre-joins per-member live health into the tier structure at collection time;
+// `tiers` is parsed back from its JSON storage into the normalized
+// tiers[tierIdx][] = member objects shape.
+router.get('/gateway-groups', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
+  try {
+    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
+
+    // Device-level access control — scoped callers only see rows of their devices.
+    const allowed = await allowedDeviceIds(_req);
+    if (allowed !== null && allowed.size === 0) {
+      res.status(200).json([]);
+      return;
+    }
+    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
+      res.status(200).json([]);
+      return;
+    }
+
+    let where;
+    if (deviceId && siteId) {
+      // Both filters: verify the device belongs to the site first.
+      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
+      if (!device || device.siteId !== siteId) {
+        res.status(200).json([]);
+        return;
+      }
+      where = eq(schema.gatewayGroups.deviceId, deviceId);
+    } else if (deviceId) {
+      where = eq(schema.gatewayGroups.deviceId, deviceId);
+    } else if (siteId) {
+      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
+      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
+      if (deviceIds.length === 0) {
+        res.status(200).json([]);
+        return;
+      }
+      where = inArray(schema.gatewayGroups.deviceId, deviceIds);
+    } else if (allowed !== null) {
+      where = inArray(schema.gatewayGroups.deviceId, [...allowed]);
+    }
+
+    const rows = await db.query.gatewayGroups.findMany({
+      ...(where ? { where } : {}),
+      orderBy: [asc(schema.gatewayGroups.deviceId), asc(schema.gatewayGroups.name)],
+    });
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        // safeParseJson's corrupt-value fallback is {} (the object-column
+        // default); tiers is array-typed — narrow it so a corrupted row
+        // degrades to an empty group instead of leaking {} to every consumer.
+        const tiers = safeParseJson<unknown[][]>(r.tiers);
+        return {
+          ...r,
+          tiers: Array.isArray(tiers) ? tiers : [],
+          deviceName: device?.name ?? null,
+          managementAddress: device?.managementAddress ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
+// GET /gateways - All configured gateways across devices (gateway inventory).
+// Query params: deviceId (exact), siteId (filter by device's site).
+// No cross-device merge — a row is one gateway on one device. `extra` carries
+// the live status join ({status, loss, delay, statusTranslated}; '' / null when
+// the appliance's status endpoint failed or the gateway has no live state).
+// Used to resolve rule.gateway/replyTo references that name plain gateways.
+router.get('/gateways', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
+  try {
+    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
+
+    // Device-level access control — scoped callers only see rows of their devices.
+    const allowed = await allowedDeviceIds(_req);
+    if (allowed !== null && allowed.size === 0) {
+      res.status(200).json([]);
+      return;
+    }
+    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
+      res.status(200).json([]);
+      return;
+    }
+
+    let where;
+    if (deviceId && siteId) {
+      // Both filters: verify the device belongs to the site first.
+      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
+      if (!device || device.siteId !== siteId) {
+        res.status(200).json([]);
+        return;
+      }
+      where = eq(schema.gateways.deviceId, deviceId);
+    } else if (deviceId) {
+      where = eq(schema.gateways.deviceId, deviceId);
+    } else if (siteId) {
+      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
+      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
+      if (deviceIds.length === 0) {
+        res.status(200).json([]);
+        return;
+      }
+      where = inArray(schema.gateways.deviceId, deviceIds);
+    } else if (allowed !== null) {
+      where = inArray(schema.gateways.deviceId, [...allowed]);
+    }
+
+    const rows = await db.query.gateways.findMany({
+      ...(where ? { where } : {}),
+      orderBy: [asc(schema.gateways.deviceId), asc(schema.gateways.name)],
+    });
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        return {
+          ...r,
+          extra: safeParseJson<Record<string, unknown>>(r.extra),
+          deviceName: device?.name ?? null,
+          managementAddress: device?.managementAddress ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
 // GET /firewall-rules - All firewall rules across devices (Firewall page).
 // Query params: deviceId (exact), siteId (filter by device's site),
 // ruleType ('filter'|'dnat'|'snat'|'one-to-one'|'npt').
@@ -1425,6 +1576,12 @@ router.get('/firewall-rules', requireAuth, requirePermission('firewall:read'), a
     // site's devices (a smaller, more relevant resolution context).
     const deviceViews = await loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId))));
     const pluginNames = await loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId))));
+
+    // Gateway/reply-to verdicts — device-scoped join against the gateway_groups
+    // + gateways inventory (cached briefly). A device with no gateway rows gets
+    // no index entry → verdict null; an empty rule field → null; a name that
+    // matches nothing despite data → 'unresolved'.
+    const gatewayRefs = await loadGatewayRefIndex(Array.from(new Set(rows.map((r) => r.deviceId))));
 
     let indexScope: string[] | null = null; // null = all devices
     if (siteId) {
@@ -1505,6 +1662,10 @@ router.get('/firewall-rules', requireAuth, requirePermission('firewall:read'), a
           [r.destIp, aliasExpansion(extra, 'resolvedDest'), ...listAddresses(extra, 'dstAddressLists')].filter(Boolean).join(', '),
           r.deviceId
         );
+        // Gateway/reply-to health verdicts (null when the field is unset or the
+        // device reports no gateway inventory; 'unresolved' only when data exists
+        // but the name matches nothing).
+        const refs = gatewayRefs.get(r.deviceId);
         return {
           ...r,
           extra,
@@ -1514,6 +1675,8 @@ router.get('/firewall-rules', requireAuth, requirePermission('firewall:read'), a
           pluginName: pluginNames.get(r.pluginId) ?? null,
           sourceResolved: sourceResolved && (sourceResolved.subnets.length > 0 || sourceResolved.hostCount > 0) ? sourceResolved : null,
           destResolved: destResolved && (destResolved.subnets.length > 0 || destResolved.hostCount > 0) ? destResolved : null,
+          gatewayVerdict: refs ? buildGatewayVerdict(r.gateway, refs.groups, refs.gateways) : null,
+          replyToVerdict: refs ? buildGatewayVerdict(r.replyTo, refs.groups, refs.gateways) : null,
         };
       })
     );

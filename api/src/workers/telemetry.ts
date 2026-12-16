@@ -57,7 +57,7 @@ const INVENTORY_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 /** Metric keys that carry cross-device inventory (ingested into their own tables). */
 const INVENTORY_METRIC_KEYS = [
   'networks', 'arp', 'ndp', 'hosts', 'dhcpLeases', 'wlanClients', 'macTable', 'dockerHosts', 'vmHosts',
-  'tunnels', 'routes', 'dnsEntries', 'dhcpNetworks', 'dhcpReservations', 'firewallRules', 'certificates', 'services',
+  'tunnels', 'routes', 'dnsEntries', 'dhcpNetworks', 'dhcpReservations', 'firewallRules', 'gatewayGroups', 'gateways', 'certificates', 'services',
   'wifiNetworks', 'wifiAirtime', 'wifiRadios', 'wifiNeighbors',
   'ports', 'filesystems', 'disks', 'containers', 'images', 'vms', 'gpus', 'updates',
   'mailDomains', 'mailMailboxes', 'mailAliases',
@@ -1484,6 +1484,7 @@ async function ingestInventory(
         deviceId: string; pluginId: string; ruleType: string; vendorRuleId: string; position: number;
         protocol: string; sourceIp: string; destIp: string; sourcePort: string | null; destPort: string | null;
         action: string; enabled: boolean; description: string; scope: string; ipVersion: string;
+        gateway: string; replyTo: string;
         packets: number | null; bytes: number | null; states: number | null;
         extra: string; collectedAt: string;
       }[] = [];
@@ -1509,6 +1510,8 @@ async function ingestInventory(
           enabled: r['enabled'] !== false, // absent/true = enabled; only explicit false disables
           description: typeof r['description'] === 'string' ? (r['description'] as string).trim() : '',
           scope: typeof r['scope'] === 'string' ? (r['scope'] as string).trim() : '',
+          gateway: typeof r['gateway'] === 'string' ? (r['gateway'] as string).trim() : '',
+          replyTo: typeof r['replyTo'] === 'string' ? (r['replyTo'] as string).trim() : '',
           ipVersion: (() => {
             const v = typeof r['ipVersion'] === 'string' ? (r['ipVersion'] as string).trim().toLowerCase() : '';
             return v === 'v6' || v === 'both' ? v : 'v4'; // default v4 when absent
@@ -1539,6 +1542,8 @@ async function ingestInventory(
             enabled: sql`excluded.enabled`,
             description: sql`excluded.description`,
             scope: sql`excluded.scope`,
+            gateway: sql`excluded.gateway`,
+            replyTo: sql`excluded."replyTo"`,
             ipVersion: sql`excluded."ipVersion"`,
             packets: sql`excluded.packets`,
             bytes: sql`excluded.bytes`,
@@ -1564,6 +1569,136 @@ async function ingestInventory(
             eq(schema.firewallRules.deviceId, deviceId),
             eq(schema.firewallRules.pluginId, pluginId),
             or(...staleFw.map((k) => and(eq(schema.firewallRules.ruleType, k.ruleType), eq(schema.firewallRules.vendorRuleId, k.vendorRuleId))))
+          )
+        );
+      }
+    }
+
+    // --- gateway groups -------------------------------------------------------
+    // Same present-vs-absent contract as firewallRules: a PRESENT-but-empty
+    // array is authoritative ("this device has no gateway groups right now") so
+    // stale rows are wiped; an ABSENT key means "plugin doesn't report gateway
+    // groups" and must not touch the table (24h sweep still applies). Identity
+    // is `name` per device+plugin. `tiers` is already normalized by the plugin
+    // (array-of-arrays of member objects); stored as a JSON string.
+    const rawGatewayGroups = Array.isArray(metrics['gatewayGroups']) ? (metrics['gatewayGroups'] as unknown[]) : null;
+    if (rawGatewayGroups !== null) {
+      const values: {
+        deviceId: string; pluginId: string; name: string; trigger: string; poolopts: string;
+        descr: string; tiers: string; collectedAt: string;
+      }[] = [];
+      for (const raw of rawGatewayGroups) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const name = typeof r['name'] === 'string' ? (r['name'] as string).trim() : '';
+        if (!name) continue; // part of the conflict key
+        values.push({
+          deviceId,
+          pluginId,
+          name,
+          // '' stays '' (PLUGIN-DEVELOPMENT.md contract: unknown trigger) —
+          // the webapp renders orDash('') as '—'; the column's default('down')
+          // only applies when the column is omitted from the insert, which
+          // never happens here. Coercing would fabricate a definite trigger.
+          trigger: typeof r['trigger'] === 'string' ? (r['trigger'] as string).trim() : '',
+          poolopts: typeof r['poolopts'] === 'string' ? (r['poolopts'] as string).trim() : '',
+          descr: typeof r['descr'] === 'string' ? (r['descr'] as string).trim() : '',
+          tiers: Array.isArray(r['tiers']) ? JSON.stringify(r['tiers']) : '[]',
+          collectedAt,
+        });
+      }
+      // Same de-dup guard as the other inventory blocks.
+      const ggByKey = new Map<string, typeof values[number]>();
+      for (const v of values) {
+        ggByKey.set(`${v.deviceId}|${v.pluginId}|${v.name}`, v);
+      }
+      if (ggByKey.size > 0) {
+        await db.insert(schema.gatewayGroups).values(Array.from(ggByKey.values())).onConflictDoUpdate({
+          target: [schema.gatewayGroups.deviceId, schema.gatewayGroups.pluginId, schema.gatewayGroups.name],
+          set: {
+            trigger: sql`excluded.trigger`,
+            poolopts: sql`excluded.poolopts`,
+            descr: sql`excluded.descr`,
+            tiers: sql`excluded.tiers`,
+            collectedAt: sql`excluded."collectedAt"`,
+          },
+        });
+      }
+      // A group deleted on the device must vanish from the page, not linger
+      // until the 24h sweep.
+      const existingGgNames = await db
+        .select({ name: schema.gatewayGroups.name })
+        .from(schema.gatewayGroups)
+        .where(and(eq(schema.gatewayGroups.deviceId, deviceId), eq(schema.gatewayGroups.pluginId, pluginId)));
+      const seenGgNames = new Set(values.map((v) => v.name));
+      const staleGg = existingGgNames.filter((k) => !seenGgNames.has(k.name)).map((k) => k.name);
+      if (staleGg.length > 0) {
+        await db.delete(schema.gatewayGroups).where(
+          and(
+            eq(schema.gatewayGroups.deviceId, deviceId),
+            eq(schema.gatewayGroups.pluginId, pluginId),
+            inArray(schema.gatewayGroups.name, staleGg)
+          )
+        );
+      }
+    }
+
+    // --- gateways (config + live status join) ----------------------------------
+    // Same present-vs-absent contract. Identity is `name`. `extra` carries the
+    // live status join ({} when the appliance's status endpoint failed this
+    // cycle or the gateway has no live state).
+    const rawGateways = Array.isArray(metrics['gateways']) ? (metrics['gateways'] as unknown[]) : null;
+    if (rawGateways !== null) {
+      const values: {
+        deviceId: string; pluginId: string; name: string; iface: string; gateway: string;
+        ipProtocol: string; disabled: boolean; extra: string; collectedAt: string;
+      }[] = [];
+      for (const raw of rawGateways) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const name = typeof r['name'] === 'string' ? (r['name'] as string).trim() : '';
+        if (!name) continue; // part of the conflict key
+        values.push({
+          deviceId,
+          pluginId,
+          name,
+          iface: typeof r['iface'] === 'string' ? (r['iface'] as string).trim() : '',
+          gateway: typeof r['gateway'] === 'string' ? (r['gateway'] as string).trim() : '',
+          ipProtocol: typeof r['ipProtocol'] === 'string' ? (r['ipProtocol'] as string).trim() : '',
+          disabled: r['disabled'] === true || r['disabled'] === '1',
+          extra: r['extra'] && typeof r['extra'] === 'object' ? JSON.stringify(r['extra']) : '{}',
+          collectedAt,
+        });
+      }
+      const gwByKey = new Map<string, typeof values[number]>();
+      for (const v of values) {
+        gwByKey.set(`${v.deviceId}|${v.pluginId}|${v.name}`, v);
+      }
+      if (gwByKey.size > 0) {
+        await db.insert(schema.gateways).values(Array.from(gwByKey.values())).onConflictDoUpdate({
+          target: [schema.gateways.deviceId, schema.gateways.pluginId, schema.gateways.name],
+          set: {
+            iface: sql`excluded.iface`,
+            gateway: sql`excluded.gateway`,
+            ipProtocol: sql`excluded."ipProtocol"`,
+            disabled: sql`excluded.disabled`,
+            extra: sql`excluded.extra`,
+            collectedAt: sql`excluded."collectedAt"`,
+          },
+        });
+      }
+      const existingGwNames = await db
+        .select({ name: schema.gateways.name })
+        .from(schema.gateways)
+        .where(and(eq(schema.gateways.deviceId, deviceId), eq(schema.gateways.pluginId, pluginId)));
+      const seenGwNames = new Set(values.map((v) => v.name));
+      const staleGw = existingGwNames.filter((k) => !seenGwNames.has(k.name)).map((k) => k.name);
+      if (staleGw.length > 0) {
+        await db.delete(schema.gateways).where(
+          and(
+            eq(schema.gateways.deviceId, deviceId),
+            eq(schema.gateways.pluginId, pluginId),
+            inArray(schema.gateways.name, staleGw)
           )
         );
       }
@@ -2879,6 +3014,8 @@ async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
   await db.delete(schema.routes).where(lt(schema.routes.collectedAt, cutoff));
   await db.delete(schema.deviceServices).where(lt(schema.deviceServices.collectedAt, cutoff));
   await db.delete(schema.firewallRules).where(lt(schema.firewallRules.collectedAt, cutoff));
+  await db.delete(schema.gatewayGroups).where(lt(schema.gatewayGroups.collectedAt, cutoff));
+  await db.delete(schema.gateways).where(lt(schema.gateways.collectedAt, cutoff));
   await db.delete(schema.certificates).where(lt(schema.certificates.collectedAt, cutoff));
   await db.delete(schema.wifiSsids).where(lt(schema.wifiSsids.collectedAt, cutoff));
   await db.delete(schema.wifiChannels).where(lt(schema.wifiChannels.collectedAt, cutoff));
