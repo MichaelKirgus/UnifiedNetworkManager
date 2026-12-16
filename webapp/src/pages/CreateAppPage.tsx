@@ -947,7 +947,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
           )}
           {visibleTemplates && visibleTemplates.length > 0 && (
             <>
-              <p className="text-[11px] text-faint">{visibleTemplates.length} of {templates?.length ?? 0} templates</p>
+              <p className="text-xs text-faint">{visibleTemplates.length} of {templates?.length ?? 0} templates</p>
               <div className="grid max-h-64 grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
                 {visibleTemplates.map((t) => (
                   <button
@@ -968,7 +968,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
                       <span className="flex items-baseline gap-1.5">
                         <span className="truncate text-sm font-medium text-secondary">{t.title || t.name}</span>
                         {t.latestVersion && (
-                          <span className="shrink-0 font-mono text-[10px] text-faint">v{t.latestVersion}</span>
+                          <span className="shrink-0 font-mono text-xs text-faint">v{t.latestVersion}</span>
                         )}
                       </span>
                       {t.description ? (
@@ -1029,7 +1029,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
                 spellCheck={false}
                 className="mt-1 w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 font-mono text-xs focus:border-focus-ring"
               />
-              <span className="mt-0.5 block text-[11px] leading-snug text-faint">
+              <span className="mt-0.5 block text-xs leading-snug text-faint">
                 Absolute path where docker-compose.yml is saved (created if missing). Leave empty for the default.
               </span>
             </label>
@@ -1240,7 +1240,7 @@ function ConfigForm({
       {(details.title || details.description) && (
         <p className="text-xs text-muted-foreground">
           {details.title ? <span className="font-medium text-secondary">{details.title}</span> : null}
-          {details.humanVersion ? <span className="ml-1.5 font-mono text-[10px] text-faint">v{details.humanVersion}</span> : null}
+          {details.humanVersion ? <span className="ml-1.5 font-mono text-xs text-faint">v{details.humanVersion}</span> : null}
           {details.description ? <span className="mt-0.5 block leading-snug">{details.description}</span> : null}
         </p>
       )}
@@ -1278,7 +1278,7 @@ function ConfigForm({
             >
               <span className="text-sm font-medium text-secondary">
                 {section.title}
-                <span className="ml-1.5 text-[11px] font-normal text-faint">{fields.length}{requiredCount > 0 ? ` · ${requiredCount} required` : ''}</span>
+                <span className="ml-1.5 text-xs font-normal text-faint">{fields.length}{requiredCount > 0 ? ` · ${requiredCount} required` : ''}</span>
               </span>
               <ChevronDown size={14} className={clsx('shrink-0 text-faint transition-transform', open && 'rotate-180')} />
             </button>

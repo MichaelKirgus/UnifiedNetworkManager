@@ -312,7 +312,7 @@ export default function DocumentedHostImportPage() {
                           {(p.mergedFrom ?? []).length > 0 && (
                             <span
                               title={`Folded into one host by hostname — also covers MAC ${p.mergedFrom!.join(', ')}`}
-                              className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg"
+                              className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg"
                             >
                               <GitMerge className="h-3 w-3" /> +{p.mergedFrom!.length}
                             </span>
@@ -329,19 +329,19 @@ export default function DocumentedHostImportPage() {
                         </td>
                         <td className="px-2 py-1">
                           {(p.macReplaced ?? 0) > 0 && (
-                            <span title={`${p.macReplaced} documented MAC(s) would be replaced with the observed one`} className="mr-1 rounded bg-warning px-1.5 py-0.5 text-[10px] font-semibold text-warning-fg">
+                            <span title={`${p.macReplaced} documented MAC(s) would be replaced with the observed one`} className="mr-1 rounded bg-warning px-1.5 py-0.5 text-xs font-semibold text-warning-fg">
                               {p.macReplaced} mac → replace
                             </span>
                           )}
                           {(p.macAdded ?? 0) > 0 && (
-                            <span title={`${p.macAdded} observed MAC(s) would be added as additional identities of this host`} className="rounded bg-info px-1.5 py-0.5 text-[10px] font-semibold text-info-fg">
+                            <span title={`${p.macAdded} observed MAC(s) would be added as additional identities of this host`} className="rounded bg-info px-1.5 py-0.5 text-xs font-semibold text-info-fg">
                               {p.macAdded} mac → add
                             </span>
                           )}
                         </td>
                         <td className="px-2 py-1">
-                          {p.action === 'create' && <span className="rounded bg-success px-1.5 py-0.5 text-[10px] font-semibold text-success-fg">create</span>}
-                          {p.action === 'update' && <span className="rounded bg-info px-1.5 py-0.5 text-[10px] font-semibold text-info-fg">merge</span>}
+                          {p.action === 'create' && <span className="rounded bg-success px-1.5 py-0.5 text-xs font-semibold text-success-fg">create</span>}
+                          {p.action === 'update' && <span className="rounded bg-info px-1.5 py-0.5 text-xs font-semibold text-info-fg">merge</span>}
                           {p.action === 'skip' && (
                             <span title={p.reason} className="text-faint">skip{p.reason ? ` — ${p.reason}` : ''}</span>
                           )}

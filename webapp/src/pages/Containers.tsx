@@ -621,7 +621,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
                     <div className="w-44 min-w-0 shrink-0">
                       <div className="truncate text-xs font-medium" title={`${r.appName}${r.deviceName ? ` · ${r.deviceName}` : ''}`}>{r.appName}</div>
                       {rows.some((x) => x.appName !== r.appName) && (
-                        <div className="truncate text-[11px] text-faint">{r.service}{r.deviceName ? ` · ${r.deviceName}` : ''}</div>
+                        <div className="truncate text-xs text-faint">{r.service}{r.deviceName ? ` · ${r.deviceName}` : ''}</div>
                       )}
                     </div>
                     <span className="min-w-0 flex-1 truncate font-mono text-xs text-secondary" title={r.from}>{r.from}</span>
@@ -963,7 +963,7 @@ function buildApp(row: ContainerRow, liveStats?: Record<string, LiveContainerSta
 function NetworkChip({ net }: { net: ContainerNetwork }) {
   const tip = [net.name, net.driver ? `driver: ${net.driver}` : '', ...(net.subnets ?? [])].filter(Boolean).join(' · ');
   return (
-    <span title={tip} className="inline-flex items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-[11px] leading-4 text-accent-sky-fg">
+    <span title={tip} className="inline-flex items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-xs leading-4 text-accent-sky-fg">
       {net.name}
     </span>
   );
@@ -973,7 +973,7 @@ function NetworkChip({ net }: { net: ContainerNetwork }) {
 function IpChip({ ip }: { ip: string }) {
   const isV6 = ip.includes(':');
   return (
-    <span className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-4', isV6 ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')}>
+    <span className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-xs leading-4', isV6 ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')}>
       {ip}
     </span>
   );
@@ -992,7 +992,7 @@ function NetworkCell({ row }: { row: ContainerRow }) {
       {nets.length > 0 && (
         <span className="flex flex-wrap gap-x-1 gap-y-0.5">
           {nets.slice(0, 4).map((n) => <NetworkChip key={n.name} net={n} />)}
-          {nets.length > 4 && <span className="text-[11px] text-faint" title={nets.map((n) => n.name).join(', ')}>+{nets.length - 4}</span>}
+          {nets.length > 4 && <span className="text-xs text-faint" title={nets.map((n) => n.name).join(', ')}>+{nets.length - 4}</span>}
         </span>
       )}
     </div>
@@ -1053,7 +1053,7 @@ function AppCell({ row }: { row?: ContainerRow }) {
     <div className="flex flex-col gap-0.5">
       <span className="font-medium text-foreground">{row.name}</span>
       {isCustom && (
-        <span className="text-[10px] uppercase tracking-wide text-faint">custom</span>
+        <span className="text-xs uppercase tracking-wide text-faint">custom</span>
       )}
     </div>
   );
@@ -1158,7 +1158,7 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       const browsable = !!actions?.canBrowse && node.volumeSource != null;
       return (
         <span className="flex items-center gap-1" style={{ paddingLeft: 32 + depth * 14 }}>
-          <span className="block truncate font-mono text-[11px] text-muted-foreground" title={node.volumeText}>
+          <span className="block truncate font-mono text-xs text-muted-foreground" title={node.volumeText}>
             {node.volumeText}
           </span>
           {browsable && (
@@ -1195,7 +1195,7 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       if (node.kind !== 'container') return null;
       const tag = splitImage(node.image).tag;
       return tag ? (
-        <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-foreground" title={tag}>{tag}</span>
+        <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-foreground" title={tag}>{tag}</span>
       ) : (
         <span className="text-faint">—</span>
       );
@@ -1205,12 +1205,12 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       const parts: ReactNode[] = [];
       if (node.ip) {
         parts.push(
-          <span key="ip" className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-4', node.ip.includes(':') ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')} title="IP">
+          <span key="ip" className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-xs leading-4', node.ip.includes(':') ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')} title="IP">
             {node.ip}
           </span>
         );
       }
-      if (node.mac) parts.push(<span key="mac" className="font-mono text-[11px] text-muted-foreground" title="MAC address">MAC {node.mac}</span>);
+      if (node.mac) parts.push(<span key="mac" className="font-mono text-xs text-muted-foreground" title="MAC address">MAC {node.mac}</span>);
       if (parts.length === 0) return <span className="text-faint">—</span>;
       return <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">{parts}</span>;
     }
@@ -2053,7 +2053,7 @@ export default function Containers() {
       render: (node) => {
         const tag = splitImage(node.row?.image).tag;
         return tag ? (
-          <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary" title={tag}>{tag}</span>
+          <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary" title={tag}>{tag}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -2208,9 +2208,9 @@ export default function Containers() {
           <span className="flex items-center gap-1.5" title={row.name}>
             <span className="block truncate font-mono text-xs text-secondary">{repo || row.name}</span>
             {tag && tag !== 'latest' ? (
-              <span className="inline-flex shrink-0 items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary">{tag}</span>
+              <span className="inline-flex shrink-0 items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary">{tag}</span>
             ) : (
-              tag === 'latest' && <span className="inline-flex shrink-0 items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-[11px] leading-4 text-accent-sky-fg">latest</span>
+              tag === 'latest' && <span className="inline-flex shrink-0 items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-xs leading-4 text-accent-sky-fg">latest</span>
             )}
           </span>
         );
@@ -2242,9 +2242,9 @@ export default function Containers() {
         return (
           <span className="flex flex-wrap gap-x-1 gap-y-0.5" title={tags.join(', ')}>
             {tags.slice(0, 4).map((tag) => (
-              <span key={tag} className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary">{tag}</span>
+              <span key={tag} className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary">{tag}</span>
             ))}
-            {tags.length > 4 && <span className="text-[11px] text-faint">+{tags.length - 4}</span>}
+            {tags.length > 4 && <span className="text-xs text-faint">+{tags.length - 4}</span>}
           </span>
         );
       },

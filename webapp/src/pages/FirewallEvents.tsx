@@ -199,7 +199,7 @@ export default function FirewallEvents() {
               >
                 {f.label}
                 {summary && f.key !== null && (
-                  <span className="ml-1 font-mono text-[10px] opacity-70">{summary[f.key].toLocaleString()}</span>
+                  <span className="ml-1 font-mono text-xs opacity-70">{summary[f.key].toLocaleString()}</span>
                 )}
               </button>
             ))}

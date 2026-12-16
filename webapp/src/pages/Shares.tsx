@@ -307,7 +307,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
               className={`${fieldCls} font-mono`}
             />
             {!isNfs && form.type !== 'smb' && (
-              <p className="mt-1 text-[11px] text-faint">Optional — leave empty to create the target/subsystem without a LUN.</p>
+              <p className="mt-1 text-xs text-faint">Optional — leave empty to create the target/subsystem without a LUN.</p>
             )}
           </div>
 

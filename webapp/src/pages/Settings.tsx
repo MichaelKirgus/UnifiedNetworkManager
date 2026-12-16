@@ -511,7 +511,7 @@ export default function Settings() {
                   <span title="Modified from default" className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
                 )}
               </div>
-              <div className="truncate font-mono text-[11px] text-faint">{row.key}</div>
+              <div className="truncate font-mono text-xs text-faint">{row.key}</div>
             </div>
           </div>
         );
@@ -539,7 +539,7 @@ export default function Settings() {
             : row.retentionPolicyPicker && typeof row.value === 'string' ? retentionLabel(row.value)
               : row.sitePicker && typeof row.value === 'string' ? siteLabel(row.value)
               : fmtValue(row.value, row.unit)}
-          {row.isModified && <span className="ml-1.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg">modified</span>}
+          {row.isModified && <span className="ml-1.5 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg">modified</span>}
         </span>
       ),
     },

@@ -1127,7 +1127,7 @@ function ThreatIntelSection() {
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium">{t.name}</span>
                       <span
-                        className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint"
+                        className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-faint"
                         title={`Format: ${t.format}`}
                       >
                         {t.format === 'ip-list' ? 'IP list' : 'Domain list'}
@@ -1139,7 +1139,7 @@ function ThreatIntelSection() {
                       target="_blank"
                       rel="noreferrer"
                       title={t.url}
-                      className="mt-1 block truncate font-mono text-[11px] text-info hover:underline"
+                      className="mt-1 block truncate font-mono text-xs text-info hover:underline"
                     >
                       {t.url}
                     </a>
@@ -1284,12 +1284,12 @@ function LogRulesSection() {
         <span className="flex items-center gap-1.5">
           <span className="text-sm font-medium">{row.name}</span>
           {row.source === 'builtin' && (
-            <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Seeded by UNM — the YAML is managed; disable the rule or override its severity instead">
+            <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Seeded by UNM — the YAML is managed; disable the rule or override its severity instead">
               builtin
             </span>
           )}
           {row.source === 'feed' && (
-            <span className="rounded bg-accent-sky px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-accent-sky-fg" title="Synced from a URL feed — the YAML follows the feed on each sync; manage it in the Feeds view">
+            <span className="rounded bg-accent-sky px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-accent-sky-fg" title="Synced from a URL feed — the YAML follows the feed on each sync; manage it in the Feeds view">
               feed
             </span>
           )}
@@ -1509,10 +1509,10 @@ function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) =
       width: 160,
       render: (row) => (
         <span className="flex items-center gap-1.5">
-          <span className={clsx('rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide', row.kind === 'github-repo' ? 'bg-accent-sky text-accent-sky-fg' : 'bg-muted text-secondary')}>
+          <span className={clsx('rounded px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide', row.kind === 'github-repo' ? 'bg-accent-sky text-accent-sky-fg' : 'bg-muted text-secondary')}>
             {row.kind}
           </span>
-          {row.pathPrefix && <span className="truncate font-mono text-[11px] text-faint" title={row.pathPrefix}>{row.pathPrefix}/</span>}
+          {row.pathPrefix && <span className="truncate font-mono text-xs text-faint" title={row.pathPrefix}>{row.pathPrefix}/</span>}
         </span>
       ),
     },
@@ -1520,7 +1520,7 @@ function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) =
       header: 'Source',
       key: 'url',
       width: 260,
-      render: (row) => <span className="block truncate font-mono text-[11px] text-secondary" title={row.url}>{row.url}</span>,
+      render: (row) => <span className="block truncate font-mono text-xs text-secondary" title={row.url}>{row.url}</span>,
     },
     {
       header: 'Interval',

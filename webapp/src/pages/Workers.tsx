@@ -147,7 +147,7 @@ export default function Workers() {
       render: (row) => (
         <div>
           <div className="text-sm font-medium text-foreground">{row.name}</div>
-          <div className="font-mono text-[11px] text-faint">key {row.leaderKey === -1 ? 'n/a (all replicas)' : row.leaderKey}</div>
+          <div className="font-mono text-xs text-faint">key {row.leaderKey === -1 ? 'n/a (all replicas)' : row.leaderKey}</div>
         </div>
       ),
     },
@@ -165,7 +165,7 @@ export default function Workers() {
               <span className="h-1.5 w-1.5 rounded-full bg-status-ok" /> leader
             </span>
             {row.becameLeaderAt && (
-              <div className="mt-0.5 text-[11px] text-faint">since {formatTime(row.becameLeaderAt)}</div>
+              <div className="mt-0.5 text-xs text-faint">since {formatTime(row.becameLeaderAt)}</div>
             )}
           </div>
         ) : (
@@ -246,7 +246,7 @@ export default function Workers() {
               {busy ? 'running…' : 'Run now'}
             </button>
             {triggerError?.name === row.name && (
-              <div className="mt-1 text-[11px] text-danger-fg">{triggerError.message}</div>
+              <div className="mt-1 text-xs text-danger-fg">{triggerError.message}</div>
             )}
           </div>
         );
@@ -265,9 +265,9 @@ export default function Workers() {
       render: (row) =>
         row.isPartitioned ? (
           <span className="inline-flex items-center gap-1.5">
-            <span className="rounded bg-info px-1.5 py-0.5 text-[11px] font-medium text-info-fg">{row.partitionCount}</span>
+            <span className="rounded bg-info px-1.5 py-0.5 text-xs font-medium text-info-fg">{row.partitionCount}</span>
             {row.partitionKey && (
-              <span className="font-mono text-[11px] text-faint" title={row.partitionKey}>{row.partitionKey}</span>
+              <span className="font-mono text-xs text-faint" title={row.partitionKey}>{row.partitionKey}</span>
             )}
           </span>
         ) : (
@@ -303,7 +303,7 @@ export default function Workers() {
   const partitionCell = (key: string, part: PostgresTableStat): ReactNode => {
     switch (key) {
       case 'name': return <span className="font-mono text-xs">{part.name}</span>;
-      case 'isPartitioned': return <span className="text-[11px] text-faint">partition</span>;
+      case 'isPartitioned': return <span className="text-xs text-faint">partition</span>;
       case 'approxRows': return <span className="font-mono text-sm">{part.approxRows.toLocaleString()}</span>;
       case 'totalSizeBytes': return <span className="font-mono text-sm">{part.totalSizePretty}</span>;
       case 'bound': return part.bound ? <span className="font-mono text-xs">{part.bound}</span> : <span className="text-faint">—</span>;
@@ -340,7 +340,7 @@ export default function Workers() {
               <TimerReset className="h-4 w-4 text-faint" />
               up {fmtUptime(status.instance.uptimeSeconds)}
             </span>
-            <span className="text-[11px] text-faint">{status.instance.nodeVersion}</span>
+            <span className="text-xs text-faint">{status.instance.nodeVersion}</span>
           </div>
         )
       }
@@ -679,7 +679,7 @@ export default function Workers() {
             <ul className="divide-y divide-border">
               {status.events.slice(0, 30).map((event) => (
                 <li key={event.id} className="flex items-center gap-3 px-4 py-2 text-sm">
-                  <span className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase ${EVENT_STYLES[event.type] ?? 'bg-muted text-secondary'}`}>
+                  <span className={`shrink-0 rounded px-1.5 py-0.5 text-xs font-medium uppercase ${EVENT_STYLES[event.type] ?? 'bg-muted text-secondary'}`}>
                     {event.type}
                   </span>
                   <span className="shrink-0 font-mono text-xs text-faint">{formatTime(event.at)}</span>

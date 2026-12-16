@@ -190,10 +190,10 @@ function EditDnsIpsDialog({
           <li key={ip} className="flex items-center justify-between rounded border border-border bg-card px-2 py-1 text-sm">
             <span className="font-mono">{ip}</span>
             <span className="flex items-center gap-2">
-              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-[10px]', ipType(ip) === 'A' ? 'bg-muted text-secondary' : 'bg-info/20 text-info-fg')}>{ipType(ip)}</span>
+              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-xs', ipType(ip) === 'A' ? 'bg-muted text-secondary' : 'bg-info/20 text-info-fg')}>{ipType(ip)}</span>
               {member.ips.includes(ip)
                 ? <button type="button" aria-label={`Remove ${ip}`} onClick={() => setItems((prev) => prev.filter((x) => x !== ip))} className="rounded p-0.5 text-danger-fg hover:bg-muted"><X size={13} /></button>
-                : <span className="text-[10px] uppercase tracking-wide text-success-fg">new</span>}
+                : <span className="text-xs uppercase tracking-wide text-success-fg">new</span>}
             </span>
           </li>
         ))}

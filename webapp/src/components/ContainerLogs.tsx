@@ -98,7 +98,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
                 ) : s.logs === '' ? (
                   <div className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-faint">(no output)</div>
                 ) : (
-                  <pre className="max-h-[52vh] overflow-auto rounded-md border border-border bg-background p-3 font-mono text-[11px] leading-relaxed">
+                  <pre className="max-h-[52vh] overflow-auto rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed">
                     {s.logs.split('\n').map((line, li) => (
                       line.startsWith('[err] ')
                         ? <span key={li} className="text-danger-fg">{line.slice(6)}{'\n'}</span>

@@ -263,7 +263,7 @@ function TableSection({
 
   return (
     <table className="w-full text-left text-sm">
-      <thead className="border-b border-border bg-card text-[11px] uppercase tracking-wide text-muted-foreground">
+      <thead className="border-b border-border bg-card text-xs uppercase tracking-wide text-muted-foreground">
         <tr>
           <th className="px-4 py-2">Name</th>
           {columns.map((c) => (
@@ -539,11 +539,11 @@ function formatField(value: string | number | null | unknown[] | undefined): Rea
       return (
         <span className="flex flex-wrap gap-1">
           {macs.slice(0, 6).map((m) => (
-            <span key={m} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-secondary" title={m}>
+            <span key={m} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary" title={m}>
               {m}
             </span>
           ))}
-          {macs.length > 6 && <span className="text-[10px] text-faint">+{macs.length - 6}</span>}
+          {macs.length > 6 && <span className="text-xs text-faint">+{macs.length - 6}</span>}
         </span>
       );
     }

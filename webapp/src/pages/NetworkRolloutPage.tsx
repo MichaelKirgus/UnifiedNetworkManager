@@ -74,7 +74,7 @@ function InterfaceField({ r, value, onCommit }: { r?: PreflightResultDto; value:
   const all = [...extra, ...opts];
   return (
     <label className="block min-w-0 flex-1">
-      <span className="mb-0.5 block truncate text-[11px] font-medium uppercase tracking-wide text-faint">interface</span>
+      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-faint">interface</span>
       <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-border bg-transparent px-2 py-1 text-sm">
         {all.map((o, i) => (
           <option key={`${o.name}-${i}`} value={o.name}>
@@ -91,7 +91,7 @@ function PreflightField({ label, initial, onCommit }: { label: string; initial: 
   const [text, setText] = useState(typeof initial === 'string' ? initial : initial == null ? '' : String(initial));
   return (
     <label className="block min-w-0 flex-1">
-      <span className="mb-0.5 block truncate text-[11px] font-medium uppercase tracking-wide text-faint">{label}</span>
+      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-faint">{label}</span>
       <input
         type="text"
         value={text}
@@ -835,7 +835,7 @@ export default function NetworkRolloutPage() {
                               <div className="space-y-2 border-t border-border px-3 py-2">
                                 {portCapable && r!.ports!.length > 0 && (
                                   <div>
-                                    <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">Ports carrying VLAN{st.portMode === 'custom' ? ' (click to toggle)' : ''}</p>
+                                    <p className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Ports carrying VLAN{st.portMode === 'custom' ? ' (click to toggle)' : ''}</p>
                                     <div className="flex flex-wrap gap-1">
                                       {r!.ports!.map((p) => {
                                         const active = st.portMode !== 'custom' || st.customPorts.includes(p.name);
@@ -852,7 +852,7 @@ export default function NetworkRolloutPage() {
                                               {p.uplink && <span className="h-1.5 w-1.5 rounded-full bg-primary" title="marked uplink" />}
                                               {!p.uplink && p.trunk && <span className="h-1.5 w-1.5 rounded-full bg-warning" title="trunk/uplink port (live detection)" />}
                                               {p.name}
-                                              {p.pvid != null && <span className="text-[10px] text-faint">{p.pvid}</span>}
+                                              {p.pvid != null && <span className="text-xs text-faint">{p.pvid}</span>}
                                             </button>
                                             {/* Persistent role marker — survives across rollouts. */}
                                             <button

@@ -339,7 +339,7 @@ export default function PlanDetail() {
       {/* Payload — the raw intent inputs behind every execution of this plan. */}
       <section className="mb-5 rounded-md border border-border bg-card p-4 shadow-sm">
         <h2 className="mb-2 text-sm font-semibold text-foreground">Payload — intent inputs</h2>
-        <pre className="max-h-64 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+        <pre className="max-h-64 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
           {Object.keys(plan.intentInputs ?? {}).length > 0 ? JSON.stringify(plan.intentInputs, null, 2) : '{}'}
         </pre>
       </section>
@@ -416,7 +416,7 @@ export default function PlanDetail() {
 function Meta({ label, value, muted }: { label: string; value: React.ReactNode; muted?: boolean }) {
   return (
     <div className="min-w-0">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-faint">{label}</p>
+      <p className="text-xs font-semibold uppercase tracking-wide text-faint">{label}</p>
       <p className={muted ? 'truncate text-secondary' : 'truncate text-foreground'} title={typeof value === 'string' ? value : undefined}>
         {value}
       </p>
@@ -479,7 +479,7 @@ function StepRow({ step, position, total, editable, deviceName, actionLabel, onM
           <p className="truncate text-sm font-medium text-foreground">{actionLabel}</p>
           <p className="text-xs text-muted-foreground">
             {deviceName}
-            {step.bestEffort && <span className="ml-2 rounded bg-warning px-1.5 py-0.5 text-[10px] font-medium text-warning-fg">best effort</span>}
+            {step.bestEffort && <span className="ml-2 rounded bg-warning px-1.5 py-0.5 text-xs font-medium text-warning-fg">best effort</span>}
           </p>
         </div>
         {(step.dependsOn?.length ?? 0) > 0 && (
@@ -493,11 +493,11 @@ function StepRow({ step, position, total, editable, deviceName, actionLabel, onM
             that flag was acknowledged but not confirmed. */}
         {step.status === 'succeeded' && !step.bestEffort && (
           (step.result?.['result'] as Record<string, unknown> | undefined)?.['verified'] === true ? (
-            <span className="inline-flex items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-medium text-success-fg" title="The plugin re-read the device state and confirmed the change.">
+            <span className="inline-flex items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success-fg" title="The plugin re-read the device state and confirmed the change.">
               <CheckCircle2 className="h-3 w-3" /> verified
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning-fg" title="The device acknowledged the change, but UNM could not confirm the resulting state.">
+            <span className="inline-flex items-center gap-1 rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning-fg" title="The device acknowledged the change, but UNM could not confirm the resulting state.">
               <HelpCircle className="h-3 w-3" /> unverified
             </span>
           )
@@ -530,7 +530,7 @@ function StepRow({ step, position, total, editable, deviceName, actionLabel, onM
           <details open={Boolean(step.result)}>
             <summary className="cursor-pointer text-faint hover:text-secondary">Result</summary>
             {step.result ? (
-              <pre className="mt-1 max-h-64 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+              <pre className="mt-1 max-h-64 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
                 {JSON.stringify(step.result, null, 2)}
               </pre>
             ) : (

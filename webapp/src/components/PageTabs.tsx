@@ -44,7 +44,7 @@ export function PageTabs<T extends string>({ tabs, value, onChange, actions }: P
           {t.icon}
           {t.label}
           {typeof t.count === 'number' && (
-            <span className="rounded-full bg-muted px-1.5 text-[10px] font-semibold leading-4 text-secondary">{t.count}</span>
+            <span className="rounded-full bg-muted px-1.5 text-xs font-semibold leading-4 text-secondary">{t.count}</span>
           )}
           {/* Pulsing dot — this tab's content is still loading (see LoadingBar). */}
           {t.loading && (

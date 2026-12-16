@@ -495,7 +495,7 @@ export function WorldTrafficMap({ from, to, siteId, onLoadingChange }: {
 
           {/* Data notes — pairs that could not be placed on the map. */}
           {(skippedIntl > 0 || skippedNat > 0 || (mapQuery.data?.unplacedInternationalBytes ?? 0) > 0) && hasMap && (
-            <div className="absolute bottom-2 left-2 rounded-md border border-border bg-card/95 px-3 py-1.5 text-[11px] text-secondary">
+            <div className="absolute bottom-2 left-2 rounded-md border border-border bg-card/95 px-3 py-1.5 text-xs text-secondary">
               {skippedIntl > 0 && <span>{skippedIntl} international pair(s) without map data · </span>}
               {skippedNat > 0 && <span>{skippedNat} national pair(s) with unplaced sites · </span>}
               {(mapQuery.data?.unplacedInternationalBytes ?? 0) > 0 && (

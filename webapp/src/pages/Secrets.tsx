@@ -600,12 +600,12 @@ export default function Secrets() {
                 s.interactiveLoginAllowed || s.fileAccessAllowed ? (
                   <div className="flex flex-wrap items-center gap-1">
                     {s.interactiveLoginAllowed && (
-                      <span title="May be used for interactive SSH console logins" className="rounded-full bg-accent-sky px-2 py-0.5 text-[10px] font-semibold text-accent-sky-fg">
+                      <span title="May be used for interactive SSH console logins" className="rounded-full bg-accent-sky px-2 py-0.5 text-xs font-semibold text-accent-sky-fg">
                         SSH console
                       </span>
                     )}
                     {s.fileAccessAllowed && (
-                      <span title="May be used for SFTP file-access sessions" className="rounded-full bg-success px-2 py-0.5 text-[10px] font-semibold text-success-fg">
+                      <span title="May be used for SFTP file-access sessions" className="rounded-full bg-success px-2 py-0.5 text-xs font-semibold text-success-fg">
                         File access
                       </span>
                     )}

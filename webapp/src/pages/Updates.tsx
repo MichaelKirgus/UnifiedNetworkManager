@@ -918,17 +918,17 @@ export default function Updates() {
           <span className="inline-flex items-center gap-1.5">
             <span className="font-medium text-foreground">{row.name}</span>
             {held && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
+              <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
                 held
               </span>
             )}
             {phased && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
+              <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
                 phased
               </span>
             )}
             {keptBack && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
+              <span className="rounded bg-muted px-1 py-0.5 text-xs font-medium uppercase tracking-wide text-faint" title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
                 kept back
               </span>
             )}

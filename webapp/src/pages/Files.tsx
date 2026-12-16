@@ -173,7 +173,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
                     <input type="checkbox" checked={p.enabled} onChange={(e) => toggleMutation.mutate({ id: p.id, enabled: e.target.checked })} title={p.enabled ? 'Enabled — the worker enforces this policy' : 'Disabled — files are kept until re-enabled'} />
                   )}
                   <span className="text-sm font-medium text-secondary">{p.name}</span>
-                  <span className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-faint">{p.fileCount ?? 0} file(s)</span>
+                  <span className="rounded border border-border bg-background px-1.5 py-0.5 text-xs text-faint">{p.fileCount ?? 0} file(s)</span>
                   <div className="ml-auto flex items-center gap-0.5">
                     {canWrite && (
                       <>
@@ -189,7 +189,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
                   </div>
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">{retentionSummary(p)} · matches {matcherSummary(p)}</p>
-                {p.description && <p className="mt-0.5 text-[11px] text-faint">{p.description}</p>}
+                {p.description && <p className="mt-0.5 text-xs text-faint">{p.description}</p>}
               </div>
             ))}
           </div>
@@ -227,7 +227,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
                 <input className={fieldCls} type="number" min={1} value={form.keepLatestPerDevice} onChange={(e) => setForm({ ...form, keepLatestPerDevice: e.target.value })} placeholder="7" />
               </div>
             </div>
-            <p className="text-[11px] text-faint">At least one of max age / keep-newest is required. The matchers decide which files the policy applies to (default assignment + backfill) — the sweep only ever touches ASSIGNED files.</p>
+            <p className="text-xs text-faint">At least one of max age / keep-newest is required. The matchers decide which files the policy applies to (default assignment + backfill) — the sweep only ever touches ASSIGNED files.</p>
             <div className="flex items-center gap-2">
               <button type="submit" disabled={saveMutation.isPending}
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-50">
@@ -346,7 +346,7 @@ function UsesDialog({ entry, onClose }: { entry: RepoFileEntry; onClose: () => v
                 <span className="text-faint">{formatDateTime(u.createdAt)}</span>
               </div>
               {u.note && <p className="mt-0.5 text-muted-foreground">{u.note}</p>}
-              {u.usedBy && <p className="mt-0.5 text-[11px] text-faint">by {u.usedByName ?? u.usedBy}</p>}
+              {u.usedBy && <p className="mt-0.5 text-xs text-faint">by {u.usedByName ?? u.usedBy}</p>}
             </div>
           ))}
         </div>
@@ -517,7 +517,7 @@ export default function Files() {
       key: 'category',
       width: 110,
       render: (row) => (
-        <span className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-secondary">{row.category}</span>
+        <span className="rounded border border-border bg-background px-1.5 py-0.5 text-xs text-secondary">{row.category}</span>
       ),
     },
     {
@@ -527,15 +527,15 @@ export default function Files() {
       sortAccessor: (row) => (row.tags ?? []).join(' '),
       render: (row) => {
         const tags = row.tags ?? [];
-        if (tags.length === 0) return <span className="text-[11px] text-faint">—</span>;
+        if (tags.length === 0) return <span className="text-xs text-faint">—</span>;
         return (
           <span className="flex items-center gap-1" title={tags.join(', ')}>
             {tags.slice(0, 3).map((t) => (
               <button key={t} type="button" onClick={() => setTag(t)}
-                className="rounded bg-accent-sky px-1.5 py-0.5 text-[11px] font-medium text-accent-sky-fg hover:opacity-80"
+                className="rounded bg-accent-sky px-1.5 py-0.5 text-xs font-medium text-accent-sky-fg hover:opacity-80"
                 title={`Filter by tag "${t}"`}>{t}</button>
             ))}
-            {tags.length > 3 && <span className="text-[11px] text-faint">+{tags.length - 3}</span>}
+            {tags.length > 3 && <span className="text-xs text-faint">+{tags.length - 3}</span>}
           </span>
         );
       },
@@ -550,7 +550,7 @@ export default function Files() {
           {row.retentionPolicyName ?? 'unknown policy'}
         </span>
       ) : (
-        <span className="text-[11px] text-faint" title="No retention policy — this file is kept forever">no policy · kept forever</span>
+        <span className="text-xs text-faint" title="No retention policy — this file is kept forever">no policy · kept forever</span>
       ),
     },
     {
@@ -565,7 +565,7 @@ export default function Files() {
       key: 'sha256',
       width: 180,
       hiddenByDefault: true,
-      render: (row) => <span className="block truncate font-mono text-[11px] text-faint" title={row.sha256}>{row.sha256}</span>,
+      render: (row) => <span className="block truncate font-mono text-xs text-faint" title={row.sha256}>{row.sha256}</span>,
     },
     ...(multiRepo ? [
       {
@@ -718,7 +718,7 @@ export default function Files() {
             </div>
             {allTags.length > 0 && (
               <div className="flex max-w-lg flex-wrap items-center justify-end gap-1">
-                <span className="text-[10px] uppercase tracking-wide text-faint">tags:</span>
+                <span className="text-xs uppercase tracking-wide text-faint">tags:</span>
                 <button
                   type="button"
                   onClick={() => setTag('')}

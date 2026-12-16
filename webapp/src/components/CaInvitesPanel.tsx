@@ -35,7 +35,7 @@ function statusBadge(status: WifiCertInviteView['status']) {
           ? 'bg-warning/15 text-warning-fg'
           : 'bg-danger/15 text-danger-fg';
   return (
-    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${cls}`}>
+    <span className={`rounded px-1.5 py-0.5 text-xs font-semibold uppercase ${cls}`}>
       {status}
     </span>
   );
@@ -59,7 +59,7 @@ function TokenPanel({ result, onClose }: { result: WifiCertInviteCreateResult; o
         </button>
       </div>
       <div className="flex items-center gap-1.5">
-        <code className="flex-1 select-all break-all rounded bg-muted/50 px-2 py-1.5 font-mono text-[11px]">
+        <code className="flex-1 select-all break-all rounded bg-muted/50 px-2 py-1.5 font-mono text-xs">
           {result.url}
         </code>
         <button
@@ -71,7 +71,7 @@ function TokenPanel({ result, onClose }: { result: WifiCertInviteCreateResult; o
           <Copy className="h-3.5 w-3.5" />
         </button>
       </div>
-      <p className="mt-1.5 text-[10px] text-faint">
+      <p className="mt-1.5 text-xs text-faint">
         Recipient opens the link, optionally enters a 6-digit emailed code, and downloads the .p12 +
         root certificate for the enrolled device.
       </p>
@@ -217,7 +217,7 @@ export function CaInvitesPanel() {
         <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
           <KeyRound className="h-4 w-4" /> Enrollment invites
           {invites.length > 0 && (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold">
+            <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-semibold">
               {invites.length}
             </span>
           )}
@@ -335,7 +335,7 @@ export function CaInvitesPanel() {
               Cancel
             </button>
           </div>
-          <p className="text-[10px] text-faint">
+          <p className="text-xs text-faint">
             An invite binds a single-use portal link to an already-enrolled certificate — enroll
             first (plan-gated), then invite. The raw token is returned once; re-showing needs fresh
             2FA.
@@ -347,7 +347,7 @@ export function CaInvitesPanel() {
         <div className="overflow-x-auto rounded-md border border-border">
           <table className="w-full text-xs">
             <thead>
-              <tr className="border-b bg-muted/30 text-left text-[10px] uppercase tracking-wide text-secondary">
+              <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-secondary">
                 <th className="px-2 py-1.5">Invite</th>
                 <th className="px-2 py-1.5">Serial</th>
                 <th className="px-2 py-1.5">Status</th>
@@ -368,28 +368,28 @@ export function CaInvitesPanel() {
                 <tr key={row.id} className="border-b last:border-0">
                   <td className="px-2 py-1.5">
                     <div className="font-medium">{row.name}</div>
-                    <div className="text-[10px] text-faint">
+                    <div className="text-xs text-faint">
                       {row.contactEmail ?? 'no contact'} · by {row.createdBy}
                     </div>
                   </td>
                   <td className="px-2 py-1.5">
-                    <span className="font-mono text-[10px]" title={row.serial}>
+                    <span className="font-mono text-xs" title={row.serial}>
                       {row.serial.length > 12 ? `${row.serial.slice(0, 9)}…` : row.serial}
                     </span>
                   </td>
                   <td className="px-2 py-1.5">
                     {statusBadge(row.status)}
                     {row.revokedReason && (
-                      <div className="mt-0.5 text-[10px] text-faint">{row.revokedReason}</div>
+                      <div className="mt-0.5 text-xs text-faint">{row.revokedReason}</div>
                     )}
                     {row.redeemedAt && (
-                      <div className="mt-0.5 text-[10px] text-faint">
+                      <div className="mt-0.5 text-xs text-faint">
                         used {new Date(row.redeemedAt).toLocaleString()}
                       </div>
                     )}
                   </td>
-                  <td className="px-2 py-1.5 text-[10px]">{new Date(row.expiresAt).toLocaleString()}</td>
-                  <td className="px-2 py-1.5 text-[10px]">
+                  <td className="px-2 py-1.5 text-xs">{new Date(row.expiresAt).toLocaleString()}</td>
+                  <td className="px-2 py-1.5 text-xs">
                     {row.otpEnabled ? `on (${row.otpSends} sends)` : '—'}
                   </td>
                   {canManage && (
@@ -448,7 +448,7 @@ export function CaInvitesPanel() {
           <summary className="cursor-pointer px-3 py-2 text-xs font-semibold">
             CA security audit trail
             {entries.length > 0 && (
-              <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold">
+              <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-xs font-semibold">
                 {entries.length}
               </span>
             )}
@@ -456,7 +456,7 @@ export function CaInvitesPanel() {
           <div className="overflow-x-auto border-t">
             <table className="w-full text-xs">
               <thead>
-                <tr className="border-b bg-muted/30 text-left text-[10px] uppercase tracking-wide text-secondary">
+                <tr className="border-b bg-muted/30 text-left text-xs uppercase tracking-wide text-secondary">
                   <th className="px-2 py-1.5">When</th>
                   <th className="px-2 py-1.5">Actor</th>
                   <th className="px-2 py-1.5">Action</th>
@@ -474,16 +474,16 @@ export function CaInvitesPanel() {
                 )}
                 {entries.map((e) => (
                   <tr key={e.id} className="border-b last:border-0">
-                    <td className="whitespace-nowrap px-2 py-1.5 text-[10px]">
+                    <td className="whitespace-nowrap px-2 py-1.5 text-xs">
                       {new Date(e.tsMs).toLocaleString()}
                     </td>
-                    <td className="px-2 py-1.5 font-mono text-[10px]">{e.actor}</td>
+                    <td className="px-2 py-1.5 font-mono text-xs">{e.actor}</td>
                     <td className="px-2 py-1.5">{e.action}</td>
-                    <td className="px-2 py-1.5 text-[10px] text-secondary">
+                    <td className="px-2 py-1.5 text-xs text-secondary">
                       {e.targetType}/
                       {e.targetId.length > 12 ? `${e.targetId.slice(0, 9)}…` : e.targetId}
                     </td>
-                    <td className="px-2 py-1.5 font-mono text-[10px]">{e.ip ?? '—'}</td>
+                    <td className="px-2 py-1.5 font-mono text-xs">{e.ip ?? '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -493,7 +493,7 @@ export function CaInvitesPanel() {
             <button
               type="button"
               onClick={() => void auditQuery.refetch()}
-              className="text-[10px] font-medium text-secondary hover:text-foreground"
+              className="text-xs font-medium text-secondary hover:text-foreground"
             >
               Refresh audit trail
             </button>

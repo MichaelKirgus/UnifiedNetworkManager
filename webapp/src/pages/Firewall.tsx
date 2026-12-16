@@ -801,7 +801,7 @@ export default function Firewall() {
           {!row.enabled && (
             <span
               title="Rule is disabled on the device — it never matches traffic"
-              className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide text-secondary"
+              className="shrink-0 rounded-full bg-muted px-1.5 py-px text-xs font-semibold uppercase tracking-wide text-secondary"
             >
               disabled
             </span>
@@ -986,7 +986,7 @@ export default function Firewall() {
                 </button>
               )}
               {mode !== 'readonly' && (
-                <span className="rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary">
+                <span className="rounded-full border border-border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-secondary">
                   {isPlanMode ? 'Plan mode — nothing executes' : 'Execute mode'}
                 </span>
               )}

@@ -241,7 +241,7 @@ export function PolicyEditor({
                 onChange={(e) => setNum(f.key, e.target.value)}
                 className="w-full rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none"
               />
-              <span className="mt-1 block text-[11px] leading-snug text-faint">{f.hint(mode)}</span>
+              <span className="mt-1 block text-xs leading-snug text-faint">{f.hint(mode)}</span>
             </label>
           ))}
         </div>

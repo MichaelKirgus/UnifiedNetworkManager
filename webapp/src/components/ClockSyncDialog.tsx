@@ -353,7 +353,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
                   <input type="checkbox" checked={selected.has(r.deviceId)} onChange={() => toggleOne(r.deviceId)} className="h-4 w-4 accent-current" />
                   <span className="min-w-0 flex-1 truncate text-sm text-foreground">{r.name}</span>
                   {typeof r.driftMs === 'number' && (
-                    <span className={clsx('shrink-0 font-mono text-[11px] tabular-nums', Math.abs(r.driftMs) < 1_000 ? 'text-success-fg' : Math.abs(r.driftMs) < 60_000 ? 'text-warning-fg' : 'text-danger-fg')}>
+                    <span className={clsx('shrink-0 font-mono text-xs tabular-nums', Math.abs(r.driftMs) < 1_000 ? 'text-success-fg' : Math.abs(r.driftMs) < 60_000 ? 'text-warning-fg' : 'text-danger-fg')}>
                       {r.driftMs >= 0 ? '+' : '−'}{Math.round(Math.abs(r.driftMs))} ms
                     </span>
                   )}
@@ -361,7 +361,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
               ))}
             </div>
             {excludedCount > 0 && (
-              <p className="mt-1 text-[11px] text-faint">
+              <p className="mt-1 text-xs text-faint">
                 {excludedCount} device{excludedCount === 1 ? '' : 's'} hidden — their plugin has no clock action.
               </p>
             )}

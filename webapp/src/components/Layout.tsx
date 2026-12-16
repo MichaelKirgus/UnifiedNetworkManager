@@ -82,7 +82,7 @@ export function Layout({ children, title, actions }: LayoutProps) {
                 Extend session
               </button>
             ) : (
-              <span className="ml-auto text-[11px] opacity-80">Extension is not available for your account.</span>
+              <span className="ml-auto text-xs opacity-80">Extension is not available for your account.</span>
             )}
           </div>
         )}

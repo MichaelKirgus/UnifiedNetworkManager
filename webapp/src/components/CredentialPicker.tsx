@@ -153,13 +153,13 @@ export function CredentialPicker({
               <input type="radio" name="session-credential" checked={selected === c.id} onChange={() => setSelected(c.id)} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium">{c.label || c.id}</span>
-                <span className="block text-[11px] text-secondary capitalize">{c.type.replace(/([A-Z])/g, ' $1').trim()}</span>
+                <span className="block text-xs text-secondary capitalize">{c.type.replace(/([A-Z])/g, ' $1').trim()}</span>
               </span>
               {defaultId === c.id && (
-                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-secondary">current default</span>
+                <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-secondary">current default</span>
               )}
               {!c.own && (
-                <span title="Provided by an administrator" className="rounded-full bg-accent-indigo px-2 py-0.5 text-[10px] font-semibold text-accent-indigo-fg">
+                <span title="Provided by an administrator" className="rounded-full bg-accent-indigo px-2 py-0.5 text-xs font-semibold text-accent-indigo-fg">
                   shared
                 </span>
               )}

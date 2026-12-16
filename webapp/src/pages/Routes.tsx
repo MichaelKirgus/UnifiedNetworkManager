@@ -60,7 +60,7 @@ export default function Routes() {
           <div className="flex flex-col gap-0.5">
             <span className="font-mono text-xs">{orDash(row.gateway)}</span>
             {gwStatus && gwStatus !== 'unknown' && (
-              <span className={`text-[11px] ${gwStatus === 'online' ? 'text-success-fg' : 'text-danger-fg'}`}>
+              <span className={`text-xs ${gwStatus === 'online' ? 'text-success-fg' : 'text-danger-fg'}`}>
                 gateway {gwStatus}
                 {latency !== null ? ` · ${Math.round(latency)} ms` : ''}
               </span>

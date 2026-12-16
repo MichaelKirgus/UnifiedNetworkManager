@@ -312,7 +312,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
               onChange={(e) => setRetentionDays(Math.max(1, Number(e.target.value) || 1))}
               className={fieldCls}
             />
-            <p className="mt-1 text-[11px] text-faint">Older UNM-created snapshots of this dataset older than N days are pruned.</p>
+            <p className="mt-1 text-xs text-faint">Older UNM-created snapshots of this dataset older than N days are pruned.</p>
           </div>
           <label className="flex items-center gap-2 text-xs text-secondary">
             <input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} />

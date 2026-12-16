@@ -107,7 +107,7 @@ export function NotificationCenter() {
       >
         <Bell className="h-5 w-5" />
         {count > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-critical px-1 text-[10px] font-bold leading-none text-white">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-critical px-1 text-xs font-bold leading-none text-white">
             {count > 99 ? '99+' : count}
           </span>
         )}
@@ -172,7 +172,7 @@ export function NotificationCenter() {
                     {n.message && (
                       <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{n.message}</p>
                     )}
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-faint">
+                    <div className="mt-1 flex items-center gap-2 text-xs text-faint">
                       <span>{timeAgo(n.lastSeenAt)}</span>
                       {n.occurrences > 1 && (
                         <span className="rounded bg-muted px-1 font-medium text-muted-foreground">×{n.occurrences}</span>

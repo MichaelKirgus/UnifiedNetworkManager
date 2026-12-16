@@ -1212,7 +1212,7 @@ export default function DocumentedNetworks() {
                 type="button"
                 title={`${dups.length} documented networks share overlapping subnets — click to select them all, then use “Merge selected”`}
                 onClick={() => tableSelection.current?.(dups.map((n) => n.id))}
-                className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg hover:opacity-80"
+                className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg hover:opacity-80"
               >
                 <GitMerge className="h-3 w-3" /> {dups.length}
               </button>
@@ -1334,7 +1334,7 @@ export default function DocumentedNetworks() {
           <span title={`${row.freeHosts} of ${row.totalHosts} usable hosts are not documented yet`}>
             {row.freeHosts.toLocaleString()}
             <span className="ml-1 text-xs text-faint">/ {row.totalHosts.toLocaleString()}</span>
-            <span className={`ml-1 rounded px-1 py-0.5 text-[10px] font-semibold ${pct > 90 ? 'bg-success text-success-fg' : pct > 50 ? 'bg-info text-info-fg' : 'bg-warning text-warning-fg'}`}>{pct}%</span>
+            <span className={`ml-1 rounded px-1 py-0.5 text-xs font-semibold ${pct > 90 ? 'bg-success text-success-fg' : pct > 50 ? 'bg-info text-info-fg' : 'bg-warning text-warning-fg'}`}>{pct}%</span>
           </span>
         );
       },
@@ -1408,7 +1408,7 @@ export default function DocumentedNetworks() {
                   <span className="ml-auto font-mono text-xs" title={`${s.used} of ${s.total} usable addresses are documented`}>
                     {s.used.toLocaleString()} / {Number(s.total) > Number.MAX_SAFE_INTEGER ? s.total : Number(s.total).toLocaleString()}
                   </span>
-                  <span className={`rounded px-1 py-0.5 text-[10px] font-semibold ${pct === 0 ? 'bg-success text-success-fg' : pct < 20 ? 'bg-info text-info-fg' : 'bg-warning text-warning-fg'}`}>{pct}%</span>
+                  <span className={`rounded px-1 py-0.5 text-xs font-semibold ${pct === 0 ? 'bg-success text-success-fg' : pct < 20 ? 'bg-info text-info-fg' : 'bg-warning text-warning-fg'}`}>{pct}%</span>
                 </div>
               );
             })}

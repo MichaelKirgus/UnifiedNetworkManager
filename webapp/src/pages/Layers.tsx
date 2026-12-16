@@ -114,7 +114,7 @@ export default function Layers() {
             <div className="p-6 text-center text-sm text-faint">Loading layers…</div>
           ) : (
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-border bg-background text-[11px] uppercase tracking-wide text-muted-foreground">
+              <thead className="border-b border-border bg-background text-xs uppercase tracking-wide text-muted-foreground">
                 <tr>
                   <th className="w-16 px-3 py-2">Order</th>
                   <th className="px-3 py-2">Name</th>
@@ -181,7 +181,7 @@ export default function Layers() {
                     <td className="px-3 py-2">
                       <span
                         className={clsx(
-                          'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                          'rounded px-1.5 py-0.5 text-xs font-medium',
                           l.isBuiltin ? 'bg-muted text-secondary' : 'bg-accent-indigo/60 text-accent-indigo-fg'
                         )}
                       >
@@ -208,7 +208,7 @@ export default function Layers() {
           )}
         </div>
 
-        <p className="text-[11px] text-faint">
+        <p className="text-xs text-faint">
           Built-in layers cannot be deleted — the auto-classification heuristic references their ids. Custom layers are
           removed only when no device override still points at them.
         </p>

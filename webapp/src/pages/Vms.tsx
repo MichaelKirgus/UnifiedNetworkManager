@@ -133,7 +133,7 @@ function DevicesCell({ row }: { row: VmRow }) {
   return (
     <div className="flex flex-wrap items-center gap-1" title={`${devices.length} device(s) — expand for detail`}>
       {[...counts.entries()].map(([t, n]) => (
-        <span key={t} className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] leading-4 text-secondary">
+        <span key={t} className="rounded border border-border bg-background px-1.5 py-0.5 text-xs leading-4 text-secondary">
           {n > 1 ? `${n}× ` : ''}{t}
         </span>
       ))}
@@ -168,7 +168,7 @@ function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActi
       );
     case 'devices': {
       if (!node.detail) return <span className="text-faint">—</span>;
-      return <span className="font-mono text-[11px] text-muted-foreground">{node.detail}</span>;
+      return <span className="font-mono text-xs text-muted-foreground">{node.detail}</span>;
     }
     case 'actions': {
       if (!node.row || !actions) return null;
@@ -1891,7 +1891,7 @@ export default function Vms() {
           <div className="flex flex-col gap-0.5">
             <span className="font-medium text-foreground">{node.row.name}</span>
             {typeof desc === 'string' && desc !== '' && (
-              <span className="truncate text-[11px] text-faint" title={desc}>{desc}</span>
+              <span className="truncate text-xs text-faint" title={desc}>{desc}</span>
             )}
           </div>
         );

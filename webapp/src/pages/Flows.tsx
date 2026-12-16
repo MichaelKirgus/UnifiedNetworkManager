@@ -311,7 +311,7 @@ export default function Flows() {
           </button>
           {row.hostname && (
             <span
-              className="truncate text-[11px] text-faint"
+              className="truncate text-xs text-faint"
               title={row.hostnameSource === 'reverse-dns' ? `${row.hostname} (reverse DNS)` : row.hostname}
             >
               {row.hostname}
@@ -343,7 +343,7 @@ export default function Flows() {
       render: (row) => (row.networkName || row.vlanId != null ? (
         <span className="text-xs">
           {row.networkName ?? '—'}
-          {row.vlanId != null && <span className="ml-1 rounded bg-muted px-1 py-0.5 text-[10px] font-medium">{row.vlanId}</span>}
+          {row.vlanId != null && <span className="ml-1 rounded bg-muted px-1 py-0.5 text-xs font-medium">{row.vlanId}</span>}
         </span>
       ) : (
         <span className="text-faint">—</span>
@@ -374,7 +374,7 @@ export default function Flows() {
       width: 100,
       sortAccessor: (row) => row.observedBy,
       render: (row) => (row.observedBy > 1 ? (
-        <span className="rounded bg-accent-sky px-1.5 py-0.5 text-[10px] font-medium" title={`Seen by ${row.observedBy} exporters — deduplicated to the best observation`}>
+        <span className="rounded bg-accent-sky px-1.5 py-0.5 text-xs font-medium" title={`Seen by ${row.observedBy} exporters — deduplicated to the best observation`}>
           {row.observedBy}×
         </span>
       ) : (
@@ -443,7 +443,7 @@ export default function Flows() {
   // Busiest host on one side of a pair — the actual container/VM behind the device.
   const topHostCell = (ip: string | null | undefined, host: string | null | undefined) => (
     ip ? (
-      <span className="text-[11px] text-faint">
+      <span className="text-xs text-faint">
         {host && <span title={host}>{host}</span>}
         {!host && <span className="font-mono">{ip}</span>}
       </span>
@@ -530,9 +530,9 @@ export default function Flows() {
           {row.subnets && row.subnets.length > 0 && (
             <span className="mt-0.5 flex flex-wrap gap-1">
               {row.subnets.slice(0, 3).map((s) => (
-                <span key={s} className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">{s}</span>
+                <span key={s} className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{s}</span>
               ))}
-              {row.subnets.length > 3 && <span className="text-[10px] text-faint">+{row.subnets.length - 3}</span>}
+              {row.subnets.length > 3 && <span className="text-xs text-faint">+{row.subnets.length - 3}</span>}
             </span>
           )}
         </div>

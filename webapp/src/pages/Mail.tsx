@@ -187,7 +187,7 @@ function DeviceSelect({ devices, value, onChange }: { devices: MailDevice[]; val
           <option key={`${d.deviceId}|${d.pluginId}`} value={d.deviceId}>{d.deviceName ?? d.deviceId}</option>
         ))}
       </select>
-      {current && <p className="mt-1 text-[11px] text-faint">{current.deviceName ?? current.deviceId}</p>}
+      {current && <p className="mt-1 text-xs text-faint">{current.deviceName ?? current.deviceId}</p>}
     </div>
   );
 }
@@ -197,7 +197,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
     <div>
       <label className="mb-1 block text-xs font-medium text-secondary">{label}</label>
       {children}
-      {hint && <p className="mt-1 text-[11px] text-faint">{hint}</p>}
+      {hint && <p className="mt-1 text-xs text-faint">{hint}</p>}
     </div>
   );
 }
@@ -801,7 +801,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
             </label>
             {form.internal && (
               <div className="pl-5">
-                <p className="mb-2 text-[11px] text-faint">Attaches this address to the mailbox above instead of pure forwarding.</p>
+                <p className="mb-2 text-xs text-faint">Attaches this address to the mailbox above instead of pure forwarding.</p>
                 <label className="flex items-center gap-2 text-xs text-secondary" title="If disabled, this alias can only receive mail. Use a sender ACL on the mailbox to grant specific senders permission.">
                   <input type="checkbox" checked={form.senderAllowed} onChange={(e) => setForm((f) => ({ ...f, senderAllowed: e.target.checked }))} />
                   Allow sending as this alias (otherwise receive-only)
@@ -1167,8 +1167,8 @@ export default function Mail() {
       excludeFromExport: true,
       render: (row) => (
         <div className="flex items-center gap-1">
-          {row.forcePwUpdate && <span title="Password change forced on next login" className="rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg">PW</span>}
-          {row.forceTfa && <span title="2FA enrollment forced at next login" className="rounded bg-accent-indigo px-1 py-0.5 text-[10px] font-semibold text-accent-indigo-fg">2FA</span>}
+          {row.forcePwUpdate && <span title="Password change forced on next login" className="rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg">PW</span>}
+          {row.forceTfa && <span title="2FA enrollment forced at next login" className="rounded bg-accent-indigo px-1 py-0.5 text-xs font-semibold text-accent-indigo-fg">2FA</span>}
         </div>
       ),
     },
@@ -1231,7 +1231,7 @@ export default function Mail() {
       width: 130,
       exportValue: (r) => (r.isMailboxBound ? `yes${r.senderAllowed ? '' : ' (receive-only)'}` : 'no'),
       render: (row) => row.isMailboxBound
-        ? <span title={row.senderAllowed ? 'Internal alias — the mailbox may send as this address' : 'Internal alias — receive-only'} className="rounded bg-accent-sky px-1.5 py-0.5 text-[10px] font-semibold text-accent-sky-fg">{row.senderAllowed ? 'mailbox' : 'receive-only'}</span>
+        ? <span title={row.senderAllowed ? 'Internal alias — the mailbox may send as this address' : 'Internal alias — receive-only'} className="rounded bg-accent-sky px-1.5 py-0.5 text-xs font-semibold text-accent-sky-fg">{row.senderAllowed ? 'mailbox' : 'receive-only'}</span>
         : <span className="text-faint">—</span>,
     },
     {

@@ -807,7 +807,7 @@ export function DataTable<T>({
           <Filter className="h-3.5 w-3.5" />
           Filter
           {(activeFilterCols.length + activeServerFilterCols.length) > 0 && (
-            <span className="rounded-full bg-primary-hover px-1.5 text-[10px] font-semibold leading-4 text-white">{activeFilterCols.length + activeServerFilterCols.length}</span>
+            <span className="rounded-full bg-primary-hover px-1.5 text-xs font-semibold leading-4 text-white">{activeFilterCols.length + activeServerFilterCols.length}</span>
           )}
         </button>
         )}
@@ -864,7 +864,7 @@ export function DataTable<T>({
               // abspos child of a flex row is vertically CENTERED on it and gets
               // clipped by anything with overflow hidden.
               <div className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-border bg-card p-1 shadow-lg">
-                <p className="px-1.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-faint">
+                <p className="px-1.5 pb-1 pt-0.5 text-xs font-semibold uppercase tracking-wide text-faint">
                   Export {viewRows.length} row{viewRows.length === 1 ? '' : 's'} ({serverMode ? 'this page only' : 'current view'})
                 </p>
                 <button type="button" onClick={() => handleExport('csv')} className="block w-full rounded px-1.5 py-1 text-left text-sm text-secondary hover:bg-background">
@@ -880,7 +880,7 @@ export function DataTable<T>({
         {menuOpen && (
           // top-full: open below the toolbar (see export menu note above).
           <div className="absolute right-3 top-full z-20 mt-1 w-52 rounded-md border border-border bg-card p-2 shadow-lg">
-            <p className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Visible columns</p>
+            <p className="mb-1 px-1 text-xs font-semibold uppercase tracking-wide text-faint">Visible columns</p>
             {columns.map((col) => {
               // Effective state — a `hiddenByDefault` column reads as unchecked
               // even before the user has customized anything.
@@ -1078,7 +1078,7 @@ export function DataTable<T>({
                         className="group flex w-full items-center gap-1.5 text-left"
                       >
                         <span className="truncate">{col.header}</span>
-                        <span aria-hidden="true" className={clsx('text-[10px] leading-none', active ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
+                        <span aria-hidden="true" className={clsx('text-xs leading-none', active ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
                           {active === 'asc' ? '▲' : active === 'desc' ? '▼' : '↕'}
                         </span>
                       </button>

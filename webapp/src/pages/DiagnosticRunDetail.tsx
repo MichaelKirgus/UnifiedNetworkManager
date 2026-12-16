@@ -109,7 +109,7 @@ export default function DiagnosticRunDetail() {
             <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Params</h2>
             {/* Persisted params ARE meant to be shown verbatim — audit view, not an
                 error path (brief Step 4). */}
-            <pre className="max-h-64 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+            <pre className="max-h-64 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
               {JSON.stringify(run.params, null, 2)}
             </pre>
           </section>

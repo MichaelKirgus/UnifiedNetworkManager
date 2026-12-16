@@ -291,8 +291,8 @@ export default function DocumentedNetworkImportPage() {
                         </td>
                         <td className="px-2 py-1">{p.vlanId != null ? `V${p.vlanId}` : <span className="text-faint">—</span>}</td>
                         <td className="px-2 py-1">
-                          {p.action === 'create' && <span className="rounded bg-success px-1.5 py-0.5 text-[10px] font-semibold text-success-fg">create</span>}
-                          {p.action === 'update' && <span className="rounded bg-info px-1.5 py-0.5 text-[10px] font-semibold text-info-fg">merge</span>}
+                          {p.action === 'create' && <span className="rounded bg-success px-1.5 py-0.5 text-xs font-semibold text-success-fg">create</span>}
+                          {p.action === 'update' && <span className="rounded bg-info px-1.5 py-0.5 text-xs font-semibold text-info-fg">merge</span>}
                           {p.action === 'skip' && (
                             <span title={p.reason} className="text-faint">skip{p.reason ? ` — ${p.reason}` : ''}</span>
                           )}

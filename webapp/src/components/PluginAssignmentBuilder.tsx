@@ -44,7 +44,7 @@ function SelectedPluginCard({ plugin, onReopen }: { plugin: Plugin; onReopen: ()
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-1.5">
           <span className="truncate text-sm font-medium text-secondary">{plugin.name}</span>
-          <span className="shrink-0 font-mono text-[10px] text-faint">v{plugin.version}</span>
+          <span className="shrink-0 font-mono text-xs text-faint">v{plugin.version}</span>
         </span>
         {plugin.description ? (
           <span className="mt-0.5 line-clamp-1 block text-xs leading-snug text-muted-foreground">{plugin.description}</span>

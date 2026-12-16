@@ -130,24 +130,24 @@ function IpBlock({ row }: { row: DocumentedHost }) {
           <span className={`font-mono text-xs ${ip.version === 'v6' ? 'text-accent-purple-fg' : ''}`}>
             {ip.address}
             {ip.vlanId != null && (
-              <span title={`VLAN ${ip.vlanId}`} className="ml-1 rounded bg-muted px-1 py-0.5 text-[9px] font-semibold text-secondary">
+              <span title={`VLAN ${ip.vlanId}`} className="ml-1 rounded bg-muted px-1 py-0.5 text-xs font-semibold text-secondary">
                 V{ip.vlanId}
               </span>
             )}
           </span>
           {ip.macMismatch && ip.observedMac ? (
-            <span title={`Documented MAC differs — currently observed: ${ip.observedMac}`} className="font-mono text-[10px] font-semibold text-warning-fg">
+            <span title={`Documented MAC differs — currently observed: ${ip.observedMac}`} className="font-mono text-xs font-semibold text-warning-fg">
               ⚠ {ip.mac}
             </span>
           ) : (
-            <span className="font-mono text-[10px] text-faint">{ip.mac ?? 'no MAC'}</span>
+            <span className="font-mono text-xs text-faint">{ip.mac ?? 'no MAC'}</span>
           )}
         </span>
       ))}
       {row.macs.length > 0 && (
         <span
           title={`Additional known MACs of this host — synced from the live inventory (rotated/randomized client MACs): ${row.macs.join(', ')}`}
-          className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-secondary"
+          className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary"
         >
           +{row.macs.length} mac{row.macs.length > 1 ? 's' : ''}
         </span>
@@ -184,7 +184,7 @@ function VlanCell({ row }: { row: DocumentedHost }) {
         <span key={i} className="font-mono text-xs" title={`${l.addr}${l.vlanId != null ? ` — VLAN ${l.vlanId}` : ''}`}>
           <span className="text-faint">{l.addr}</span>{' '}
           {l.vlanId != null ? (
-            <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-semibold text-secondary">V{l.vlanId}</span>
+            <span className="rounded bg-muted px-1 py-0.5 text-xs font-semibold text-secondary">V{l.vlanId}</span>
           ) : (
             <span className="text-faint">—</span>
           )}
@@ -527,7 +527,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
                         className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm hover:bg-muted"
                       >
                         <span className="font-mono">{s.name}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-faint">known host · {s.host.mac}</span>
+                        <span className="shrink-0 font-mono text-xs text-faint">known host · {s.host.mac}</span>
                       </button>
                     ))}
                   </div>
@@ -715,7 +715,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
                       {showHint && (
                         <tr>
                           <td colSpan={6} className="pb-1.5 pt-0.5">
-                            <p className={`text-[11px] ${labelBad ? 'text-danger-fg' : 'text-faint'}`}>
+                            <p className={`text-xs ${labelBad ? 'text-danger-fg' : 'text-faint'}`}>
                               {live && <>Known host — observed as {live.hostname ?? 'unknown'} with MAC {live.mac}. </>}
                               {labelBad && (
                                 <>{addr} cannot live in “{label}” — pick one of the possible networks or clear the field.</>
@@ -1341,7 +1341,7 @@ export default function DocumentedHosts() {
           <div className="leading-tight">
             <span className="font-medium text-foreground">{row.dnsNames[0]}</span>
             {row.dnsNames.length > 1 && (
-              <span title={row.dnsNames.slice(1).join(', ')} className="ml-1 rounded bg-muted px-1 py-0.5 text-[10px] font-semibold text-secondary">
+              <span title={row.dnsNames.slice(1).join(', ')} className="ml-1 rounded bg-muted px-1 py-0.5 text-xs font-semibold text-secondary">
                 +{row.dnsNames.length - 1}
               </span>
             )}
@@ -1350,7 +1350,7 @@ export default function DocumentedHosts() {
                 type="button"
                 title={`${dups.length} documented hosts share this name — click to select them all, then use “Merge selected”`}
                 onClick={() => tableSelection.current?.(dups.map((h) => h.id))}
-                className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg hover:opacity-80"
+                className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-xs font-semibold text-warning-fg hover:opacity-80"
               >
                 <GitMerge className="h-3 w-3" /> {dups.length}
               </button>

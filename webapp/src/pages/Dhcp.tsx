@@ -1002,10 +1002,10 @@ export default function Dhcp() {
         return (
           <span className="flex flex-wrap items-center gap-1">
             {row.status && (
-              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide', row.status === 'bound' ? 'bg-success/20 text-success-fg' : 'bg-muted text-secondary')}>{row.status}</span>
+              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide', row.status === 'bound' ? 'bg-success/20 text-success-fg' : 'bg-muted text-secondary')}>{row.status}</span>
             )}
             {live && (
-              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${new Date(live.expiry).toLocaleString()}` : 'Active DHCP lease'}>
+              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${new Date(live.expiry).toLocaleString()}` : 'Active DHCP lease'}>
                 leased{live.expiry ? ` · exp ${new Date(live.expiry).toLocaleDateString()}` : ''}
               </span>
             )}

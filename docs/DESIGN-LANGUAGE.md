@@ -44,7 +44,12 @@ The December 2026 readability audit found:
    wins depends on stylesheet order, not on your class order.
 6. **12px is the floor.** `text-xs` is the smallest text size in the app;
    `text-[7px]`…`text-[11px]` are deprecated. (Shared `StatusBadge` already
-   complies.)
+   complies.) **Documented exception — dense physical-geometry widgets:**
+   topology canvas nodes (`components/topology/*`) and rack/switch port
+   panels (`VirtualSwitch`, `EnclosureTray`) keep 7–11px labels; their node
+   and port geometry is fixed in design space, so raising type would break
+   the physical proportions. Readability there comes from canvas zoom and
+   `title` tooltips. The floor applies to all other DOM text.
 7. **Text hierarchy colors**: labels use `text-secondary`; help/caption text
    and placeholders use `text-faint` (AA-compliant in every theme since the
    December 2026 token bump). Keep the ladder ordered per theme:
@@ -102,7 +107,8 @@ is deliberately *not* bundled into the readability fix.
 - `bg-background` on a field inside a dialog/card → visible "hole" in dark themes.
 - Bare `border` → Tailwind gray-200 default, off-palette in dark themes.
 - `border-danger` as a border color → that's the pale red *fill* token.
-- `text-[7px]`…`text-[11px]` anywhere → below the 12px floor.
+- `text-[7px]`…`text-[11px]` anywhere → below the 12px floor (exception:
+  dense physical-geometry widgets — topology nodes, rack/switch port panels).
 - 10px `uppercase tracking-wide text-faint` labels → the old RADIUS label
   style; unreadable in every theme. Now `labelStackedCls`.
 - `` `${fieldCls}${err ? ' border-danger-border' : ''}` `` → color-utility race.
@@ -141,14 +147,19 @@ is deliberately *not* bundled into the readability fix.
   swap (Dhcp, Dns), 43 conflicting-geometry shapes fixed in place (incl.
   Settings' `disabled:bg-background` hole and NRT's `border-danger` fill).
   Verification re-scan: zero control holes remain.
+- **P3 batch (61 files, audit §6.3):** the 12px floor enforced — 224
+  sub-12px strings (`text-[7px]`…`text-[11px]`) → `text-xs`. 26 strings in
+  dense physical-geometry widgets (topology canvas nodes, VirtualSwitch /
+  EnclosureTray port panels) are a documented exception (rule 6): zoom and
+  `title` tooltips carry their readability. Re-scan: zero non-exception
+  sub-12px strings remain.
 
 **Pending batches (constants are ready; pages follow — full plan in
 `DESIGN-LANGUAGE-AUDIT.md` §6):**
 
-1. P3 — 12px floor: 229 sub-12px strings in 68 files.
-2. P4 — 87 old-style labels → `labelCls`/`labelStackedCls`.
-3. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
+1. P4 — 87 old-style labels → `labelCls`/`labelStackedCls`.
+2. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
    (consumes the currently-unused button/banner exports).
-4. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
+3. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
    Radius' 4 residual chips.
 5. Border-token 3:1 decision (see deferred item above).

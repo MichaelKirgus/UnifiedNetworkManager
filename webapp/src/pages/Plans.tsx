@@ -237,7 +237,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
           <span className="flex items-center gap-1.5 text-xs" title={`Policy: ${row.schedulePolicy === 'skip' ? 'skip if UNM/plugin is down when due' : 'retry as soon as possible if down when due'}`}>
             <CalendarClock className="h-3.5 w-3.5 shrink-0 text-primary" />
             <span>{fmtTime(row.scheduledAt)}</span>
-            <span className={clsx('rounded border px-1 py-px text-[10px] font-medium', row.schedulePolicy === 'skip' ? 'border-warning-border bg-warning text-warning-fg' : 'border-info-border bg-info text-info-fg')}>
+            <span className={clsx('rounded border px-1 py-px text-xs font-medium', row.schedulePolicy === 'skip' ? 'border-warning-border bg-warning text-warning-fg' : 'border-info-border bg-info text-info-fg')}>
               {row.schedulePolicy === 'skip' ? 'skip if down' : 'retry if down'}
             </span>
           </span>
@@ -478,7 +478,7 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
           )}
           <div>
             <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">Intent inputs</p>
-            <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+            <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
               {Object.keys(plan.intentInputs ?? {}).length > 0
                 ? JSON.stringify(plan.intentInputs, null, 2)
                 : '{}'}
@@ -498,7 +498,7 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
                     <span className="ml-2 text-faint">{deviceName(s.deviceId)} ({pluginName(plan.pluginId)})</span>
                     <StatusBadge status={s.status} />
                   </summary>
-                  <pre className="mt-1.5 max-h-40 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+                  <pre className="mt-1.5 max-h-40 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
                     {JSON.stringify(s.input ?? {}, null, 2)}
                   </pre>
                 </details>

@@ -83,7 +83,7 @@ export default function CredentialPolicies() {
         {!canEdit && (
           <p className="mt-3 text-xs text-faint">
             Editing requires the{' '}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">auth:policies:write</code>{' '}
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">auth:policies:write</code>{' '}
             permission.
           </p>
         )}
@@ -116,7 +116,7 @@ export default function CredentialPolicies() {
         ) : (
           <p className="text-sm text-muted-foreground">
             Viewing overrides requires the{' '}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">users:read</code> permission.
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">users:read</code> permission.
           </p>
         )}
       </div>

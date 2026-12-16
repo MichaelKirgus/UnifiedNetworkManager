@@ -90,7 +90,7 @@ export default function ConsolePage() {
       )}
 
       {/* Footer hint */}
-      <footer className="border-t border-border bg-card px-4 py-1.5 text-[11px] text-faint">
+      <footer className="border-t border-border bg-card px-4 py-1.5 text-xs text-faint">
         Interactive session over the bound SSH credential — input goes straight to the device. Closing this window ends the session.
       </footer>
     </div>

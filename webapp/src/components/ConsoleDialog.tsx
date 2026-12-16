@@ -285,7 +285,7 @@ export function ConsoleDialog({ deviceId, pluginId, context, title, subtitle, on
       defaultSize={{ w: 960, h: 720 }}
       bodyClassName="min-h-0 flex-1 flex flex-col"
       footer={
-        <span className="text-[11px] text-faint">
+        <span className="text-xs text-faint">
           Interactive session over the bound SSH credential — input goes straight to the device. Drag the header to move, pull an edge or corner to resize; close to end the session.
         </span>
       }

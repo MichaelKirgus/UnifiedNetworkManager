@@ -48,7 +48,7 @@ export default function FileBrowserPage() {
       </div>
 
       {/* Footer hint */}
-      <footer className="border-t border-border bg-card px-4 py-1.5 text-[11px] text-faint">
+      <footer className="border-t border-border bg-card px-4 py-1.5 text-xs text-faint">
         All operations are scoped to this location — you cannot navigate outside of it. Closing this window ends the session.
       </footer>
     </div>

@@ -409,7 +409,7 @@ export function FileBrowserDialog({ deviceId, pluginId, context, title, subtitle
       onOpenInWindow={openInWindow}
       defaultSize={{ w: 896, h: 560 }}
       footer={
-        <span className="text-[11px] text-faint">
+        <span className="text-xs text-faint">
           Double-click a folder to open it. Click a file (or the eye icon) to view/edit it. All operations are scoped to this location — you cannot navigate outside of it.
         </span>
       }

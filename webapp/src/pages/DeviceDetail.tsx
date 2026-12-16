@@ -237,7 +237,7 @@ export default function DeviceDetail() {
                 {logExpanded.has(row.id) ? 'Hide details' : `Details (${Object.keys(row.context).length})`}
               </button>
               {logExpanded.has(row.id) && (
-                <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+                <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
                   {JSON.stringify(row.context, null, 2)}
                 </pre>
               )}
@@ -432,7 +432,7 @@ export default function DeviceDetail() {
             <span className="flex items-baseline gap-2">
               <span className="break-all font-mono text-xs text-foreground">{info.value}</span>
               {snapshots.length > 1 && info.pluginName && (
-                <span className="shrink-0 text-[11px] text-faint">via {info.pluginName}</span>
+                <span className="shrink-0 text-xs text-faint">via {info.pluginName}</span>
               )}
             </span>
           ) : (

@@ -1185,7 +1185,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
                 </div>
               </SortableContext>
               <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                <span className="mr-1 text-[11px] font-medium uppercase tracking-wide text-faint">Add:</span>
+                <span className="mr-1 text-xs font-medium uppercase tracking-wide text-faint">Add:</span>
                 {TRIGGER_PALETTE.map((p) => (
                   <PaletteChip key={p.type} zone="triggers" entry={p} onAdd={() => setTriggers((prev) => [...prev, p.make()])} />
                 ))}
@@ -1213,7 +1213,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
                 </div>
               </SortableContext>
               <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
-                <span className="mr-1 text-[11px] font-medium uppercase tracking-wide text-faint">Add:</span>
+                <span className="mr-1 text-xs font-medium uppercase tracking-wide text-faint">Add:</span>
                 {ACTION_PALETTE.map((p) => (
                   <PaletteChip key={p.type} zone="actions" entry={p} onAdd={() => addAction(p.make())} />
                 ))}

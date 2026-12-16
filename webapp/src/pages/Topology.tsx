@@ -326,7 +326,7 @@ function BandNode({ data }: { data: { label: string; color: string } }) {
   return (
     <div className="pointer-events-none flex items-center gap-2" style={{ width: COLS * NODE_W + (COLS - 1) * GAP_X }}>
       <span className="h-3 w-3 rounded-sm" style={{ backgroundColor: data.color }} />
-      <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: data.color }}>
+      <span className="text-xs font-bold uppercase tracking-wider" style={{ color: data.color }}>
         {data.label}
       </span>
     </div>
@@ -1016,7 +1016,7 @@ export default function Topology() {
 
           {/* Hosts net view — cap note (top-N by traffic when the overlay has bytes). */}
           {view === 'hosts' && graph.hostsNetInfo && (
-            <span className="text-[10px] text-muted-foreground" title={graph.hostsNetInfo.rankedByTraffic ? 'Capped to the busiest hosts in the selected window' : `Capped at ${MAX_HOSTS} hosts`}>
+            <span className="text-xs text-muted-foreground" title={graph.hostsNetInfo.rankedByTraffic ? 'Capped to the busiest hosts in the selected window' : `Capped at ${MAX_HOSTS} hosts`}>
               {graph.hostsNetInfo.shownHosts} of {graph.hostsNetInfo.totalHosts} hosts{graph.hostsNetInfo.rankedByTraffic ? ' (top by traffic)' : ''}
             </span>
           )}
@@ -1030,7 +1030,7 @@ export default function Topology() {
           )}
 
           {/* Legend */}
-          <div className="ml-auto flex items-center gap-3 text-[10px] text-muted-foreground">
+          <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
             {view === 'physical' ? (
               <>
                 {(layersQuery.data ?? []).map((l) => (
@@ -1083,7 +1083,7 @@ export default function Topology() {
 
         {/* Overlay hint — window has no flow rows at all (coverage gap). */}
         {noFlowData && (
-          <div className="flex flex-wrap items-center gap-2 text-[10px]">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-md border border-border bg-muted px-2 py-1 text-secondary">
               No flow data in this window — check collectors on the Flows page.
             </span>

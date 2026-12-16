@@ -49,10 +49,10 @@ function backupSections(b: BackupEntry): string[] {
 function SyncStatusChip({ t }: { t: ReplicationTarget }) {
   if (!t.lastSyncAt) return <span className="text-faint">never synced</span>;
   if (t.lastSyncStatus === 'ok') {
-    return <span className="rounded bg-success px-1.5 py-0.5 text-[10px] font-semibold text-success-fg" title={String(t.lastReport?.at ?? '')}>ok</span>;
+    return <span className="rounded bg-success px-1.5 py-0.5 text-xs font-semibold text-success-fg" title={String(t.lastReport?.at ?? '')}>ok</span>;
   }
   return (
-    <span className="rounded bg-danger px-1.5 py-0.5 text-[10px] font-semibold text-danger-fg" title={t.lastError ?? undefined}>
+    <span className="rounded bg-danger px-1.5 py-0.5 text-xs font-semibold text-danger-fg" title={t.lastError ?? undefined}>
       error
     </span>
   );
@@ -157,7 +157,7 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
         </label>        <div>
           <div className="mb-1 flex items-center justify-between">
             <span className="block text-xs font-medium uppercase tracking-wide text-faint" title="Comma-separated backup sections to sync. Empty = all portable sections.">Sections</span>
-            <button type="button" onClick={applyRadiusSlavePreset} className="text-[10px] font-medium text-primary underline-offset-2 hover:underline">
+            <button type="button" onClick={applyRadiusSlavePreset} className="text-xs font-medium text-primary underline-offset-2 hover:underline">
               RADIUS failover slave preset
             </button>
           </div>
@@ -413,7 +413,7 @@ export default function Backups() {
                       <td className="px-2 py-1.5">
                         <span className="flex flex-wrap gap-1">
                           {secs.map((s) => (
-                            <span key={s} className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-secondary">{s}</span>
+                            <span key={s} className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">{s}</span>
                           ))}
                         </span>
                       </td>
@@ -421,7 +421,7 @@ export default function Backups() {
                         {b.source === 'local' ? (
                           b.fileMissing
                             ? <span className="text-danger-fg" title="Metadata exists but the bytes are gone — delete this row to clean up.">bytes missing</span>
-                            : <span className="rounded bg-info px-1.5 py-0.5 text-[10px] font-semibold text-info-fg">local volume</span>
+                            : <span className="rounded bg-info px-1.5 py-0.5 text-xs font-semibold text-info-fg">local volume</span>
                         ) : (
                           <span className="text-secondary" title={b.providerId ?? undefined}>{b.providerName ?? 'unknown provider'}</span>
                         )}
@@ -507,7 +507,7 @@ export default function Backups() {
                     <td className="px-2 py-1.5 font-medium">{t.name}</td>
                     <td className="max-w-[220px] truncate px-2 py-1.5 font-mono" title={t.baseUrl}>{t.baseUrl}</td>
                     <td className="px-2 py-1.5">
-                      <span className={clsx('rounded px-1.5 py-0.5 text-[10px] font-semibold', t.direction === 'push' ? 'bg-info text-info-fg' : 'bg-muted text-secondary')}>{t.direction}</span>
+                      <span className={clsx('rounded px-1.5 py-0.5 text-xs font-semibold', t.direction === 'push' ? 'bg-info text-info-fg' : 'bg-muted text-secondary')}>{t.direction}</span>
                     </td>
                     <td className="whitespace-nowrap px-2 py-1.5">{t.intervalMinutes != null ? `${t.intervalMinutes} min` : <span className="text-faint">manual</span>}</td>
                     <td className="whitespace-nowrap px-2 py-1.5">
@@ -528,7 +528,7 @@ export default function Backups() {
                           <RefreshCw className={clsx('h-3.5 w-3.5', syncingId === t.id && 'animate-spin')} />
                         </button>
                         <button type="button" title="Edit target" onClick={() => setTargetDialog({ open: true, existing: t })} className="rounded p-1 text-secondary hover:bg-muted">
-                          <span className="text-[10px] font-semibold uppercase">edit</span>
+                          <span className="text-xs font-semibold uppercase">edit</span>
                         </button>
                         <button type="button" title="Delete target" onClick={() => { if (window.confirm(`Delete replication target "${t.name}"?`)) deleteTarget.mutate(t.id); }} className="rounded p-1 text-danger-fg hover:bg-muted"><Trash2 className="h-3.5 w-3.5" /></button>
                       </span>

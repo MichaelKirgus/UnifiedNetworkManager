@@ -427,7 +427,7 @@ export default function Automations() {
                   <button key={`${t.source}:${t.id}`} type="button" onClick={() => openFromTemplate(t)} className="rounded-md border border-border bg-muted/30 p-3 text-left hover:border-focus-ring hover:bg-muted/60">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-foreground">{t.name}</span>
-                      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint">{t.sourceName}</span>
+                      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium uppercase tracking-wide text-faint">{t.sourceName}</span>
                     </div>
                     {t.description && <p className="mt-1 line-clamp-3 text-xs text-secondary">{t.description}</p>}
                   </button>

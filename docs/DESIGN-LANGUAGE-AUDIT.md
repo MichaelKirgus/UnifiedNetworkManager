@@ -170,6 +170,25 @@ Diff: 31 files, +175/−158. Gates green: tsc 0 errors · vitest 24/165 · build
 **Leftover hygiene:** two unused style imports introduced by the migration were removed (NRT `fieldErrorCls`,
 Containers both) — verified zero unused imports app-wide.
 
+### 6.3 P3 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+
+**12px floor enforced: 224 sub-12px strings → `text-xs` across 61 files** (re-scan inventory found 250 in 70 files —
+the audit baseline of 229/68 undercounted strings inside `clsx`/template contexts; the re-scan is authoritative).
+Diff: 63 files. Gates green: tsc 0 errors · vitest 24/165 · build OK.
+
+By value: `text-[10px]` ×119-ish, `text-[11px]` ×108-ish, `text-[9px]`, `text-[8px]`, `text-[7px]` — all → `text-xs`
+(compositions kept: `leading-none/tight`, `uppercase`, `tracking-*` ride along untouched).
+
+**Documented exception — 26 strings in dense physical-geometry widgets** (manifest rule 6 now carries the clause):
+
+- `components/topology/*` (20): canvas node labels (HubNode 7–10px incl. SW/AP micro-badges, DeviceNode, HostNode,
+  SegmentNode, RemoteNode, TrafficBadge, TrunkEdge edge tooltip). Node/port geometry is fixed in design space;
+  raising type breaks physical proportions. Readability via canvas zoom + `title` tooltips.
+- `components/VirtualSwitch.tsx` (3) + `components/EnclosureTray.tsx` (3): rack/switch port panels — same rationale.
+
+Page-level UI inside those areas was still raised (Topology.tsx legend/captions ×4, WorldTrafficMap legend card ×1) —
+only strings inside node/port geometry are exempt.
+
 ## 7. Per-file appendix
 
 Verdicts: ✅ applied = manifest constants + zero defects · 🟡 partial = controls present, only consistency debt ·
