@@ -12,8 +12,8 @@
   },
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
-    "axios": "^1.6.0",
-    "nodemailer": "^10.6.2",
+    "axios": "^1.22.0",
+    "nodemailer": "^10.6.5",
     "express": "^5.2.1",
     "cors": "^2.8.5",
     "bonjour-service": "^1.2.1"
