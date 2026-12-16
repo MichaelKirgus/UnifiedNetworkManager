@@ -1,6 +1,6 @@
 {
   "name": "unm-plugin-opnsense",
-  "version": "0.5.0",
+  "version": "0.9.0",
   "license": "EUPL-1.2",
   "private": true,
   "description": "Reference UnifiedNetworkManager plugin for OPNsense firewalls.",
@@ -13,20 +13,26 @@
   },
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
+    "axios": "^1.22.0",
     "bonjour-service": "^1.2.1",
+    "cors": "^2.8.5",
     "express": "^5.2.1",
-    "axios": "^1.20.0",
-    "cors": "^2.8.5"
+    "ssh2": "^1.16.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
-    "@types/express": "^5.0.6",
     "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
-    "@types/node": "^20.10.0",
+    "@types/node": "^26.6.11",
+    "@typescript/typescript6": "^6.0.2",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.14",
-    "typescript": "^5.3.2",
+    "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "ts-node": "^10.9.2"
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.1"
   }
 }

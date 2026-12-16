@@ -1,9 +1,11 @@
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
-import { db } from '../db';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import {db, dbTelemetry} from '../db';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import * as schema from '../db/schema';
+import { resolveDeviceByAddress, resolveDeviceByName } from '../deviceIndex';
+import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
  * Internal, plugin-facing routes.
@@ -561,7 +563,7 @@ export function internalRouter() {
       });
 
       if (rows.length > 0) {
-        await db.insert(schema.pluginLogs).values(rows);
+        await dbTelemetry.insert(schema.pluginLogs).values(rows);
         accepted = rows.length;
       }
       res.status(201).json({ accepted });
@@ -697,7 +699,7 @@ export function internalRouter() {
       }
       const offsetMinutesByDevice = new Map<string, number>();
       if (deviceIdsInBatch.size > 0) {
-        const clockRows = await db.query.deviceTimes.findMany({
+        const clockRows = await dbTelemetry.query.deviceTimes.findMany({
           where: inArray(schema.deviceTimes.deviceId, [...deviceIdsInBatch]),
         });
         for (const c of clockRows) {
@@ -745,7 +747,7 @@ export function internalRouter() {
 
       if (rows.length > 0) {
         // One batched insert; on-conflict-ignore makes re-sent batches harmless.
-        await db.insert(schema.firewallEvents).values(rows).onConflictDoNothing({
+        await dbTelemetry.insert(schema.firewallEvents).values(rows).onConflictDoNothing({
           target: [schema.firewallEvents.deviceId, schema.firewallEvents.pluginId, schema.firewallEvents.vendorEventId],
         });
       }
@@ -754,6 +756,232 @@ export function internalRouter() {
       res.status(201).json({ accepted });
     } catch (error) {
       console.error('Error ingesting firewall events:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // POST /plugin/dns-queries - accept a batch of per-query rows from one plugin's
+  // resolver (OPNsense unbound qstats via GET /api/unbound/overview/search_queries).
+  // Append-only log, same contract as firewall-events: on-conflict-ignore keyed on
+  // the appliance's per-query uuid (vendorEventId), so re-sent batches after a lost
+  // ack are harmless. Growth is bounded by the dnsQueryRetentionDays sweep.
+  // Compact wire keys (DNS volume can be high): u=uuid, t=epoch seconds, c=client
+  // (IP or appliance-resolved hostname — verbatim), d=domain, q=qtype, a=action
+  // (Pass/Block/Drop), s=source, r=rcode, b=blocklist name, x=dnssec status,
+  // m=resolveTimeMs, l=ttl. The appliance's `time` is unix epoch SECONDS (UTC —
+  // no local-clock offset correction needed, unlike firewall events).
+  const MAX_DNS_QUERIES_PER_REQUEST = 5_000;
+  router.post('/plugin/dns-queries', pluginAuth, async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
+    if (!pluginId) {
+      return res.status(400).json({ error: 'pluginId is required' });
+    }
+    const events = Array.isArray(body.events) ? body.events : null;
+    if (!events || events.length === 0) {
+      return res.status(400).json({ error: '"events" array with at least one entry is required' });
+    }
+
+    try {
+      const plugin = await db.query.plugins.findFirst({ where: eq(schema.plugins.id, pluginId) });
+      if (!plugin) {
+        return res.status(400).json({ error: `Unknown plugin id: ${pluginId}` });
+      }
+
+      let accepted = 0;
+      const batch = events.slice(0, MAX_DNS_QUERIES_PER_REQUEST);
+      if (events.length > MAX_DNS_QUERIES_PER_REQUEST) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[dns-queries] plugin ${pluginId} sent ${events.length} rows in one request; ` +
+            `dropping the last ${events.length - MAX_DNS_QUERIES_PER_REQUEST}`
+        );
+      }
+
+      const str = (v: unknown, maxLen = 253): string | null => {
+        if (typeof v !== 'string') return null;
+        const t = v.trim();
+        return t === '' ? null : t.slice(0, maxLen);
+      };
+      const intOrNull = (v: unknown, min: number, max: number): number | null => {
+        const n = typeof v === 'number' ? v : Number(v);
+        return Number.isFinite(n) && n >= min && n <= max ? Math.trunc(n) : null;
+      };
+
+      // One batch always carries ONE device (body.deviceId) — the plugin's push
+      // is per-appliance, so there is no per-row override to resolve.
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+      if (!deviceId) {
+        return res.status(400).json({ error: 'deviceId is required' });
+      }
+
+      const rows = [];
+      for (const e of batch) {
+        if (!e || typeof e !== 'object') continue;
+        const vendorEventId = str(e.u, 128);
+        const tsSec = intOrNull(e.t, 0, 4_102_444_800); // sane epoch-seconds bound (year 2100)
+        if (!vendorEventId || tsSec === null) continue; // unusable row — skip
+
+        const client = str(e.c, 253);
+        let domain = str(e.d, 253);
+        if (!client || !domain) continue;
+        domain = domain.toLowerCase().replace(/\.$/, ''); // matchable form (trailing dot stripped)
+
+        rows.push({
+          id: uuidv4(),
+          pluginId,
+          deviceId,
+          tsMs: tsSec * 1000,
+          client,
+          domain,
+          qtype: str(e.q, 32)?.toUpperCase() ?? null,
+          action: (str(e.a, 16) ?? 'pass').toLowerCase(),
+          source: str(e.s, 32),
+          rcode: str(e.r, 32),
+          blocklist: str(e.b, 128),
+          dnssecStatus: str(e.x, 32),
+          resolveTimeMs: intOrNull(e.m, 0, 600_000),
+          ttl: intOrNull(e.l, 0, 65_535),
+          vendorEventId,
+        });
+      }
+
+      if (rows.length > 0) {
+        // One batched insert; on-conflict-ignore makes re-sent batches harmless.
+        await dbTelemetry.insert(schema.dnsQueryEvents).values(rows).onConflictDoNothing({
+          target: [schema.dnsQueryEvents.deviceId, schema.dnsQueryEvents.pluginId, schema.dnsQueryEvents.vendorEventId],
+        });
+      }
+      accepted = rows.length;
+
+      res.status(201).json({ accepted });
+    } catch (error) {
+      console.error('Error ingesting dns queries:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // POST /plugin/security-events - accept a batch of syslog security-event rows
+  // from the syslog-collector plugin (UDP/TCP 514, RFC5424 + BSD parsing done in
+  // the plugin). Append-only log: rows are inserted with on-conflict-ignore
+  // keyed on vendorEventId (the plugin's stable hash of host+ts+message), so a
+  // re-sent batch after a lost ack is harmless. Growth is bounded by the
+  // security-event retention worker (securityEventRetentionDays).
+  //
+  // Device attribution — per row, in precedence order:
+  //   1. per-row `deviceId` (the plugin knows its own device scope),
+  //   2. top-level `body.deviceId` (the sender's explicit scope),
+  //   3. the packet's SENDER ADDRESS (`senderIp`) via the in-memory device
+  //      index — registered devices first (primary managementAddress +
+  //      secondary IPs), then discovered hosts,
+  //   4. the syslog hostname via the same index.
+  // Steps 3+4 are governed by the `syslogSenderIpAttribution` system setting
+  // (auto | hostname | off). Every lookup hits an in-memory map refreshed on a
+  // 60s timer (deviceIndex.ts) — NO database queries on this path, so ingest
+  // throughput is independent of how huge the known-hosts table gets.
+  router.post('/plugin/security-events', pluginAuth, async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
+    if (!pluginId) {
+      return res.status(400).json({ error: 'pluginId is required' });
+    }
+    const events = Array.isArray(body.events) ? body.events : null;
+    if (!events || events.length === 0) {
+      return res.status(400).json({ error: '"events" array with at least one entry is required' });
+    }
+
+    try {
+      const plugin = await db.query.plugins.findFirst({ where: eq(schema.plugins.id, pluginId) });
+      if (!plugin) {
+        return res.status(400).json({ error: `Unknown plugin id: ${pluginId}` });
+      }
+
+      // Optional top-level device scope (mirrors /plugin/firewall-events): the
+      // sender already knows which device the rows belong to, so address/
+      // hostname resolution is only a fallback for rows it cannot attribute.
+      const topDeviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+
+      // Attribution mode for this batch (short-TTL cached read — no DB round trip).
+      const attributionRaw = await getEffectiveSettingValue('syslogSenderIpAttribution');
+      const attribution =
+        attributionRaw === 'hostname' || attributionRaw === 'off' ? attributionRaw : 'auto';
+
+      let accepted = 0;
+      const maxRows = Number(await getEffectiveSettingValue('securityEventsMaxRowsPerRequest')) || 5_000;
+      const batch = events.slice(0, maxRows);
+      if (events.length > maxRows) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[security-events] plugin ${pluginId} sent ${events.length} rows in one request; ` +
+            `dropping the last ${events.length - maxRows}`
+        );
+      }
+
+      const str = (v: unknown, maxLen = 512): string | null => {
+        if (typeof v !== 'string') return null;
+        const t = v.trim();
+        return t === '' ? null : t.slice(0, maxLen);
+      };
+      const LEVELS = ['debug', 'info', 'warn', 'error'];
+      const levelOf = (v: unknown): string => {
+        const l = typeof v === 'string' ? v.toLowerCase() : '';
+        return LEVELS.includes(l) ? l : 'info';
+      };
+
+      const rows = [];
+      for (const e of batch) {
+        if (!e || typeof e !== 'object') continue;
+        const vendorEventId = str(e.vendorEventId, 128);
+        const message = str(e.message, 4_096);
+        const tsMsRaw = typeof e.tsMs === 'number' ? e.tsMs : Number(e.tsMs);
+        if (!vendorEventId || !message || !Number.isFinite(tsMsRaw)) continue; // unusable row — skip
+
+        const hostname = str(e.hostname, 255) ?? '';
+        const senderIp = str(e.senderIp, 64);
+        // Precedence: per-row deviceId > sender's top-level scope (explicit —
+        // the plugin was handed this device id by the API at poll time) >
+        // packet sender address (auto mode) > hostname inference. Legacy
+        // senders omit body.deviceId/senderIp → behavior unchanged.
+        let rowDeviceId = str(e.deviceId, 128) ?? (topDeviceId || undefined);
+        if (!rowDeviceId && attribution !== 'hostname' && senderIp) {
+          rowDeviceId = resolveDeviceByAddress(senderIp) ?? undefined;
+        }
+        if (!rowDeviceId && attribution !== 'off') {
+          rowDeviceId = hostname ? (resolveDeviceByName(hostname) ?? undefined) : undefined;
+        }
+        rows.push({
+          id: uuidv4(),
+          pluginId,
+          deviceId: rowDeviceId ?? null,
+          tsMs: Math.trunc(tsMsRaw),
+          level: levelOf(e.level),
+          severity: str(e.severity, 32)?.toLowerCase() ?? null,
+          facility: str(e.facility, 64)?.toLowerCase() ?? null,
+          hostname: hostname || null,
+          appname: str(e.appname, 128) ?? null,
+          senderIp,
+          srcIp: str(e.srcIp, 64) ?? null,
+          dstIp: str(e.dstIp, 64) ?? null,
+          message,
+          vendorEventId,
+        });
+      }
+
+      if (rows.length > 0) {
+        // One batched insert; on-conflict-ignore makes re-sent batches harmless.
+        // The conflict target includes tsMs because the table is RANGE(tsMs)-
+        // partitioned and its unique index must carry the partition key —
+        // dedupe semantics are unchanged (vendorEventId hashes host+ts+message,
+        // so a re-sent batch collides on all three columns).
+        await dbTelemetry.insert(schema.securityEvents).values(rows).onConflictDoNothing({
+          target: [schema.securityEvents.pluginId, schema.securityEvents.vendorEventId, schema.securityEvents.tsMs],
+        });
+      }
+      accepted = rows.length;
+
+      res.status(201).json({ accepted });
+    } catch (error) {
+      console.error('Error ingesting security events:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -828,13 +1056,156 @@ export function internalRouter() {
       }
 
       if (rows.length > 0) {
-        await db.insert(schema.hostStates).values(rows);
+        await dbTelemetry.insert(schema.hostStates).values(rows);
       }
       accepted = rows.length;
 
       res.status(201).json({ accepted, walkedAtMs });
     } catch (error) {
       console.error('Error ingesting host states:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // POST /plugin/firewall-sessions - accept one state-table walk's LIVE session
+  // rows from a plugin (OPNsense query_states full walk, RouterOS connection
+  // table). Body: { pluginId, deviceId, rows: [ { id, srcIp, dstIp, srcPort?,
+  // dstPort?, proto?, state?, timeoutSec?, iface?, queue? } ], snapshot?: { id,
+  // chunk, totalChunks } }.
+  // REPLACE-on-push per device: the batch is the device's current snapshot, so
+  // the API deletes the device's previous rows and inserts the new ones in one
+  // transaction. That keeps growth bounded (sum of the plugins' replication
+  // caps) with no retention worker, and a failed push simply leaves the last
+  // good snapshot in place. The API stamps collectedAtMs itself — it is the
+  // freshness signal the UI shows ("collected 42s ago").
+  //
+  // CHUNKED SNAPSHOTS: large tables are pushed as several requests sharing one
+  // `snapshot.id` (the plugin splits its walk into bounded chunks). The first
+  // request for a NEW id replaces the device's previous snapshot (delete+insert
+  // in one transaction); later chunks of the same id only append. Readers may
+  // therefore see a partially-replaced table while a multi-chunk push is in
+  // flight (a few seconds) — acceptable: the alternative (double-buffering)
+  // would double storage for the whole table, and the "Collected" freshness
+  // stamp already signals staleness. A legacy body without `snapshot` behaves
+  // exactly as before: this batch alone is the full snapshot.
+  const MAX_FIREWALL_SESSION_ROWS_PER_REQUEST = 50_000;
+  // Rows per single INSERT statement inside the chunk transaction. Postgres caps
+  // bind parameters at 65,535 per statement and firewallSessions has 12 columns,
+  // so 5k rows × 12 = 60k stays safely under (mirrors workers/flows.ts). A 25k
+  // chunk in ONE statement would hard-fail above ~5.4k rows and spike parse cost.
+  const SESSION_INSERT_BATCH_SIZE = 5_000;
+  // In-flight chunked snapshot per device (deviceId -> snapshotId): lets the
+  // handler tell "first chunk of a new snapshot" (replace) from "continuation
+  // chunk" (append). Lost on an API restart — harmless, because every walk
+  // pushes under a FRESH snapshot id, so the worst case is a partial table
+  // until the next walk replaces it.
+  const inFlightSessionSnapshots = new Map<string, string>();
+  router.post('/plugin/firewall-sessions', pluginAuth, async (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    const pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
+    if (!pluginId) {
+      return res.status(400).json({ error: 'pluginId is required' });
+    }
+    const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+    if (!deviceId) {
+      return res.status(400).json({ error: 'deviceId is required' });
+    }
+    const rowsIn = Array.isArray(body.rows) ? body.rows : null;
+    if (!rowsIn) {
+      return res.status(400).json({ error: '"rows" array is required' });
+    }
+    // Optional chunked-snapshot descriptor (see route comment above). `chunk` /
+    // `totalChunks` are informational only — the handler keys off the id.
+    const snapIn = body.snapshot && typeof body.snapshot === 'object' ? (body.snapshot as Record<string, unknown>) : null;
+    const snapshotId = snapIn !== null && typeof snapIn.id === 'string' && snapIn.id.trim() !== '' ? snapIn.id.trim().slice(0, 128) : null;
+    if (snapIn !== null && snapshotId === null) {
+      return res.status(400).json({ error: 'snapshot.id is required when snapshot is present' });
+    }
+    if (rowsIn.length === 0 && snapshotId === null) {
+      return res.status(400).json({ error: '"rows" array with at least one entry is required' });
+    }
+
+    try {
+      const plugin = await db.query.plugins.findFirst({ where: eq(schema.plugins.id, pluginId) });
+      if (!plugin) {
+        return res.status(400).json({ error: `Unknown plugin id: ${pluginId}` });
+      }
+
+      let accepted = 0;
+      const batch = rowsIn.slice(0, MAX_FIREWALL_SESSION_ROWS_PER_REQUEST);
+      if (rowsIn.length > MAX_FIREWALL_SESSION_ROWS_PER_REQUEST) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[firewall-sessions] plugin ${pluginId} sent ${rowsIn.length} rows in one request; ` +
+            `dropping the last ${rowsIn.length - MAX_FIREWALL_SESSION_ROWS_PER_REQUEST}`
+        );
+      }
+
+      const str = (v: unknown, maxLen: number): string | null => {
+        if (typeof v !== 'string') return null;
+        const s = v.trim();
+        return s === '' || s.length > maxLen ? null : s;
+      };
+      const portInt = (v: unknown): number | null => {
+        if (typeof v === 'boolean' || v === null) return null;
+        const n = typeof v === 'number' ? v : Number(v);
+        return Number.isFinite(n) && n >= 0 && n <= 65535 ? Math.trunc(n) : null;
+      };
+
+      // One timestamp for the WHOLE snapshot — every row of a push shares it,
+      // so "rows of device X" always read as one consistent moment.
+      const collectedAtMs = Date.now();
+      const rows: typeof schema.firewallSessions.$inferInsert[] = [];
+      for (const r of batch) {
+        if (!r || typeof r !== 'object') continue;
+        const srcIp = str(r.srcIp, 64) ?? '';
+        const dstIp = str(r.dstIp, 64) ?? '';
+        if (srcIp === '' && dstIp === '') continue; // unusable row — skip
+        rows.push({
+          id: typeof r.id === 'string' && r.id.trim() !== '' ? r.id.trim().slice(0, 128) : uuidv4(),
+          pluginId,
+          deviceId,
+          collectedAtMs,
+          srcIp,
+          dstIp,
+          srcPort: portInt(r.srcPort),
+          dstPort: portInt(r.dstPort),
+          proto: str(r.proto, 16) ?? null,
+          state: str(r.state, 32) ?? '',
+          timeoutSec: portInt(r.timeoutSec),
+          iface: str(r.iface, 64) ?? null,
+          queue: str(r.queue, 64) ?? null,
+        });
+      }
+
+      // A NEW snapshot (first chunk of an id not currently in flight for this
+      // device, or a legacy push without `snapshot`) replaces the device's
+      // previous rows; continuation chunks only append. One transaction either
+      // way, so a reader never sees delete-without-insert.
+      const isSnapshotStart = snapshotId === null || inFlightSessionSnapshots.get(deviceId) !== snapshotId;
+      if (rows.length > 0 || isSnapshotStart) {
+        await dbTelemetry.transaction(async (tx) => {
+          if (isSnapshotStart) {
+            await tx.delete(schema.firewallSessions).where(eq(schema.firewallSessions.deviceId, deviceId));
+          }
+          // Sub-batched inserts: one multi-row INSERT per SESSION_INSERT_BATCH_SIZE
+          // rows. A 25k chunk in a single statement would exceed Postgres's
+          // 65,535 bind-parameter limit (12 columns × rows) and spike parse cost —
+          // same pattern as workers/flows.ts.
+          for (let i = 0; i < rows.length; i += SESSION_INSERT_BATCH_SIZE) {
+            await tx.insert(schema.firewallSessions).values(rows.slice(i, i + SESSION_INSERT_BATCH_SIZE));
+          }
+        });
+      }
+      // Track the in-flight chunked snapshot; a legacy push is authoritative and
+      // resets the device's entry.
+      if (snapshotId !== null) inFlightSessionSnapshots.set(deviceId, snapshotId);
+      else inFlightSessionSnapshots.delete(deviceId);
+      accepted = rows.length;
+
+      res.status(201).json({ accepted, collectedAtMs });
+    } catch (error) {
+      console.error('Error ingesting firewall sessions:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -1208,6 +1579,52 @@ export function internalRouter() {
     } catch (error) {
       console.error('Error deleting plugin state:', error);
       res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // POST /plugin/webfetch — brokered outbound web fetch for plugins.
+  //
+  // UNM's egress invariant: neither the API container nor any plugin opens
+  // outbound internet connections directly (enterprise deployments route all
+  // egress through a proxy, or the API segment has no internet at all). This
+  // route lets device plugins download what they need — firmware images,
+  // release feeds — by asking the web-fetch plugin (capability `webFetch`) to
+  // do the hop. Provider resolution + proxy/timeout settings are identical to
+  // the GeoIP/OSV workers (see ../webFetchBroker.ts). The response mirrors the
+  // web-fetch plugin's own /fetch contract: raw octet-stream body with metadata
+  // in x-webfetch-* headers, so SDK clients can treat both paths uniformly.
+  router.post('/plugin/webfetch', pluginAuth, async (req: Request, res: Response) => {
+    const { fetchViaWebFetch, resolveWebFetchProvider } = await import('../webFetchBroker');
+    const { getEffectiveValues } = await import('../systemSettings');
+
+    const body = req.body ?? {};
+    const url = typeof body.url === 'string' ? body.url.trim() : '';
+    if (!/^https?:\/\//i.test(url)) {
+      return res.status(400).json({ error: 'url must be an absolute http(s) URL' });
+    }
+
+    try {
+      const provider = await resolveWebFetchProvider();
+      if (!provider) {
+        return res.status(503).json({ error: 'No web-fetch plugin is registered/online — start the web-fetch-plugin service (or another plugin with capability `webFetch`)' });
+      }
+
+      const values = await getEffectiveValues();
+      const proxyUrl = String(body.proxyUrl ?? '').trim() || String(values.webFetchProxyUrl ?? '').trim() || undefined;
+      const timeoutMs = Number(body.timeoutMs) > 0 ? Math.min(Number(body.timeoutMs), 3_600_000) : (Number(values.webFetchTimeoutMs) || 120_000);
+      const maxBytes = Number(body.maxBytes) > 0 ? Math.min(Number(body.maxBytes), 2_147_483_648) : undefined;
+
+      const { bytes, result } = await fetchViaWebFetch(provider, { url, proxyUrl, timeoutMs, maxBytes, headers: body.headers });
+      res.status(200);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('x-webfetch-status', String(result.status));
+      res.setHeader('x-webfetch-content-type', result.contentType);
+      res.setHeader('x-webfetch-size-bytes', String(result.sizeBytes));
+      return res.send(bytes);
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error(`[webfetch] brokered fetch for ${url} failed:`, (error as Error).message);
+      return res.status(502).json({ error: `Web fetch failed: ${(error as Error).message}` });
     }
   });
 

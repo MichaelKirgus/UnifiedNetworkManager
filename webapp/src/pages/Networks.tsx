@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Globe } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
+import { LoadingBar } from '../components/LoadingBar';
 import { DeviceChip } from '../components/DeviceChip';
 import { IpGroupChips } from '../components/IpGroups';
 import { formatBytes } from '../components/formatMetric';
@@ -270,7 +271,13 @@ export default function Networks() {
       }
     >
 
-      {networksQuery.isLoading && <p className="text-sm text-muted-foreground">Loading networks...</p>}
+      {/* Initial-load indicator (Flows pattern) — the table below is gated on
+          `networksQuery.data`, so this is the only thing shown pre-fetch. */}
+      {networksQuery.isLoading && (
+        <div className="mb-3 shrink-0">
+          <LoadingBar label="Loading networks…" />
+        </div>
+      )}
       {networksQuery.isError && (
         <p className="text-sm text-danger-fg">Failed to load networks: {(networksQuery.error as Error).message}</p>
       )}

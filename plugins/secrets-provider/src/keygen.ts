@@ -49,6 +49,17 @@ export function generateTunnelPsk(): { psk: string } {
 }
 
 /**
+ * Generates a shared pre-shared key for WireGuard tunnels. WireGuard PSKs are
+ * base64-encoded 256-bit (32-byte) values — the same format as the keypairs —
+ * NOT the hex strings IPsec/swanctl uses, so this is a distinct generator.
+ * Returns 44-char base64, the format OPNsense's wireguard peer `psk` field
+ * (and wireguard-go) expects.
+ */
+export function generateWireguardPsk(): { psk: string } {
+  return { psk: crypto.randomBytes(32).toString('base64') };
+}
+
+/**
  * Generates a self-signed CA + one leaf certificate/key signed by it — the
  * bundle an OpenVPN site-to-site instance needs (`ca`, `cert`, `key` PEMs).
  *
@@ -198,6 +209,7 @@ export interface GeneratableType {
 export const GENERATABLE_TYPES: Record<string, GeneratableType> = {
   wireguardKeyPair: { type: 'wireguardKeyPair', generate: () => generateWireguardKeyPair() },
   tunnelPsk: { type: 'tunnelPsk', generate: () => generateTunnelPsk() },
+  wireguardPsk: { type: 'wireguardPsk', generate: () => generateWireguardPsk() },
   openvpnProfile: { type: 'openvpnProfile', generate: (fields) => generateOpenvpnProfile(fields) },
   // Context fields (username, passphrase) are preserved across regeneration —
   // only the key material itself is re-rolled.

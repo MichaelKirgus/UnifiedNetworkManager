@@ -1,0 +1,59 @@
+# UNM generic-ssh parser fixture — nftables ruleset covering the full matrix.
+# Applied inside an isolated container netns; captured via `nft -j list ruleset`.
+# Cases: accept/drop/reject verdicts, tcp/udp/icmp, saddr/daddr, dport single+range,
+# counter, comment (UNM-FW: + plain), inet+ip families, nat chains (dnat/snat/masquerade),
+# custom non-hook chain (skip), ufw-named chain (skip), ct/iif/log unknown matches (ignore).
+
+table inet unmfix {
+	chain input {
+		type filter hook input priority 0; policy drop;
+		ct state established,related accept comment "UNM-FW:established"
+		iif lo accept
+		tcp dport 22 counter accept comment "UNM-FW:ssh"
+		ip saddr 192.168.1.0/24 tcp dport 443-445 counter accept comment "UNM-FW:lan-https"
+		udp dport 51820 accept
+		icmp type echo-request accept
+		ip saddr 10.0.0.5 drop comment "UNM-FW:blocked-host"
+		tcp dport 3306 reject with tcp reset comment "UNM-FW:mysql-reject"
+		log prefix "UNM-DROP" limit rate 10/second drop
+	}
+	chain forward {
+		type filter hook forward priority 0; policy accept;
+		tcp dport 80 accept
+		tcp dport 9999 accept comment "UNM-FW:spaced comment here"
+	}
+	chain output {
+		type filter hook output priority 0; policy accept;
+		accept
+	}
+	chain unm_custom {
+		tcp dport 9999 accept
+	}
+	chain ufw-before-input {
+		accept
+	}
+}
+
+table ip unmfixv4 {
+	chain input {
+		type filter hook input priority 0; policy accept;
+		ip saddr 172.16.0.0/16 udp dport 53 accept comment "UNM-FW:v4-dns"
+	}
+}
+
+table inet unmnat {
+	chain prerouting {
+		type nat hook prerouting priority 0; policy accept;
+		tcp dport 8080 dnat ip to 192.168.1.10:80 comment "UNM-FW:web-forward"
+		udp dport 51820 dnat ip to 192.168.1.20:51820
+	}
+	chain postrouting {
+		type nat hook postrouting priority 0; policy accept;
+		ip saddr 192.168.1.0/24 masquerade comment "UNM-FW:lan-masq"
+		ip saddr 10.10.0.0/24 snat to 203.0.113.5
+	}
+	chain output {
+		type nat hook output priority 0; policy accept;
+		meta l4proto tcp ip daddr 192.168.5.0/24 dnat ip to 192.168.1.30:443
+	}
+}

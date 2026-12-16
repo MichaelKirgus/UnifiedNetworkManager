@@ -389,10 +389,11 @@ describe('evaluateMetricCondition', () => {
 // ── Scope matching ───────────────────────────────────────────────────────────
 
 describe('scopeMatchesDevice', () => {
-  const dev = (over: Partial<{ id: string; siteId: string | null; tags: string[] | null }> = {}) => ({
+  const dev = (over: Partial<{ id: string; siteId: string | null; tags: string[] | null; groupId: string | null }> = {}) => ({
     id: over.id ?? 'd1',
     siteId: over.siteId !== undefined ? over.siteId : 's1',
     tags: over.tags !== undefined ? over.tags : ['edge'],
+    groupId: over.groupId !== undefined ? over.groupId : null,
   });
 
   it('empty or absent scope matches everything', () => {
@@ -418,6 +419,29 @@ describe('scopeMatchesDevice', () => {
     expect(scopeMatchesDevice({ siteIds: ['s1'], tags: ['edge'] }, bare)).toBe(false);
     expect(scopeMatchesDevice({ deviceIds: ['d2'] }, bare)).toBe(true);
   });
+
+  it('matches by device group membership (OR semantics)', () => {
+    const member = dev({ id: 'd3', groupId: 'g1' });
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, member)).toBe(true);
+    expect(scopeMatchesDevice({ groupIds: ['g2'] }, member)).toBe(false);
+    // group matches even when site/tag/id do not
+    expect(scopeMatchesDevice({ siteIds: ['other'], tags: ['core'], groupIds: ['g1'] }, member)).toBe(true);
+    // union with other dimensions still works
+    expect(scopeMatchesDevice({ siteIds: ['s1'], groupIds: ['g1'] }, member)).toBe(true);
+  });
+
+  it('does not match when device has no group and scope lists one', () => {
+    const noGroup = dev({ id: 'd4', groupId: null });
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, noGroup)).toBe(false);
+  });
+
+  it('groupIds-only scope is not treated as empty', () => {
+    // empty scope = all; groupIds=[g1] must NOT match a device outside g1
+    const member = dev({ id: 'd5', groupId: 'g1' });
+    const outsider = dev({ id: 'd6', groupId: 'g2' });
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, member)).toBe(true);
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, outsider)).toBe(false);
+  });
 });
 
 // ── Template rendering ───────────────────────────────────────────────────────
@@ -426,13 +450,13 @@ describe('renderTemplate / templateVarsFor', () => {
   it('substitutes known tokens and leaves unknown ones literal', () => {
     const vars = templateVarsFor('Nightly check', {
       triggerType: 'metric',
-      device: { name: 'GWBN01', address: '192.168.1.1' },
+      device: { name: 'router-01', address: '192.168.1.1' },
       metricKey: 'cpu.load',
       metricValue: 97,
       firedAtIso: '2026-10-18T12:00:00Z',
     });
     const out = renderTemplate('{{device.name}} at {{metric.value}}% ({{automation.name}}, {{trigger.type}}) — {{run.at}} [{{unknown.token}}]', vars);
-    expect(out).toBe('GWBN01 at 97% (Nightly check, metric) — 2026-10-18T12:00:00Z [{{unknown.token}}]');
+    expect(out).toBe('router-01 at 97% (Nightly check, metric) — 2026-10-18T12:00:00Z [{{unknown.token}}]');
   });
 
   it('omits device/metric/log tokens when the context has none', () => {

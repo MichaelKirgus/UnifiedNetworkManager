@@ -8,7 +8,7 @@ import { GripVertical, Trash2, Workflow } from 'lucide-react';
 import {
   api, ApiError, Automation, AutomationActionBlock, AutomationDraft, AutomationNotificationSeverity, AutomationScheduleSpec, AutomationTriggerBlock,
   AUTOMATION_NOTIFICATION_SEVERITIES, BACKUP_PRESETS, CatalogEntry, DEVICE_STATUSES, DeviceStatusValue, FLOW_CLASSES, FLOW_DIRECTIONS,
-  FlowClassValue, FlowDirectionValue, InputSchema, LOG_LEVELS, LogLevel, METRIC_COMPARATORS, MetricComparator, Plugin, Site,
+  FLOW_SECURITY_FINDING_KINDS, FlowClassValue, FlowDirectionValue, FlowSecurityFindingKind, InputSchema, LOG_LEVELS, LogLevel, METRIC_COMPARATORS, MetricComparator, Plugin, Site,
 } from '../api/client';
 import { DialogShell } from '../components/DialogShell';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
@@ -42,9 +42,24 @@ function newContainerLogTrigger(): AutomationTriggerBlock {
 function newUpdateTrigger(): AutomationTriggerBlock {
   return { id: newId('t'), type: 'updateAvailable', condition: 'available' };
 }
+function newSecurityFindingTrigger(): AutomationTriggerBlock {
+  return { id: newId('t'), type: 'securityFinding' };
+}
+
+/** True when a DeviceScope carries any narrowing (site / tag / explicit ids). */
+function scopeHasContent(s?: { siteIds?: string[]; tags?: string[]; deviceIds?: string[] }): boolean {
+  return Boolean(s && ((s.siteIds?.length ?? 0) > 0 || (s.tags?.length ?? 0) > 0 || (s.deviceIds?.length ?? 0) > 0));
+}
+
+/** True when an intent action targets EVERY device assigned to its plugin — no explicit ids and an empty scope (the engine's "all devices" mode, incl. future assignments). */
+function intentTargetsAll(a: Extract<AutomationActionBlock, { type: 'intent' }>): boolean {
+  return a.devices.all === true || ((a.devices.deviceIds ?? []).length === 0 && !scopeHasContent(a.devices.scope));
+}
 
 function newIntentAction(): AutomationActionBlock {
-  return { id: newId('a'), type: 'intent', pluginId: '', actionId: '', devices: { deviceIds: [] }, input: {} };
+  // Default to "all devices of this plugin" — fleet-wide rules (e.g. the daily
+  // config-backup templates) must not force per-device checkbox selection.
+  return { id: newId('a'), type: 'intent', pluginId: '', actionId: '', devices: { all: true }, input: {} };
 }
 function newWebhookAction(): AutomationActionBlock {
   return { id: newId('a'), type: 'webhook', url: '', method: 'POST' };
@@ -124,6 +139,12 @@ function validateDraft(draft: AutomationDraft): string[] {
         }
         break;
       }
+      case 'securityFinding': {
+        if (t.kinds !== undefined && t.kinds.length > 0 && !t.kinds.every((k) => FLOW_SECURITY_FINDING_KINDS.includes(k))) {
+          errors.push(`${where}: unknown finding kind`);
+        }
+        break;
+      }
     }
   }
   if (draft.actions.length === 0) errors.push('Add at least one action');
@@ -135,7 +156,9 @@ function validateDraft(draft: AutomationDraft): string[] {
         if (a.resolveFromTrigger !== 'update') {
           if (!a.pluginId) errors.push(`${where}: pick a plugin`);
           else if (!a.actionId) errors.push(`${where}: pick an action`);
-          else if ((a.devices.deviceIds ?? []).length === 0) errors.push(`${where}: select at least one device`);
+          // "All devices" mode (empty scope, no explicit ids) is valid — the engine
+          // targets every assigned device and skips as a no-op when none exist yet.
+          else if ((a.devices.deviceIds ?? []).length === 0 && !intentTargetsAll(a) && !scopeHasContent(a.devices.scope)) errors.push(`${where}: select at least one device or enable "all devices"`);
         }
         break;
       }
@@ -186,15 +209,23 @@ function reorderByIds<T extends { id: string }>(list: T[], activeId: string, ove
 }
 
 /** Collapsible optional device-scope editor (sites / tags / explicit ids). */
-function ScopeEditor({ scope, onChange }: { scope?: { siteIds?: string[]; tags?: string[]; deviceIds?: string[] }; onChange: (scope: { siteIds?: string[]; tags?: string[]; deviceIds?: string[] }) => void }) {
+function ScopeEditor({ scope, onChange }: { scope?: { siteIds?: string[]; tags?: string[]; deviceIds?: string[]; groupIds?: string[] }; onChange: (scope: { siteIds?: string[]; tags?: string[]; deviceIds?: string[]; groupIds?: string[] }) => void }) {
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: () => api.sites() });
   const sites: Site[] = useMemo(() => sitesQuery.data ?? [], [sitesQuery.data]);
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: () => api.groups() });
+  const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const siteIds = scope?.siteIds ?? [];
+  const groupIds = scope?.groupIds ?? [];
   const tagsText = (scope?.tags ?? []).join(', ');
 
   function toggleSite(id: string) {
     const next = siteIds.includes(id) ? siteIds.filter((s) => s !== id) : [...siteIds, id];
     onChange({ ...scope, siteIds: next.length ? next : undefined });
+  }
+
+  function toggleGroup(id: string) {
+    const next = groupIds.includes(id) ? groupIds.filter((g) => g !== id) : [...groupIds, id];
+    onChange({ ...scope, groupIds: next.length ? next : undefined });
   }
 
   return (
@@ -208,6 +239,19 @@ function ScopeEditor({ scope, onChange }: { scope?: { siteIds?: string[]; tags?:
               <label key={s.id} className="flex items-center gap-1.5">
                 <input type="checkbox" checked={siteIds.includes(s.id)} onChange={() => toggleSite(s.id)} />
                 {s.name}
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+      {groups.length > 0 && (
+        <div className="mt-2">
+          <span className={labelCls}>Device groups</span>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            {groups.map((g) => (
+              <label key={g.id} className="flex items-center gap-1.5" title={g.description ?? undefined}>
+                <input type="checkbox" checked={groupIds.includes(g.id)} onChange={() => toggleGroup(g.id)} />
+                {g.name} <span className="text-xs text-faint">({g.memberCount})</span>
               </label>
             ))}
           </div>
@@ -389,9 +433,10 @@ function LogTriggerEditor({ block, onChange, plugins }: { block: Extract<Automat
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Source</span>
-        <select className={inputCls} value={block.source} onChange={(e) => { const source = e.target.value as 'plugin' | 'firewall'; setTestResult(null); onChange({ ...block, source, pluginId: source === 'firewall' ? undefined : block.pluginId }); }}>
+        <select className={inputCls} value={block.source} onChange={(e) => { const source = e.target.value as 'plugin' | 'firewall' | 'security'; setTestResult(null); onChange({ ...block, source, pluginId: source === 'plugin' ? block.pluginId : undefined }); }}>
           <option value="plugin">Plugin logs</option>
           <option value="firewall">Firewall events</option>
+          <option value="security">Security events (syslog)</option>
         </select>
       </div>
       {block.source === 'plugin' && (
@@ -500,6 +545,45 @@ function FlowTriggerEditor({ block, onChange }: { block: Extract<AutomationTrigg
         <span className={labelCls}>Sustained for (seconds)</span>
         <input type="number" min={0} className={inputCls} value={block.durationSec ?? 0} onChange={(e) => onChange({ ...block, durationSec: Math.max(0, Number(e.target.value) || 0) })} />
         <p className={hintCls}>0 = fire immediately; &gt;0 requires the condition to hold continuously for that long.</p>
+      </div>
+      <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
+    </div>
+  );
+}
+
+/** Human labels for the flow security finding kinds. */
+const FINDING_KIND_LABEL: Record<FlowSecurityFindingKind, string> = {
+  'new-destination': 'New internet destination',
+  'port-scan': 'Port scan',
+  'egress-baseline': 'Egress baseline breach',
+  beacon: 'Beaconing (C2 check-in)',
+  'ioc-hit': 'Threat-intel IOC hit',
+  'dns-ioc-hit': 'Threat-intel DNS domain hit',
+  dga: 'DGA-like DNS domain',
+  'dns-tunnel': 'DNS tunneling',
+  'log-rule': 'Log rule match',
+};
+
+function SecurityFindingTriggerEditor({ block, onChange }: { block: Extract<AutomationTriggerBlock, { type: 'securityFinding' }>; onChange: (b: AutomationTriggerBlock) => void }) {
+  const toggleKind = (k: FlowSecurityFindingKind) => {
+    const cur = block.kinds ?? [];
+    const next = cur.includes(k) ? cur.filter((x) => x !== k) : [...cur, k];
+    // Empty or all-selected both mean "every kind" — store undefined for both.
+    onChange({ ...block, kinds: next.length === 0 || next.length === FLOW_SECURITY_FINDING_KINDS.length ? undefined : next });
+  };
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div>
+        <span className={labelCls}>Finding kinds</span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1">
+          {FLOW_SECURITY_FINDING_KINDS.map((k) => (
+            <label key={k} className="flex cursor-pointer items-center gap-1.5 text-sm">
+              <input type="checkbox" checked={(block.kinds ?? []).includes(k)} onChange={() => toggleKind(k)} />
+              {FINDING_KIND_LABEL[k]}
+            </label>
+          ))}
+        </div>
+        <p className={hintCls}>Nothing (or all) selected = every kind. Fires on NEW open findings only — the first run seeds a watermark and never replays history.</p>
       </div>
       <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
     </div>
@@ -644,6 +728,7 @@ function IntentActionEditor({ block, onChange, plugins }: { block: Extract<Autom
     [devicesQuery.data, block.pluginId],
   );
   const selectedIds = block.devices.deviceIds ?? [];
+  const isAll = intentTargetsAll(block);
 
   function toggleDevice(id: string) {
     const next = selectedIds.includes(id) ? selectedIds.filter((d) => d !== id) : [...selectedIds, id];
@@ -656,7 +741,7 @@ function IntentActionEditor({ block, onChange, plugins }: { block: Extract<Autom
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Plugin</span>
-        <select className={`${inputCls} disabled:opacity-50`} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined, actionId: '', input: {}, devices: { deviceIds: [] } })} disabled={fromTrigger}>
+        <select className={`${inputCls} disabled:opacity-50`} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined, actionId: '', input: {}, devices: { all: true } })} disabled={fromTrigger}>
           <option value="" disabled>Select a plugin</option>
           {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
@@ -689,18 +774,28 @@ function IntentActionEditor({ block, onChange, plugins }: { block: Extract<Autom
         <span className={labelCls}>Target devices ({eligibleDevices.length} with this plugin)</span>
         {fromTrigger ? (
           <p className={hintCls}>Ignored in trigger-resolved mode — the firing row's own device is always the target.</p>
-        ) : eligibleDevices.length === 0 ? (
-          <p className={hintCls}>{block.pluginId ? 'No device has this plugin assigned yet.' : 'Pick a plugin first.'}</p>
         ) : (
-          <div className="max-h-40 overflow-y-auto rounded-md border border-border p-2">
-            {eligibleDevices.map((d) => (
-              <label key={d.id} className="flex items-center gap-2 py-0.5 text-sm">
-                <input type="checkbox" checked={selectedIds.includes(d.id)} onChange={() => toggleDevice(d.id)} />
-                <span>{d.name}</span>
-                <span className="text-xs text-faint">{d.managementAddress}</span>
-              </label>
-            ))}
-          </div>
+          <>
+            <label className="mb-2 flex items-center gap-2 text-sm text-secondary">
+              <input type="checkbox" checked={isAll} onChange={(e) => onChange({ ...block, devices: e.target.checked ? { all: true } : { deviceIds: [] } })} />
+              All devices with this plugin (incl. future assignments)
+            </label>
+            {isAll ? (
+              <p className={hintCls}>Targets every device currently assigned to this plugin plus any assigned later — no per-device selection needed.</p>
+            ) : eligibleDevices.length === 0 ? (
+              <p className={hintCls}>{block.pluginId ? 'No device has this plugin assigned yet.' : 'Pick a plugin first.'}</p>
+            ) : (
+              <div className="max-h-40 overflow-y-auto rounded-md border border-border p-2">
+                {eligibleDevices.map((d) => (
+                  <label key={d.id} className="flex items-center gap-2 py-0.5 text-sm">
+                    <input type="checkbox" checked={selectedIds.includes(d.id)} onChange={() => toggleDevice(d.id)} />
+                    <span>{d.name}</span>
+                    <span className="text-xs text-faint">{d.managementAddress}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </div>
       <div className="flex items-center gap-4 sm:col-span-2">
@@ -777,9 +872,10 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Operation</span>
-        <select className={inputCls} value={block.kind} onChange={(e) => { const kind = e.target.value as 'backup' | 'replicationSync'; onChange({ ...block, kind, preset: kind === 'backup' ? (block.preset ?? 'config') : undefined, targetId: kind === 'replicationSync' ? block.targetId : undefined }); }}>
+        <select className={inputCls} value={block.kind} onChange={(e) => { const kind = e.target.value as 'backup' | 'replicationSync' | 'retentionSweep'; onChange({ ...block, kind, preset: kind === 'backup' ? (block.preset ?? 'config') : undefined, targetId: kind === 'replicationSync' ? block.targetId : undefined }); }}>
           <option value="backup">Backup UNM database</option>
           <option value="replicationSync">Replication sync push</option>
+          <option value="retentionSweep">File retention sweep</option>
         </select>
       </div>
       {block.kind === 'backup' && (
@@ -792,6 +888,9 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
           </div>
           <p className="sm:col-span-2 text-xs text-faint">Stored on the local volume (same path as the auto-backup worker).</p>
         </>
+      )}
+      {block.kind === 'retentionSweep' && (
+        <p className="sm:col-span-2 text-xs text-faint">Deletes file-repo files that violate an enabled retention policy (age / per-device count). Files without a policy are kept forever.</p>
       )}
       {block.kind === 'replicationSync' && (
         <div>
@@ -808,7 +907,7 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
 
 // ── Block cards ───────────────────────────────────────────────────────────────
 
-const TRIGGER_LABEL: Record<AutomationTriggerBlock['type'], string> = { schedule: 'Schedule', metric: 'Metric condition', log: 'Log pattern', deviceStatus: 'Device status', flow: 'Flow traffic', containerLog: 'Container log', updateAvailable: 'Update available' };
+const TRIGGER_LABEL: Record<AutomationTriggerBlock['type'], string> = { schedule: 'Schedule', metric: 'Metric condition', log: 'Log pattern', deviceStatus: 'Device status', flow: 'Flow traffic', containerLog: 'Container log', updateAvailable: 'Update available', securityFinding: 'Security finding' };
 const ACTION_LABEL: Record<AutomationActionBlock['type'], string> = { intent: 'Run plan (intent)', webhook: 'Webhook', notification: 'Notification', internal: 'Internal operation' };
 
 /** Drop-zone ids for the two canvas columns. */
@@ -822,6 +921,7 @@ const TRIGGER_PALETTE: Array<{ type: AutomationTriggerBlock['type']; label: stri
   { type: 'log', label: 'Log pattern', make: newLogTrigger },
   { type: 'deviceStatus', label: 'Device status', make: newDeviceStatusTrigger },
   { type: 'flow', label: 'Flow traffic', make: newFlowTrigger },
+  { type: 'securityFinding', label: 'Security finding', make: newSecurityFindingTrigger },
   { type: 'containerLog', label: 'Container log', make: newContainerLogTrigger },
   { type: 'updateAvailable', label: 'Update available', make: newUpdateTrigger },
 ];
@@ -1079,6 +1179,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
                       {t.type === 'log' && <LogTriggerEditor block={t} onChange={setTrigger} plugins={plugins} />}
                       {t.type === 'deviceStatus' && <DeviceStatusTriggerEditor block={t} onChange={setTrigger} />}
                       {t.type === 'flow' && <FlowTriggerEditor block={t} onChange={setTrigger} />}
+                      {t.type === 'securityFinding' && <SecurityFindingTriggerEditor block={t} onChange={setTrigger} />}
                       {t.type === 'containerLog' && <ContainerLogTriggerEditor block={t} onChange={setTrigger} plugins={plugins} />}
                       {t.type === 'updateAvailable' && <UpdateTriggerEditor block={t} onChange={setTrigger} plugins={plugins} />}
                     </SortableBlock>

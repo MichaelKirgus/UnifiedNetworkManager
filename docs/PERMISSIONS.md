@@ -86,7 +86,7 @@ permission.
 
 | Permission | Grants |
 |------------|--------|
-| `security:read` | View the Security page (unsuccessful logins, file-integrity and rate-limit findings across devices) — own permission because findings can carry sensitive detail |
+| `security:read` | View the Security page (cross-device security checks, CVE findings, syslog security events, threat-intel sources & recent hits) — own permission because findings can carry sensitive detail |
 | `topology:read` | View the Topology page (physical + logical network graph) |
 | `logs:read` | View plugin log entries (device and global) — separate from `devices:read` because logs can carry critical details |
 
@@ -145,8 +145,24 @@ permission.
 | `system:read` | View system status — workers, leader election, database health (Workers + Settings pages) |
 | `system:write` | Change runtime worker/HA settings (poll cadence, concurrency); also gates GeoIP DB refresh |
 | `ca:read` | View the certificate authority status and issued certificates — UNM's *own* PKI (`unm-ca`), distinct from device-facing `certificates:*` |
-| `ca:manage` | Manage the certificate authority (revoke/renew leaves) |
+| `ca:manage` | Manage the certificate authority (revoke/renew leaves; WiFi EAP-TLS enrollment invites) |
+| `ca:passwords:read` | Reveal stored .p12 import passwords for issued WiFi client certificates — every reveal requires a **fresh 2FA challenge** and is audit-logged (`ca_security_audit`) |
 | `instance:backup` | Back up, restore and replicate UNM's own configuration; also the gate for accepting inbound replication sync pushes (the presented token must carry it) |
+
+### Network diagnostics
+
+Device-originated tests executed BY the managed device toward its own network
+(not config pushes). Neither permission is 2FA-gated — the 2FA gate is for
+operations that change device configuration — and both stay AI-callable via
+MCP by design. `diagnostics:capture` is the sensitive one (a capture can
+contain plaintext credentials), which is why it is a separate grant from
+`diagnostics:execute` and every capture is audit-logged as a `securityEvents`
+row.
+
+| Permission | Grants |
+|------------|--------|
+| `diagnostics:execute` | Run device-originated diagnostics (ping, port-check, traceroute, DNS check, route/ARP lookup) and view diagnostic history |
+| `diagnostics:capture` | Run packet captures on managed devices and download capture artifacts — **not** 2FA-gated by design; sensitive (captures can contain plaintext credentials), so it is a deliberate separate grant and audit-logged (`securityEvents`) |
 
 ## API route → permission map
 
@@ -205,8 +221,13 @@ read permission: `/networks(+suggestions)` → `networks:read`; `/hosts`,
 - Users: list → `users:read`; create → `users:create`; edit/status/delete →
   `users:write`; credential endpoints → [inline gate](#inline-gates-not-middleware-permissions).
 - Secrets & tokens: see [Inline gates](#inline-gates-not-middleware-permissions).
-- CA: status/certificates → `ca:read`; revoke/renew → `ca:manage`.
-- Security/CVE: vulnerabilities/summary/**refresh** → `security:read`.
+- CA: status/certificates/root-bundle/audit trail → `ca:read`; revoke/renew
+  and enrollment-invite writes (create/resend/revoke) → `ca:manage`;
+  invite-link re-show → `ca:manage` + fresh 2FA; `.p12` password reveal →
+  `ca:passwords:read` + fresh 2FA (audit-logged). The end-user enrollment
+  portal (`/v1/public/enrollment/:token` + OTP/redeem) is **unauthenticated
+  by design** — single-use unguessable tokens, rate-limited; do not gate it.
+- Security/CVE: vulnerabilities/summary/**refresh** → `security:read`; `/security-events` GET → `security:read`; `/threat-intel` GET → `security:read`, source CRUD + **fetch** → `system:write`.
 - GeoIP: status → `flows:read`; **refresh → `system:write`**.
 - Settings & system: GETs → `system:read`; writes → `system:write`.
 - Notifications: list/count/prefs-GET + ack/close/resolve/delete →
@@ -214,7 +235,8 @@ read permission: `/networks(+suggestions)` → `networks:read`; `/hosts`,
 - Layers: GET open to all authenticated users; writes → `layers:write`.
 - Files, updates, topology, flows, mail, logs, counts: their page's read
   permission (`files:read`, `updates:read`, `topology:read`, `flows:read`,
-  `mail:read`, `logs:read`; `/counts` is auth-only).
+  `mail:read`, `logs:read`; `/counts` is auth-only; `POST /flows/security/baseline/reset`
+  → `system:write`).
 - Backups (all routes) → `instance:backup`.
 
 ### Plugin plane (`api/src/routes/internal.ts`)

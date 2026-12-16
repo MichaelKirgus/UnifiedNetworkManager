@@ -1,5 +1,6 @@
 import { SnmpCredentials, TransportOptions } from '@unm/snmp-client';
-import type { ActionDescriptor as SdkActionDescriptor, TerminalPool } from '@unm/plugin-sdk';
+import type { ActionDescriptor as SdkActionDescriptor } from '@unm/plugin-sdk';
+import type { TerminalPool } from '@unm/plugin-sdk/ssh';
 import { isValidInput, validateInput } from '@unm/plugin-sdk';
 import type {
   ActionResult,
@@ -83,7 +84,7 @@ export interface ActionContext {
   /** Configured plain-HTTP management port (default 80) — used by web-UI fallbacks. */
   httpPort?: number;
   /** Process-wide SFTP pool (SDK createSftpPool) — config backup/restore over the LCOS virtual `/config` file. */
-  sftpPool: import('@unm/plugin-sdk').SftpPool;
+  sftpPool: import('@unm/plugin-sdk/ssh').SftpPool;
   /** Process-wide terminal pool (SDK createTerminalPool) — interactive CLI actions (`set`, `readconfig`). */
   terminalPool: TerminalPool;
   /** Configured SSH port (default 22) — used by the SFTP/CLI transports. */

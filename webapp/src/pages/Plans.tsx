@@ -2,7 +2,7 @@ import { FormEvent, ReactNode, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { CalendarClock, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { CalendarClock, Loader2, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableBulkAction, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { StatusBadge } from '../components/StatusBadge';
@@ -12,6 +12,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { ScheduleDialog } from '../components/ScheduleDialog';
 import { api, ApiError, CatalogEntry, Device, Plan } from '../api/client';
 import { can } from '../auth/permissions';
+import { activePlanCount, usePlanActivity } from '../planActivity';
 import { useTimeFormat } from '../utils/time';
 
 /** True when the user lacks a 2FA-completed session (server returns this on execute/create). */
@@ -32,18 +33,30 @@ export default function Plans() {
 /** Id prefix marking a plan's synthetic payload child row (see PlansList expandable). */
 const PAYLOAD_CHILD_PREFIX = '__payload__:';
 
+/** Sentinel plugin/device id for SYSTEM plans (local RADIUS/CA mutations — no real device or plugin). */
+const SYSTEM_SENTINEL_ID = '__unm-system__';
+
 function PlansList({ onCreate }: { onCreate?: () => void }) {
   const { formatDateTime } = useTimeFormat();
   // '—' when absent — the central formatter already renders null/invalid as '—'.
   const fmtTime = (iso?: string | null) => formatDateTime(iso);
   const plansQuery = useQuery({ queryKey: ['plans'], queryFn: api.plans, refetchInterval: 10_000 });
+  // Live status chip in the top right — executing/queued counts. The shared
+  // hook updates it IMMEDIATELY after any local plan mutation (create/execute/
+  // retry/schedule/delete) and polls fast while anything is executing, so a
+  // started run shows up here without waiting for the list's 10 s refresh.
+  const plansActivity = usePlanActivity(true);
+  const activityRows = plansActivity.data ?? [];
+  const executingCount = activityRows.filter((p) => p.status === 'executing').length;
+  const queuedCount = activePlanCount(activityRows) - executingCount;
+  const activeTotal = executingCount + queuedCount;
   // Plugin names for the table — only fetched when allowed (API gates on plugins:read).
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins, enabled: can('plugins:read') });
   // Device names for the affected-devices column — same gate (devices:read).
   const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices, enabled: can('devices:read') });
 
-  const pluginName = (id: string) => pluginsQuery.data?.find((p) => p.id === id)?.name ?? id;
-  const deviceName = (id: string) => devicesQuery.data?.find((d) => d.id === id)?.name ?? id;
+  const pluginName = (id: string) => (id === SYSTEM_SENTINEL_ID ? 'UNM System' : pluginsQuery.data?.find((p) => p.id === id)?.name ?? id);
+  const deviceName = (id: string) => (id === SYSTEM_SENTINEL_ID ? 'local (no device)' : devicesQuery.data?.find((d) => d.id === id)?.name ?? id);
   const canApply = can('configs:apply');
 
   // Retry duplicates the plan and executes the copy — 2FA-gated server-side,
@@ -96,12 +109,11 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
       return;
     }
     const attempt = async () => {
-      let ok = 0;
-      for (const p of targets) {
-        await api.executePlan(p.id);
-        ok += 1;
-      }
-      setNotice(`Execution started for ${ok} plan${ok === 1 ? '' : 's'}.`);
+      const out = await api.bulkExecutePlans(targets.map((p) => p.id));
+      const parts = [`Execution started for ${out.started.length} plan${out.started.length === 1 ? '' : 's'}.`];
+      if (out.skipped.length > 0) parts.push(`Skipped (${out.skipped.length}): ` + out.skipped.map((s) => `${s.id.slice(0, 8)}… is ${s.status}`).join(', '));
+      if (out.errors.length > 0) parts.push(out.errors.map((e) => `${e.id.slice(0, 8)}…: ${e.error}`).join('\n'));
+      setNotice(parts.join('\n\n'));
     };
     try {
       await attempt();
@@ -118,12 +130,10 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
       return;
     }
     try {
-      let ok = 0;
-      for (const p of targets) {
-        await api.unschedulePlan(p.id);
-        ok += 1;
-      }
-      setNotice(`Schedule removed from ${ok} plan${ok === 1 ? '' : 's'}.`);
+      const out = await api.bulkUnschedulePlans(targets.map((p) => p.id));
+      const parts = [`Schedule removed from ${out.unscheduled.length} plan${out.unscheduled.length === 1 ? '' : 's'}.`];
+      if (out.errors.length > 0) parts.push(out.errors.map((e) => `${e.id.slice(0, 8)}…: ${e.error}`).join('\n'));
+      setNotice(parts.join('\n\n'));
     } catch (err) {
       setNotice(`Unschedule failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -136,12 +146,10 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
       return;
     }
     try {
-      let ok = 0;
-      for (const p of targets) {
-        await api.deletePlan(p.id);
-        ok += 1;
-      }
-      setNotice(`Deleted ${ok} plan${ok === 1 ? '' : 's'}.`);
+      const out = await api.bulkDeletePlans(targets.map((p) => p.id));
+      const parts = [`Deleted ${out.deleted.length} plan${out.deleted.length === 1 ? '' : 's'}.`];
+      if (out.errors.length > 0) parts.push(out.errors.map((e) => `${e.id.slice(0, 8)}…: ${e.error}`).join('\n'));
+      setNotice(parts.join('\n\n'));
     } catch (err) {
       setNotice(`Bulk delete failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -344,15 +352,28 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
     <Layout
       title="Plans"
       actions={
-        onCreate && (
-          <button
-            type="button"
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
-            onClick={onCreate}
-          >
-            <Plus className="h-4 w-4" /> New Plan
-          </button>
-        )
+        <>
+          {activeTotal > 0 && (
+            <span
+              className="flex items-center gap-2 rounded-md border border-info-border bg-info px-3 py-1.5 text-xs font-medium text-info-fg"
+              title={`${executingCount} executing · ${queuedCount} queued — per-plan progress in the plans icon (top right)`}
+            >
+              {executingCount > 0 && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {[executingCount > 0 ? `${executingCount} executing` : '', queuedCount > 0 ? `${queuedCount} queued` : '']
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          )}
+          {onCreate && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              onClick={onCreate}
+            >
+              <Plus className="h-4 w-4" /> New Plan
+            </button>
+          )}
+        </>
       }
     >
 
@@ -425,8 +446,8 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins, enabled: can('plugins:read') });
   const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices, enabled: can('devices:read') });
 
-  const pluginName = (id: string) => pluginsQuery.data?.find((p) => p.id === id)?.name ?? id;
-  const deviceName = (id: string) => devicesQuery.data?.find((d) => d.id === id)?.name ?? id;
+  const pluginName = (id: string) => (id === SYSTEM_SENTINEL_ID ? 'UNM System' : pluginsQuery.data?.find((p) => p.id === id)?.name ?? id);
+  const deviceName = (id: string) => (id === SYSTEM_SENTINEL_ID ? 'local (no device)' : devicesQuery.data?.find((d) => d.id === id)?.name ?? id);
 
   // One full-width cell spanning every column — the payload (intent inputs +
   // per-step payloads) is wide JSON that must not be squeezed into a single

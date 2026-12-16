@@ -2,13 +2,15 @@
  * @unm/plugin-test-kit — in-process mock SSH appliance (ssh2 Server).
  *
  * Accepts password authentication for ANY username/password and answers `exec`
- * channels with canned stdout. It understands the two shapes generic-ssh sends:
+ * channels with canned stdout. It understands the shapes generic-ssh sends:
  *   - simple commands (`id -u`, `true`) → minimal output, exit 0;
  *   - marker-batched section scripts — one exec whose command is a sequence of
  *     `echo "UNM_SECTION:<name>:BEGIN"; (<cmd>) …; echo "UNM_SECTION:<name>:END"`
  *     blocks. The mock does NOT run the shell; it parses each section and emits
  *     canned output between the literal BEGIN/END markers, which is all the
- *     plugin's parser consumes (it splits stdout on those marker lines).
+ *     plugin's parser consumes (it splits stdout on those marker lines);
+ *   - diagnostics commands (`ping -c …`, `traceroute …`, incl. the timeout-
+ *     wrapped form) → canned iputils-style output the real parsers consume.
  *
  * This makes generic-ssh report health 'ok' with zero real commands executed.
  */
@@ -65,12 +67,53 @@ function batchedOutput(command) {
   return out.join('\n') + '\n';
 }
 
+/** Canned iputils ping stdout for `ping -c <n> …`. Mirrors the shape the SDK's
+ *  parsePingOutput consumes: per-reply `time=` samples + the
+ *  "N packets transmitted, N received, 0% packet loss" summary line (which is
+ *  what feeds sent/received/lossPercent). The reply count tracks the requested
+ *  -c count, so the fixture stays internally consistent for any count. */
+function pingOutput(count) {
+  const n = Number.isFinite(count) && count >= 1 ? Math.min(Math.floor(count), 20) : 4;
+  const rtts = [0.043, 0.051, 0.048, 0.045, 0.047, 0.052, 0.044, 0.049];
+  const lines = ['PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.'];
+  for (let i = 1; i <= n; i++) {
+    lines.push(`64 bytes from 127.0.0.1: icmp_seq=${i} ttl=64 time=${rtts[(i - 1) % rtts.length]} ms`);
+  }
+  lines.push(
+    '',
+    '--- 127.0.0.1 ping statistics ---',
+    `${n} packets transmitted, ${n} received, 0% packet loss, time ${(n - 1) * 1000 + 3}ms`,
+    'rtt min/avg/max/mdev = 0.043/0.047/0.052/0.003 ms',
+  );
+  return lines.join('\n') + '\n';
+}
+
+/** Canned `traceroute -n -q 1 …` stdout (one RTT sample per hop, one star hop).
+ *  Satisfies the plugin's parseTracerouteOutput: the single sample repeats into
+ *  the 3-element rtt tuple, the star hop parses to {ip:null, rttMs:null}, and
+ *  the last hop carries an IP → completed:true. */
+function tracerouteOutput() {
+  return [
+    'traceroute to 8.8.8.8 (8.8.8.8), 30 hops max, 60 byte packets',
+    ' 1  192.168.1.1  0.871 ms',
+    ' 2  *',
+    ' 3  8.8.8.8  25.104 ms',
+    '',
+  ].join('\n');
+}
+
 /** Canned stdout for a simple (non-batched) exec command. */
 function simpleOutput(command) {
   const c = command.trim();
   if (c === 'id -u' || c === 'id') return '0\n';
   if (c === 'true' || c === '') return '';
   if (/^sudo\s+-n\s+true$/.test(c)) return '';
+  // Diagnostics (T9): canned network-test answers. Matched after a word
+  // boundary so the timeout-wrapped traceroute (`timeout 60 traceroute …`)
+  // and any sudo-wrapped variant still match.
+  const ping = c.match(/(?:^|[\s'"])ping\s+-c\s+(\d+)/);
+  if (ping) return pingOutput(Number(ping[1]));
+  if (/(?:^|[\s'"])traceroute\s/.test(c)) return tracerouteOutput();
   // Fallback: empty stdout, exit 0 — best-effort sections tolerate this.
   return '';
 }

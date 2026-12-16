@@ -1,4 +1,4 @@
-import { pool } from '../db';
+import { pool, poolTelemetry } from '../db';
 import { getEffectiveValues, invalidateSystemSettingsCache } from '../systemSettings';
 import { addRepoFile, deleteRepoFile, listRepoFiles } from '../fileRepo';
 import { resolveWebFetchProvider, fetchViaWebFetch } from '../webFetchBroker';
@@ -6,6 +6,7 @@ import { emitNotification, resolveNotificationsByDedupeKeys } from '../notificat
 import { lookupGeoIp, resetGeoIpCache } from '../utils/geoIp';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * GeoIP database worker — keeps the central file repository's active GeoIP
@@ -174,19 +175,25 @@ export async function geoipCycle(): Promise<void> {
 
     // eslint-disable-next-line no-console
     console.log(`[geoip] fetching ${resolved.url} via ${provider.name}`);
+    // extract:'none' — store the bytes EXACTLY as delivered (plain CSV, MMDB,
+    // .csv.gz or a multi-member archive). The lookup engine (utils/geoIp.ts)
+    // auto-detects and parses every supported format itself, including
+    // gunzipping single-file gzip and joining MaxMind's multi-file Country
+    // bundle; extracting here would only lose information (e.g. which member
+    // a zip came from) and break the raw-bundle feeds.
     const { bytes, result } = await fetchViaWebFetch(provider, {
       url: resolved.url,
       proxyUrl,
       timeoutMs,
       maxBytes,
-      extract: 'auto',
+      extract: 'none',
       headers,
     });
 
     // Store in the central file repository (category 'geoip'). Identical
     // content dedupes to the existing row — a no-op refresh costs nothing.
     const name = fileNameFor(resolved.url, result.extractedFrom);
-    const { entry } = await addRepoFile({ data: bytes, name, category: 'geoip', uploadedBy: 'plugin' });
+    const { entry } = await addRepoFile({ data: bytes, name, category: 'geoip', tags: ['geoip'], uploadedBy: 'plugin' });
 
     await setActiveFileId(entry.id);
     // This process's lookup engine must see the new pointer immediately — drop
@@ -229,67 +236,170 @@ export async function geoipCycle(): Promise<void> {
   }
 }
 
-/** Max distinct external IPs to resolve per tier/direction in one backfill pass. */
+/** Max pending ROWS scanned per tier/direction in one backfill pass (index-only, stops at LIMIT). Default — overridable via setting `geoipBackfillBatchLimit` (v0.19.4; keep in sync with systemSettings.ts). */
 const GEO_BACKFILL_BATCH = 2_000;
+
+/** Max IPs per single UPDATE statement — keeps each write-back a bounded, index-driven job. Default — overridable via setting `geoipBackfillChunkSize` (v0.19.4; keep in sync with systemSettings.ts). */
+const GEO_BACKFILL_CHUNK = 100;
+
+/** Default row budget per beat when geoipBackfillMaxRowsPerBeat is unset/invalid. */
+const GEO_BACKFILL_ROW_BUDGET_DEFAULT = 50_000;
+
+/** Hard ceiling for one backfill UPDATE — even a hot IP with years of history cannot pin a backend indefinitely. Default — overridable via setting `geoipBackfillStatementTimeoutMs` (v0.19.4; keep in sync with systemSettings.ts). */
+const GEO_BACKFILL_STATEMENT_TIMEOUT_MS = 600_000;
+
+/**
+ * Hard ceiling for the pending-IP discovery scan. An index-only LIMIT scan is
+ * milliseconds; anything slower means lock contention or a missing index, and
+ * must fail fast + retry next beat instead of pinning a backend for minutes
+ * (the 2026-12 zombie-scan incident — three 12-minute scans sat in
+ * pg_stat_activity after their owning process died). Default — overridable via
+ * setting `geoipBackfillDiscoveryTimeoutMs` (v0.19.4; keep in sync with systemSettings.ts).
+ */
+const GEO_BACKFILL_DISCOVERY_TIMEOUT_MS = 60_000;
+
+/** Coerces a settings value to a positive integer, or undefined → the caller falls back to its built-in default. */
+function positiveInt(v: unknown): number | undefined {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+/** Splits resolved (ip, code) pairs into write chunks of at most `size` entries. */
+export function chunkCodes(codes: Array<[string, string]>, size: number): Array<Array<[string, string]>> {
+  const out: Array<Array<[string, string]>> = [];
+  for (let i = 0; i < codes.length; i += size) out.push(codes.slice(i, i + size));
+  return out;
+}
+
+/** Builds the `VALUES ($1::inet, $2), …` list + bind params for one chunk. */
+function buildValuesSql(chunk: Array<[string, string]>): { sql: string; params: unknown[] } {
+  const params: unknown[] = [];
+  let p = 1;
+  const sql = chunk.map(([ip, code]) => {
+    params.push(ip, code);
+    return `($${p++}::inet, $${p++})`;
+  }).join(', ');
+  return { sql, params };
+}
 
 /**
  * Fills the stored "srcCountryCode"/"dstCountryCode" columns on flow aggregate
  * rows that predate the active database (or were rolled before it loaded). Runs
- * on every beat while a database is active — cheap and self-limiting:
+ * on every beat while a database is active:
  *   - pending IPs are discovered via the partial indexes (index-only scan, so no
  *     BRIN windowed-query flakiness),
  *   - each IP is resolved through the cached lookup engine (in-memory read),
  *   - only FOUND codes are written back; genuinely-absent IPs stay NULL and cost
  *     one cheap re-check per beat until a fuller database arrives.
- * Bounded by GEO_BACKFILL_BATCH per tier/direction so a large backlog drains over
- * several beats instead of one giant transaction. Never throws — the fetch cycle
- * is unaffected if this fails, and it no-ops when no database has been fetched.
+ *
+ * Load control (post v0.19.0 incident — first active database in a deployment
+ * with months of history turned this into an unbounded UPDATE swarm):
+ *   - write-backs run in chunks of ≤ GEO_BACKFILL_CHUNK IPs, each on its own
+ *     transaction with a statement timeout, so no single statement can pin a
+ *     backend indefinitely,
+ *   - a per-beat row budget (`geoipBackfillMaxRowsPerBeat`, default 50k) caps
+ *     total writes; leftover work is re-discovered by the partial index on
+ *     later beats, so a large backlog drains steadily instead of saturating the
+ *     database in one go. Set the budget to 0 to pause the historical drain
+ *     (newly-rolled flows are enriched at roll time regardless).
+ * Never throws — the fetch cycle is unaffected if this fails, and it no-ops
+ * when no database has been fetched.
  */
 export async function backfillStoredGeo(): Promise<void> {
   const values = await getEffectiveValues();
   if (!values.geoipEnabled) return;
   if (!String(values.geoipActiveFileId ?? '').trim()) return; // no DB yet — nothing to fill with
 
+  const budgetRaw = Number(values.geoipBackfillMaxRowsPerBeat);
+  const rowBudget = Number.isFinite(budgetRaw) && budgetRaw >= 0 ? Math.floor(budgetRaw) : GEO_BACKFILL_ROW_BUDGET_DEFAULT;
+  // v0.19.4 — the remaining backfill limits are settings-configurable too
+  // (defaults = the built-in constants above, so a default deployment is unchanged).
+  const discoveryTimeoutMs = positiveInt(values.geoipBackfillDiscoveryTimeoutMs) ?? GEO_BACKFILL_DISCOVERY_TIMEOUT_MS;
+  const statementTimeoutMs = positiveInt(values.geoipBackfillStatementTimeoutMs) ?? GEO_BACKFILL_STATEMENT_TIMEOUT_MS;
+  const batchLimit = positiveInt(values.geoipBackfillBatchLimit) ?? GEO_BACKFILL_BATCH;
+  const chunkSize = positiveInt(values.geoipBackfillChunkSize) ?? GEO_BACKFILL_CHUNK;
+  let remaining = rowBudget;
+
   for (const table of ['flow_agg_5m', 'flow_agg_1h'] as const) {
     for (const dir of ['src', 'dst'] as const) {
+      if (remaining <= 0) break; // budget exhausted — later beats pick the rest up
       const ipCol = `${dir}Ip`;
       const classCol = `${dir}Class`;
       const codeCol = `${dir}CountryCode`;
       try {
-        // Distinct external IPs still missing a country — served by the partial
-        // index idx_flow_agg_*_${dir}_geo_pending (index-only, no seq scan).
-        const pending = await pool.query(
-          `SELECT DISTINCT "${ipCol}" AS ip FROM ${table} WHERE "${classCol}" = 'internet' AND "${codeCol}" IS NULL LIMIT $1`,
-          [GEO_BACKFILL_BATCH]
-        );
-        if (!pending.rows.length) continue;
+        // External IPs still missing a country — served by the partial index
+        // idx_flow_agg_*_${dir}_geo_pending. Deliberately NO DISTINCT (v0.19.x
+        // had it): with LIMIT, DISTINCT forces Postgres to materialize EVERY
+        // matching row before it can return the first batch — minutes on large
+        // fleets, and the direct cause of the 2026-12 zombie-scan incident. A
+        // plain column select is an index-only scan that stops at LIMIT; the
+        // duplicates it can return are deduped below (cached lookup + the
+        // budget-capped UPDATE make repeats free). The statement timeout is
+        // defense in depth: a slow discovery must fail fast and retry next
+        // beat, never pin a backend for minutes.
+        const client = await poolTelemetry.connect();
+        let pendingRows: Array<{ ip: string }>;
+        try {
+          await client.query('BEGIN');
+          await client.query(`SET LOCAL statement_timeout = ${discoveryTimeoutMs}`);
+          const res = await client.query(
+            `SELECT "${ipCol}" AS ip FROM ${table} WHERE "${classCol}" = 'internet' AND "${codeCol}" IS NULL LIMIT $1`,
+            [batchLimit]
+          );
+          await client.query('COMMIT');
+          pendingRows = res.rows;
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+        if (!pendingRows.length) continue;
 
-        // Resolve each IP through the cached engine (in-memory, never throws).
+        // Resolve each DISTINCT IP through the cached engine (in-memory, never throws).
         const codes: Array<[string, string]> = [];
-        for (const r of pending.rows) {
+        const seenIps = new Set<string>();
+        for (const r of pendingRows) {
           const ip = String(r.ip);
+          if (seenIps.has(ip)) continue; // plain scan can repeat an IP across rows
+          seenIps.add(ip);
           const geo = await lookupGeoIp(ip);
           if (geo?.countryCode) codes.push([ip, geo.countryCode]);
         }
         if (!codes.length) continue; // nothing found this pass — retry next beat
 
-        // Write back in one statement: VALUES join on the IP. Bounded by the
-        // batch size so bind params stay well under Postgres's 65535 cap.
-        const params: unknown[] = [];
-        let p = 1;
-        const valuesSql = codes.map(([ip, code]) => {
-          params.push(ip, code);
-          return `($${p++}::inet, $${p++})`;
-        }).join(', ');
-        const res = await pool.query(
-          `UPDATE ${table} t SET "${codeCol}" = v.code
-           FROM (VALUES ${valuesSql}) AS v(ip, code)
-           WHERE t."${ipCol}" = v.ip AND t."${classCol}" = 'internet' AND t."${codeCol}" IS NULL`,
-          params
-        );
-        if (res.rowCount) {
+        // Write back in bounded chunks: VALUES join on the IP, one statement per
+        // chunk (bind params stay far under Postgres's 65535 cap), each with its
+        // own transaction + statement timeout. Shrink the last chunk to the
+        // remaining budget so small budgets stay proportionally gentle.
+        let updated = 0;
+        for (const chunk of chunkCodes(codes, Math.max(1, Math.min(chunkSize, remaining)))) {
+          if (remaining <= 0) break;
+          const client = await poolTelemetry.connect();
+          try {
+            await client.query('BEGIN');
+            await client.query(`SET LOCAL statement_timeout = ${statementTimeoutMs}`);
+            const { sql, params } = buildValuesSql(chunk);
+            const res = await client.query(
+              `UPDATE ${table} t SET "${codeCol}" = v.code
+               FROM (VALUES ${sql}) AS v(ip, code)
+               WHERE t."${ipCol}" = v.ip AND t."${classCol}" = 'internet' AND t."${codeCol}" IS NULL`,
+              params
+            );
+            await client.query('COMMIT');
+            const n = res.rowCount ?? 0;
+            updated += n;
+            remaining -= n;
+          } catch (err) {
+            await client.query('ROLLBACK').catch(() => {});
+            throw err;
+          } finally {
+            client.release();
+          }
+        }
+        if (updated > 0) {
           // eslint-disable-next-line no-console
-          console.log(`[geoip] backfilled ${res.rowCount} row(s) in ${table}.${codeCol}`);
+          console.log(`[geoip] backfilled ${updated} row(s) in ${table}.${codeCol}`);
         }
       } catch (err) {
         // eslint-disable-next-line no-console
@@ -322,17 +432,36 @@ export function startGeoIpWorker(): () => void {
     await backfillStoredGeo();
   };
 
-  void trackBeat('geoip', beat).catch((err) => {
+  // In-flight guard: a beat that outlives BEAT_MS (e.g. the backfill draining a
+  // large history backlog) must not pile up overlapping copies of itself — that
+  // pile-up is exactly what saturated prod in the v0.19.0 incident. Ticks that
+  // land while a beat is still running are skipped; pending work is re-discovered
+  // via the partial index on the next tick, so nothing is lost.
+  let beatInFlight = false;
+  const runBeat = (): Promise<unknown> => {
+    if (beatInFlight) return Promise.resolve(); // a beat is already running — don't stack
+    beatInFlight = true;
+    return trackBeat('geoip', beat).finally(() => {
+      beatInFlight = false;
+    });
+  };
+
+  void runBeat().catch((err) => {
     // eslint-disable-next-line no-console
-    console.error('[geoip] initial cycle failed:', err);
-  });
+    console.error('[geoip] beat failed:', err);
+  }); // initial cycle (fetch due on first start — lastCycleAt = 0)
 
   const timer = setInterval(() => {
-    void trackBeat('geoip', beat).catch((err) => {
+    void runBeat().catch((err) => {
       // eslint-disable-next-line no-console
-      console.error('[geoip] fetch cycle failed:', err);
+      console.error('[geoip] beat failed:', err);
     });
   }, BEAT_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('geoip', () => runBeat(), BEAT_MS);
+
+  return () => {
+    unregisterWorkerTrigger('geoip');
+    clearInterval(timer);
+  };
 }

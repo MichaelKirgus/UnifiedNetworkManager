@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <!-- placeholder icon: battery with a lightning bolt (UPS) -->
+  <rect x="2" y="7" width="16" height="10" rx="2"/>
+  <line x1="21" y1="10" x2="21" y2="14"/>
+  <polyline points="10.5,8.5 8,12.5 10,12.5 9,15.5 12.5,11 10.5,11 11.5,8.5"/>
+</svg>

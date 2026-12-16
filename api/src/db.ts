@@ -1,27 +1,223 @@
+import * as crypto from 'crypto';
 import { Pool } from 'pg';
+import { ensureSecurityEventsPartitioning } from './db/securityEventsPartitioning';
+import { FLOW_TIER_DDL } from './db/tier2Ddl';
+import { TIER2_INDEX_DDL } from './db/tier2Indexes';
+import { resolveTelemetrySplit } from './db/telemetrySplit';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { eq, isNull } from 'drizzle-orm';
 import { ADMIN_PERMISSIONS } from './auth/permissions';
 import * as schema from './db/schema';
+import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './db/partitioning';
 
 const DEFAULT_DATABASE_URL = 'postgresql://' + 'unm' + ':' + 'unm' + '@localhost:5432/unm';
 const DATABASE_URL = process.env.DATABASE_URL ?? DEFAULT_DATABASE_URL;
 
-// Pool size scales with the deployment (see README "Scaling & HA"): the default
-// of 10 is fine for a few dozen devices, but at 100+ devices the telemetry
-// worker's write wave can queue behind it. Raise via DATABASE_POOL_MAX.
-const POOL_MAX = Math.max(1, Number(process.env.DATABASE_POOL_MAX ?? 20));
+/** Deployment-level defaults for the pool knobs (env-overridable, see below). */
+export const DEFAULT_POOL_MAX = 20;
+export const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
 
-export const pool = new Pool({ connectionString: DATABASE_URL, max: POOL_MAX });
+// Pool size scales with the deployment (see README "Scaling & HA"): the default
+// of 20 is fine for a few dozen devices, but at 100+ devices the telemetry
+// worker's write wave can queue behind it. Raise via DATABASE_POOL_MAX.
+const POOL_MAX = Math.max(1, Number(process.env.DATABASE_POOL_MAX ?? DEFAULT_POOL_MAX));
+
+/**
+ * How long a query may wait for a free pool connection before failing (v0.19.3).
+ * Deliberately FINITE: when postgres is stalled — every backend pinned by long
+ * queries — callers now get a fast, logged error instead of hanging forever and
+ * dragging the whole API down with them. Deployment-level override via
+ * PG_CONNECTION_TIMEOUT_MS; settings-level override `dbPoolConnectionTimeoutMs`
+ * (v0.19.4) is applied to the live pool at boot and on change.
+ */
+export const CONNECTION_TIMEOUT_MS = Number(process.env.PG_CONNECTION_TIMEOUT_MS ?? DEFAULT_CONNECTION_TIMEOUT_MS);
+
+/**
+ * Applies the pool connection timeout from settings to the LIVE Pool
+ * (v0.19.4 — `dbPoolConnectionTimeoutMs`). pg-pool reads
+ * `options.connectionTimeoutMillis` on every connect(), so this takes effect
+ * immediately for all subsequent connections — no restart needed. Invalid
+ * values are ignored and the current timeout is kept.
+ */
+export function applyPoolSettings(settings: { connectionTimeoutMs?: number }): void {
+  const ms = Math.floor(Number(settings.connectionTimeoutMs));
+  if (Number.isFinite(ms) && ms >= 1_000) pool.options.connectionTimeoutMillis = ms;
+}
+
+export const pool = new Pool({ connectionString: DATABASE_URL, max: POOL_MAX, connectionTimeoutMillis: CONNECTION_TIMEOUT_MS });
 export const db = drizzle(pool, { schema });
+
+// ── Telemetry split (point 4): optional second Postgres instance ─────────────
+// DATABASE_URL_TELEMETRY set  → the high-volume time-series tables run on their
+// own instance: poolTelemetry/dbTelemetry target it, initDbTelemetry() runs the
+// tier-2 DDL, and schemaBootstrap's filtered additive sync creates the
+// drizzle-declared tier-2 tables there.
+// DATABASE_URL_TELEMETRY unset → poolTelemetry IS pool and dbTelemetry IS db:
+// single-instance behaviour is bit-identical to before the split (no extra
+// connections). The env var is also the rollback switch — unset + restart and
+// every query returns to the core instance (its historical copies stay until
+// an operator drops them after the soak period).
+const telemetrySplit = resolveTelemetrySplit(process.env);
+/** True when a dedicated telemetry instance is configured (DATABASE_URL_TELEMETRY). */
+export const isTelemetrySplit = telemetrySplit.enabled;
+export const poolTelemetry: Pool =
+  telemetrySplit.url && telemetrySplit.url !== DATABASE_URL
+    ? new Pool({ connectionString: telemetrySplit.url, max: POOL_MAX, connectionTimeoutMillis: CONNECTION_TIMEOUT_MS })
+    : pool;
+export const dbTelemetry = poolTelemetry === pool ? db : drizzle(poolTelemetry, { schema });
+
+/**
+ * Bootstraps the tier-2 (telemetry) instance: flow-tier parents + the
+ * partitioned security_events table — the SAME statements/DDL the core path
+ * runs (db/tier2Ddl.ts + db/securityEventsPartitioning.ts), so the two
+ * instances can never drift. No-op in single-instance mode. Runs inside
+ * initDb(), after schemaBootstrap's filtered additive sync has created the
+ * drizzle-declared tier-2 tables. Failures are fatal: a split install with an
+ * unreachable or unbootstrapped telemetry instance must not boot half-split.
+ */
+export async function initDbTelemetry(): Promise<void> {
+  if (!isTelemetrySplit || poolTelemetry === pool) return;
+  const restore = instrumentBootstrapPool(poolTelemetry);
+  try {
+    console.log('[db] telemetry split active — bootstrapping tier-2 DDL (flow tier + security_events)…');
+    for (const ddl of FLOW_TIER_DDL) await poolTelemetry.query(ddl);
+    await ensureSecurityEventsPartitioning(poolTelemetry);
+    // pg_trgm backs idx_plugin_logs_message_trgm (the core pool creates it just
+    // before that index in initDbSteps); extensions are per-database.
+    await poolTelemetry.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    // Tier-2 table indexes — verbatim copies in db/tier2Indexes.ts, pinned
+    // against db.ts by db.tier2Indexes.test.ts. The additive sync can't create
+    // them: they are raw DDL, not declared in schema.ts.
+    for (const ddl of TIER2_INDEX_DDL) await poolTelemetry.query(ddl);
+    console.log('[db] tier-2 DDL bootstrap complete.');
+  } finally {
+    restore();
+  }
+}
+
+/**
+ * The Postgres SQLSTATE of a failed query, or undefined. drizzle-orm ≥0.45 wraps
+ * pg errors in `DrizzleQueryError` ("Failed query: …") and moves the original
+ * error — the one carrying `.code` — onto `.cause`, so callers must check both
+ * levels (a top-level-only check silently misses every constraint violation).
+ */
+export function pgErrorCode(err: unknown): string | undefined {
+  const e = err as { code?: string; cause?: { code?: string } };
+  return e?.code ?? e?.cause?.code;
+}
 
 export type User = typeof schema.users.$inferSelect;
 export type Device = typeof schema.devices.$inferSelect;
 export type Plugin = typeof schema.plugins.$inferSelect;
 export type Telemetry = typeof schema.telemetry.$inferSelect;
 export type Secret = typeof schema.secrets.$inferSelect;
+
+/** Progress-tick interval for long bootstrap statements (cosmetic log cadence only). */
+const BOOTSTRAP_PROGRESS_TICK_MS = 30_000;
+
+/**
+ * pg's query() takes either a plain SQL string or a QueryConfig object
+ * ({ name, text, values, ... }) — drizzle-orm's prepared-statement path uses
+ * the object form. Extract printable SQL for log labels instead of assuming
+ * strings (v0.19.6 boot crash: sql.replace is not a function).
+ */
+function sqlTextOf(arg: unknown): string {
+  if (typeof arg === 'string') return arg;
+  if (arg !== null && typeof arg === 'object' && typeof (arg as { text?: unknown }).text === 'string') {
+    return (arg as { text: string }).text;
+  }
+  return '<prepared statement>';
+}
+
+/** Short human-readable label for one bootstrap statement, used in the [db] bootstrap logs. */
+export function summarizeBootstrapSql(sql: string): string {
+  const s = sql.replace(/\s+/g, ' ').trim();
+  const patterns: RegExp[] = [
+    /^CREATE\s+UNIQUE\s+INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:"[^"]+"|[\w.]+)/i,
+    /^CREATE\s+INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:"[^"]+"|[\w.]+)/i,
+    /^CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+(?:"[^"]+"|[\w.]+)/i,
+    /^ALTER\s+TABLE\s+(?:"[^"]+"|[\w.]+)\s+(?:ADD\s+COLUMN(?:\s+IF\s+NOT\s+EXISTS)?|DROP\s+COLUMN(?:\s+IF\s+EXISTS)?)\s+(?:"[^"]+"|[\w.]+)/i,
+    /^ALTER\s+TABLE\s+(?:"[^"]+"|[\w.]+)/i,
+    /^(?:DROP\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+EXISTS)?|TRUNCATE(?:\s+TABLE)?|INSERT\s+INTO|DELETE\s+FROM)\s+(?:"[^"]+"|[\w.]+)?/i,
+    /^UPDATE\s+(?:"[^"]+"|[\w.]+)/i,
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (m) return m[0];
+  }
+  if (/^DO\b/i.test(s)) return 'DO block';
+  return s.slice(0, 60) + (s.length > 60 ? '…' : '');
+}
+
+/**
+ * Wraps pool.query so every statement executed during initDb() is visible in the container
+ * logs: a start line, a completion line with duration, a "still running" tick for statements
+ * longer than BOOTSTRAP_PROGRESS_TICK_MS (e.g. CREATE INDEX on a large table), and a final
+ * summary listing the slowest ones. This turns "container printed nothing for 10 minutes" into
+ * "last log line says which migration/index is being built right now".
+ *
+ * Returns a restore function that reinstates the original query method — the wrapper must not
+ * outlive bootstrap, it would log every runtime query. Only valid while initDb() runs: the API
+ * is not serving traffic yet, so no unrelated queries interleave the log stream.
+ */
+export function instrumentBootstrapPool(p: Pool): () => void {
+  const original = p.query;
+  const raw = original.bind(p);
+  let statements = 0;
+  let failedStatements = 0;
+  const timings: Array<{ label: string; ms: number }> = [];
+  const startedAt = Date.now();
+
+  (p as { query: unknown }).query = ((...args: Array<unknown>) => {
+    statements += 1;
+    const label = summarizeBootstrapSql(sqlTextOf(args[0]));
+    const stmtStart = Date.now();
+    console.log(`[db] bootstrap ▸ ${label}`);
+    const tick = setInterval(() => {
+      console.log(`[db] bootstrap … ${label} still running (${Math.round((Date.now() - stmtStart) / 1000)}s)`);
+    }, BOOTSTRAP_PROGRESS_TICK_MS);
+    tick.unref();
+    // pg's callback form: pass through untouched, clear the tick when it settles.
+    // (Promise form — what drizzle and initDbSteps use — is handled below.)
+    const cbIdx = args.findIndex((a) => typeof a === 'function');
+    if (cbIdx !== -1) {
+      const origCb = args[cbIdx] as (...c: unknown[]) => void;
+      args[cbIdx] = ((...c: unknown[]) => {
+        clearInterval(tick);
+        return origCb(...c);
+      }) as typeof origCb;
+      return raw(...(args as [string, unknown[] | undefined]));
+    }
+    return (raw(...(args as [string, unknown[] | undefined])) as Promise<unknown>).then(
+      (result: unknown) => {
+        const ms = Date.now() - stmtStart;
+        timings.push({ label, ms });
+        console.log(`[db] bootstrap ✓ ${label} (${ms}ms)`);
+        return result;
+      },
+      (err: Error) => {
+        failedStatements += 1;
+        console.error(`[db] bootstrap ✗ ${label} FAILED after ${Date.now() - stmtStart}ms — ${err.message}`);
+        throw err;
+      }
+    ).finally(() => clearInterval(tick));
+  }) as typeof p.query;
+
+  return () => {
+    (p as { query: unknown }).query = original;
+    const totalMs = Date.now() - startedAt;
+    const slowest = [...timings].sort((a, b) => b.ms - a.ms).slice(0, 5)
+      .filter((t) => t.ms >= 1000)
+      .map((t) => `${t.label} (${(t.ms / 1000).toFixed(1)}s)`);
+    console.log(
+      `[db] bootstrap complete: ${statements} statement(s) in ${(totalMs / 1000).toFixed(1)}s` +
+        (failedStatements > 0 ? `, ${failedStatements} FAILED` : '') +
+        (slowest.length > 0 ? ` — slowest: ${slowest.join(', ')}` : '')
+    );
+  };
+}
 
 /**
  * Database bootstrap hook.
@@ -32,6 +228,17 @@ export type Secret = typeof schema.secrets.$inferSelect;
  * here so the API is always able to resolve usernames (e.g. for secrets).
  */
 export async function initDb(): Promise<void> {
+  console.log('[db] bootstrap: starting database initialization');
+  const restore = instrumentBootstrapPool(pool);
+  try {
+    await initDbSteps();
+    await initDbTelemetry(); // no-op in single-instance mode; fatal on tier-2 failure
+  } finally {
+    restore();
+  }
+}
+
+async function initDbSteps(): Promise<void> {
   // Defensive migration: ensure the telemetry.metricDescriptors column exists.
   // (drizzle-kit push handles this on setup, but this covers hot-reload / dev.)
   await pool.query(
@@ -345,6 +552,419 @@ export async function initDb(): Promise<void> {
   // the Certificates page started listing UNM-issued mTLS leaves alongside device certs.
   await pool.query(`ALTER TABLE ca_certificates ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'plugin'`);
   await pool.query(`ALTER TABLE ca_certificates ADD COLUMN IF NOT EXISTS issuer TEXT NOT NULL DEFAULT ''`);
+  // Leaf class: 'mtls' (service leaves, the original ACME flow) vs 'wifi'
+  // (EAP-TLS client certs for WiFi enrollment). Existing rows are mTLS.
+  await pool.query(`ALTER TABLE ca_certificates ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'mtls'`);
+
+  // WiFi (EAP-TLS) client certificates issued via POST /ca/enroll — long-lived
+  // user/client certs with the private key stored encrypted (see schema.ts).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS wifi_client_certs (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      cn TEXT NOT NULL,
+      organization TEXT NOT NULL DEFAULT '',
+      "organizationalUnit" TEXT NOT NULL DEFAULT '',
+      "sansJson" TEXT NOT NULL DEFAULT '[]',
+      "keyType" TEXT NOT NULL,
+      serial TEXT NOT NULL UNIQUE,
+      issuer TEXT NOT NULL DEFAULT '',
+      "notBefore" TEXT NOT NULL,
+      "notAfter" TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'issued',
+      "revokedAt" TEXT,
+      "keyEncrypted" TEXT NOT NULL,
+      "certPem" TEXT NOT NULL,
+      "createdAt" TEXT NOT NULL
+    )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_wifi_client_certs_name ON wifi_client_certs (name)`);
+
+  // Reusable enrollment presets for EAP-TLS client certs (see schema.ts
+  // clientCertTemplates). Created here too so EXISTING deployments get the table
+  // without a drizzle-kit push — on an existing DB, `push` would otherwise hit
+  // its interactive rename-resolution prompt (orphaned raw-SQL tables like
+  // radacct/flow_agg_* + one new schema table) and throw in the TTY-less container.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS client_cert_templates (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      cn TEXT NOT NULL DEFAULT '',
+      organization TEXT NOT NULL DEFAULT '',
+      "organizationalUnit" TEXT NOT NULL DEFAULT '',
+      "sansJson" TEXT NOT NULL DEFAULT '[]',
+      "keyType" TEXT NOT NULL,
+      days INTEGER,
+      "createdAt" TEXT NOT NULL,
+      "updatedAt" TEXT NOT NULL
+    )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_client_cert_templates_name ON client_cert_templates (name)`);
+
+  // RADIUS accounting (unm-radius sidecar — FreeRADIUS rlm_sql writes here).
+  // Stock schema from freeradius's mods-config/sql/main/postgresql/schema.sql;
+  // the API owns it so a fresh Postgres works before the first auth.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radacct (
+      RadAcctId               bigserial PRIMARY KEY,
+      AcctSessionId           text NOT NULL,
+      AcctUniqueId            text NOT NULL UNIQUE,
+      UserName                text,
+      Realm                   text,
+      NASIPAddress            inet NOT NULL,
+      NASPortId               text,
+      NASPortType             text,
+      AcctStartTime           timestamp with time zone,
+      AcctUpdateTime          timestamp with time zone,
+      AcctStopTime            timestamp with time zone,
+      AcctInterval            bigint,
+      AcctSessionTime         bigint,
+      AcctAuthentic           text,
+      ConnectInfo_start       text,
+      ConnectInfo_stop        text,
+      AcctInputOctets         bigint,
+      AcctOutputOctets        bigint,
+      CalledStationId         text,
+      CallingStationId        text,
+      AcctTerminateCause      text,
+      ServiceType             text,
+      FramedProtocol          text,
+      FramedIPAddress         inet,
+      FramedIPv6Address       inet,
+      FramedIPv6Prefix        inet,
+      FramedInterfaceId       text,
+      DelegatedIPv6Prefix     inet,
+      Class                   text
+    )`);
+  // Stock indexes. PG ≥ 9.5 supports IF NOT EXISTS on CREATE INDEX (we run 16),
+  // so these are idempotent without exception handling — a re-run over an existing
+  // index is a no-op, not a "relation already exists" error.
+  await pool.query(`CREATE INDEX IF NOT EXISTS radacct_active_session_idx ON radacct (AcctUniqueId) WHERE AcctStopTime IS NULL`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS radacct_bulk_close ON radacct (NASIPAddress, AcctStartTime) WHERE AcctStopTime IS NULL`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS radacct_start_user_idx ON radacct (AcctStartTime, UserName)`);
+
+  // RADIUS authentication log — one row per completed auth attempt (ACCEPT and
+  // REJECT), written by rlm_sql's postauth_query from the EAP-TLS site's
+  // post-auth section. This is the audit trail for unsuccessful logins: the
+  // radiusMonitor worker turns fresh rejects into notifications (deduped per
+  // username) and prunes rows past the retention window. Stock column names
+  // from freeradius's mods-config/sql/main/postgresql/schema.sql; `reply` holds
+  // %{reply:Packet-Type} ("Access-Accept" / "Access-Reject").
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radpostauth (
+      id                bigserial PRIMARY KEY,
+      username          text NOT NULL,
+      pass              text,
+      reply             text,
+      CalledStationId   text,
+      CallingStationId  text,
+      authdate          timestamp with time zone NOT NULL default now(),
+      Class             text
+    )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS radpostauth_username_idx ON radpostauth (username)`);
+  // Historical drift: radpostauth_authdate_idx used to be created on
+  // (id, authdate) — a name that promised the authdate-leading index the 24h
+  // counters and retention DELETE never got. CREATE INDEX IF NOT EXISTS never
+  // replaces a wrong index, so heal existing databases explicitly: rename the
+  // old-shape index to its honest name (gated on the exact old shape), then
+  // (re)create both indexes under their real names.
+  // The rename target can already be OCCUPIED: ensureSchemaBootstrapped()
+  // runs BEFORE initDb() and its additive sync ensures indexes by NAME only —
+  // on an upgraded database it creates radpostauth_id_authdate_idx (the fresh
+  // name from schema.ts) while the misnamed (id, authdate) index keeps its
+  // old name. Renaming into an occupied name fails with 42P07 and takes the
+  // whole boot down (observed in the field on v0.23.0: crash loop on every
+  // restart). So: if the target name is already taken by an index with the
+  // SAME shape, the old index is a redundant duplicate — DROP it instead of
+  // renaming; the CREATE INDEX IF NOT EXISTS below then creates the
+  // authdate-leading index under its promised name.
+  await pool.query(`
+    DO $$
+    DECLARE cols text[]; target_cols text[];
+    BEGIN
+      SELECT array_agg(a.attname::text ORDER BY k.ord) INTO cols
+      FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+      JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+      JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+      WHERE c.relname = 'radpostauth_authdate_idx';
+      IF cols = ARRAY['id', 'authdate']::text[] THEN
+        SELECT array_agg(a.attname::text ORDER BY k.ord) INTO target_cols
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+        WHERE c.relname = 'radpostauth_id_authdate_idx';
+        IF target_cols IS NULL THEN
+          ALTER INDEX radpostauth_authdate_idx RENAME TO radpostauth_id_authdate_idx;
+        ELSIF target_cols = ARRAY['id', 'authdate']::text[] THEN
+          DROP INDEX radpostauth_authdate_idx;
+        END IF;
+      END IF;
+    END $$`);
+  // (id, authdate): the worker's NEW-row cursor scan path.
+  await pool.query(`CREATE INDEX IF NOT EXISTS radpostauth_id_authdate_idx ON radpostauth (id, authdate)`);
+  // authdate-LEADING: the 24h counters + retention DELETE range-scan authdate.
+  await pool.query(`CREATE INDEX IF NOT EXISTS radpostauth_authdate_idx ON radpostauth (authdate)`);
+  // The drizzle-push path creates radpostauth WITHOUT bigserial's identity
+  // (`id bigint PRIMARY KEY` has no default) — then rlm_sql's id-omitting
+  // postauth INSERTs fail with a NOT NULL violation and the
+  // radpostauth_id_seq GRANT below fails every boot ("relation does not
+  // exist"). Heal only when the column has NEITHER identity NOR a sequence
+  // default — bigserial-created tables (the raw DDL above) already have the
+  // latter and must be left alone. BY DEFAULT (not ALWAYS): backup restores
+  // and replication re-insert rows with explicit ids.
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF (SELECT attidentity FROM pg_attribute
+            WHERE attrelid = 'radpostauth'::regclass AND attname = 'id') = ''
+         AND pg_get_serial_sequence('radpostauth', 'id') IS NULL THEN
+        ALTER TABLE radpostauth ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY;
+      END IF;
+    END $$`);
+
+  // The push path also created radpostauth WITHOUT the stock `Class` column
+  // and WITHOUT authdate's `default now()` — schema.ts diverged from the raw
+  // DDL above. Nothing in the live write path breaks today (the real postauth
+  // writer, the unmauthlog exec script, passes authdate explicitly and never
+  // touches Class; rlm_sql has no post-auth method binding on FreeRADIUS
+  // 3.2.x), but fresh installs and old ones must converge on one shape so
+  // restores and replication see a consistent table. Both statements are
+  // natively idempotent; bigserial-created tables already match.
+  await pool.query(`ALTER TABLE radpostauth ADD COLUMN IF NOT EXISTS class text`);
+  await pool.query(`ALTER TABLE radpostauth ALTER COLUMN authdate SET DEFAULT now()`);
+
+  // UNM's own RADIUS probe client (self-monitoring). FreeRADIUS silently DROPS
+  // requests from source IPs not in clients.conf ("Ignoring request … from
+  // unknown client", no reply — verified), so a liveness check is only possible
+  // from an allowlisted address. The API renders ONE internal entry for its own
+  // container IP with this generated secret; the radiusMonitor worker sends a
+  // test Access-Request and treats ANY well-formed response (the EAP-only site
+  // answers PAP with Access-Reject) as proof that radiusd is up, listening on
+  // 1812, has loaded its config, and recognizes UNM's source IP. The secret is
+  // machine-generated at bootstrap — like radius_db_credentials it lives in the
+  // DB (never user-supplied), rendered into clients.conf by the API only.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radius_probe_client (
+      id TEXT PRIMARY KEY,
+      ip TEXT NOT NULL,
+      secret TEXT NOT NULL,
+      "createdAt" TEXT NOT NULL
+    )`);
+
+  // RADIUS self-monitoring state — ONE row (id='unm'), owned by the
+  // radiusMonitor worker. Holds the latest probe outcome (for GET /radius/status
+  // + the webapp) and the radpostauth scan cursor (lastAuthLogId), so a restart
+  // never re-notifies old rejects or misses new ones.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radius_monitor_state (
+      id TEXT PRIMARY KEY,
+      "lastProbeAt" TEXT,
+      "probeOutcome" TEXT,
+      "packetType" TEXT,
+      "latencyMs" INTEGER,
+      "detail" TEXT,
+      "lastAuthLogId" BIGINT DEFAULT 0
+    )`);
+
+  // RADIUS failover — per-SLAVE monitoring snapshot (one row per replication
+  // target carrying the `radius` section; id = the target's id). Owned by the
+  // radiusMonitor worker's slave-poll job, which fetches each peer's
+  // GET /replication/slave-status and stores probe outcome + 24h counters.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radius_slave_monitor (
+      id TEXT PRIMARY KEY,
+      "lastCheckAt" TEXT,
+      "reachable" BOOLEAN,
+      "radiusEnabled" BOOLEAN,
+      "probeOutcome" TEXT,
+      "packetType" TEXT,
+      "latencyMs" INTEGER,
+      "detail" TEXT,
+      "accepts24h" INTEGER,
+      "rejects24h" INTEGER,
+      "lastAttemptAt" TEXT,
+      "eventsCursor" TEXT,
+      "error" TEXT
+    )`);
+
+  // RADIUS failover — mirrored auth attempts from SLAVES (best-effort mirror of
+  // each slave's radpostauth; the slave stays the system of record). Feeds the
+  // primary's webapp panel + notifications for failed logins on a failover slave.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radius_slave_auth_events (
+      id BIGSERIAL PRIMARY KEY,
+      "targetId" TEXT NOT NULL,
+      "username" TEXT NOT NULL,
+      "result" TEXT,
+      "calledStationId" TEXT,
+      "callingStationId" TEXT,
+      "authdate" TIMESTAMP WITH TIME ZONE NOT NULL
+    )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS radius_slave_auth_events_target_idx ON radius_slave_auth_events ("targetId", id)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS radius_slave_auth_events_date_idx ON radius_slave_auth_events ("authdate")`);
+
+  // Revoked WiFi client cert serials — the per-auth revocation list FreeRADIUS
+  // checks via the exec module (radius-user-profile.sh). step-ca has no CRL endpoint,
+  // so this table is the enforcement point: both revoke routes insert here after
+  // a successful CA revocation. Serials are lowercase hex (no 0x prefix) — the
+  // same format FreeRADIUS puts in TLS-Client-Cert-Serial and step-ca reports.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS revoked_serials (
+      serial TEXT PRIMARY KEY,
+      subject TEXT NOT NULL DEFAULT '',
+      "revokedAt" TEXT NOT NULL
+    )`);
+
+  // RADIUS NAS clients (unm-radius sidecar). The shared secret is a reference to
+  // secrets.id — never plaintext here; the renderer resolves + decrypts it via
+  // the owning provider at render time (same pattern as device_plugins.secretId).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radius_nas_clients (
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      ip TEXT NOT NULL UNIQUE,
+      "secretId" TEXT,
+      "createdAt" TEXT NOT NULL
+    )`);
+
+  // Per-user RADIUS reply profiles (VLAN, static IP, session limits) keyed by
+  // client cert serial — see schema.radiusUserProfiles. The exec script reads
+  // this at auth time and prints the set fields as reply attributes.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radius_user_profiles (
+      id TEXT PRIMARY KEY,
+      serial TEXT NOT NULL UNIQUE,
+      name TEXT,
+      "vlanId" INTEGER,
+      "framedIp" TEXT,
+      "framedIpv6" TEXT,
+      "sessionTimeoutSec" INTEGER,
+      "idleTimeoutSec" INTEGER,
+      "replyMessage" TEXT,
+      "createdAt" TEXT NOT NULL
+    )`);
+
+  // Least-privilege Postgres role for the unm-radius sidecar. The rendered
+  // sql-unm.conf + radius-user-profile.sh must NOT carry the API's own credentials —
+  // a compromised radius container would otherwise read/write every table in
+  // the appliance DB (secrets ciphertext, users, …). This role can only write
+  // accounting rows and read the revocation list. The password is generated
+  // once here and persisted; the renderer reads it back at render time
+  // (radiusConfig.ts → getRadiusDbCredentials), which falls back to DATABASE_URL
+  // when no row exists — i.e. exactly what happens on managed Postgres where
+  // the `unm` user cannot CREATE ROLE (best-effort, see below).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS radius_db_credentials (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL,
+      password TEXT NOT NULL,
+      "createdAt" TEXT NOT NULL
+    )`);
+  {
+    const role = 'unm_radius';
+    // Self-healing bootstrap: skip only when BOTH the credential row and the
+    // Postgres role exist (the normal restart case — we are the only writer of
+    // this password). Any other combination is repaired here: no role → create
+    // it; role without row (e.g. created manually on a managed DB) → adopt it;
+    // row without role (dropped externally / partial failure) → recreate +
+    // re-seed the row. A failed bootstrap leaves no usable pair, and the
+    // renderer then falls back to DATABASE_URL (getRadiusDbCredentials).
+    const [rowRes, roleRes] = await Promise.all([
+      pool.query(`SELECT 1 FROM radius_db_credentials WHERE id = $1`, [role]),
+      pool.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [role])
+    ]);
+    if (rowRes.rows.length === 0 || roleRes.rows.length === 0) {
+      try {
+        const pw = crypto.randomBytes(32).toString('hex');
+        if (roleRes.rows.length > 0) {
+          // Role exists but no credential row — e.g. created manually by an admin
+          // on a managed DB. Take it over: set the password we will render.
+          await pool.query(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${pw.replace(/'/g, "''")}'`);
+        } else {
+          await pool.query(
+            `CREATE ROLE ${role} LOGIN PASSWORD '${pw.replace(/'/g, "''")}' NOINHERIT NOSUPERUSER NOCREATEDB NOREPLICATION`
+          );
+        }
+        if (rowRes.rows.length > 0) {
+          await pool.query(
+            `UPDATE radius_db_credentials SET password = $2, username = $3 WHERE id = $1`,
+            [role, pw, role]
+          );
+        } else {
+          await pool.query(
+            `INSERT INTO radius_db_credentials (id, username, password, "createdAt") VALUES ($1, $2, $3, $4)`,
+            [role, role, pw, new Date().toISOString()]
+          );
+        }
+      } catch (err) {
+        // Managed Postgres (RDS, Hetzner Cloud, …): the `unm` user usually has no
+        // CREATE ROLE privilege. Not fatal — RADIUS then runs with the API's own
+        // credentials (renderer fallback). Documented in README.md ("Postgres").
+        console.warn(
+          `[api] could not create least-privilege Postgres role "${role}" for the ` +
+          `RADIUS sidecar (${(err as Error).message}) — RADIUS will use the API's own DB credentials. ` +
+          `To restore isolation, create the role manually (see README.md → Postgres).`
+        );
+      }
+    }
+    // Idempotent grants on EVERY boot (not just first creation): an upgrade that
+    // adds a table the sidecar needs (e.g. radius_user_profiles) must reach roles
+    // created by older versions too. GRANT is idempotent — re-running it is a no-op.
+    if ((await pool.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [role])).rows.length > 0) {
+      try {
+        // Exactly what rlm_sql (accounting + post-auth logging) +
+        // radius-user-profile.sh need — and nothing else. No access to
+        // secrets/users/devices/… is possible.
+        await pool.query(`GRANT INSERT, UPDATE ON radacct TO ${role}`);
+        await pool.query(`GRANT SELECT ON revoked_serials TO ${role}`);
+        await pool.query(`GRANT SELECT ON radius_user_profiles TO ${role}`);
+        await pool.query(`GRANT USAGE ON SEQUENCE radacct_RadAcctId_seq TO ${role}`);
+        // Post-auth logging (unsuccessful-login audit trail): rlm_sql's
+        // postauth_query INSERTs one row per completed auth attempt.
+        await pool.query(`GRANT INSERT ON radpostauth TO ${role}`);
+        await pool.query(`GRANT USAGE ON SEQUENCE radpostauth_id_seq TO ${role}`);
+      } catch (err) {
+        console.warn(
+          `[api] could not refresh grants for Postgres role "${role}" (${(err as Error).message}) — ` +
+          `RADIUS may lack access to new tables until an admin re-runs the GRANTs manually.`
+        );
+      }
+    }
+  }
+
+  // UNM's internal RADIUS probe client (self-monitoring, see radius_probe_client
+  // DDL above). The row is created ONCE with a machine-generated secret and never
+  // rotated — it is not user data. The `ip` column records the source address the
+  // renderer used at bootstrap; the renderer re-detects its own IP on every
+  // render (container IPs can change across recreations) and updates this row,
+  // so the rendered clients.conf entry always matches where the probe actually
+  // comes from. Best-effort: a failure here only disables self-monitoring — it
+  // must never block DB init or RADIUS itself.
+  try {
+    const [probeRes] = await Promise.all([pool.query(`SELECT 1 FROM radius_probe_client WHERE id = $1`, ['unm'])]);
+    if (probeRes.rows.length === 0) {
+      const secret = crypto.randomBytes(24).toString('hex');
+      // The API's own IP is not knowable from SQL — the renderer fills it in on
+      // its first render. A placeholder keeps the NOT NULL constraint happy.
+      await pool.query(
+        `INSERT INTO radius_probe_client (id, ip, secret, "createdAt") VALUES ($1, $2, $3, $4)`,
+        ['unm', '0.0.0.0', secret, new Date().toISOString()]
+      );
+    }
+  } catch (err) {
+    console.warn(`[api] could not bootstrap the RADIUS probe client row: ${(err as Error).message}`);
+  }
+
+  // Migration for DBs created before the columns were quoted: unquoted DDL
+  // folded them to lowercase, which broke drizzle's quoted queries.
+  await pool.query(`DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'wifi_client_certs' AND column_name = 'keytype') THEN
+      ALTER TABLE wifi_client_certs RENAME COLUMN keytype TO "keyType";
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'wifi_client_certs' AND column_name = 'certpem') THEN
+      ALTER TABLE wifi_client_certs RENAME COLUMN certpem TO "certPem";
+    END IF;
+  END $$`);
 
   // Execution plans (see workers/planExecutor.ts). Plans persist a plugin's
   // /plan output + its provisioned secrets; steps run in dependency order.
@@ -1192,22 +1812,46 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_device_security_checks_device ON device_security_checks ("deviceId")`);
 
-  // Installed-package inventory (CVE tracking) — one row per package, upserted
-  // per poll from the plugin's `installedPackages` metric. Same lifecycle as
-  // containers (upsert + delete-on-absent + 24h sweep). See schema.devicePackages.
+  // Installed-package inventory / BOM (CVE tracking) — one row per package,
+  // upserted per poll from the plugin's `installedPackages` metric. Same
+  // lifecycle as containers (upsert + delete-on-absent + 24h sweep). See
+  // schema.devicePackages.
   await pool.query(`
     CREATE TABLE IF NOT EXISTS device_packages (
       "deviceId" TEXT NOT NULL,
       "pluginId" TEXT NOT NULL,
+      component TEXT NOT NULL DEFAULT 'host',
+      "componentName" TEXT NOT NULL DEFAULT '',
       name TEXT NOT NULL,
       version TEXT,
       ecosystem TEXT NOT NULL DEFAULT 'unknown',
       extra TEXT NOT NULL DEFAULT '{}',
       "collectedAt" TEXT NOT NULL,
-      PRIMARY KEY ("deviceId", "pluginId", name)
+      PRIMARY KEY ("deviceId", "pluginId", component, "componentName", name)
     )`);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_device_packages_device ON device_packages ("deviceId")`);
+  // BOM generalization migration (existing DBs): additive schema sync adds the
+  // two columns but can NEVER alter a constraint, so widen the PK here —
+  // idempotent (no-op when component is already part of it). Existing rows all
+  // carry ('host','') by default → no duplicate conflict under the wider key.
+  await pool.query(`ALTER TABLE device_packages ADD COLUMN IF NOT EXISTS component TEXT NOT NULL DEFAULT 'host'`);
+  await pool.query(`ALTER TABLE device_packages ADD COLUMN IF NOT EXISTS "componentName" TEXT NOT NULL DEFAULT ''`);
+  await pool.query(`
+    DO $$ BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'device_packages_pkey' AND c.contype = 'p'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_index i
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+            WHERE i.indexrelid = c.conindid AND a.attname = 'component'
+          )
+      ) THEN
+        ALTER TABLE device_packages DROP CONSTRAINT device_packages_pkey;
+        ALTER TABLE device_packages ADD PRIMARY KEY ("deviceId", "pluginId", component, "componentName", name);
+      END IF;
+    END $$`);
 
   // CVE advisory knowledge base (Security page) — one row per (ecosystem,
   // package, advisory). Worker-managed only: fetched from an OSINT provider and
@@ -1231,13 +1875,16 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_cve_advisories_pkg ON cve_advisories (ecosystem, "packageName")`);
 
-  // Per-device CVE matches (Security page) — the join of device_packages with
-  // cve_advisories, recomputed wholesale by the CVE worker each cycle. Swept
-  // like other inventory so offline devices drop out of the views. See schema.deviceCves.
+  // Per-component CVE matches (Security page) — the join of device_packages
+  // with cve_advisories, recomputed wholesale by the CVE worker each cycle.
+  // Swept like other inventory so offline devices drop out of the views. See
+  // schema.deviceCves.
   await pool.query(`
     CREATE TABLE IF NOT EXISTS device_cves (
       "deviceId" TEXT NOT NULL,
       "pluginId" TEXT NOT NULL,
+      component TEXT NOT NULL DEFAULT 'host',
+      "componentName" TEXT NOT NULL DEFAULT '',
       ecosystem TEXT NOT NULL,
       "packageName" TEXT NOT NULL,
       "cveId" TEXT NOT NULL,
@@ -1248,10 +1895,28 @@ export async function initDb(): Promise<void> {
       url TEXT,
       extra TEXT NOT NULL DEFAULT '{}',
       "collectedAt" TEXT NOT NULL,
-      PRIMARY KEY ("deviceId", "pluginId", ecosystem, "packageName", "cveId")
+      PRIMARY KEY ("deviceId", "pluginId", component, "componentName", ecosystem, "packageName", "cveId")
     )`);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_device_cves_device ON device_cves ("deviceId")`);
+  // BOM generalization migration — same pattern as device_packages above.
+  await pool.query(`ALTER TABLE device_cves ADD COLUMN IF NOT EXISTS component TEXT NOT NULL DEFAULT 'host'`);
+  await pool.query(`ALTER TABLE device_cves ADD COLUMN IF NOT EXISTS "componentName" TEXT NOT NULL DEFAULT ''`);
+  await pool.query(`
+    DO $$ BEGIN
+      IF EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conname = 'device_cves_pkey' AND c.contype = 'p'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_index i
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+            WHERE i.indexrelid = c.conindid AND a.attname = 'component'
+          )
+      ) THEN
+        ALTER TABLE device_cves DROP CONSTRAINT device_cves_pkey;
+        ALTER TABLE device_cves ADD PRIMARY KEY ("deviceId", "pluginId", component, "componentName", ecosystem, "packageName", "cveId");
+      END IF;
+    END $$`);
 
   // Generic per-plugin persistent state (see schema.pluginState). Plugins store
   // opaque JSON blobs here across polls/restarts via the internal /plugin/state/*
@@ -1300,6 +1965,27 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_plugin_logs_emitted_at
       ON plugin_logs ("emittedAt")`);
+  // Cleanup for pre-rename DBs: when the column was still named `timestamp`,
+  // bootstrap created idx_plugin_logs_{device,plugin,_}timestamp. RENAME COLUMN
+  // kept those indexes alive — silently re-pointed at "emittedAt" — so existing
+  // databases carry three EXACT duplicates of the indexes above (≈43 MB wasted
+  // on a small install + double write amplification on every log insert).
+  // Fresh installs never had them; DROP IF EXISTS is a no-op there.
+  await pool.query(`
+    DO $$ BEGIN
+      DROP INDEX IF EXISTS idx_plugin_logs_device_timestamp;
+      DROP INDEX IF EXISTS idx_plugin_logs_plugin_timestamp;
+      DROP INDEX IF EXISTS idx_plugin_logs_timestamp;
+    END $$`);
+  // Trigram GIN index so the Logs page's ILIKE '%term%' search can use an
+  // index instead of a sequential scan once the retention window holds
+  // millions of rows (btree cannot serve leading-wildcard LIKE). pg_trgm ships
+  // with stock Postgres images. Write cost per insert is modest and bounded by
+  // retention, which caps table size.
+  await pool.query(`CREATE EXTENSION IF NOT EXISTS pg_trgm`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_plugin_logs_message_trgm
+      ON plugin_logs USING gin (message gin_trgm_ops)`);
 
   // Firewall event-log rows (Firewall Events page) — append-only log pushed by
   // plugins via POST /plugin/firewall-events. Dedupe key = vendorEventId
@@ -1332,6 +2018,35 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_firewall_events_ts_ms
       ON firewall_events ("tsMs")`);
+
+  // Live session rows replicated from every firewall-capable device (replace-
+  // on-push per device — see POST /plugin/firewall-sessions). Bounded by the
+  // plugins' replication caps, so no retention sweep is needed.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS firewall_sessions (
+      id TEXT PRIMARY KEY,
+      "pluginId" TEXT NOT NULL,
+      "deviceId" TEXT NOT NULL,
+      "collectedAtMs" BIGINT NOT NULL,
+      "srcIp" TEXT NOT NULL DEFAULT '',
+      "dstIp" TEXT NOT NULL DEFAULT '',
+      "srcPort" INTEGER,
+      "dstPort" INTEGER,
+      proto TEXT,
+      state TEXT NOT NULL DEFAULT '',
+      "timeoutSec" INTEGER,
+      iface TEXT,
+      queue TEXT
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_firewall_sessions_device_collected_at
+      ON firewall_sessions ("deviceId", "collectedAtMs")`);
+
+  // Security events (syslog ingest) — partitioned table + conversion of any
+  // pre-partition heap. Shared with the telemetry-split bootstrap: the DDL
+  // lives in db/securityEventsPartitioning.ts; initDbTelemetry() runs the
+  // SAME function against the tier-2 pool.
+  await ensureSecurityEventsPartitioning(pool);
 
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
@@ -1390,146 +2105,11 @@ export async function initDb(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_plugin_metrics_sampled_at
       ON plugin_metrics ("sampledAt")`);
 
-  // ── Flow data (sFlow/NetFlow collector feature) ────────────────────────────
-  // Deliberate exception to the repo's TEXT-timestamp convention: this is true
-  // high-volume time-series data, so it uses real timestamptz columns, weekly
-  // RANGE partitions and BRIN indexes. Retention = instant DROP PARTITION
-  // (no multi-GB cutoff DELETE / VACUUM pressure). Managed entirely by raw DDL
-  // here — NOT in db/schema.ts — because drizzle-kit push cannot express
-  // partitioning and would otherwise create plain tables on fresh setups.
+  // Flow tier (raw-only time-series tables — deliberately NOT in db/schema.ts;
+  // drizzle-kit cannot express partitioning). The DDL lives in db/tier2Ddl.ts
+  // so initDbTelemetry() runs the SAME statements against the tier-2 pool.
   // workers/flows.ts owns partition creation/dropping (ensureFlowPartitions).
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flow_micro (
-      ts TIMESTAMPTZ NOT NULL,
-      "collectorId" TEXT NOT NULL,
-      "srcIp" INET NOT NULL,
-      "dstIp" INET NOT NULL,
-      proto SMALLINT NOT NULL DEFAULT 0,
-      bytes BIGINT NOT NULL DEFAULT 0,
-      packets BIGINT NOT NULL DEFAULT 0,
-      "sampleCount" INTEGER NOT NULL DEFAULT 1,
-      "sampleRate" INTEGER NOT NULL DEFAULT 1,
-      PRIMARY KEY (ts, "srcIp", "dstIp", proto, "collectorId")
-    ) PARTITION BY RANGE (ts)`);
-  // L4 ports — added after the table went live. Deliberately NOT part of the
-  // PK: changing a partitioned table's PK would require recreating every
-  // existing partition (data loss). Consequence: two tuples with the same
-  // window/collector/IP-pair/proto but DIFFERENT ports merge into one row and
-  // keep the first-seen ports — port statistics are therefore approximate for
-  // co-occurring ports on the same IP pair within a 5 s collector window.
-  // Ports are INTEGER, not SMALLINT — L4 ports go up to 65535 (smallint max is 32767).
-  await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "srcPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "dstPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_micro ALTER COLUMN "srcPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_micro ALTER COLUMN "dstPort" TYPE INTEGER`);
-// Exporter identity (multi-exporter dedup, added after the table went live):
-// agentIp = the exporter whose counters were kept for this tuple — when several
-// devices on the path export the SAME flow, every one sees ~100% of its packets,
-// so summing all exporters would overcount ×N. The collector plugin dedups per
-// window (best observation = highest estimated bytes) and reports agentCount =
-// how many distinct exporters saw the tuple (>1 = deduped). NULL/0 on rows from
-// older collector versions that predate exporter tracking.
-await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentIp" TEXT`);
-await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flow_agg_5m (
-      bucket TIMESTAMPTZ NOT NULL,
-      "srcIp" INET NOT NULL,
-      "dstIp" INET NOT NULL,
-      proto SMALLINT NOT NULL DEFAULT 0,
-      bytes BIGINT NOT NULL DEFAULT 0,
-      packets BIGINT NOT NULL DEFAULT 0,
-      "estBytes" BIGINT NOT NULL DEFAULT 0,
-      "srcDeviceId" TEXT,
-      "dstDeviceId" TEXT,
-      "srcClass" TEXT NOT NULL DEFAULT 'unknown',
-      "dstClass" TEXT NOT NULL DEFAULT 'unknown',
-      PRIMARY KEY (bucket, "srcIp", "dstIp", proto)
-    ) PARTITION BY RANGE (bucket)`);
-  // Network context + representative L4 ports — added after the table went
-  // live (ADD COLUMN only; PKs of partitioned tables cannot change without
-  // recreating partitions). Ports are ATTRIBUTES, not key columns: they do
-  // not multiply tuple cardinality. "Representative" = MAX() over the window
-  // (see workers/flows.ts) — accurate for destination ports in the common
-  // case; source ports of long-lived pairs with many ephemeral connections
-  // collapse to one value per tuple.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_5m ALTER COLUMN "srcPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_5m ALTER COLUMN "dstPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcVlanId" INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstVlanId" INTEGER`);
-  // Per-endpoint hostnames from the live hosts inventory — identifies WHICH
-  // host on a device an IP belongs to (container/VM name, DHCP lease), not
-  // just which device. Filled at rollup time + backfilled for history.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcHostname" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstHostname" TEXT`);
-  // Exporter identity carried through from flow_micro (see the flow_micro
-  // comment): which exporter's counters were kept + how many exporters saw it.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "agentIp" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "agentCount" INTEGER NOT NULL DEFAULT 0`);
-  // Stored GeoIP country (ISO-3166 alpha-2) per endpoint — filled at rollup
-  // time from the active database + backfilled for history by the geoip
-  // worker. STORED (not looked up per request) so /flows/internet can do a
-  // cheap GROUP BY "dstCountryCode" country aggregation over large windows,
-  // and top-talkers enrichment stays O(1) per row instead of one lookup each.
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "srcCountryCode" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_5m ADD COLUMN IF NOT EXISTS "dstCountryCode" TEXT`);
-  // Partial indexes over the STILL-UNFILLED external rows — let the geoip
-  // worker's backfill discover pending work with an index-only scan instead of
-  // a windowed BRIN query (BRIN summaries go stale for in-place UPDATEs, so a
-  // `bucket >= …` scan would intermittently miss already-updated pages). The
-  // indexes shrink to zero as rows get filled and stay tiny at steady state.
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_geo_pending ON flow_agg_5m ("srcIp") WHERE "srcClass" = 'internet' AND "srcCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_geo_pending ON flow_agg_5m ("dstIp") WHERE "dstClass" = 'internet' AND "dstCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS brin_flow_agg_5m_bucket ON flow_agg_5m USING BRIN (bucket)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_src_device ON flow_agg_5m ("srcDeviceId")`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_5m_dst_device ON flow_agg_5m ("dstDeviceId")`);
-
-  // Hourly aggregates rolled from the 5-minute tier; longest retention.
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS flow_agg_1h (
-      bucket TIMESTAMPTZ NOT NULL,
-      "srcIp" INET NOT NULL,
-      "dstIp" INET NOT NULL,
-      proto SMALLINT NOT NULL DEFAULT 0,
-      bytes BIGINT NOT NULL DEFAULT 0,
-      packets BIGINT NOT NULL DEFAULT 0,
-      "estBytes" BIGINT NOT NULL DEFAULT 0,
-      "srcDeviceId" TEXT,
-      "dstDeviceId" TEXT,
-      "srcClass" TEXT NOT NULL DEFAULT 'unknown',
-      "dstClass" TEXT NOT NULL DEFAULT 'unknown',
-      PRIMARY KEY (bucket, "srcIp", "dstIp", proto)
-    ) PARTITION BY RANGE (bucket)`);
-  // Representative L4 ports on the hourly tier (MAX over the hour — see the
-  // 5m comment for why these are attributes, not key columns).
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstPort" INTEGER NOT NULL DEFAULT 0`);
-  await pool.query(`ALTER TABLE flow_agg_1h ALTER COLUMN "srcPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_1h ALTER COLUMN "dstPort" TYPE INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstNetworkName" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcVlanId" INTEGER`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstVlanId" INTEGER`);
-  // Per-endpoint hostnames (see the flow_agg_5m comment above).
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcHostname" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstHostname" TEXT`);
-  // Exporter identity carried through from the 5-minute tier (see there).
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "agentIp" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "agentCount" INTEGER NOT NULL DEFAULT 0`);
-  // Stored GeoIP country (see the flow_agg_5m comment) — carried through by
-  // the hourly rollup so long-term windows aggregate without lookups.
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "srcCountryCode" TEXT`);
-  await pool.query(`ALTER TABLE flow_agg_1h ADD COLUMN IF NOT EXISTS "dstCountryCode" TEXT`);
-  // Pending-geo partial indexes (see the flow_agg_5m comment).
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_geo_pending ON flow_agg_1h ("srcIp") WHERE "srcClass" = 'internet' AND "srcCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_geo_pending ON flow_agg_1h ("dstIp") WHERE "dstClass" = 'internet' AND "dstCountryCode" IS NULL`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS brin_flow_agg_1h_bucket ON flow_agg_1h USING BRIN (bucket)`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_src_device ON flow_agg_1h ("srcDeviceId")`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_flow_agg_1h_dst_device ON flow_agg_1h ("dstDeviceId")`);
+  for (const ddl of FLOW_TIER_DDL) await pool.query(ddl);
 
   // NOTE: no separate per-port aggregate tables. Port statistics are computed
   // directly from the representative "srcPort"/"dstPort" columns on the two
@@ -1537,6 +2117,249 @@ await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" I
   // only add rows for the same information that is already merged into each
   // tuple at ingest time (flow_micro's PK cannot gain ports without dropping
   // existing partitions).
+
+  // ── Reverse-DNS result cache (utils/reverseDns.ts + workers/reverseDns.ts) ─
+  // Persistent PTR results for flow endpoint IPs. One row per distinct IP —
+  // the unit of resolution is the ADDRESS, not the flow row, so a large
+  // network converges to "each unique external IP resolved once per TTL"
+  // regardless of traffic volume. hostname NULL = negative result (no PTR /
+  // lookup failed) cached for the shorter negative TTL; both kinds are
+  // re-checked after their TTL expires so transient failures self-heal.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS reverse_dns_cache (
+      ip INET PRIMARY KEY,
+      hostname TEXT,
+      "resolvedAt" TIMESTAMPTZ NOT NULL DEFAULT now()
+    )`);
+  // Pruning sweep (DELETE WHERE "resolvedAt" < cutoff) — plain btree is enough
+  // at this cardinality (bounded by the distinct-IP population).
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_reverse_dns_cache_resolved ON reverse_dns_cache ("resolvedAt")`);
+
+  // ── Flow security findings (security insights on top of the flow tiers) ────
+  // Low-volume EVENT log written by workers/flowSecurity.ts: one row per
+  // distinct (kind, srcIp, dstIp) condition while it is active. Plain table +
+  // TEXT timestamps (repo convention) — no partitioning needed at this volume;
+  // retention is a simple DELETE sweep in the same worker. `dstIp` is NULL for
+  // port-scan findings (the condition aggregates over many destinations).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS flow_security_findings (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'warning',
+      "srcIp" INET NOT NULL,
+      "dstIp" INET,
+      detail TEXT NOT NULL DEFAULT '',
+      context TEXT NOT NULL DEFAULT '{}',
+      "deviceId" TEXT,
+      "firstSeenAt" TEXT NOT NULL,
+      "lastSeenAt" TEXT NOT NULL,
+      occurrences INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'open',
+      "resolvedAt" TEXT
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_flow_security_findings_status_seen
+      ON flow_security_findings (status, "lastSeenAt")`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_flow_security_findings_kind_src
+      ON flow_security_findings (kind, "srcIp", "lastSeenAt")`);
+  // Log-rule findings (workers/logRules.ts) are not always IP-centric — a rule
+  // can fire on a line with no source address at all. Make srcIp nullable and
+  // add an explicit dedupe key: when present it is the upsert identity of an
+  // ongoing condition instead of (kind, srcIp, dstIp). Both changes are
+  // additive — existing kinds keep their IP-keyed behavior untouched.
+  await pool.query(`ALTER TABLE flow_security_findings ALTER COLUMN "srcIp" DROP NOT NULL`);
+  await pool.query(`ALTER TABLE flow_security_findings ADD COLUMN IF NOT EXISTS "dedupeKey" TEXT`);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_security_findings_dedupe_open
+      ON flow_security_findings ("dedupeKey") WHERE status = 'open' AND "dedupeKey" IS NOT NULL`);
+
+  // ── Flow-security seen-destination baseline (workers/flowSecurity.ts) ────
+  // Persistent replacement for the old boot-time full-table DISTINCT scans over
+  // flow_agg_5m/1h: one row per distinct destination IP the new-destination
+  // detector has already classified as known. The worker loads this table into
+  // memory on its first beat and keeps it current with an INSERT … ON CONFLICT
+  // per processed window, so a restart no longer re-scans hundreds of GB of
+  // aggregate tiers — that scan could not finish inside the statement timeout
+  // on large fleets (2026-12 prod incident: 287M rows, 120 s timeout, the
+  // detector silently dead). Rows are never pruned: the table converges to
+  // "every distinct destination ever processed", which stays tiny next to the
+  // flow tiers (distinct destinations, not flow rows).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS flow_security_seen_dst (
+      "dstIp" INET PRIMARY KEY
+    )`);
+  // Backfill bookkeeping for the table above (singleton row, enforced by the
+  // CHECK). On an upgraded deployment flow_security_seen_dst starts EMPTY —
+  // without a historical pass every stored destination would look "new" and
+  // the detector would fire on the whole fleet. The worker walks history
+  // backwards from `cursorBucket` in bounded chunks (one statement per beat,
+  // covered by flowSecuritySeenSetTimeoutMs), persisting the cursor in the
+  // SAME transaction as the chunk inserts so a crash mid-chunk simply repeats
+  // it (ON CONFLICT DO NOTHING makes repeats free). `completedAt` set =
+  // coverage reached flowSecuritySeenSetBackfillDays; a baseline reset clears
+  // both columns to re-verify coverage after backfills/retention changes.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS flow_security_seen_backfill (
+      id SMALLINT PRIMARY KEY DEFAULT 1,
+      "cursorBucket" TIMESTAMPTZ,
+      "completedAt" TIMESTAMPTZ,
+      "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+      CONSTRAINT flow_security_seen_backfill_singleton CHECK (id = 1)
+    )`);
+
+  // Log rules — Sigma-format detection over ingested device log lines
+  // (security_events). Built-ins are seeded at boot by workers/logRules.ts;
+  // user rules are managed via /v1/log-rules. sigmaYaml is the single source
+  // of truth and re-parsed on every cache load.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS log_rules (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      source TEXT NOT NULL DEFAULT 'user',
+      "sigmaYaml" TEXT NOT NULL,
+      enabled BOOLEAN NOT NULL DEFAULT true,
+      "severityOverride" TEXT,
+      "lastError" TEXT,
+      "createdAt" TEXT NOT NULL,
+      "updatedAt" TEXT NOT NULL
+    )`);
+  // Repair for DBs bootstrapped before the column was quoted (unquoted
+  // camelCase gets lowercased by Postgres → sigmayaml).
+  await pool.query(`
+    DO $$ BEGIN
+      IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'log_rules' AND column_name = 'sigmayaml') THEN
+        ALTER TABLE log_rules RENAME COLUMN sigmayaml TO "sigmaYaml";
+      END IF;
+    END $$`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_log_rules_enabled ON log_rules (enabled)`);
+  // Phase 2 — URL feeds: which feed manages a rule (NULL = builtin/user-owned).
+  // Deleting a feed converts its rules to source='user' first, so no FK needed.
+  await pool.query(`ALTER TABLE log_rules ADD COLUMN IF NOT EXISTS "feedId" TEXT`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_log_rules_feed ON log_rules ("feedId") WHERE "feedId" IS NOT NULL`);
+  // Sigma rule feeds (logRules/feeds.ts): named sources the leader worker syncs
+  // on an interval. kind 'yaml-url' = one https URL serving a (multi-doc) YAML
+  // file; 'github-repo' = owner/repo (+ optional pathPrefix) crawled via the
+  // GitHub trees API. Synced rules are upserted by name with source='feed';
+  // rules missing from a sync are disabled, never deleted.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS log_rule_feeds (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL DEFAULT 'yaml-url',
+      url TEXT NOT NULL,
+      "pathPrefix" TEXT,
+      enabled BOOLEAN NOT NULL DEFAULT true,
+      "intervalMinutes" INTEGER NOT NULL DEFAULT 60,
+      "lastSyncAt" TEXT,
+      "lastSuccessAt" TEXT,
+      "lastError" TEXT,
+      "ruleCount" INTEGER NOT NULL DEFAULT 0,
+      "createdAt" TEXT NOT NULL,
+      "updatedAt" TEXT NOT NULL
+    )`);
+  // Raw snapshot pointer (central file repo, category 'log-rule-feeds') — one
+  // current snapshot per feed; superseded files are pruned after the new lands.
+  await pool.query(`ALTER TABLE log_rule_feeds ADD COLUMN IF NOT EXISTS "repoFileId" TEXT`);
+  // Flat feature tags for repo files (fileRepo.ts) — pure metadata used to group/
+  // filter files by the feature that produced them ('log-rules', 'threat-intel', …).
+  // Deliberately NEVER encoded into storagePath or blob keys: file-repo backends
+  // may be filesystem, S3 buckets or cloud stores where folder structure is not
+  // portable — tags stay flat and live only in this column.
+  await pool.query(`ALTER TABLE repo_files ADD COLUMN IF NOT EXISTS "tags" TEXT[] NOT NULL DEFAULT '{}'`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_repo_files_tags ON repo_files USING GIN ("tags")`);
+
+  // ── Threat intelligence (workers/threatIntel.ts) ───────────────────────────
+  // User-managed IOC feed sources + the fetched indicators. `ioc` is INET so a
+  // single column holds both host addresses and CIDR networks (Postgres treats
+  // a bare address as a /32 or /128 network for containment checks). Each fetch
+  // cycle is an authoritative SNAPSHOT per source: rows not re-upserted in the
+  // cycle are pruned by their lastSeenAt, so removed indicators drop out.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS threat_intel_sources (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      url TEXT NOT NULL,
+      format TEXT NOT NULL DEFAULT 'ip-list',
+      enabled BOOLEAN NOT NULL DEFAULT true,
+      "iocCount" INTEGER NOT NULL DEFAULT 0,
+      "lastSuccessAt" TEXT,
+      "lastError" TEXT,
+      "repoFileId" TEXT,
+      "severity" TEXT NOT NULL DEFAULT 'warning',
+      "createdAt" TEXT NOT NULL
+    )`);
+  // Raw feed snapshot pointer (central file repo) — added after the table existed.
+  await pool.query(`ALTER TABLE threat_intel_sources ADD COLUMN IF NOT EXISTS "repoFileId" TEXT`);
+  // Per-source notification severity for findings raised by this feed.
+  await pool.query(`ALTER TABLE threat_intel_sources ADD COLUMN IF NOT EXISTS "severity" TEXT NOT NULL DEFAULT 'warning'`);
+  // Manual (pasted) source body — the pasted list IS the feed; NULL for URL feeds,
+  // which store '' in url. A source has exactly one input: URL or content.
+  await pool.query(`ALTER TABLE threat_intel_sources ADD COLUMN IF NOT EXISTS "content" TEXT`);
+  // Optional "Name: value" HTTP header sent with the feed download (URL feeds only).
+  await pool.query(`ALTER TABLE threat_intel_sources ADD COLUMN IF NOT EXISTS "authHeader" TEXT`);
+  // Consecutive fetch failures — drives the health pill + auto-pause threshold.
+  await pool.query(`ALTER TABLE threat_intel_sources ADD COLUMN IF NOT EXISTS "failCount" INTEGER NOT NULL DEFAULT 0`);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS threat_iocs (
+      id TEXT PRIMARY KEY,
+      "sourceId" TEXT NOT NULL REFERENCES threat_intel_sources(id) ON DELETE CASCADE,
+      ioc INET NOT NULL,
+      "firstSeenAt" TEXT NOT NULL,
+      "lastSeenAt" TEXT NOT NULL,
+      UNIQUE ("sourceId", ioc)
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_threat_iocs_source ON threat_iocs ("sourceId")`);
+
+  // Domain indicators for 'domain-list' feed sources (Pi-hole-style blocklists) —
+  // the INET column in threat_iocs cannot hold names, so domains live in their
+  // own table with identical snapshot semantics (upsert + lastSeenAt prune per
+  // fetch cycle). Matching walks queried-name suffixes against this set.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS threat_domain_iocs (
+      id TEXT PRIMARY KEY,
+      "sourceId" TEXT NOT NULL REFERENCES threat_intel_sources(id) ON DELETE CASCADE,
+      domain TEXT NOT NULL,
+      "firstSeenAt" TEXT NOT NULL,
+      "lastSeenAt" TEXT NOT NULL,
+      UNIQUE ("sourceId", domain)
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_threat_domain_iocs_source ON threat_domain_iocs ("sourceId")`);
+
+  // DNS query events pushed by plugins via POST /plugin/dns-queries (see
+  // routes/internal.ts) — append-only log of per-query rows from the appliance's
+  // resolver (OPNsense unbound qstats). `client` is verbatim as reported: an IP,
+  // or a hostname when the appliance reverse-resolved it. Dedupe key = vendorEventId
+  // (the appliance's per-query uuid), unique per device+plugin; growth bounded by
+  // the dnsQueryRetentionDays sweep (workers/dnsQueryRetention.ts).
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS dns_query_events (
+      id TEXT PRIMARY KEY,
+      "pluginId" TEXT NOT NULL,
+      "deviceId" TEXT NOT NULL,
+      "tsMs" BIGINT NOT NULL,
+      client TEXT NOT NULL,
+      domain TEXT NOT NULL,
+      qtype TEXT,
+      action TEXT NOT NULL DEFAULT 'pass',
+      source TEXT,
+      rcode TEXT,
+      blocklist TEXT,
+      dnssecStatus TEXT,
+      "resolveTimeMs" INTEGER,
+      ttl INTEGER,
+      "vendorEventId" TEXT NOT NULL
+    )`);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_dns_query_events_vendor
+      ON dns_query_events ("deviceId", "pluginId", "vendorEventId")`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_dns_query_events_ts_ms ON dns_query_events ("tsMs")`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_dns_query_events_device_ts_ms
+      ON dns_query_events ("deviceId", "tsMs")`);
 
   // WebAuthn passkeys per user + credential policies (see schema.ts). The
   // global policy row (userId IS NULL) is seeded once; it defaults to the
@@ -1770,9 +2593,23 @@ await pool.query(`ALTER TABLE flow_micro ADD COLUMN IF NOT EXISTS "agentCount" I
       "lastSyncStatus" TEXT,
       "lastError" TEXT,
       "lastReport" TEXT NOT NULL DEFAULT '{}',
-      "createdAt" TEXT NOT NULL
+      "createdAt" TEXT NOT NULL,
+      -- RADIUS-failover replication (see docs/RADIUS-FAILOVER.md): which backup
+      -- sections this target syncs (NULL/empty = all portable), whether the
+      -- passphrase-encrypted secrets envelope is included (push-only), and the
+      -- wrapping passphrase itself (never returned by list endpoints).
+      "sections" TEXT,
+      "includeSecrets" BOOLEAN NOT NULL DEFAULT FALSE,
+      "secretsPassphrase" TEXT
     )`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_replication_targets_enabled ON replication_targets (enabled)`);
+  // Additive columns for pre-existing databases (drizzle push is not a reliable
+  // migration path on live DBs — see the schema-bootstrap notes).
+  await pool.query(`ALTER TABLE replication_targets ADD COLUMN IF NOT EXISTS "sections" TEXT`);
+  await pool.query(
+    `ALTER TABLE replication_targets ADD COLUMN IF NOT EXISTS "includeSecrets" BOOLEAN NOT NULL DEFAULT FALSE`
+  );
+  await pool.query(`ALTER TABLE replication_targets ADD COLUMN IF NOT EXISTS "secretsPassphrase" TEXT`);
 
   // Actions & Schedules (automation engine) — see schema.automations /
   // automationRuns / automationState. Trigger and action blocks are opaque JSON

@@ -12,12 +12,15 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
+import { TtlCache } from '@unm/plugin-sdk';
 import { and, eq, lt } from 'drizzle-orm';
-import { db, pool } from '../db';
+import {db, pool, poolTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { cachedResponse, settingTtlMs } from '../responseCache';
 import { emitNotification } from '../notifications';
 import { evaluateFlowCondition, evaluateMetricCondition, evaluateSchedules, hashLogLine, parseJsonField, pendingWindowState, scopeMatchesDevice, splitLogLines, updatePendingStateKey, updateRowMatches } from '../automations/engine';
 import type { UpdateTransition } from '../automations/engine';
@@ -30,6 +33,21 @@ const TICK_INTERVAL_MS = 15_000; // how often the leader scans for due triggers
 /** Run history retention — rows older than this are swept (hourly). */
 const RUN_RETENTION_DAYS = 30;
 const SWEEP_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * Short-TTL cache for the rule set loaded by every tick AND event hook. The TTL
+ * (automationRulesCacheTtlSec, default 10 s) is shorter than the 15 s tick, so a
+ * fresh read still happens at least once per tick; the cache saves the
+ * between-tick event hooks (device-status / update transitions) from re-reading.
+ * It is invalidated immediately on rule writes and after every firing — a fired
+ * rule's lastFiredAt moves, and cooldown checks must see the new value.
+ */
+const rulesCache = new TtlCache<Automation[]>({ maxSize: 4 });
+
+/** Drops the cached rule set — call after any write to the automations table. */
+export function invalidateRulesCache(): void {
+  rulesCache.clear();
+}
 
 interface RuleRow {
   id: string;
@@ -44,6 +62,12 @@ interface RuleRow {
 
 /** Loads every rule (the tick filters by `enabled` — cheap at this scale). */
 async function loadRules(): Promise<Automation[]> {
+  const ttlMs = await settingTtlMs('automationRulesCacheTtlSec');
+  return cachedResponse(rulesCache, ttlMs, 'rules', fetchRules);
+}
+
+/** The actual database read — only runs on a cache miss (or when the TTL is 0). */
+async function fetchRules(): Promise<Automation[]> {
   const rows = await db.query.automations.findMany();
   return (rows as unknown as RuleRow[]).map((r) => ({
     id: r.id,
@@ -106,6 +130,7 @@ export async function fireRule(automation: Automation, trigger: TriggerBlock, co
       planIds: JSON.stringify(planIds),
     });
     await db.update(schema.automations).set({ lastFiredAt: nowIso }).where(eq(schema.automations.id, automation.id));
+    invalidateRulesCache(); // cooldown state moved — the cached copy is stale
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[automations] failed to record run for rule ${automation.id}:`, err);
@@ -146,7 +171,7 @@ interface LatestTelemetry {
  * Bounded by fleet size × assignments-per-device, which is small at this scale.
  */
 async function loadLatestTelemetry(): Promise<LatestTelemetry[]> {
-  const { rows } = await pool.query<{ deviceId: string; pluginId: string | null; collectedAt: string; metrics: string }>(
+  const { rows } = await poolTelemetry.query<{ deviceId: string; pluginId: string | null; collectedAt: string; metrics: string }>(
     `SELECT t."deviceId", t."pluginId", t."collectedAt", t."metrics"
        FROM telemetry t
       WHERE t.id IN (
@@ -261,6 +286,17 @@ async function tick(): Promise<void> {
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error('[automations] flow trigger evaluation failed:', err);
+    }
+  }
+
+  // Security-finding triggers — new open findings since the per-trigger watermark.
+  const securityFindingRules = rules.filter((r) => r.enabled && r.triggers.some((t) => t.type === 'securityFinding'));
+  if (securityFindingRules.length > 0) {
+    try {
+      await evaluateSecurityFindingTriggers(securityFindingRules, nowMs);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[automations] security-finding trigger evaluation failed:', err);
     }
   }
 
@@ -415,10 +451,11 @@ interface ScopeDeviceRow {
   siteId?: string | null;
   tags: string[];
   managementAddress?: string | null;
+  groupId?: string | null;
 }
 
 /** Parses a device row's JSON `tags` column into the shape scopeMatchesDevice expects. */
-function toScopeDevice(row: { id: string; name: string; siteId?: string | null; tags?: unknown; managementAddress?: string | null }): ScopeDeviceRow {
+function toScopeDevice(row: { id: string; name: string; siteId?: string | null; tags?: unknown; managementAddress?: string | null; groupId?: string | null }): ScopeDeviceRow {
   let tags: string[] = [];
   if (Array.isArray(row.tags)) {
     tags = row.tags.filter((t): t is string => typeof t === 'string');
@@ -428,7 +465,7 @@ function toScopeDevice(row: { id: string; name: string; siteId?: string | null; 
       if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === 'string');
     } catch { /* malformed → no tags */ }
   }
-  return { id: row.id, name: row.name, siteId: row.siteId ?? null, tags, managementAddress: row.managementAddress ?? null };
+  return { id: row.id, name: row.name, siteId: row.siteId ?? null, tags, managementAddress: row.managementAddress ?? null, groupId: row.groupId ?? null };
 }
 
 // ── Log triggers (new-rows-since-watermark scan) ─────────────────────────────
@@ -497,7 +534,7 @@ export async function scanLogMatches(t: LogTrigger, watermark: string | null): P
     const params: unknown[] = [since];
     if (t.pluginId) { conds.push(`"pluginId" = $${n++}`); params.push(t.pluginId); }
     if (levels) { conds.push(`"level" = ANY($${n})`); params.push(levels); }
-    const { rows } = await pool.query<{ deviceId: string | null; message: string; emittedAt: string; level: string }>(
+    const { rows } = await poolTelemetry.query<{ deviceId: string | null; message: string; emittedAt: string; level: string }>(
       `SELECT "deviceId", "message", "emittedAt", "level"
          FROM plugin_logs
         WHERE ${conds.join(' AND ')}
@@ -516,18 +553,24 @@ export async function scanLogMatches(t: LogTrigger, watermark: string | null): P
     return { matches, newWatermark };
   }
 
-  // firewall_events — tsMs epoch-ms axis (NULL rows are skipped by the > filter).
+  // firewall_events / security_events — tsMs epoch-ms axis (NULL rows are skipped by the > filter).
+  const isSecurity = t.source === 'security';
+  const table = isSecurity ? 'security_events' : 'firewall_events';
   const firstRunFloor = Date.now() - 24 * 3600_000;
   const since = watermark !== null ? Number(watermark) : firstRunFloor;
   let n2 = 1;
   const conds2: string[] = [`"tsMs" > $${n2++}`];
   const params2: unknown[] = [since];
   if (t.pluginId) { conds2.push(`"pluginId" = $${n2++}`); params2.push(t.pluginId); }
-  const { rows } = await pool.query<{ deviceId: string; message: string; tsMs: number | null }>(
-    `SELECT "deviceId",
-            COALESCE("reason", '') || ' ' || "action" || ': ' || "srcIp" || ':' || COALESCE("srcPort", 0) || ' -> ' || "dstIp" || ':' || COALESCE("dstPort", 0) AS message,
-            "tsMs"
-       FROM firewall_events
+  // security_events carries a normalized level column — apply the same levels
+  // filter plugin_logs gets. firewall_events has no level concept.
+  if (isSecurity && levels) { conds2.push(`level = ANY($${n2})`); params2.push(levels); }
+  const messageExpr = isSecurity
+    ? 'message'
+    : `COALESCE("reason", '') || ' ' || "action" || ': ' || "srcIp" || ':' || COALESCE("srcPort", 0) || ' -> ' || "dstIp" || ':' || COALESCE("dstPort", 0)`;
+  const { rows } = await pool.query<{ deviceId: string | null; message: string; tsMs: number | null }>(
+    `SELECT "deviceId", ${messageExpr} AS message, "tsMs"
+       FROM ${table}
       WHERE ${conds2.join(' AND ')}
       ORDER BY "tsMs" ASC
       LIMIT ${LOG_SCAN_LIMIT}`,
@@ -673,7 +716,7 @@ async function queryFlowWindow(t: FlowTrigger, nowMs: number): Promise<FlowTuple
           FROM flow_agg_5m WHERE ${conds} GROUP BY ${ipCol})`
     );
   }
-  const { rows } = await pool.query<{ ip: string; est_bytes: string | number; device_id: string | null }>(
+  const { rows } = await poolTelemetry.query<{ ip: string; est_bytes: string | number; device_id: string | null }>(
     `SELECT w.ip, SUM(w.est_bytes)::bigint AS est_bytes, MAX(w.device_id) AS device_id
        FROM (${parts.join(' UNION ALL ')}) w
       GROUP BY w.ip ORDER BY est_bytes DESC LIMIT ${FLOW_TUPLE_LIMIT}`,
@@ -744,6 +787,92 @@ async function evaluateFlowTriggers(rules: Automation[], nowMs: number): Promise
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error(`[automations] flow trigger ${t.id} of rule ${rule.id} failed:`, err);
+      }
+    }
+  }
+}
+
+// ── Security-finding triggers (new open findings since watermark) ────────────
+
+const FINDING_WATERMARK_KEY = 'findingWatermark';
+/** Max findings considered per trigger per tick (bounded work). */
+const FINDING_SCAN_LIMIT = 200;
+
+/**
+ * Evaluates every securityFinding trigger of the given rules. Each trigger keeps
+ * an ISO-timestamp watermark in automation_state: only OPEN findings first seen
+ * after it are candidates, and a null/invalid watermark seeds to "now" without
+ * firing (a freshly created rule never replays finding history). At most ONE
+ * firing per trigger per tick — the NEWEST in-scope finding is the
+ * representative context (matchCount carries how many new findings were seen),
+ * same burst semantics as log triggers. The watermark advances past everything
+ * scanned, so each finding row is examined exactly once.
+ */
+async function evaluateSecurityFindingTriggers(rules: Automation[], nowMs: number): Promise<void> {
+  const deviceRows = await db.query.devices.findMany();
+  const devicesById = new Map(deviceRows.map((d) => [d.id, toScopeDevice(d)]));
+
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    // Cooldown — same semantics as the other trigger types.
+    if (rule.cooldownSec > 0 && rule.lastFiredAt) {
+      const last = new Date(rule.lastFiredAt).getTime();
+      if (Number.isFinite(last) && nowMs - last < rule.cooldownSec * 1000) continue;
+    }
+
+    for (const t of rule.triggers) {
+      if (t.type !== 'securityFinding') continue;
+      try {
+        const watermark = await readState(rule.id, t.id, FINDING_WATERMARK_KEY);
+        if (!watermark || Number.isNaN(Date.parse(watermark))) {
+          // First run — seed the watermark so history is never replayed.
+          await writeState(rule.id, t.id, FINDING_WATERMARK_KEY, new Date(nowMs).toISOString());
+          continue;
+        }
+
+        const params: unknown[] = [watermark];
+        let sql = `SELECT id, kind, severity, "srcIp", "dstIp", detail, "deviceId", "firstSeenAt"
+                     FROM flow_security_findings
+                    WHERE status = 'open' AND "firstSeenAt" > $1`; // ISO strings compare lexicographically
+        if (t.kinds && t.kinds.length > 0) {
+          params.push(t.kinds);
+          sql += ` AND kind = ANY($${params.length})`;
+        }
+        sql += ` ORDER BY "lastSeenAt" ASC LIMIT ${FINDING_SCAN_LIMIT}`;
+        // Quoted DDL column names keep their case in pg result rows (srcIp/dstIp/deviceId).
+        const { rows } = await pool.query<{ id: string; kind: string; severity: string; srcIp: string; dstIp: string | null; detail: string | null; deviceId: string | null }>(sql, params);
+
+        // In-scope finding: its device matches the scope. A finding without a
+        // known device (e.g. a scan from an unknown source) only matches an
+        // EMPTY scope — same convention as log triggers.
+        const inScope = rows.filter((r) => {
+          if (!t.scope) return true;
+          const dev = r.deviceId ? devicesById.get(String(r.deviceId)) : undefined;
+          return scopeMatchesDevice(t.scope, dev ?? { id: '', siteId: null, tags: [] });
+        });
+        if (inScope.length === 0) {
+          await writeState(rule.id, t.id, FINDING_WATERMARK_KEY, new Date(nowMs).toISOString()); // advance past scanned rows
+          continue;
+        }
+
+        const newest = inScope[inScope.length - 1]; // scan is ordered by time ASC
+        const dev = newest.deviceId ? devicesById.get(String(newest.deviceId)) : undefined;
+        await fireRule(
+          rule,
+          t,
+          { kind: 'securityFinding', findingId: String(newest.id), srcIp: String(newest.srcIp), dstIp: newest.dstIp ? String(newest.dstIp) : null, matchCount: inScope.length },
+          {
+            trigger: t,
+            device: dev ? { id: dev.id, name: dev.name, address: dev.managementAddress ?? null } : null,
+            finding: { kind: String(newest.kind), srcIp: String(newest.srcIp), dstIp: newest.dstIp ? String(newest.dstIp) : null, severity: String(newest.severity), detail: String(newest.detail ?? '') },
+          }
+        );
+
+        // Advance the watermark past everything scanned — even non-matching rows.
+        await writeState(rule.id, t.id, FINDING_WATERMARK_KEY, new Date(nowMs).toISOString());
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`[automations] security-finding trigger ${t.id} of rule ${rule.id} failed:`, err);
       }
     }
   }
@@ -1167,7 +1296,7 @@ export async function manualTriggerRule(rule: Automation): Promise<void> {
 export interface SimulatedFiring {
   /** The trigger block this firing is for. */
   trigger: TriggerBlock;
-  /** Human label — e.g. "update web09" or "schedule". */
+  /** Human label — e.g. "update router-01" or "schedule". */
   label: string;
   actions: SimulatedAction[];
 }
@@ -1341,12 +1470,22 @@ export function startAutomationEvaluatorWorker(): () => void {
   console.log(`[automations] evaluator started, scanning every ${TICK_INTERVAL_MS / 1000}s`);
 
   let chain: Promise<void> = Promise.resolve();
-  const timer = setInterval(() => {
+  const runTick = (): Promise<void> => {
     chain = chain.then(() => trackBeat('automationEvaluator', () => tick())).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[automations] tick failed:', err);
     });
+    return chain;
+  };
+
+  const timer = setInterval(() => {
+    void runTick();
   }, TICK_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('automationEvaluator', () => runTick(), TICK_INTERVAL_MS);
+
+  return () => {
+    unregisterWorkerTrigger('automationEvaluator');
+    clearInterval(timer);
+  };
 }

@@ -17,7 +17,8 @@ import { apiDispatcher, isTransportError, mtlsLive } from './mcpMtls.js';
  *
  * Excluded on purpose:
  *   - /auth/* endpoints (login/2FA are interactive; agents use long-lived tokens)
- *   - operations marked `x-2fa-required` (tokens can never carry a TOTP claim)
+ *   - operations marked `x-2fa-required` — plan EXECUTION stays human-gated
+ *     (plan creation is NOT marked, so agents can stage plans for humans to execute)
  */
 
 interface OpenApiSpec {
@@ -104,6 +105,10 @@ function toZod(schema: unknown, spec: OpenApiSpec, seen = new Set<unknown>()): Z
         return z.array(toZod(items, spec, new Set(seen)));
       }
       case 'object': {
+        // Free-form object: `additionalProperties: true` (the standard OpenAPI
+        // form) must pass every key through — an empty z.object({}) would strip
+        // them all, since the MCP SDK parses tool arguments with these shapes.
+        if (s.additionalProperties === true) return z.record(z.string(), z.unknown());
         if (s.additionalProperties && typeof s.additionalProperties === 'object') {
           return z.record(z.string(), toZod(s.additionalProperties, spec, new Set(seen)));
         }
@@ -206,8 +211,10 @@ export function generateTools(specPath: string): GeneratedTool[] {
       const operation = pathItem[method];
       if (!operation || typeof operation !== 'object') continue;
 
-      // Interactive auth flows and 2FA-gated operations are out of scope:
-      // agents authenticate with long-lived tokens, which can never carry a TOTP claim.
+      // Interactive auth flows are out of scope (agents use long-lived tokens).
+      // 2FA-gated operations stay excluded: plan execution requires a
+      // 2FA-completed session — agents stage plans via the unmarked authoring
+      // endpoints, humans execute them.
       if (templatePath.startsWith('/auth/')) continue;
       if ((operation as Record<string, unknown>)['x-2fa-required'] === true) continue;
 
@@ -263,6 +270,8 @@ export function generateTools(specPath: string): GeneratedTool[] {
           return await doFetch(`${plainBase.replace(/\/$/, '')}${urlPath}${suffix}`);
 
           async function doFetch(url: string, dispatcher?: Dispatcher): Promise<{ status: number; bodyText: string }> {
+            // `as RequestInit`: undici's Dispatcher type does not structurally
+            // match the undici-types copy that @types/node uses — safe at runtime.
             const res = await fetch(url, {
               method: method.toUpperCase(),
               headers: {
@@ -271,7 +280,7 @@ export function generateTools(specPath: string): GeneratedTool[] {
               },
               body: body !== undefined ? JSON.stringify(body) : undefined,
               ...(dispatcher ? { dispatcher } : {}),
-            });
+            } as RequestInit);
 
             const text = await res.text();
             return { status: res.status, bodyText: text || '(empty response)' };

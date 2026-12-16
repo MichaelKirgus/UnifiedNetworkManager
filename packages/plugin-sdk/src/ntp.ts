@@ -43,7 +43,7 @@ export interface NtpQueryResult {
   rootDelaySeconds?: number;
   /** Root dispersion in seconds (16.16 fixed-point, decoded). */
   rootDispersionSeconds?: number;
-  /** Reference ID: dotted IPv4 for stratum ≤ 1, else a 4-char ASCII identifier. */
+  /** Reference ID: dotted IPv4 for stratum ≤ 1, else an ASCII tag — hex-encoded when it carries control/high bytes (Postgres-safe). */
   referenceId?: string;
   /** Absolute instant carried by the server's transmit timestamp, epoch ms (when decodable). */
   timeEpochMs?: number | null;
@@ -156,6 +156,34 @@ interface ParsedNtp {
   timeIsoUtc?: string | null;
 }
 
+/**
+ * Formats the 4-byte Reference Identifier field (offsets 12..15) as a
+ * storage-safe display string.
+ *
+ * Stratum ≤ 1: the field carries the upstream server's IPv4 address → dotted
+ * quad. Otherwise it is a 4-char ASCII tag (e.g. "GPS", "LOCL"), trailing NULs
+ * treated as padding. Control or high-bit bytes INSIDE the field are not
+ * padding: Postgres text/jsonb rejects U+0000, and an INSERT carrying one
+ * kills the whole write cycle (observed in prod — a public NTP pool server
+ * returned bytes 0x32 0x00 0x02 0x00 and the reference-readings upsert failed
+ * with "Failed query"). Such fields are hex-encoded losslessly; everything
+ * else stays human-readable.
+ *
+ * Callers must pass a full NTP response buffer (≥ 48 bytes) — parseNtpResponse
+ * enforces that before calling.
+ */
+export function formatReferenceId(buf: Buffer, stratum: number): string {
+  if (stratum <= 1) {
+    return `${buf[12]}.${buf[13]}.${buf[14]}.${buf[15]}`;
+  }
+  const field = buf.subarray(12, 16);
+  let end = 4;
+  while (end > 0 && field[end - 1] === 0) end--; // trailing NUL padding
+  const core = field.subarray(0, end);
+  const printableAscii = core.every((b) => b >= 0x20 && b < 0x7f);
+  return printableAscii ? core.toString('ascii').trim() : field.toString('hex');
+}
+
 /** Decodes a ≥48-byte NTP server reply (never throws). */
 function parseNtpResponse(buf: Buffer): ParsedNtp {
   if (!Buffer.isBuffer(buf) || buf.length < 48) {
@@ -179,13 +207,8 @@ function parseNtpResponse(buf: Buffer): ParsedNtp {
   const rootDelaySeconds = buf.readUInt16BE(4) + buf.readUInt16BE(6) / 0x10000;
   const rootDispersionSeconds = buf.readUInt16BE(8) + buf.readUInt16BE(10) / 0x10000;
 
-  // Reference ID: IPv4 address (dotted quad) for stratum ≤ 1, else a 4-char ASCII tag.
-  let referenceId: string;
-  if (stratum <= 1) {
-    referenceId = `${buf[12]}.${buf[13]}.${buf[14]}.${buf[15]}`;
-  } else {
-    referenceId = buf.toString('ascii', 12, 16).replace(/\0+$/, '').trim();
-  }
+  // Reference ID: dotted quad / ASCII tag / hex fallback — see formatReferenceId.
+  const referenceId = formatReferenceId(buf, stratum);
 
   // Transmit timestamp (offset 40): the time the server sent this reply — THE
   // value a client would set its clock to. NTP seconds + 32-bit fraction.

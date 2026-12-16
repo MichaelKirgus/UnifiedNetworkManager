@@ -24,5 +24,6 @@ export const GENERIC_SSH_DEVICE_SUPPORT: DeviceSupport = {
     { name: 'securityChecks', label: 'Security checks over SSH' },
     { name: 'sshConsole', label: 'Interactive SSH console' },
     { name: 'filesystem', label: 'SFTP file manager' },
+    { name: 'diagnostics', label: 'Diagnostics — run ping / port-check / traceroute / DNS check / route lookup / packet capture from the host (v0.6.0)' },
   ],
 };

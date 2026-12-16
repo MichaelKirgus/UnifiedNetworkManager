@@ -22,9 +22,9 @@ jobs:
       # compromised or moved upstream tag can never change what CI executes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version: '24'
 
       # Root deps (js-yaml for the spec validator) — cheap, and lets us fail on
       # a broken OpenAPI spec BEFORE spending time on installs/builds/tests.
@@ -48,7 +48,7 @@ jobs:
       # Install every workspace's dependencies (mirrors `make setup`).
       # npm install — NOT npm ci: these workspaces depend on sibling packages via
       # file: links, and the committed lockfiles store those as versioned entries.
-      # Local npm 9 accepts that shape; CI runners ship npm 10 (with Node 20), which
+      # Local npm 9 accepts that shape; CI runners ship npm 11 (with Node 24), which
       # rejects it — `npm ci` fails with EUSAGE "Missing: @unm/… from lock file" in
       # every such workspace. npm install uses the committed package-lock.json as its
       # starting point and works on both, so installs stay reproducible.

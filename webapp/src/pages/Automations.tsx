@@ -69,6 +69,10 @@ function triggerSummary(t: AutomationTriggerBlock): string {
       const defer = t.defer ? (t.defer.schedule.kind === 'dailyAt' ? `, deferred to ${t.defer.schedule.time}` : ', deferred') : '';
       return `update ${t.condition} (${kinds}${t.namePattern ? `~ /${t.namePattern}/` : ''})${defer}`;
     }
+    case 'securityFinding': {
+      const kinds = t.kinds?.length ? `${t.kinds.join('/')} ` : '';
+      return `new ${kinds}finding`;
+    }
   }
 }
 
@@ -76,7 +80,10 @@ function triggerSummary(t: AutomationTriggerBlock): string {
 function actionSummary(a: AutomationActionBlock): string {
   switch (a.type) {
     case 'intent': {
-      const what = a.resolveFromTrigger === 'update' ? 'apply update (from trigger)' : `${a.actionId ?? '?'} on ${a.devices.deviceIds?.length ?? 'scope'} device(s)`;
+      const s = a.devices.scope;
+      const scopeEmpty = !s || ((s.siteIds?.length ?? 0) === 0 && (s.tags?.length ?? 0) === 0 && (s.deviceIds?.length ?? 0) === 0);
+      const allMode = a.devices.all === true || (((a.devices.deviceIds ?? []).length === 0) && scopeEmpty);
+      const what = a.resolveFromTrigger === 'update' ? 'apply update (from trigger)' : `${a.actionId ?? '?'} on ${allMode ? 'ALL assigned devices' : `${a.devices.deviceIds?.length ?? 'scope'} device(s)`}`;
       return a.requireNoReboot ? `${what} (no-reboot only)` : what;
     }
     case 'webhook':
@@ -84,7 +91,9 @@ function actionSummary(a: AutomationActionBlock): string {
     case 'notification':
       return `notify (${a.severity})`;
     case 'internal':
-      return a.kind === 'backup' ? `backup ${a.preset ?? 'config'}` : `replication sync`;
+      if (a.kind === 'backup') return `backup ${a.preset ?? 'config'}`;
+      if (a.kind === 'retentionSweep') return 'file retention sweep';
+      return `replication sync`;
   }
 }
 
@@ -104,6 +113,7 @@ const TRIGGER_CHIP: Record<AutomationTriggerBlock['type'], string> = {
   log: 'bg-muted text-secondary',
   deviceStatus: 'bg-status-warning/20 text-status-warning',
   flow: 'bg-accent-sky/60 text-accent-sky-fg',
+  securityFinding: 'bg-status-critical/20 text-status-critical',
   containerLog: 'bg-accent-teal/60 text-accent-teal-fg',
   updateAvailable: 'bg-status-warning/20 text-status-warning',
 };

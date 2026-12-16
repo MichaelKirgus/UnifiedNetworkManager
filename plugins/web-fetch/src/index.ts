@@ -17,8 +17,8 @@
  * with CONNECT tunneling for HTTPS targets.
  *
  * Contract (POST /fetch):
- *   body  { url, proxyUrl?, timeoutMs?, maxBytes?, extract?: 'auto'|'tar.gz'|'zip', headers?,
- *           method?: 'GET'|'POST', body? }
+ *   body  { url, proxyUrl?, timeoutMs?, maxBytes?, extract?: 'auto'|'none'|'tar.gz'|'zip',
+ *           member?, bundle?, headers?, method?: 'GET'|'POST', body? }
  *         `method` defaults to GET. With method POST + a JSON-serializable `body`,
  *         the request is sent as application/json (axios serializes it) — needed
  *         for APIs that only accept POST, e.g. OSV.dev's batch vulnerability query.
@@ -31,12 +31,22 @@
  *   bad content, 504 timeout). The caller (the API broker) streams the body
  *   straight into file-repo's PUT /store — nothing is buffered end-to-end.
  *
- * Extraction: GeoIP vendors ship archives (MaxMind .tar.gz, IP2Location LITE
- * .zip) around a single database file. `extract` pulls the FIRST *.mmdb or
- * *.csv member out of the archive; 'auto' sniffs the magic bytes (gzip →
- * tar.gz, PK\x03\x04 → zip) and falls back to raw passthrough for plain files
- * (dp-ip CSV, ipinfo mmdb-lite). Only matching members are ever written to
- * disk — everything else in the archive is skipped.
+ * Extraction (see src/extract.ts): GeoIP vendors ship databases in archives of
+ * very different shapes, and detection is by MAGIC BYTES, never the URL name:
+ *   - gzip 1f8b → peek inside: a valid tar header means "tar.gz" (MaxMind),
+ *     otherwise it is a PLAIN single-file gzip (e.g. ipinfo's
+ *     `ipinfo_lite.csv.gz`) and the decompressed content is delivered as-is;
+ *   - zip PK\x03\x04 → member selection: with no `member` option every
+ *     *.mmdb/*.csv member is a candidate — exactly ONE may remain, otherwise
+ *     the request fails (502) instead of silently taking the first entry in
+ *     archive order; with `member` (glob or exact name, matched against full
+ *     path AND basename) only matching members are extracted;
+ *   - `bundle: true` re-packs several matched members into ONE .tar.gz so the
+ *     single-file response contract is kept for multi-member databases (e.g.
+ *     MaxMind's GeoLite2-Country CSV edition with its Blocks-IPv4/IPv6 +
+ *     localized Locations files);
+ *   - `extract: 'none'` serves the raw bytes untouched (the API's GeoIP engine
+ *     can parse every format itself, so it stores raw and parses there).
  */
 
 import fs from 'fs';
@@ -45,10 +55,9 @@ import os from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import axios, { AxiosError, type AxiosProxyConfig } from 'axios';
-import tar from 'tar';
-import unzipper from 'unzipper';
 import type { Health, MetricDescriptor } from '@unm/plugin-sdk';
 import { WEB_FETCH_DEVICE_SUPPORT } from './deviceSupport';
+import { bundleFiles, extractArchive, sniffArchive, type ArchiveKind } from './extract';
 import {
   createPluginLogger,
   createPluginServer,
@@ -64,7 +73,7 @@ const identity = resolvePluginIdentity({
   name: PLUGIN_NAME,
   description:
     'Internet egress service — downloads files/web content (optionally through a proxy, GET or POST+JSON body) so UNM and plugins never handle outbound TLS themselves.',
-  version: '0.2.0',
+  version: '0.3.0',
   vendors: ['unm'],
   // No device-facing capabilities — this is a pull-based egress service. The
   // API's plugin-metrics worker still polls GET /metrics (SDK auto-mounted)
@@ -89,7 +98,11 @@ interface FetchRequest {
   proxyUrl?: string;
   timeoutMs?: number;
   maxBytes?: number;
-  extract?: 'auto' | 'tar.gz' | 'zip';
+  extract?: 'auto' | 'none' | 'tar.gz' | 'zip';
+  /** Glob or exact archive-member name (matched against full path AND basename). */
+  member?: string;
+  /** Re-pack all matched members into one .tar.gz (multi-member databases). */
+  bundle?: boolean;
   headers?: Record<string, string>;
   /** HTTP method for the origin request. Defaults to GET (the historical behavior). */
   method?: 'GET' | 'POST';
@@ -168,19 +181,6 @@ function sanitizeHeaders(headers: Record<string, string> | undefined): Record<st
   return out;
 }
 
-/** Sniffs the archive kind from magic bytes. */
-function sniffArchive(buf: Buffer): 'tar.gz' | 'zip' | null {
-  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) return 'tar.gz'; // gzip
-  if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) return 'zip';
-  return null;
-}
-
-/** The database file we care about inside an archive (first match wins). */
-function isDatabaseMember(name: string): boolean {
-  const lower = name.toLowerCase();
-  return lower.endsWith('.mmdb') || lower.endsWith('.csv');
-}
-
 /**
  * Streams a response body into a temp file, enforcing the byte ceiling on
  * chunked responses too (maxContentLength only fires when Content-Length is
@@ -220,43 +220,22 @@ function streamFileToResponse(res: import('express').Response, filePath: string)
 }
 
 /**
- * Extracts the first *.mmdb / *.csv member from a downloaded archive into a
- * fresh temp dir (only matching members are written) and returns its path.
+ * Resolves which archive kind to extract, given the requested mode and the
+ * magic-byte sniff. Forced modes must agree with what the bytes actually say —
+ * never "extract" a plain file into garbage.
  */
-async function extractMember(archivePath: string, kind: 'tar.gz' | 'zip', outDir: string): Promise<string> {
-  if (kind === 'tar.gz') {
-    await tar.extract({
-      file: archivePath,
-      cwd: outDir,
-      filter: (name) => isDatabaseMember(name),
-    });
-  } else {
-    const dir = await unzipper.Open.file(archivePath);
-    // Regular entries report type 'File' (folders are 'Directory') — skip dirs.
-    const member = dir.files.find((f) => f.type !== 'Directory' && isDatabaseMember(f.path));
-    if (!member) throw new Error('No .mmdb/.csv member found in zip archive');
-    // Open.file() entries expose buffer()/stream(), not extract() — write it.
-    const data = await member.buffer();
-    await fsp.writeFile(path.join(outDir, path.basename(member.path)), data);
-  }
-
-  // Walk the (tiny) output dir for the extracted database file.
-  const found: string[] = [];
-  async function walk(dirPath: string): Promise<void> {
-    for (const entry of await fsp.readdir(dirPath, { withFileTypes: true })) {
-      const full = path.join(dirPath, entry.name);
-      if (entry.isDirectory()) await walk(full);
-      else if (isDatabaseMember(entry.name)) found.push(full);
-    }
-  }
-  await walk(outDir);
-  if (found.length === 0) throw new Error('No .mmdb/.csv member found in archive');
-  return found[0];
+function resolveKind(requested: 'auto' | 'none' | 'tar.gz' | 'zip', sniffed: ArchiveKind): { kind: ArchiveKind; error?: string } {
+  if (requested === 'none') return { kind: null };
+  if (requested === 'auto') return { kind: sniffed };
+  if (sniffed === null) return { kind: null, error: `extract:'${requested}' requested but the download is not an archive` };
+  if (requested === 'zip' && sniffed !== 'zip') return { kind: null, error: `extract:'zip' requested but the file is a ${sniffed} stream` };
+  if (requested === 'tar.gz' && sniffed !== 'tar.gz' && sniffed !== 'tar') return { kind: null, error: `extract:'tar.gz' requested but the file is a ${sniffed} stream` };
+  return { kind: sniffed };
 }
 
 /**
  * POST /fetch — download `url` (plain or via proxy), optionally extract the
- * database file from an archive, and stream the bytes back as octet-stream.
+ * database file(s) from an archive, and stream the bytes back as octet-stream.
  */
 server.app.post('/fetch', requirePluginKey, async (req, res) => {
   const body = req.body as FetchRequest;
@@ -278,7 +257,10 @@ server.app.post('/fetch', requirePluginKey, async (req, res) => {
     const proxy = normalizeProxy(body.proxyUrl ?? DEFAULT_PROXY_URL);
     const timeoutMs = Math.min(Math.max(5_000, Number(body.timeoutMs) || DEFAULT_TIMEOUT_MS), 3_600_000);
     const maxBytes = Math.min(Number(body.maxBytes) > 0 ? Number(body.maxBytes) : MAX_BYTES_CEILING, MAX_BYTES_CEILING);
-    const extract: 'auto' | 'tar.gz' | 'zip' = body.extract === 'tar.gz' || body.extract === 'zip' ? body.extract : 'auto';
+    const extract: 'auto' | 'none' | 'tar.gz' | 'zip' =
+      body.extract === 'none' || body.extract === 'tar.gz' || body.extract === 'zip' ? body.extract : 'auto';
+    const member = typeof body.member === 'string' && body.member.trim() ? body.member.trim() : undefined;
+    const bundle = body.bundle === true;
     // POST support (OSV.dev's batch query and similar APIs): the caller passes a
     // JSON-serializable `body`; axios serializes it as application/json. GET is
     // the default — every pre-existing caller keeps working unchanged.
@@ -327,22 +309,45 @@ server.app.post('/fetch', requirePluginKey, async (req, res) => {
     tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), `webfetch-${randomUUID()}`));
     const { archivePath, received } = await downloadToTempFile(stream, tmpDir, maxBytes);
 
-    // Decide: plain file (passthrough) or archive (extract the DB member).
-    let kind: 'tar.gz' | 'zip' | null;
-    if (extract === 'auto') kind = sniffArchive(fs.readFileSync(archivePath).subarray(0, 4));
-    else kind = extract;
-
+    // Decide: plain file (passthrough), single member, or a multi-member bundle.
     let payloadPath = archivePath; // default: the raw download itself
     let extractedFrom: string | undefined;
-    if (kind) {
-      const outDir = path.join(tmpDir, 'extracted');
-      await fsp.mkdir(outDir, { recursive: true });
-      try {
-        payloadPath = await extractMember(archivePath, kind, outDir);
-        extractedFrom = path.basename(payloadPath);
-      } catch (e) {
-        stats.fetchFailuresTotal += 1;
-        throw Object.assign(new Error((e as Error).message), { status: 502 });
+
+    if (extract !== 'none') {
+      const sniffed = await sniffArchive(archivePath);
+      const { kind, error } = resolveKind(extract, sniffed);
+      if (error) throw Object.assign(new Error(error), { status: 502 });
+
+      if (kind) {
+        const outDir = path.join(tmpDir, 'extracted');
+        try {
+          const result = await extractArchive(archivePath, outDir, { member, bundle });
+          if (result.files.length === 0) {
+            throw new Error(member
+              ? `No archive member matches '${member}'`
+              : 'No .mmdb/.csv member found in archive');
+          }
+          if (result.files.length > 1 && !bundle) {
+            // Refuse to silently pick one — that is how a localized names file
+            // once became "the" database. The caller must select or bundle.
+            const names = result.files.map((f) => f.name).slice(0, 5).join(', ');
+            throw new Error(`Archive contains ${result.files.length} candidate members (${names}${result.files.length > 5 ? ', …' : ''}) — pass a "member" glob to select one or set bundle:true`);
+          }
+          if (result.files.length === 1) {
+            payloadPath = result.files[0].path;
+            extractedFrom = path.basename(result.files[0].name);
+          } else {
+            // Multi-member bundle — re-tar into ONE file, named after the archive.
+            const base = path.basename(target.pathname).replace(/\.(zip|tar\.gz|tgz|gz)$/i, '') || 'bundle';
+            const bundlePath = path.join(tmpDir, `${base}.tar.gz`);
+            await bundleFiles(result.files, bundlePath);
+            payloadPath = bundlePath;
+            extractedFrom = `${base}.tar.gz`;
+          }
+        } catch (e) {
+          stats.fetchFailuresTotal += 1;
+          throw Object.assign(new Error((e as Error).message), { status: 502 });
+        }
       }
     }
 

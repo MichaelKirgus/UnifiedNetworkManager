@@ -8,6 +8,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
 
@@ -420,7 +421,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
 
   const [form, setForm] = useState<MailboxForm>(() => ({
     deviceId: row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId ?? '',
-    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId))?.pluginId ?? '',
+    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId))?.pluginId ?? '',
     domain: row?.domain ?? state.presetDomain ?? domains[0]?.domain ?? '',
     localPart: row?.localPart ?? '',
     name: row?.name ?? '',
@@ -646,7 +647,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
 
   const [form, setForm] = useState<AliasForm>(() => ({
     deviceId: row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId ?? '',
-    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId))?.pluginId ?? '',
+    pluginId: row?.pluginId ?? state.presetDevice?.pluginId ?? devices.find((d) => d.deviceId === (row?.deviceId ?? state.presetDevice?.deviceId ?? devices[0]?.deviceId))?.pluginId ?? '',
     address: row?.address ?? '',
     goto: row?.goto ?? (presetMailbox ? `${presetMailbox.username}@${presetMailbox.domain}` : ''),
     sogoVisible: true,
@@ -1272,10 +1273,10 @@ export default function Mail() {
 
   // --- Tab bar -------------------------------------------------------------------
 
-  const tabs: { id: Tab; label: string; count: number }[] = [
-    { id: 'domains', label: 'Domains', count: allDomains.length },
-    { id: 'mailboxes', label: 'Mailboxes', count: allMailboxes.length },
-    { id: 'aliases', label: 'Aliases', count: allAliases.length },
+  const tabs = [
+    { id: 'domains' as Tab, label: 'Domains', icon: <MailIcon size={14} />, count: allDomains.length },
+    { id: 'mailboxes' as Tab, label: 'Mailboxes', icon: <MailIcon size={14} />, count: allMailboxes.length },
+    { id: 'aliases' as Tab, label: 'Aliases', icon: <MailIcon size={14} />, count: allAliases.length },
   ];
 
   const anyLoading = domainsQuery.isLoading || mailboxesQuery.isLoading || aliasesQuery.isLoading;
@@ -1288,45 +1289,33 @@ export default function Mail() {
         <p className="text-sm text-danger-fg">Failed to load mail inventory: {(domainsQuery.error ?? mailboxesQuery.error ?? aliasesQuery.error)?.message}</p>
       )}
 
-      {/* Tab bar */}
-      <div className="mb-3 flex items-center gap-1 border-b border-border">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={clsx(
-              'flex items-center gap-1.5 rounded-t-md px-3 py-2 text-sm font-medium',
-              tab === t.id ? 'border-b-2 border-primary text-foreground' : 'text-secondary hover:text-foreground',
-            )}
-          >
-            <MailIcon size={14} />
-            {t.label}
-            <span className="rounded-full bg-muted px-1.5 text-[10px] font-semibold leading-4 text-secondary">{t.count}</span>
-          </button>
-        ))}
-
-        {/* Per-tab create buttons (right-aligned) */}
-        {!isReadOnly && mailDevices.length > 0 && (
-          <div className="ml-auto flex items-center gap-1.5 pb-1">
-            {tab === 'domains' && hasAction(mailDevices[0].pluginId, ACTION_IDS.domain.create) && (
-              <button type="button" onClick={() => setDialog({ kind: 'domain', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
-                <Plus size={12} /> New domain
-              </button>
-            )}
-            {tab === 'mailboxes' && hasAction(mailDevices[0].pluginId, ACTION_IDS.mailbox.create) && (
-              <button type="button" onClick={() => setDialog({ kind: 'mailbox', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
-                <Plus size={12} /> New mailbox
-              </button>
-            )}
-            {tab === 'aliases' && hasAction(mailDevices[0].pluginId, ACTION_IDS.alias.create) && (
-              <button type="button" onClick={() => setDialog({ kind: 'alias', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
-                <Plus size={12} /> New alias
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      {/* Tab bar (shared PageTabs design) — per-tab create buttons in the actions slot */}
+      <PageTabs
+        tabs={tabs}
+        value={tab}
+        onChange={setTab}
+        actions={
+          !isReadOnly && mailDevices.length > 0 ? (
+            <>
+              {tab === 'domains' && hasAction(mailDevices[0].pluginId, ACTION_IDS.domain.create) && (
+                <button type="button" onClick={() => setDialog({ kind: 'domain', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                  <Plus size={12} /> New domain
+                </button>
+              )}
+              {tab === 'mailboxes' && hasAction(mailDevices[0].pluginId, ACTION_IDS.mailbox.create) && (
+                <button type="button" onClick={() => setDialog({ kind: 'mailbox', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                  <Plus size={12} /> New mailbox
+                </button>
+              )}
+              {tab === 'aliases' && hasAction(mailDevices[0].pluginId, ACTION_IDS.alias.create) && (
+                <button type="button" onClick={() => setDialog({ kind: 'alias', mode: 'create' })} className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-fg hover:opacity-90">
+                  <Plus size={12} /> New alias
+                </button>
+              )}
+            </>
+          ) : undefined
+        }
+      />
 
       {/* Domain filter for the mailbox/alias tabs */}
       {tab !== 'domains' && (
@@ -1361,6 +1350,7 @@ export default function Mail() {
           rows={allDomains}
           rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.domain}`}
           storageKey="mail-domains"
+          isFetching={domainsQuery.isFetching}
           autoRefresh={{ intervalMs: 30_000, queries: [domainsQuery] }}
           searchPlaceholder="Search domains…"
           selectable={!isReadOnly}
@@ -1384,6 +1374,7 @@ export default function Mail() {
           rows={filteredMailboxes}
           rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.username}`}
           storageKey="mail-mailboxes"
+          isFetching={mailboxesQuery.isFetching}
           autoRefresh={{ intervalMs: 30_000, queries: [mailboxesQuery] }}
           searchPlaceholder="Search mailboxes…"
           selectable={!isReadOnly}
@@ -1407,6 +1398,7 @@ export default function Mail() {
           rows={filteredAliases}
           rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.address}`}
           storageKey="mail-aliases"
+          isFetching={aliasesQuery.isFetching}
           autoRefresh={{ intervalMs: 30_000, queries: [aliasesQuery] }}
           searchPlaceholder="Search aliases…"
           selectable={!isReadOnly}

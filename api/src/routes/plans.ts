@@ -11,6 +11,12 @@ import { settingsHeaders } from '../pluginSettings';
 import { decryptCredentialSlots, withSlots } from '../utils/slotCredentials';
 import { parseExtraCredentials } from '../types/credentialSlots';
 import { enqueuePlanExecution } from '../workers/planExecutor';
+import {
+  SYSTEM_PLUGIN_ID,
+  SYSTEM_DEVICE_ID,
+  isLocalMutationAction,
+  requiredDomainPermission,
+} from '../plans/systemActions';
 import { isCanonicalIntent, type CatalogEntry as SdkCatalogEntry } from '@unm/plugin-sdk';
 import { validateInput, type InputSchema } from '../utils/inputSchema';
 import { networkChecksForDevices, networkCheck, assertRolloutAllowed } from '../utils/networkCheck';
@@ -328,6 +334,9 @@ async function planVisibleTo(req: Request, planId: string): Promise<boolean> {
   const allowed = await allowedDeviceIds(req);
   if (allowed === null) return true;
   for (const step of await loadSteps(planId)) {
+    // System steps carry the sentinel device id — they act on UNM's own
+    // sidecars, not a scoped device, so they never hide a plan from a caller.
+    if (step.deviceId === SYSTEM_DEVICE_ID) continue;
     if (!allowed.has(step.deviceId)) return false;
   }
   return true;
@@ -338,6 +347,25 @@ async function assertPlanAccess(req: Request, res: Response, planId: string): Pr
   if (await planVisibleTo(req, planId)) return true;
   res.status(404).json({ error: 'Plan not found' });
   return false;
+}
+
+/**
+ * System plans (local RADIUS/CA mutations) re-check the action's DOMAIN
+ * permission at execute/retry time — a user who had radius:write / ca:manage
+ * when creating the plan must still hold it to run or retry it. Device plans
+ * carry no local-mutation steps, so this is a no-op for them.
+ */
+async function assertSystemPlanDomainPermission(req: Request, res: Response, planId: string): Promise<boolean> {
+  const permissions = req.user?.permissions ?? [];
+  for (const step of await loadSteps(planId)) {
+    if (!isLocalMutationAction(step.actionId)) continue;
+    const perm = requiredDomainPermission(step.actionId);
+    if (perm && !permissions.includes(perm)) {
+      res.status(403).json({ error: `Missing required permission: ${perm}` });
+      return false;
+    }
+  }
+  return true;
 }
 
 // --- Routes -----------------------------------------------------------------
@@ -546,12 +574,23 @@ router.post(
   }
 );
 
+/** Domain gate helper — a firewall plan needs firewall:write on top of configs:apply + 2FA. */
+function requireFirewallWrite(req: Request, res: Response): boolean {
+  const perms = req.user?.permissions ?? [];
+  if (!perms.includes('firewall:write')) {
+    res.status(403).json({ error: 'Missing required permission: firewall:write' });
+    return false;
+  }
+  return true;
+}
+
 // POST /plans — plan an intent across devices via the plugin's /plan endpoint,
 // fulfil its provisionRequests (secrets are created NOW), persist everything.
+// Authoring is open to any `configs:apply` holder (incl. long-lived API tokens
+// — agents stage plans this way); EXECUTION stays 2FA-gated (POST /plans/:id/execute).
 router.post(
   '/plans',
   requireAuth,
-  require2FA,
   requirePermission('configs:apply'),
   async (req, res) => {
     const body = req.body ?? {};
@@ -571,6 +610,10 @@ router.post(
 
     if (!pluginId || !intentActionId) {
       res.status(400).json({ error: 'pluginId and intentActionId are required' });
+      return;
+    }
+    // Firewall plans need firewall:write on top of configs:apply (authoring).
+    if (intentActionId.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
       return;
     }
     if (devicesRaw.length === 0) {
@@ -647,6 +690,97 @@ router.post(
       const e = err as { status?: number; message?: string };
       res.status(e.status ?? 500).json({ error: e.message ?? 'Failed to create plan' });
     }
+  }
+);
+
+// POST /plans/system — create a SYSTEM plan for one local mutation (RADIUS / CA).
+// Unlike POST /plans this needs NO device and NO plugin: the step is executed by
+// the API's own plan executor via api/src/plans/systemActions.ts. Like POST /plans
+// authoring is open to any `configs:apply` holder (incl. long-lived API tokens);
+// the plan lands as 'ready' with sentinel plugin/device ids and execution goes
+// through the SAME 2FA-gated POST /plans/:id/execute (plus the action's domain
+// permission, re-checked there). This is what makes RADIUS/CA changes auditable,
+// retryable, schedulable and automatable like every other config change.
+router.post(
+  '/plans/system',
+  requireAuth,
+  requirePermission('configs:apply'),
+  async (req, res) => {
+    const body = req.body ?? {};
+    const intentActionId = typeof body.intentActionId === 'string' ? body.intentActionId : '';
+    if (!isLocalMutationAction(intentActionId)) {
+      res.status(400).json({ error: `Unknown system action "${intentActionId}"` });
+      return;
+    }
+
+    // Domain gate on top of configs:apply — a RADIUS/CA plan requires the
+    // matching write permission (radius:write / ca:manage).
+    const domainPermission = requiredDomainPermission(intentActionId);
+    if (domainPermission && !(req.user?.permissions ?? []).includes(domainPermission)) {
+      res.status(403).json({ error: `Missing required permission: ${domainPermission}` });
+      return;
+    }
+
+    // Step inputs — EITHER a single `inputs` object (one step) OR a `steps`
+    // array of { input } objects (bulk: one step per item, same action id). The
+    // bulk form is how the webapp's selection-bar actions become plans.
+    const stepInputs: Array<Record<string, unknown>> = [];
+    if (Array.isArray(body.steps)) {
+      for (const s of body.steps as unknown[]) {
+        const input = isPlainObject(s) && isPlainObject((s as Record<string, unknown>).input)
+          ? ((s as Record<string, unknown>).input as Record<string, unknown>)
+          : null;
+        if (!input) {
+          res.status(400).json({ error: 'Each step must be { input: object }' });
+          return;
+        }
+        stepInputs.push(input);
+      }
+    } else if (isPlainObject(body.inputs)) {
+      stepInputs.push(body.inputs as Record<string, unknown>);
+    }
+    if (stepInputs.length === 0) {
+      res.status(400).json({ error: 'Provide "inputs" (single step) or a non-empty "steps" array' });
+      return;
+    }
+    if (stepInputs.length > 500) {
+      res.status(400).json({ error: 'At most 500 steps per system plan' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const planId = uuidv4();
+    await db.insert(schema.plans).values({
+      id: planId,
+      pluginId: SYSTEM_PLUGIN_ID,
+      intentActionId,
+      // For a single step the raw inputs; for bulk, the whole steps array so the
+      // payload view shows every item that will be applied.
+      intentInputs: JSON.stringify(stepInputs.length === 1 ? stepInputs[0] : { steps: stepInputs }),
+      status: 'ready',
+      provisionedSecrets: '{}',
+      error: null,
+      createdBy: req.user?.sub ?? '',
+      executedBy: null,
+      cancelledAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (let i = 0; i < stepInputs.length; i++) {
+      await db.insert(schema.planSteps).values({
+        id: uuidv4(),
+        planId,
+        stepIndex: i,
+        deviceId: SYSTEM_DEVICE_ID,
+        actionId: intentActionId,
+        input: JSON.stringify(stepInputs[i]),
+        dependsOn: '[]',
+        secretRefs: '[]',
+        bestEffort: false,
+      });
+    }
+
+    res.status(201).json(await serializePlan(planId, true));
   }
 );
 
@@ -1189,8 +1323,15 @@ router.post(
       res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be executed` });
       return;
     }
+    // Firewall plans re-check firewall:write at execution time (authoring can
+    // be done ahead of time, the mutation itself must still pass the gate).
+    if (plan.intentActionId?.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
+      return;
+    }
     // Device-level access control — executing applies changes to every step's device.
     if (!(await assertPlanAccess(req, res, String(req.params.id ?? '')))) return;
+    // System plans additionally need the action's domain permission (radius:write / ca:manage).
+    if (!(await assertSystemPlanDomainPermission(req, res, plan.id))) return;
 
     await enqueuePlanExecution(plan.id, req.user?.sub ?? null);
     res.status(202).json((await serializePlan(plan.id, true))!);
@@ -1218,6 +1359,8 @@ router.post(
     }
     // Device-level access control — a retry re-applies every step's device.
     if (!(await assertPlanAccess(req, res, String(req.params.id ?? '')))) return;
+    // System plans additionally need the action's domain permission (radius:write / ca:manage).
+    if (!(await assertSystemPlanDomainPermission(req, res, plan.id))) return;
 
     const steps = await loadSteps(plan.id);
     if (steps.length === 0) {
@@ -1474,5 +1617,197 @@ router.delete('/plans/:id', requireAuth, requirePermission('configs:apply'), asy
   await db.delete(schema.plans).where(eq(schema.plans.id, plan.id));
   res.status(204).send();
 });
+
+// POST /plans/bulk-execute — start execution of MANY plans in one round-trip
+// (the page's "Execute selected"). Body: { ids }. 2FA-gated like execute and
+// subject to the SAME per-plan rules as POST /plans/:id/execute; plans that
+// cannot be executed are reported, never fatal. Out-of-scope plans are reported
+// as not found (same visibility contract as the single route).
+router.post(
+  '/plans/bulk-execute',
+  requireAuth,
+  require2FA,
+  requirePermission('configs:apply'),
+  async (req, res) => {
+    const body = req.body ?? {};
+    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+      return;
+    }
+    if (ids.length > 5000) {
+      res.status(400).json({ error: 'At most 5000 ids per bulk execute' });
+      return;
+    }
+
+    const started: string[] = [];
+    const skipped: Array<{ id: string; status: string }> = [];
+    const errors: Array<{ id: string; error: string }> = [];
+    for (const id of Array.from(new Set(ids))) {
+      try {
+        const plan = await loadPlan(id);
+        if (!plan) {
+          errors.push({ id, error: 'Plan not found' });
+          continue;
+        }
+        // Device-level access control — executing applies changes to every step's device.
+        if (!(await planVisibleTo(req, id))) {
+          errors.push({ id, error: 'Plan not found' });
+          continue;
+        }
+        if (!EDITABLE_STATUSES.includes(plan.status)) {
+          skipped.push({ id, status: plan.status });
+          continue;
+        }
+        // System plans additionally need the action's domain permission (radius:write / ca:manage).
+        const permissions = req.user?.permissions ?? [];
+        let missingPerm: string | null = null;
+        for (const step of await loadSteps(id)) {
+          if (!isLocalMutationAction(step.actionId)) continue;
+          const perm = requiredDomainPermission(step.actionId);
+          if (perm && !permissions.includes(perm)) {
+            missingPerm = perm;
+            break;
+          }
+        }
+        if (missingPerm) {
+          errors.push({ id, error: `Missing required permission: ${missingPerm}` });
+          continue;
+        }
+
+        await enqueuePlanExecution(id, req.user?.sub ?? null);
+        started.push(id);
+      } catch (err) {
+        const e = err as { status?: number; message?: string };
+        errors.push({ id, error: e.message ?? 'Internal server error' });
+      }
+    }
+    res.status(200).json({ started, skipped, errors });
+  }
+);
+
+// POST /plans/bulk-unschedule — remove the schedule from MANY plans in one
+// round-trip (the page's "Unschedule selected"). Body: { ids }. Same per-plan
+// rules as DELETE /plans/:id/schedule; non-scheduled plans are reported, never
+// fatal. Out-of-scope plans are reported as not found.
+router.post(
+  '/plans/bulk-unschedule',
+  requireAuth,
+  requirePermission('configs:apply'),
+  async (req, res) => {
+    const body = req.body ?? {};
+    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+      return;
+    }
+    if (ids.length > 5000) {
+      res.status(400).json({ error: 'At most 5000 ids per bulk unschedule' });
+      return;
+    }
+
+    const unscheduled: string[] = [];
+    const skipped: Array<{ id: string; status: string }> = [];
+    const errors: Array<{ id: string; error: string }> = [];
+    for (const id of Array.from(new Set(ids))) {
+      try {
+        const plan = await loadPlan(id);
+        if (!plan) {
+          errors.push({ id, error: 'Plan not found' });
+          continue;
+        }
+        if (!(await planVisibleTo(req, id))) {
+          errors.push({ id, error: 'Plan not found' });
+          continue;
+        }
+        if (plan.status !== 'scheduled') {
+          skipped.push({ id, status: plan.status });
+          continue;
+        }
+
+        const restore = SCHEDULABLE_STATUSES.includes(plan.preScheduleStatus ?? '') ? plan.preScheduleStatus! : 'ready';
+        const now = new Date().toISOString();
+        await db.update(schema.plans)
+          .set({
+            status: restore,
+            scheduledAt: null,
+            schedulePolicy: null,
+            preScheduleStatus: null,
+            scheduleAttempts: 0,
+            updatedAt: now,
+          })
+          .where(eq(schema.plans.id, id));
+        unscheduled.push(id);
+      } catch (err) {
+        const e = err as { status?: number; message?: string };
+        errors.push({ id, error: e.message ?? 'Internal server error' });
+      }
+    }
+    res.status(200).json({ unscheduled, skipped, errors });
+  }
+);
+
+// POST /plans/bulk-delete — delete MANY non-executing plans (+ steps +
+// provisioned secrets) in one round-trip (the page's "Delete selected"). Body:
+// { ids }. Same per-plan rules as DELETE /plans/:id; executing or unknown plans
+// are reported, never fatal. Out-of-scope plans are reported as not found.
+router.post(
+  '/plans/bulk-delete',
+  requireAuth,
+  requirePermission('configs:apply'),
+  async (req, res) => {
+    const body = req.body ?? {};
+    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+      return;
+    }
+    if (ids.length > 5000) {
+      res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
+      return;
+    }
+
+    const deleted: string[] = [];
+    const errors: Array<{ id: string; error: string }> = [];
+    for (const id of Array.from(new Set(ids))) {
+      try {
+        const plan = await loadPlan(id);
+        if (!plan) {
+          errors.push({ id, error: 'Plan not found' });
+          continue;
+        }
+        if (!(await planVisibleTo(req, id))) {
+          errors.push({ id, error: 'Plan not found' });
+          continue;
+        }
+        if (plan.status === 'executing') {
+          errors.push({ id, error: 'Cancel the plan before deleting it' });
+          continue;
+        }
+
+        const provisioned = parseJson<Record<string, string>>(plan.provisionedSecrets ?? '{}', {});
+        for (const secretId of Object.values(provisioned)) {
+          // Retried plans share the original's secrets — never delete one that
+          // another plan row still references.
+          const others = await db.query.plans.findMany({
+            where: and(ne(schema.plans.id, id), like(schema.plans.provisionedSecrets, `%${secretId}%`)),
+          });
+          if (others.length > 0) continue;
+          await deleteSecret(secretId).catch((err) => {
+            // eslint-disable-next-line no-console
+            console.warn(`[plans] failed to delete provisioned secret ${secretId}:`, (err as Error).message);
+          });
+        }
+        await db.delete(schema.planSteps).where(eq(schema.planSteps.planId, id));
+        await db.delete(schema.plans).where(eq(schema.plans.id, id));
+        deleted.push(id);
+      } catch (err) {
+        const e = err as { status?: number; message?: string };
+        errors.push({ id, error: e.message ?? 'Internal server error' });
+      }
+    }
+    res.status(200).json({ deleted, errors });
+  }
+);
 
 export default router;

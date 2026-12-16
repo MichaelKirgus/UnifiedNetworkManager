@@ -43,7 +43,7 @@
 
 import tls from 'tls';
 import crypto from 'crypto';
-import type { SshFingerprint } from './ssh';
+import type { SshFingerprint } from './sshPrimitives';
 
 // ---------------------------------------------------------------------------
 // Types

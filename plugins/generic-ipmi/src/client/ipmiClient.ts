@@ -133,6 +133,38 @@ export function describeComCode(cc: number): string {
   return known[cc] ?? `completion code 0x${cc.toString(16)}`;
 }
 
+/** RMCP+ status codes (IPMI v2.0 spec table 13-6; matches ipmitool's lanplus.h).
+ *  A spec-conformant BMC answers a REJECTED Open Session with a SHORT payload —
+ *  tag, status, max-priv, reserved, console-id (8 bytes) — and that status byte is
+ *  the real reason. It must be read BEFORE any length validation, or every BMC
+ *  rejection self-reports as a misleading "response too short". */
+const RMCP_STATUS_TEXT: Record<number, string> = {
+  0x00: 'no errors',
+  0x01: 'insufficient resources for session (BMC busy or session table full)',
+  0x02: 'invalid session ID',
+  0x03: 'invalid payload type',
+  0x04: 'invalid authentication algorithm',
+  0x05: 'invalid integrity algorithm',
+  0x06: 'no matching authentication algorithm proposed',
+  0x07: 'no matching integrity algorithm proposed',
+  0x08: 'inactive session ID',
+  0x09: 'invalid role',
+  0x0a: 'unauthorized role requested',
+  0x0b: 'insufficient resources for role',
+  0x0c: 'invalid name length',
+  0x0d: 'unauthorized name (user not found)',
+  0x0e: 'unauthorized GUID',
+  0x0f: 'invalid integrity check value',
+  0x10: 'invalid confidentiality algorithm',
+  0x11: 'no cipher suite match (offered algorithms not supported)',
+  0x12: 'illegal parameter',
+};
+
+/** Human-readable RMCP+ status for error messages (mirrors describeComCode). */
+export function describeRmcpStatus(code: number): string {
+  return RMCP_STATUS_TEXT[code] ?? `unknown RMCP+ status 0x${code.toString(16)}`;
+}
+
 // --- Crypto helpers ------------------------------------------------------------------
 
 function hmacSha1(key: Buffer, ...parts: Buffer[]): Buffer {
@@ -292,10 +324,24 @@ export class IpmiClient {
     openReq[28] = suite.crypt;
 
     const openRsp = await this.sendRaw(PAYLOAD_TYPE_OPEN_REQUEST, PAYLOAD_TYPE_OPEN_RESPONSE, openReq);
-    if (openRsp.length < 40) throw new IpmiError('Open Session response too short', 'protocol');
+    // Read the RMCP+ status byte FIRST. On rejection a spec-conformant BMC legally
+    // answers with a short 8-byte payload (tag, status, maxPriv, reserved, consoleId),
+    // so a length check here would mask the real reason as a misleading "too short".
+    if (openRsp.length < 2) {
+      throw new IpmiError(`Malformed Open Session response: payload is only ${openRsp.length}B (need >=2 for the status byte): ${hex(openRsp)}`, 'protocol');
+    }
     const osReturnCode = openRsp[1];
     if (osReturnCode !== RAKP_OK) {
-      throw new IpmiError(`Open Session rejected by BMC (return code 0x${osReturnCode.toString(16)})`, 'auth');
+      throw new IpmiError(
+        `Open Session rejected by BMC: RMCP+ status 0x${osReturnCode.toString(16).padStart(2, '0')} — ${describeRmcpStatus(osReturnCode)} (payload ${openRsp.length}B: ${hex(openRsp)})`,
+        'auth',
+      );
+    }
+    if (openRsp.length < 40) {
+      throw new IpmiError(
+        `Open Session success response too short (${openRsp.length}B, expected 40) — non-conformant BMC; payload: ${hex(openRsp)}`,
+        'protocol',
+      );
     }
     this.bmcId = readLe32(openRsp, 8);
     const maxPrivLevel = openRsp[2]; // BMC's ceiling for this session
@@ -340,12 +386,19 @@ export class IpmiClient {
     usernameBuf.copy(rakp1, 28);
 
     const rakp2 = await this.sendRaw(PAYLOAD_TYPE_RAKP_1, PAYLOAD_TYPE_RAKP_2, rakp1);
-    if (rakp2.length < 40) throw new IpmiError('RAKP2 response too short', 'protocol');
+    // Read the RMCP+ status byte FIRST (same masking rationale as Open Session): a
+    // rejected RAKP2 arrives short and its return code is the real reason.
+    if (rakp2.length < 2) {
+      throw new IpmiError(`Malformed RAKP2 response: payload is only ${rakp2.length}B (need >=2 for the status byte): ${hex(rakp2)}`, 'protocol');
+    }
     const rakp2ReturnCode = rakp2[1];
 
     let bmcRand: Buffer; // stored form — used in HMACs
     let bmcGuid: Buffer; // stored form — used in HMACs
     if (rakp2ReturnCode === RAKP_OK) {
+      if (rakp2.length < 60) {
+        throw new IpmiError(`RAKP2 success response too short (${rakp2.length}B, expected 60) — non-conformant BMC; payload: ${hex(rakp2)}`, 'protocol');
+      }
       bmcRand = Buffer.from(rakp2.subarray(8, 24));
       reverseInPlace(bmcRand);
       bmcGuid = Buffer.from(rakp2.subarray(24, 40));
@@ -379,10 +432,22 @@ export class IpmiClient {
       this.k2 = hmacSha1(this.sik, Buffer.alloc(20, 0x02));
 
       const rakp4 = await this.sendRaw(PAYLOAD_TYPE_RAKP_3, PAYLOAD_TYPE_RAKP_4, rakp3);
-      if (rakp4.length < 8 + SHA1_TRUNCATED) throw new IpmiError('RAKP4 response too short', 'protocol');
+      // Read the RMCP+ status byte FIRST (same masking rationale as Open Session).
+      if (rakp4.length < 2) {
+        throw new IpmiError(`Malformed RAKP4 response: payload is only ${rakp4.length}B (need >=2 for the status byte): ${hex(rakp4)}`, 'protocol');
+      }
       const rakp4ReturnCode = rakp4[1];
       if (rakp4ReturnCode !== RAKP_OK) {
-        throw new IpmiError(`RAKP4 rejected by BMC (return code 0x${rakp4ReturnCode.toString(16)})`, 'auth');
+        throw new IpmiError(
+          `RAKP4 rejected by BMC: RMCP+ status 0x${rakp4ReturnCode.toString(16).padStart(2, '0')} — ${describeRmcpStatus(rakp4ReturnCode)} (payload ${rakp4.length}B: ${hex(rakp4)})`,
+          'auth',
+        );
+      }
+      if (rakp4.length < 8 + SHA1_TRUNCATED) {
+        throw new IpmiError(
+          `RAKP4 success response too short (${rakp4.length}B, expected ${8 + SHA1_TRUNCATED}) — non-conformant BMC; payload: ${hex(rakp4)}`,
+          'protocol',
+        );
       }
       // Verify the RAKP4 ICV: HMAC-SHA1(Rm + SIDc + GUIDc) keyed with SIK, first 12 bytes.
       const rakp4Input = Buffer.concat([consoleRand, le32(this.bmcId), bmcGuid]);
@@ -395,7 +460,10 @@ export class IpmiClient {
       // acknowledge, then fail with the BMC's return code.
       const bareRakp3 = Buffer.concat([Buffer.from([0x00, rakp2ReturnCode, 0, 0]), le32(this.bmcId)]);
       await this.sendRaw(PAYLOAD_TYPE_RAKP_3, PAYLOAD_TYPE_RAKP_4, bareRakp3).catch(() => undefined);
-      throw new IpmiError(`RAKP2 rejected by BMC (return code 0x${rakp2ReturnCode.toString(16)}) — check username/password`, 'auth');
+      throw new IpmiError(
+        `RAKP2 rejected by BMC: RMCP+ status 0x${rakp2ReturnCode.toString(16).padStart(2, '0')} — ${describeRmcpStatus(rakp2ReturnCode)}; check username/password (payload ${rakp2.length}B: ${hex(rakp2)})`,
+        'auth',
+      );
     }
 
     this.active = true;

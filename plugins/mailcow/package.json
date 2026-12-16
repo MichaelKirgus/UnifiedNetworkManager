@@ -1,6 +1,6 @@
 {
   "name": "unm-plugin-mailcow",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "EUPL-1.2",
   "private": true,
   "description": "UnifiedNetworkManager plugin for mailcow-dockerized (REST API: domains, mailboxes and aliases inventory + CRUD).",
@@ -8,21 +8,30 @@
   "scripts": {
     "dev": "ts-node-dev --respawn src/index.ts",
     "build": "tsc",
+    "test": "jest --passWithNoTests",
     "start": "node dist/src/index.js"
   },
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
-    "axios": "^1.7.9",
+    "axios": "^1.22.0",
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
-    "express": "^5.2.1"
+    "express": "^5.2.1",
+    "ssh2": "^1.16.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
-    "@types/node": "^20.10.0",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.14",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^5.3.2"
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.1"
   }
 }

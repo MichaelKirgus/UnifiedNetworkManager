@@ -134,9 +134,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version: '24'
 
       # Root deps (js-yaml for the spec validator) — cheap, and lets us fail on
       # a broken OpenAPI spec BEFORE spending time on installs/builds/tests.
@@ -164,7 +164,7 @@ jobs:
       # Install every workspace's dependencies (mirrors `make setup`).
       # npm install — NOT npm ci: these workspaces depend on sibling packages via
       # file: links, and the committed lockfiles store those as versioned entries.
-      # Local npm 9 accepts that shape; CI runners ship npm 10 (with Node 20), which
+      # Local npm 9 accepts that shape; CI runners ship npm 11 (with Node 24), which
       # rejects it — `npm ci` fails with EUSAGE "Missing: @unm/… from lock file" in
       # every such workspace. npm install uses the committed package-lock.json as its
       # starting point and works on both, so installs stay reproducible.
@@ -265,7 +265,7 @@ jobs:
       # that is valid for the API but lacks `packages: write` (see top-level
       # permissions) fails HERE — before any layer is built or pushed.
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -341,7 +341,7 @@ jobs:
           } > /tmp/release-notes.md
 
       - name: Create GitHub Release ${{ github.ref_name }}
-        uses: softprops/action-gh-release@f3cad8bcbf209fe591aa1823e372c5d96b7fc800 # v2.3.1
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
@@ -405,7 +405,7 @@ jobs:
           } > /tmp/nightly-notes.md
 
       - name: Create GitHub pre-release ${{ needs.meta.outputs.tag }}
-        uses: softprops/action-gh-release@f3cad8bcbf209fe591aa1823e372c5d96b7fc800 # v2.3.1
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           name: Nightly ${{ steps.tag.outputs.prettyDate }}

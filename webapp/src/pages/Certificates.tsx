@@ -3,7 +3,7 @@ import { Check, History, ShieldAlert } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
-import { api, CertificateHistoryRow, CertificateRow } from '../api/client';
+import { api, CertificateRow, CertificateHistoryRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 
@@ -194,7 +194,7 @@ function ValidBadge({ row }: { row: CertificateRow }) {
   }
   if (row.valid === false) {
     return (
-      <span title={row.invalidReason ?? undefined} className="inline-flex cursor-help rounded bg-danger/15 px-1.5 py-0.5 text-xs font-medium text-danger-fg">
+      <span title={row.invalidReason ?? undefined} className="inline-flex cursor-help rounded bg-danger/15 px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-danger-fg">
         invalid
       </span>
     );
@@ -382,7 +382,9 @@ export default function Certificates() {
             TLS certificates served by device management endpoints and SSH host keys, collected per inventory poll. The chain is validated for
             expiry of every element — an expired issuer is flagged even when the leaf itself is still valid. Expiry/invalidity also raises a
             notification (auto-resolved once renewed). Violet <span className="font-medium uppercase">mtls</span> rows are UNM's own CA-issued
-            leaves (plugins, api, mcp) from the certificate registry — they have no device and refresh on each metrics poll.
+            leaves (plugins, api, mcp) from the certificate registry — they have no device and refresh on each metrics poll. RADIUS / 802.1X client
+            certificates live on the{' '}
+            <a href="/radius" className="font-medium text-primary underline-offset-2 hover:underline">RADIUS</a> page.
           </p>
           <DataTable
             columns={columns}

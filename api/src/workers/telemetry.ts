@@ -1,6 +1,6 @@
 import { pluginAxios } from '../utils/pluginHttp';
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import { and, eq, inArray, lt, notInArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema';
 import { getSecret } from '../secretsProvider';
@@ -13,6 +13,7 @@ import { parseDeviceTimeToEpochMs, type Health } from '@unm/plugin-sdk';
 import {
   deviceStatusDedupeKey,
   emitNotification,
+  resolveNotificationsByDedupeKeys,
   statusToSeverity,
 } from '../notifications';
 import { LEADER_KEYS } from './leader';
@@ -27,6 +28,9 @@ import {
   telemetryStats,
   trackBeat,
 } from './stats';
+import { computeFailureBackoffDelay, normalizeFailureBackoffCap } from './telemetryBackoff';
+import { IngestMirror, canonicalJson, setHash } from './telemetryIngestMirror';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 // --- Window-based staggered scheduling --------------------------------------
 // Instead of polling every device on a fixed beat (a synchronized burst that
@@ -131,7 +135,7 @@ function parseHealthReasons(raw: unknown): PluginHealthReason[] {
 // DeviceAddressView comes from types/deviceAddressView (shared).
 
 /** One plugin's view of a device (assignment + its plugin row). */
-interface AssignmentTarget {
+export interface AssignmentTarget {
   deviceId: string;
   managementAddress: string;
   /** All device addresses, primary first. Lets plugins reach secondary IPs. */
@@ -160,7 +164,7 @@ interface AssignmentTarget {
  * health — persisted on the telemetry snapshot and rolled up into the
  * device's status tooltip.
  */
-interface PollOutcome {
+export interface PollOutcome {
   /** The plugin's reported monitoring health (SDK Health vocabulary). */
   health: Health;
   reachable: boolean;
@@ -169,6 +173,13 @@ interface PollOutcome {
   error?: string;
   /** Plugin-reported reasons for a non-ok health (empty when healthy/absent). */
   healthReasons: PluginHealthReason[];
+  /**
+   * True when the poll NEVER RAN because an INFRA dependency (secrets
+   * broker / database) failed — carries NO signal about the device.
+   * Callers must keep the last-known state instead of treating it as
+   * unreachable (a saturated DB must not fabricate 'offline' devices).
+   */
+  skipped?: boolean;
 }
 
 interface PollOptions {
@@ -188,17 +199,41 @@ interface PollOptions {
   forceUpdateCheck?: boolean;
 }
 
-async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Promise<PollOutcome> {
+export async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Promise<PollOutcome> {
   try {
     // The secrets provider plugin owns the crypto; the broker fetches the
     // decrypted secret on our behalf. Secrets are typed: `fields` holds the
     // decrypted values. For backward compatibility we also pass the legacy
     // `apiKey`/`apiSecret` keys when the secret is of type `apiKey`.
-    const decrypted = target.secretId ? await getSecret(target.secretId) : null;
-    const credentials = withSlots(
-      decrypted?.fields ?? {},
-      await decryptCredentialSlots(target.extraCredentials)
-    );
+    //
+    // Credential resolution is an INFRA dependency (secrets broker / DB), NOT a
+    // device signal: when it fails the poll NEVER RAN, so we must not fabricate
+    // an 'offline' verdict from it. Report 'skipped' and let callers keep the
+    // last-known state — a saturated DB must not mark healthy devices offline.
+    let decrypted: Awaited<ReturnType<typeof getSecret>> | null = null;
+    let credentials: Record<string, unknown> = {};
+    try {
+      decrypted = target.secretId ? await getSecret(target.secretId) : null;
+      credentials = withSlots(
+        decrypted?.fields ?? {},
+        await decryptCredentialSlots(target.extraCredentials)
+      );
+    } catch (credErr) {
+      telemetryStats.pollsSkippedInfra += 1;
+      // eslint-disable-next-line no-console
+      console.error(
+        `[telemetry] skipped poll of device ${target.deviceId} via plugin ${target.pluginId} — credential resolution failed (infra, not a device verdict):`,
+        (credErr as Error).message
+      );
+      return {
+        health: 'unknown',
+        reachable: false,
+        skipped: true,
+        inventoryEmitted: false,
+        error: (credErr as Error).message,
+        healthReasons: [],
+      };
+    }
 
     // Per-device settings overrides are resolved for THIS assignment scope.
     const headers = await settingsHeaders(target.pluginId, target.deviceId).catch(() => ({}));
@@ -238,16 +273,30 @@ async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Prom
     const metricDescriptors = response.data?.metricDescriptors;
     const collectedAt = new Date().toISOString();
 
-    await db.insert(schema.telemetry).values({
-      id: uuidv4(),
-      deviceId: target.deviceId,
-      pluginId: target.pluginId,
-      collectedAt,
-      health,
-      healthReasons: health !== 'ok' && healthReasons.length > 0 ? JSON.stringify(healthReasons) : null,
-      metrics: JSON.stringify(metrics),
-      metricDescriptors: metricDescriptors ? JSON.stringify(metricDescriptors) : null,
-    });
+    // Snapshot persistence is BEST-EFFORT and NOT a device signal: the plugin
+    // already answered above, so a write failure here (pool exhausted /
+    // statement timeout under flow+syslog ingest pressure) is DATA LOSS, never
+    // a reason to mark the device unreachable. Count + log; the outcome stays
+    // reachable:true with the plugin's real health.
+    try {
+      await dbTelemetry.insert(schema.telemetry).values({
+        id: uuidv4(),
+        deviceId: target.deviceId,
+        pluginId: target.pluginId,
+        collectedAt,
+        health,
+        healthReasons: health !== 'ok' && healthReasons.length > 0 ? JSON.stringify(healthReasons) : null,
+        metrics: JSON.stringify(metrics),
+        metricDescriptors: metricDescriptors ? JSON.stringify(metricDescriptors) : null,
+      });
+    } catch (insertErr) {
+      telemetryStats.persistFailures += 1;
+      // eslint-disable-next-line no-console
+      console.error(
+        `[telemetry] snapshot persist failed for device ${target.deviceId} via plugin ${target.pluginId} (device answered ok; snapshot lost):`,
+        (insertErr as Error).message
+      );
+    }
 
     // Normalize the device clock (Time page) into the dedicated `device_times`
     // table — runs on EVERY poll (not inventory-gated) so drift stays fresh.
@@ -356,7 +405,7 @@ async function ingestDeviceTime(
       ntpReferenceId = typeof r['referenceId'] === 'string' && (r['referenceId'] as string).trim() !== '' ? (r['referenceId'] as string) : null;
     }
 
-    await db.insert(schema.deviceTimes).values({
+    await dbTelemetry.insert(schema.deviceTimes).values({
       deviceId,
       pluginId,
       localIso,
@@ -433,7 +482,10 @@ async function ingestUpdates(
     const e = r['extra'];
     if (!e || typeof e !== 'object' || Array.isArray(e)) return '{}';
     try {
-      return JSON.stringify(e);
+      // Canonical (key-sorted) JSON — stable across polls even when the plugin's
+      // server renders the same object with different key orders. The stored form
+      // is canonical too, so rows don't churn on rewrites.
+      return canonicalJson(e);
     } catch {
       return '{}';
     }
@@ -472,24 +524,39 @@ async function ingestUpdates(
       applyInput: (() => {
         const ai = r['applyInput'];
         if (!ai || typeof ai !== 'object' || Array.isArray(ai)) return '{}';
-        try { return JSON.stringify(ai); } catch { return '{}'; }
+        try { return canonicalJson(ai); } catch { return '{}'; }
       })(),
       extra: extraOf(r),
       collectedAt,
     });
   }
-  // Capture the pre-poll row set BEFORE mutating — the automation worker's
-  // updateAvailable triggers fire on TRANSITIONS (appeared / advanced /
-  // disappeared), so we diff old vs new after the commit below.
-  const prevRows = await db.query.deviceUpdates.findMany({
-    where: and(eq(schema.deviceUpdates.deviceId, deviceId), eq(schema.deviceUpdates.pluginId, pluginId)),
-  });
-
   // Dedupe within the poll (same kind|name reported twice = one row, last wins) —
   // used for BOTH the insert and the transition diff below.
   const byKey = new Map<string, typeof values[number]>();
   for (const v of values) byKey.set(`${v.kind}|${v.name}`, v);
   const deduped = Array.from(byKey.values());
+
+  // Skip-if-unchanged (see telemetryIngestMirror.ts): the per-poll wholesale
+  // replace is the dominant DB cost on big fleets; identical content inside the
+  // touch window rewrites nothing. The transition diff below only runs on real
+  // changes/touches, where it reads the previous row set from the DB as before.
+  const updatesTouchMs = Number(await getEffectiveSettingValue('telemetryUpdatesTouchMs')) || 0;
+  const mirrorKey = `${deviceId}|${pluginId}`;
+  const contentHash = setHash(deduped.map((v) => [
+    v.kind, v.name, v.currentVersion ?? '', v.latestVersion ?? '',
+    v.rebootRequired === null ? '' : String(v.rebootRequired), v.sizeBytes ?? '',
+    v.releaseNotesUrl ?? '', v.releaseNotes ?? '', v.branch ?? '',
+    v.applyActionId ?? '', v.applyInput, v.extra,
+  ].join('\u0002')));
+  if (updatesTouchMs > 0 && updatesMirror.checkSkip(mirrorKey, contentHash, updatesTouchMs, Date.now())) return;
+
+  // Capture the pre-poll row set BEFORE mutating — the automation worker's
+  // updateAvailable triggers fire on TRANSITIONS (appeared / advanced /
+  // disappeared), so we diff old vs new after the commit below. Only fetched
+  // when the gate lets a write through — skipped polls cost zero DB reads.
+  const prevRows = await db.query.deviceUpdates.findMany({
+    where: and(eq(schema.deviceUpdates.deviceId, deviceId), eq(schema.deviceUpdates.pluginId, pluginId)),
+  });
 
   if (deduped.length > 0) {
     await db.insert(schema.deviceUpdates).values(deduped).onConflictDoUpdate({
@@ -515,6 +582,7 @@ async function ingestUpdates(
         eq(schema.deviceUpdates.pluginId, pluginId),
         notInArray(sql`"kind" || '|' || name`, Array.from(seenKeys))
       ));
+    updatesMirror.recordWrite(mirrorKey, contentHash, Date.now());
   } else {
     // Present-but-nothing-available is the authoritative wipe — same contract as containers.
     await db.delete(schema.deviceUpdates)
@@ -522,6 +590,7 @@ async function ingestUpdates(
         eq(schema.deviceUpdates.deviceId, deviceId),
         eq(schema.deviceUpdates.pluginId, pluginId)
       ));
+    updatesMirror.recordWrite(mirrorKey, contentHash, Date.now());
   }
 
   // Actions & Schedules — updateAvailable triggers fire on TRANSITIONS between
@@ -548,19 +617,34 @@ async function ingestUpdates(
 }
 
 /**
- * Ingests the `installedPackages` metric into device_packages (CVE tracking).
- * Runs on EVERY poll — not inventory-gated — so a package upgrade refreshes the
- * row's version + collectedAt immediately and the cve worker re-matches within
- * one beat.
+ * Ingests the `installedPackages` metric into device_packages (CVE tracking /
+ * BOM). Runs on EVERY poll — not inventory-gated — so a package upgrade
+ * refreshes the row's version + collectedAt immediately and the cve worker
+ * re-matches within one beat.
  *
  * Generic key — any plugin may emit it:
- *   installedPackages[] { name, version?, ecosystem?, extra? }
+ *   installedPackages[] { name, version?, ecosystem?, extra?, component?, componentName? }
  * `ecosystem` is a free-form tag ('debian', 'alpine', 'npm', …) the cve worker
  * maps onto its provider's source names; missing = 'unknown' (skipped by the
- * fetch, but still stored so the UI can show untracked packages). Same
- * CONFIG-object lifecycle as containers: upsert-per-poll + delete-on-absent,
+ * fetch, but still stored so the UI can show untracked packages).
+ * BOM extension: `component` ('host' | 'container') + `componentName` (the
+ * container name for component='container'; '' otherwise) let one device carry
+ * its host OS packages AND per-container software in separate rows — the same
+ * package at different versions in host vs. container must not collide. Rows
+ * without the fields default to ('host','') so pre-BOM plugins keep working.
+ * Same CONFIG-object lifecycle as containers: upsert-per-poll + delete-on-absent,
  * present-but-empty = authoritative wipe. Never throws.
  */
+/** Rows per INSERT statement in the wholesale replace — keeps drizzle's SQL
+ * merge recursion comfortably under the call-stack limit (a single ~20k-row
+ * VALUES overflows it). */
+const BOM_INGEST_CHUNK_SIZE = 500;
+
+/** Skip-if-unchanged mirrors for the per-poll wholesale rewrites below
+ * (see telemetryIngestMirror.ts) — one entry per (device, plugin) pair. */
+const packageMirror = new IngestMirror();
+const updatesMirror = new IngestMirror();
+
 async function ingestInstalledPackages(
   deviceId: string,
   pluginId: string,
@@ -574,15 +658,18 @@ async function ingestInstalledPackages(
     const e = r['extra'];
     if (!e || typeof e !== 'object' || Array.isArray(e)) return '{}';
     try {
-      return JSON.stringify(e);
+      // Canonical (key-sorted) JSON — stable across polls even when the plugin's
+      // server renders the same object with different key orders. The stored form
+      // is canonical too, so rows don't churn on rewrites.
+      return canonicalJson(e);
     } catch {
       return '{}';
     }
   };
 
   const values: {
-    deviceId: string; pluginId: string; name: string; version: string | null;
-    ecosystem: string; extra: string; collectedAt: string;
+    deviceId: string; pluginId: string; component: string; componentName: string; name: string;
+    version: string | null; ecosystem: string; extra: string; collectedAt: string;
   }[] = [];
   for (const raw of rawPkgs) {
     if (!raw || typeof raw !== 'object') continue;
@@ -592,6 +679,8 @@ async function ingestInstalledPackages(
     values.push({
       deviceId,
       pluginId,
+      component: typeof r['component'] === 'string' && (r['component'] as string).trim() !== '' ? (r['component'] as string).trim().toLowerCase() : 'host',
+      componentName: typeof r['componentName'] === 'string' ? (r['componentName'] as string).trim() : '',
       name,
       version: typeof r['version'] === 'string' && (r['version'] as string).trim() !== '' ? (r['version'] as string).trim() : null,
       ecosystem: typeof r['ecosystem'] === 'string' && (r['ecosystem'] as string).trim() !== '' ? (r['ecosystem'] as string).trim().toLowerCase() : 'unknown',
@@ -600,25 +689,39 @@ async function ingestInstalledPackages(
     });
   }
 
-  if (values.length > 0) {
-    const byKey = new Map<string, typeof values[number]>();
-    for (const v of values) byKey.set(v.name, v); // one row per package name (PK is case-sensitive; the cve worker matches case-insensitively)
-    await db.insert(schema.devicePackages).values(Array.from(byKey.values())).onConflictDoUpdate({
-      target: [schema.devicePackages.deviceId, schema.devicePackages.pluginId, schema.devicePackages.name],
-      set: {
-        version: sql`excluded.version`,
-        ecosystem: sql`excluded.ecosystem`,
-        extra: sql`excluded.extra`,
-        collectedAt: sql`excluded."collectedAt"`,
-      },
-    });
-    const seenNames = new Set(values.map((v) => v.name));
-    await db.delete(schema.devicePackages)
-      .where(and(
+  // One row per composite key (PK is case-sensitive; the cve worker matches
+  // names case-insensitively). Dedupe BEFORE the skip check so the hash covers
+  // exactly what would be written.
+  const byKey = new Map<string, typeof values[number]>();
+  for (const v of values) byKey.set(`${v.component}|${v.componentName}|${v.name}`, v);
+  const rows = Array.from(byKey.values());
+
+  // Skip-if-unchanged (see telemetryIngestMirror.ts): the wholesale replace is
+  // the dominant per-poll DB cost on big fleets; identical content inside the
+  // touch window rewrites nothing. The empty set hashes differently from any
+  // previous non-empty write, so the authoritative wipe always still runs.
+  const pkgTouchMs = Number(await getEffectiveSettingValue('telemetryPackageIngestTouchMs')) || 0;
+  const mirrorKey = `${deviceId}|${pluginId}`;
+  const contentHash = setHash(rows.map((v) => [v.component, v.componentName, v.name, v.version ?? '', v.ecosystem, v.extra].join('\u0002')));
+  if (pkgTouchMs > 0 && packageMirror.checkSkip(mirrorKey, contentHash, pkgTouchMs, Date.now())) return;
+
+  // The emitted set is AUTHORITATIVE for this (device, plugin) — nothing else
+  // writes these rows — so replace it wholesale in ONE transaction: delete +
+  // chunked inserts. This is equivalent to upsert + delete-on-absent but
+  // scales to real fleets: a single multi-row VALUES with ~20k rows overflows
+  // drizzle's recursive SQL merge (RangeError: Maximum call stack size
+  // exceeded), and the delete-on-absent NOT IN list would hit the same wall
+  // plus Postgres' 65k bind-parameter cap.
+  if (rows.length > 0) {
+    await db.transaction(async (tx) => {
+      await tx.delete(schema.devicePackages).where(and(
         eq(schema.devicePackages.deviceId, deviceId),
         eq(schema.devicePackages.pluginId, pluginId),
-        notInArray(schema.devicePackages.name, Array.from(seenNames))
       ));
+      for (let i = 0; i < rows.length; i += BOM_INGEST_CHUNK_SIZE) {
+        await tx.insert(schema.devicePackages).values(rows.slice(i, i + BOM_INGEST_CHUNK_SIZE));
+      }
+    });
   } else {
     // Present-but-EMPTY is the authoritative wipe — same contract as containers.
     await db.delete(schema.devicePackages)
@@ -627,6 +730,7 @@ async function ingestInstalledPackages(
         eq(schema.devicePackages.pluginId, pluginId)
       ));
   }
+  packageMirror.recordWrite(mirrorKey, contentHash, Date.now());
 }
 
 async function ingestInventory(
@@ -2654,6 +2758,18 @@ async function ingestInventory(
           collectedAt,
         });
       }
+      // Previous state for transition detection — a row that APPEARS at
+      // warning/critical (or escalates) raises one notification; a row that
+      // clears or downgrades to 'info' resolves it in place.
+      const oldRows = await db.query.deviceSecurityChecks.findMany({
+        where: and(
+          eq(schema.deviceSecurityChecks.deviceId, deviceId),
+          eq(schema.deviceSecurityChecks.pluginId, pluginId)
+        ),
+      });
+      const oldStatuses = new Map<string, { kind: string; name: string; status: string }>();
+      for (const r of oldRows) oldStatuses.set(`${r.kind}|${r.name}`, { kind: r.kind, name: r.name, status: r.status });
+
       if (values.length > 0) {
         const byKey = new Map<string, typeof values[number]>();
         for (const v of values) byKey.set(`${v.kind}|${v.name}`, v);
@@ -2681,6 +2797,39 @@ async function ingestInventory(
             eq(schema.deviceSecurityChecks.deviceId, deviceId),
             eq(schema.deviceSecurityChecks.pluginId, pluginId)
           ));
+      }
+
+      // --- Security-check transition notifications (best-effort) --------------
+      try {
+        const secDeviceRow = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
+        const secDeviceName = secDeviceRow?.name ?? null;
+        for (const v of values) {
+          if (v.status !== 'warning' && v.status !== 'critical') continue; // info rows never alert
+          const old = oldStatuses.get(`${v.kind}|${v.name}`);
+          if (old?.status === v.status) continue; // no transition — the live notification already exists
+          await emitNotification({
+            severity: v.status === 'critical' ? 'critical' : 'warning',
+            source: 'device',
+            deviceId,
+            pluginId,
+            title: `Security check ${v.status} on ${secDeviceName ?? deviceId}: ${v.name}`,
+            message: (v.detail && v.detail.trim() !== '' ? v.detail : `${v.kind} check reported ${v.status}.`).slice(0, 2_000),
+            dedupeKey: `seccheck:${deviceId}:${v.kind}:${v.name}`,
+            context: { kind: v.kind, name: v.name, status: v.status, count: v.count },
+          });
+        }
+        // Rows that cleared (deleted) or downgraded to 'info' — resolve their notifications.
+        const newStatusByKey = new Map(values.map((v) => [`${v.kind}|${v.name}`, v.status]));
+        const staleKeys: string[] = [];
+        for (const { kind, name, status } of oldStatuses.values()) {
+          if (status !== 'warning' && status !== 'critical') continue;
+          const nowStatus = newStatusByKey.get(`${kind}|${name}`); // undefined = row deleted
+          if (nowStatus === 'warning' || nowStatus === 'critical') continue; // still bad — keep live
+          staleKeys.push(`seccheck:${deviceId}:${kind}:${name}`);
+        }
+        if (staleKeys.length > 0) await resolveNotificationsByDedupeKeys(staleKeys);
+      } catch {
+        // best-effort — never break the poll cycle over notifications.
       }
     }
   } catch (err) {
@@ -2879,7 +3028,7 @@ async function emitDeviceStatusNotification(deviceId: string, prev: string, next
 // --- Dispatcher state -------------------------------------------------------
 
 /** Per-assignment scheduling state (in-memory; re-staggered on restart). */
-interface TargetState {
+export interface TargetState {
   target: AssignmentTarget;
   /** Stable identity `${deviceId}|${pluginId}` — survives roster refreshes. */
   key: string;
@@ -2892,6 +3041,8 @@ interface TargetState {
   everEmittedInventory: boolean;
   /** Consecutive inventory-due polls that came back without inventory keys. */
   inventoryMissStreak: number;
+  /** Consecutive unreachable poll outcomes — drives the failure backoff delay. */
+  unreachableStreak: number;
 }
 
 const targetStates = new Map<string, TargetState>();
@@ -3036,6 +3187,7 @@ async function refreshRoster(settings: SystemSettings): Promise<void> {
         inventoryWindowMs: windows.inventoryWindowMs,
         everEmittedInventory: false,
         inventoryMissStreak: 0,
+        unreachableStreak: 0,
       });
     } else {
       // Existing — refresh the target (endpoint/credentials may have changed)
@@ -3082,7 +3234,7 @@ async function refreshRoster(settings: SystemSettings): Promise<void> {
 }
 
 /** Dispatches one due assignment: poll → reschedule deadlines → update status. */
-async function dispatchPoll(state: TargetState, settings: SystemSettings): Promise<void> {
+export async function dispatchPoll(state: TargetState, settings: SystemSettings): Promise<void> {
   inFlightKeys.add(state.key);
   telemetryStats.pollsInFlight = inFlightKeys.size;
   const startedAt = Date.now();
@@ -3098,15 +3250,41 @@ async function dispatchPoll(state: TargetState, settings: SystemSettings): Promi
     // device isn't double-polled back-to-back. Jitter decorrelates phases over
     // time so targets never re-synchronize.
     const jitter = 1 + (Math.random() * 2 - 1) * (settings.telemetryJitterPercent / 100);
-    state.metricsNextDueAt = Date.now() + Math.max(5_000, state.metricsWindowMs * jitter);
+    const baseDelay = Math.max(5_000, state.metricsWindowMs * jitter);
+    if (outcome.skipped) {
+      // Infra failure (secrets broker / DB) — NO device signal was gathered.
+      // Do NOT count it toward the device-failure backoff: a DB outage must not
+      // slow real polling of healthy devices. Retry at the normal cadence;
+      // updateDeviceStatus ignores skipped outcomes, so the device keeps its
+      // last-known state until a poll actually runs.
+      state.metricsNextDueAt = Date.now() + baseDelay;
+    } else if (outcome.reachable) {
+      // Recovery resets the backoff — next poll at the normal window rate.
+      state.unreachableStreak = 0;
+      state.metricsNextDueAt = Date.now() + baseDelay;
+    } else {
+      // Failure backoff: each consecutive unreachable doubles the delay up to
+      // the configured cap, so a dead device costs a few liveness polls per
+      // hour instead of one full probe chain per metrics window forever (the
+      // old behavior let a partitioned subnet saturate plugins + Postgres).
+      // Cap 0 = disabled → legacy constant-rate reschedule.
+      state.unreachableStreak += 1;
+      const capMs = normalizeFailureBackoffCap(settings.telemetryFailureBackoffCapMs);
+      const delay =
+        capMs > 0
+          ? Math.max(baseDelay, computeFailureBackoffDelay(state.metricsWindowMs, state.unreachableStreak, capMs))
+          : baseDelay;
+      state.metricsNextDueAt = Date.now() + delay;
+    }
 
     // Inventory deadline: advance only when the plugin actually delivered
     // inventory this poll — a transient collection failure retries on the next
     // metrics beat instead of waiting a full window. Plugins that never emit
     // inventory (e.g. ICMP) always advance; after 5 consecutive misses we force-
     // advance anyway so a permanently broken collector can't pin every poll to
-    // full-collection mode.
-    if (collectInventory) {
+    // full-collection mode. A SKIPPED poll never ran, so it is neither a
+    // delivery nor a miss — leave the inventory deadline untouched.
+    if (collectInventory && !outcome.skipped) {
       const delivered = outcome.reachable && (!state.everEmittedInventory || outcome.inventoryEmitted);
       state.inventoryMissStreak = delivered ? 0 : state.inventoryMissStreak + 1;
       if (delivered || state.inventoryMissStreak >= 5) {
@@ -3128,11 +3306,17 @@ async function dispatchPoll(state: TargetState, settings: SystemSettings): Promi
  * per-assignment outcome cache and only derive once all of the device's
  * assignments have reported at least once (no boot-time flapping).
  */
-async function updateDeviceStatus(
+export async function updateDeviceStatus(
   deviceId: string,
   assignmentKey: string,
   outcome: PollOutcome
 ): Promise<void> {
+  // A SKIPPED poll (infra failure: secrets broker / DB) carries NO device
+  // signal — do not record it as an outcome and do not derive. The device keeps
+  // its last-known state; the next poll retries. (A saturated DB must never
+  // fabricate an 'offline' transition.)
+  if (outcome.skipped) return;
+
   let byAssignment = lastOutcomesByDevice.get(deviceId);
   if (!byAssignment) {
     byAssignment = new Map();
@@ -3170,6 +3354,30 @@ async function updateDeviceStatus(
 
   if (status === committed && (lastHealthReasonsJson.get(deviceId) ?? null) === reasonsJson) return;
 
+  // Persist FIRST. The mirror mutation, the notification and the automation hook
+  // are side effects of a COMMITTED transition — firing them before the row is
+  // durable would announce a status change the database never saw, and the
+  // in-memory mirror would then disagree with the DB until the next roster
+  // re-seed (re-firing the notification every grace window = flapping). On a
+  // write failure we count + log and leave every mirror / hysteresis entry
+  // untouched, so the transition simply retries on the next poll. A DB write
+  // failure means "no change", never a device flip.
+  try {
+    await db.update(schema.devices).set({
+      status,
+      healthReasons: reasonsJson,
+    }).where(eq(schema.devices.id, deviceId));
+  } catch (persistErr) {
+    telemetryStats.persistFailures += 1;
+    // eslint-disable-next-line no-console
+    console.error(
+      `[telemetry] failed to persist device ${deviceId} status '${status}' (derived=${derived}, committed=${committed}) — keeping previous state, will retry:`,
+      (persistErr as Error).message
+    );
+    return;
+  }
+
+  // Write is durable — now commit the mirror and fire the side effects.
   // Mirror the STATUS transition into the notification center. Degrading states
   // carry a stable dedupe key so they upsert while ongoing and are auto-resolved
   // by the notifications worker when the device recovers; recovery emits one-shot.
@@ -3184,14 +3392,8 @@ async function updateDeviceStatus(
       console.error('[telemetry] automation device-status hook failed:', err);
     });
   }
-  // Persist status + reasons whenever EITHER changed — a device that was already
-  // non-ok before an API restart has no transition to trigger the write, so its
-  // tooltip would stay empty until this catches up.
+  // Reasons are now durable alongside the status — record the mirror value.
   lastHealthReasonsJson.set(deviceId, reasonsJson);
-  await db.update(schema.devices).set({
-    status,
-    healthReasons: reasonsJson,
-  }).where(eq(schema.devices.id, deviceId));
 }
 
 /** One dispatcher tick: roster/sweeps on their cadences + dispatch due targets. */
@@ -3271,8 +3473,16 @@ export function startTelemetryWorker(): () => void {
   // First tick shortly after start (the roster refresh happens inside it).
   timer = setTimeout(() => void tick(), 500);
 
+  registerWorkerTrigger('telemetry', () => {
+    // tick() is already guarded (dispatcherRunning) — a manual trigger just
+    // fires one extra cycle and re-arms the self-rescheduling chain.
+    void tick();
+    return Promise.resolve();
+  }, DISPATCH_TICK_MS);
+
   return () => {
     stopped = true;
+    unregisterWorkerTrigger('telemetry');
     if (timer) clearTimeout(timer);
   };
 }
