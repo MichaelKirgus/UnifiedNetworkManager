@@ -350,9 +350,12 @@ function WifiCertsSection() {
 }
 
 /** The full EAP-TLS client-cert section body — CA chain health, enrollment form, table. */
-function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHide: () => void }) {
+export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHide: () => void }) {
   const queryClient = useQueryClient();
   const canManage = can('ca:manage');
+  // Deleting a revoked cert destroys its stored private key permanently —
+  // gated by its OWN permission (ca:certs:delete), not ca:manage.
+  const canDelete = can('ca:certs:delete');
 
   // Install dialog target (a full table row, or a minimal one right after enrollment).
   const [installRow, setInstallRow] = useState<WifiClientCert | null>(null);
@@ -545,6 +548,35 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
     await doRevoke(row.serial, row.name);
   };
 
+  /** Permanently delete one REVOKED cert (ca.client-cert.delete) — frees its name for re-enrollment. */
+  async function doDelete(serial: string, label: string) {
+    if (isReadOnly) return; // Read-Only — safety net.
+    setBusy(true);
+    setError(null);
+    const attempt = async () => {
+      const planId = await createAndExecuteSystemPlan('ca.client-cert.delete', { serial }, mode);
+      if (isPlanMode) {
+        setNotice(`Delete of ${label} saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`);
+        return;
+      }
+      await waitForPlan(planId);
+      void queryClient.invalidateQueries({ queryKey: ['caWifiCerts'] });
+    };
+    try {
+      await attempt();
+    } catch (err) {
+      if (isReauthError(err)) setReauth({ label: `Delete ${label}`, retry: () => doDelete(serial, label) });
+      else setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const deleteWifi = async (row: WifiClientCert) => {
+    if (!window.confirm(`Delete "${row.name}" (${row.cn})? The certificate record and its stored private key are destroyed permanently — this cannot be undone. The name becomes available for a new enrollment, the serial stays on the RADIUS revocation list (the old certificate can never authenticate again), and its RADIUS reply profile and any pending enrollment invites are removed.`)) return;
+    await doDelete(row.serial, row.name);
+  };
+
   const renewMutation = useMutation({
     mutationFn: () => api.caRenewIntermediate(),
     onSuccess: () => {
@@ -668,7 +700,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
           },
         ]
       : []),
-    ...(canManage
+    ...(canManage || canDelete
       ? [
           {
             header: 'Actions',
@@ -678,16 +710,32 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
             filterable: false,
             excludeFromExport: true,
             render: (row: WifiClientCert) =>
-              row.status !== 'revoked' ? (
-                <div className="flex gap-1">
-                  <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
-                    <Download className="h-4 w-4" />
-                  </button>
-                  <button type="button" aria-label={`Revoke certificate ${row.name}`} onClick={() => void revokeWifi(row)} title="Revoke this certificate" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg">
-                    <ShieldOff className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : null,
+              row.status === 'revoked'
+                ? (canDelete ? (
+                    // Revoked certs have nothing else to do — deletion is the
+                    // only remaining lifecycle step (frees the name, destroys
+                    // the stored key). The serial stays on the RADIUS
+                    // enforcement list, so the old cert can never re-auth.
+                    <button
+                      type="button"
+                      aria-label={`Delete certificate ${row.name}`}
+                      onClick={() => void deleteWifi(row)}
+                      title="Delete this revoked certificate permanently — the name becomes available for a new enrollment"
+                      className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  ) : null)
+                : (canManage ? (
+                    <div className="flex gap-1">
+                      <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+                        <Download className="h-4 w-4" />
+                      </button>
+                      <button type="button" aria-label={`Revoke certificate ${row.name}`} onClick={() => void revokeWifi(row)} title="Revoke this certificate" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg">
+                        <ShieldOff className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : null),
           },
         ]
       : []),
