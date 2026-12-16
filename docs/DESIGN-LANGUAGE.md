@@ -194,9 +194,17 @@ is deliberately *not* bundled into the readability fix.
   pills, fixed-size tiles, floating map controls, compact info strip) are
   listed in audit §6.5. All 6 badges deferred from P4 migrated.
 
-**Pending batches (constants are ready; pages follow — full plan in
-`DESIGN-LANGUAGE-AUDIT.md` §6):**
+- **P6 batch (2 files, audit §6.6):** polish complete — **migration done.** The audit's "10 no-`className`
+  controls" were 7-of-10 JSDoc-comment matches; the true visible defects were 3 `Files` dismiss buttons
+  (fixed per the banner-dismiss convention) and 1 raw-emerald `Firewall` notice (→ `bg-success/10
+  text-success-fg`). 57 bare checkboxes/radios kept as app-wide convention (107/112 bare); 8 of 9 `dark:`
+  variants kept as deliberate dark-theme adjustments (`dark:` is live — `useTheme` toggles `.dark` on
+  `<html>`); Radius' "4 residual chips" were already consumed by P5. Devices' `rounded-full` tag pills
+  kept (distinct family from the `rounded` status chips).
 
-1. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
-   Radius' 4 residual chips.
-2. Border-token 3:1 decision (see deferred item above).
+**Pending decisions (all migration batches P1–P6 executed):**
+
+1. Border-token 3:1 decision (see deferred item above).
+2. `btnDangerCls`/`cardCls` zero-use exports: keep or remove (audit §6.5).
+3. Optional unification candidates: `btnGhostCls` (~30 ghost borderless buttons), `pillCls` (152
+   `rounded-full` strings, mixed text pills and decorative circles).

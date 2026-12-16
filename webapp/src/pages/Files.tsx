@@ -155,7 +155,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
         {error && (
           <div className={`text-danger-fg ${bannerDangerCls}`}>
             <span className="flex-1">{error}</span>
-            <button type="button" aria-label="Dismiss error" onClick={() => setError(null)}><X size={12} /></button>
+            <button type="button" aria-label="Dismiss error" onClick={() => setError(null)} className="rounded p-0.5 text-danger-fg opacity-70 hover:opacity-100"><X size={12} /></button>
           </div>
         )}
 
@@ -751,13 +751,13 @@ export default function Files() {
         {error && (
           <div className="flex shrink-0 items-center gap-2 rounded-lg border border-danger-border bg-danger px-4 py-2 text-xs text-danger-fg">
             <span className="flex-1">{error}</span>
-            <button type="button" aria-label="Dismiss error" onClick={() => setError(null)}><X size={13} /></button>
+            <button type="button" aria-label="Dismiss error" onClick={() => setError(null)} className="rounded p-0.5 text-danger-fg opacity-70 hover:opacity-100"><X size={13} /></button>
           </div>
         )}
         {notice && (
           <div className="flex shrink-0 items-center gap-2 rounded-lg border border-success-border bg-success px-4 py-2 text-xs text-success-fg">
             <span className="flex-1">{notice}</span>
-            <button type="button" aria-label="Dismiss notice" onClick={() => setNotice(null)}><X size={13} /></button>
+            <button type="button" aria-label="Dismiss notice" onClick={() => setNotice(null)} className="rounded p-0.5 text-success-fg opacity-70 hover:opacity-100"><X size={13} /></button>
           </div>
         )}
 

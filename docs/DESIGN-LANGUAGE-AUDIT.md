@@ -241,6 +241,54 @@ light theme `--foreground` **equals** `--primary` (15 23 42): dark-on-dark text.
 `btnDangerCls`, `cardCls`** — complete-family API with no consumer yet; flagged for a keep/remove decision
 (the leftovers rule says remove; the API-completeness view says keep until the first consumer exists).
 
+### 6.6 P6 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+
+**Scope re-census first (two scanner corrections).** The audit's "10 controls with no `className`" turned
+out to be mostly false positives: the tag scan matched JSX-shaped text inside JSDoc comments
+(`Containers:2474` ×2 "nested `<button>` inside a `<button>` is invalid", `PluginCatalogPicker:38`,
+`ClockSyncDialog:22/29`, `ScheduleDialog:30/39`, `Secrets:451`, `PluginAssignmentBuilder:416` — 7 of the
+10). A first re-scan parser also carried an absolute-position bug (`match(src, pos).end()` is already
+absolute; adding `pos` on top produced garbage attrs slices — 99 phantom hits until a spot-check against
+known-styled tags caught it). The corrected quote/brace/paren-aware parser + per-hit manual verification
+gives the true unstyled population:
+
+- **54 checkboxes + 3 radios — kept as convention.** Bare is the app-wide norm: 107 of 112 checkbox/radio
+  inputs carry no `className` (the 5 styled ones are incidental `mt-0.5` alignment tweaks). UA rendering +
+  `color-scheme` keeps them legible in all three themes. `accent-*` unification would be a visual-redesign
+  decision, not a migration.
+- **1 hidden file input** (`Settings:647`, `hidden` attribute) — intentional.
+- **3 visible dismiss buttons (`Files:158/754/760`)** — the only true defect: bare X-icon buttons inside
+  danger/success banners. Fixed per app convention (`Containers:2355` opacity affordance + `Secrets:567`
+  explicit tone fg): `rounded p-0.5 text-{tone}-fg opacity-70 hover:opacity-100`.
+- **datetime-local / password / select hits** — all comment matches; the real instances already carry
+  `field*Cls`.
+
+**Opacity text colors (3 — `Containers` STATE_STYLES `dark:text-foreground/85`): kept.** `dark:` is live
+(`darkMode: 'class'`; `useTheme.ts:41` toggles `.dark` on `<html>`). The override lifts black-theme chip
+contrast from ≈3.9:1 (secondary-on-muted) to ≈5.6:1 (foreground/85); redundant-but-harmless on slate
+(≈9.6:1). Deliberate scoped contrast fix — a global `--secondary` change would ripple everywhere.
+
+**`dark:` variants (9 total; audit said 10): reviewed — 8 kept, 1 fixed.**
+
+- 5× row-header `bg-accent-sky/40 dark:bg-muted/70` (`Containers:1260`, `Updates:879`, `Storage:918`,
+  `Vms:236`, `Workers:316`) — kept: the accent-sky token goes dark in dark themes (32 63 77 / 8 47 73),
+  so /40 is unreadable as a header row; `dark:bg-muted/70` is the deliberate dark-theme stand-in.
+- 1× `Firewall:1001` `bg-emerald-500/10 text-emerald-700 dark:text-emerald-300` — **fixed**: raw-palette
+  violation → `bg-success/10 text-success-fg`. The token fg is theme-aware (dark green on light tint,
+  light green on dark tint) and matches the sibling error branch's `bg-danger/10 text-danger-fg` shape.
+
+**Radius' 4 residual chips: already consumed by P5.** Every badge site in `Radius.tsx` uses `chip*Cls`;
+no `rounded-full` or `text-[11/12px]` strings remain. The audit's P6 row was stale on this item.
+
+**Devices `rounded-full` pills (5 — the §7 note deferred them to P6): kept.** Chips are `rounded` +
+uppercase + semibold (status chips); these are `rounded-full` + `font-medium` + capitalize (tag pills) —
+a distinct shape family, internally consistent. App-wide `rounded-full` census: 152 strings mixing text
+pills with decorative circles (avatars, toggle knobs, spinners); a `pillCls` unification is a separate
+design decision (future candidate alongside `btnGhostCls`).
+
+Gates green (tsc 0 errors · vitest 24 files/165 tests · build ✓ 4.0s). Diff: 2 files, +4/−4 — the P6
+estimate (~8 files) is superseded. §8 caveat 6 corrected.
+
 ## 7. Per-file appendix
 
 Verdicts: ✅ applied = manifest constants + zero defects · 🟡 partial = controls present, only consistency debt ·
@@ -410,7 +458,9 @@ Chips column is the runtime-dynamic `+N` counter pill (custom `rounded-full` sha
    string-level counts (a string is flagged only when it contains a standalone `border` token and no `border-<color>`
    token). The one shared-component hit (`IpCidrInput:58`) was verified by hand.
 6. **112 checkbox/radio inputs** are excluded from text-size analysis (they need no text size). The 10 controls with no
-   `className` at all rely on UA defaults + `color-scheme` — functional, but unstyled (P6).
+   `className` at all rely on UA defaults + `color-scheme` — functional, but unstyled (P6). *(Corrected in §6.6: 7 of
+   those 10 were JSDoc-comment matches; the true unstyled population is 57 checkbox/radio (app-wide convention —
+   kept), 3 `Files` dismiss buttons (fixed in P6), and 1 hidden file input (intentional).)*
 
 ---
 *Generated 2026-12-16 from a static scan of `webapp/src` @ `3dcc885`; scanner outputs (per-file JSON) retained in the

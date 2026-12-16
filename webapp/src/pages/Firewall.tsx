@@ -998,7 +998,7 @@ export default function Firewall() {
             <div
               className={clsx(
                 'mb-3 rounded-md px-3 py-2 text-sm',
-                notice.kind === 'ok' && 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+                notice.kind === 'ok' && 'bg-success/10 text-success-fg',
                 notice.kind === 'info' && 'bg-muted text-secondary',
                 notice.kind === 'error' && 'bg-danger/10 text-danger-fg',
               )}
