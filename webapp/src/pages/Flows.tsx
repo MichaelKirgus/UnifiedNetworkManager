@@ -796,7 +796,7 @@ export default function Flows() {
         <TimeRangeFilter value={range} onChange={setRange} />
         {can('sites:read') && (
           <select
-            className="w-full max-w-xs rounded-md border border-border px-2.5 py-1.5 text-sm"
+            className="w-full max-w-xs rounded-md border border-strong px-2.5 py-1.5 text-sm"
             value={siteId}
             onChange={(e) => setSiteId(e.target.value)}
           >
@@ -1042,7 +1042,7 @@ export default function Flows() {
           <select
             value={dirFilter}
             onChange={(e) => setDirFilter(e.target.value as '' | 'in' | 'out')}
-            className="rounded-md border border-border px-2 py-1.5 text-sm"
+            className="rounded-md border border-strong px-2 py-1.5 text-sm"
             aria-label="Direction"
           >
             <option value="">any direction</option>

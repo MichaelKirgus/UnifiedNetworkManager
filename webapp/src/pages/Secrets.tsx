@@ -370,13 +370,13 @@ export default function Secrets() {
                   value={providers.some((p) => p.id === editing?.providerId) ? (activeProvider?.name ?? '') : 'Unknown provider'}
                   disabled
                   title="The provider that created the secret cannot be changed"
-                  className="w-full rounded-md border border-border bg-transparent px-3 py-2 text-sm text-muted-foreground"
+                  className="w-full rounded-md border border-strong bg-transparent px-3 py-2 text-sm text-muted-foreground"
                 />
               ) : (
                 <select
                   value={providerId}
                   onChange={(e) => handleProviderChange(e.target.value)}
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 >
                   {providers.map((p) => (
                     <option key={p.id} value={p.id} disabled={!p.online}>
@@ -394,13 +394,13 @@ export default function Secrets() {
                   value={formType?.label ?? editing?.type ?? ''}
                   disabled
                   title="The secret type cannot be changed — create a new secret instead"
-                  className="w-full rounded-md border border-border bg-transparent px-3 py-2 text-sm text-muted-foreground"
+                  className="w-full rounded-md border border-strong bg-transparent px-3 py-2 text-sm text-muted-foreground"
                 />
               ) : (
                 <select
                   value={type}
                   onChange={(e) => handleTypeChange(e.target.value)}
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 >
                   {(activeProvider?.secretTypes ?? []).map((t) => (
                     <option key={t.type} value={t.type}>
@@ -416,7 +416,7 @@ export default function Secrets() {
                 type="text"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 placeholder="e.g. OPNsense Core"
                 required
               />
@@ -437,7 +437,7 @@ export default function Secrets() {
                   <select
                     value={fields[f.name] ?? ''}
                     onChange={(e) => handleFieldChange(f.name, e.target.value)}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                   >
                     <option value="">Select...</option>
                     {(f.options ?? []).map((opt) => (
@@ -455,7 +455,7 @@ export default function Secrets() {
                     spellCheck={false}
                     value={fields[f.name] ?? ''}
                     onChange={(e) => handleFieldChange(f.name, e.target.value)}
-                    className="w-full rounded-md border border-border px-3 py-2 font-mono text-xs"
+                    className="w-full rounded-md border border-strong px-3 py-2 font-mono text-xs"
                     required={f.required}
                   />
                 ) : (
@@ -476,7 +476,7 @@ export default function Secrets() {
                 type="datetime-local"
                 value={expiresAt}
                 onChange={(e) => setExpiresAt(e.target.value)}
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               />
             </div>
 

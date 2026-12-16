@@ -8,7 +8,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { WizardLayout } from '../components/Wizard';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, ContainerRow, InputSchema } from '../api/client';
-import { bannerDangerCls, bannerSuccessCls, btnPrimaryCls, fieldCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, bannerSuccessCls, btnGhostCls, btnPrimaryCls, fieldCls, fieldCompactCls } from '../components/styles';
 
 /**
  * CreateAppPage — "Create app" as a full-page wizard on the shared <WizardLayout>
@@ -283,7 +283,7 @@ export default function CreateAppPage() {
             <button
               type="button"
               onClick={() => { setResult(null); setFormKey((k) => k + 1); setStep(1); }}
-              className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+              className={btnGhostCls}
             >
               Create another app
             </button>
@@ -890,7 +890,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search templates by name, description or tag…"
-                className="w-full rounded-md border border-border bg-transparent py-1.5 pl-7 pr-2 text-sm focus:border-focus-ring"
+                className="w-full rounded-md border border-strong bg-transparent py-1.5 pl-7 pr-2 text-sm focus:border-focus-ring"
               />
             </div>
             <select
@@ -1011,7 +1011,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
               rows={12}
               spellCheck={false}
               placeholder={'services:\n  my-service:\n    image: nginx:latest\n    ports:\n      - "8080:80"'}
-              className="mt-1 w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 font-mono text-xs focus:border-focus-ring"
+              className="mt-1 w-full rounded-md border border-strong bg-transparent px-2.5 py-1.5 font-mono text-xs focus:border-focus-ring"
             />
           </label>
 
@@ -1027,7 +1027,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
                 onChange={(e) => setWorkingDir(e.target.value)}
                 placeholder="/opt/compose/<name>  (default)"
                 spellCheck={false}
-                className="mt-1 w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 font-mono text-xs focus:border-focus-ring"
+                className="mt-1 w-full rounded-md border border-strong bg-transparent px-2.5 py-1.5 font-mono text-xs focus:border-focus-ring"
               />
               <span className="mt-0.5 block text-xs leading-snug text-faint">
                 Absolute path where docker-compose.yml is saved (created if missing). Leave empty for the default.
@@ -1063,13 +1063,13 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
                 <div key={i} className="flex items-center gap-2">
                   <input type="number" min={1} max={65535} value={String(p.hostPort)} placeholder="host"
                     onChange={(e) => setPorts((prev) => prev.map((x, j) => (j === i ? { ...x, hostPort: e.target.value === '' ? '' : Number(e.target.value) } : x)))}
-                    className="w-24 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
+                    className="w-24 rounded-md border border-strong bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
                   <span className="text-faint">→</span>
                   <input type="number" min={1} max={65535} value={String(p.containerPort)} placeholder="container"
                     onChange={(e) => setPorts((prev) => prev.map((x, j) => (j === i ? { ...x, containerPort: e.target.value === '' ? '' : Number(e.target.value) } : x)))}
-                    className="w-24 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
+                    className="w-24 rounded-md border border-strong bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
                   <select value={p.protocol} onChange={(e) => setPorts((prev) => prev.map((x, j) => (j === i ? { ...x, protocol: e.target.value as 'tcp' | 'udp' } : x)))}
-                    className="rounded-md border border-border bg-transparent px-1.5 py-1 text-xs focus:border-focus-ring">
+                    className="rounded-md border border-strong bg-transparent px-1.5 py-1 text-xs focus:border-focus-ring">
                     <option value="tcp">tcp</option>
                     <option value="udp">udp</option>
                   </select>
@@ -1093,13 +1093,13 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
                 <div key={i} className="flex items-center gap-2">
                   <input type="text" value={v.source} placeholder="/host/path or volname"
                     onChange={(e) => setVolumes((prev) => prev.map((x, j) => (j === i ? { ...x, source: e.target.value } : x)))}
-                    className="w-40 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
+                    className="w-40 rounded-md border border-strong bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
                   <span className="text-faint">→</span>
                   <input type="text" value={v.target} placeholder="/container/path (default: same)"
                     onChange={(e) => setVolumes((prev) => prev.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))}
-                    className="flex-1 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
+                    className="flex-1 rounded-md border border-strong bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
                   <select value={v.mode} onChange={(e) => setVolumes((prev) => prev.map((x, j) => (j === i ? { ...x, mode: e.target.value as 'ro' | 'rw' } : x)))}
-                    className="rounded-md border border-border bg-transparent px-1.5 py-1 text-xs focus:border-focus-ring">
+                    className="rounded-md border border-strong bg-transparent px-1.5 py-1 text-xs focus:border-focus-ring">
                     <option value="rw">rw</option>
                     <option value="ro">ro</option>
                   </select>
@@ -1123,10 +1123,10 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
                 <div key={i} className="flex items-center gap-2">
                   <input type="text" value={e.key} placeholder="KEY"
                     onChange={(ev) => setEnvs((prev) => prev.map((x, j) => (j === i ? { ...x, key: ev.target.value } : x)))}
-                    className="w-40 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
+                    className="w-40 rounded-md border border-strong bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
                   <input type="text" value={e.value} placeholder="value"
                     onChange={(ev) => setEnvs((prev) => prev.map((x, j) => (j === i ? { ...x, value: ev.target.value } : x)))}
-                    className="flex-1 rounded-md border border-border bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
+                    className="flex-1 rounded-md border border-strong bg-transparent px-2 py-1 font-mono text-xs focus:border-focus-ring" />
                   <button type="button" aria-label="Remove variable" onClick={() => setEnvs((prev) => prev.filter((_, j) => j !== i))} className="rounded px-1.5 py-0.5 text-xs text-faint hover:bg-danger hover:text-danger-fg">✕</button>
                 </div>
               ))}
@@ -1160,7 +1160,7 @@ function CreateAppForm({ candidates, apps = [], onSubmit, onCancel, readOnly = f
 
       {/* Step footer — Cancel (top bar has one too) + primary CTA. */}
       <div className="flex justify-end gap-2 border-t border-border pt-3">
-        <button type="button" onClick={onCancel} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+        <button type="button" onClick={onCancel} className={btnGhostCls}>
           Cancel
         </button>
         <button
@@ -1254,7 +1254,7 @@ function ConfigForm({
             value={formSearch}
             onChange={(e) => onFormSearch(e.target.value)}
             placeholder={`Find a setting… (${layout.reduce((n, s) => n + s.fields.length, 0)} fields)`}
-            className="w-full rounded-md border border-border bg-transparent py-1 pl-6 pr-2 text-xs focus:border-focus-ring"
+            className="w-full rounded-md border border-strong bg-transparent py-1 pl-6 pr-2 text-xs focus:border-focus-ring"
           />
         </div>
       )}

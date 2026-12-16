@@ -22,6 +22,7 @@
   --card: 255 255 255;       /* white      cards, headers, modals     */
   --muted: 241 245 249;      /* slate-100  subtle fills, hovers, rows */
   --border: 226 232 240;     /* slate-200  borders & dividers         */
+  --border-strong: 100 116 139; /* slate-500  form-control borders (≥3:1) */
   --secondary: 71 85 105;    /* slate-600  body / secondary text      */
   --muted-foreground: 100 116 139; /* slate-500 muted text (one step below body) */
   --faint: 100 116 139;      /* slate-500  hints, placeholders — AA 4.5:1 on card (was slate-400, 2.6:1) */
@@ -133,6 +134,7 @@
   --card: 37 37 38;            /* #252526 panels, headers, modals */
   --muted: 60 60 60;           /* #3c3c3c subtle fills, hovers    */
   --border: 69 69 69;          /* #454545 borders & dividers      */
+  --border-strong: 122 122 122;  /* #7a7a7a form-control borders (≥3:1)  */
   --secondary: 157 157 157;    /* #9d9d9d body / secondary text   */
   --muted-foreground: 150 150 150; /* #969696 muted text — AA on card (was #8b8b8b, 4.49:1) */
   --faint: 144 144 144;        /* #909090 hints, placeholders — AA (was #7a7a7a, 3.6:1) */
@@ -198,6 +200,7 @@
   --card: 15 23 42;          /* slate-900                */
   --muted: 30 41 59;         /* slate-800                */
   --border: 51 65 85;        /* slate-700                */
+  --border-strong: 100 116 139; /* slate-500  form-control borders (≥3:1) */
   --secondary: 203 213 225;  /* slate-300                */
   --muted-foreground: 148 163 184; /* slate-400            */
   --faint: 125 139 161;      /* #7d8ba1 hints, placeholders — AA (was slate-500, 3.8:1) */

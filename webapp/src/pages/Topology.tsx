@@ -467,7 +467,7 @@ function TagFilter({ allTags, value, onChange }: { allTags: string[]; value: str
           if (value.some((t) => t.toLowerCase() === tag)) onChange(value.filter((t) => t !== tag));
           else onChange([...value, tag]);
         }}
-        className="rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+        className="rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
       >
         <option value="">Filter by tag…</option>
         {options.map((t) => (
@@ -951,7 +951,7 @@ export default function Topology() {
           <select
             value={siteId}
             onChange={(e) => setSiteId(e.target.value)}
-            className="rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+            className="rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
           >
             <option value="">All sites</option>
             {(sitesQuery.data ?? []).map((s) => (
@@ -967,7 +967,7 @@ export default function Topology() {
             <select
               value={layerFilter}
               onChange={(e) => setLayerFilter(e.target.value)}
-              className="rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+              className="rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
             >
               <option value="">All layers</option>
               {layersQuery.data.map((l) => (
@@ -1004,7 +1004,7 @@ export default function Topology() {
             <select
               value={segmentKey}
               onChange={(e) => setSegmentKey(e.target.value)}
-              className="max-w-56 rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+              className="max-w-56 rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
             >
               <option value="all">All segments</option>
               {segments.map((s) => (

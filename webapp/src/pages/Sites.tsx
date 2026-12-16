@@ -234,7 +234,7 @@ export default function Sites() {
             <div>
               <label className="mb-1 block text-sm font-medium text-secondary">Country</label>
               <select
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 value={site.country}
                 onChange={(e) => setSite({ ...site, country: e.target.value })}
               >
@@ -257,7 +257,7 @@ export default function Sites() {
             <div className="sm:col-span-2">
               <label className="mb-1 block text-sm font-medium text-secondary">Description</label>
               <textarea
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 rows={2}
                 value={site.description}
                 onChange={(e) => setSite({ ...site, description: e.target.value })}
@@ -266,7 +266,7 @@ export default function Sites() {
             <div>
               <label className="mb-1 block text-sm font-medium text-secondary">Timezone</label>
               <select
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 value={site.timezone}
                 onChange={(e) => setSite({ ...site, timezone: e.target.value })}
               >
@@ -290,7 +290,7 @@ export default function Sites() {
                     step="0.000001"
                     min={-90}
                     max={90}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                     value={site.latitude}
                     onChange={(e) => setSite({ ...site, latitude: e.target.value })}
                     placeholder="51.165691"
@@ -303,7 +303,7 @@ export default function Sites() {
                     step="0.000001"
                     min={-180}
                     max={180}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                     value={site.longitude}
                     onChange={(e) => setSite({ ...site, longitude: e.target.value })}
                     placeholder="10.451526"

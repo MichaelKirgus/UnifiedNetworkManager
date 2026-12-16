@@ -784,7 +784,7 @@ export function DataTable<T>({
             onChange={(e) => updateSearch(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label="Quick search rows"
-            className="w-full rounded-md border border-border py-1 pl-7 pr-2 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+            className="w-full rounded-md border border-strong py-1 pl-7 pr-2 text-xs text-secondary focus:border-focus-ring focus:outline-none"
           />
         </div>
         )}
@@ -1120,7 +1120,7 @@ export function DataTable<T>({
                           onChange={(e) => setColFilters((f) => ({ ...f, [col.key]: e.target.value }))}
                           placeholder={`Filter ${col.header.toLowerCase()}`}
                           aria-label={`Filter by ${col.header}`}
-                          className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                          className="w-full rounded border border-strong px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                         />
                       ) : (
                         <span />
@@ -1144,7 +1144,7 @@ export function DataTable<T>({
                           onChange={(e) => updateServerFilter(col.key, e.target.value)}
                           placeholder={`Filter ${col.header.toLowerCase()}`}
                           aria-label={`Filter by ${col.header} (applied on the server)`}
-                          className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                          className="w-full rounded border border-strong px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                         />
                       ) : (
                         <span />
@@ -1253,7 +1253,7 @@ export function DataTable<T>({
                   value={serverPagination.pageSize}
                   onChange={(e) => serverPagination.onPageSizeChange?.(Number(e.target.value))}
                   aria-label="Rows per page"
-                  className="rounded-md border border-border bg-transparent px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                  className="rounded-md border border-strong bg-transparent px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                 >
                   {(serverPagination.pageSizeOptions ?? [...tablePageSizeOptions, ALL_PAGES]).map((n) => (
                     <option key={n} value={n}>{n === 0 ? 'All' : n}</option>

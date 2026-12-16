@@ -619,7 +619,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
             <label className="mb-1 block text-sm font-medium text-secondary">Plugin</label>
             <select
               required
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               value={pluginId}
               onChange={(e) => {
                 setPluginId(e.target.value);
@@ -639,7 +639,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
             <select
               required
               disabled={!pluginId || intents.length === 0}
-              className="w-full rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50"
+              className="w-full rounded-md border border-strong px-3 py-2 text-sm disabled:opacity-50"
               value={intentId}
               onChange={(e) => handleIntentChange(e.target.value)}
             >
@@ -710,7 +710,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
                 value={retryMax}
                 onChange={(e) => setRetryMax(e.target.value)}
                 placeholder="inherit global default"
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               />
             </label>
             <label className="block text-sm">
@@ -720,7 +720,7 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
                 value={retryWaitS}
                 onChange={(e) => setRetryWaitS(e.target.value)}
                 placeholder="inherit global default"
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               />
             </label>
           </div>

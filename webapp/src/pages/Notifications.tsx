@@ -316,24 +316,24 @@ export default function Notifications() {
 
         {/* Filter bar */}
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             {STATUSES.map((s) => (
               <option key={s.value} value={s.value}>{s.label}</option>
             ))}
           </select>
-          <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All severities</option>
             {SEVERITIES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
-          <select value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All sources</option>
             {SOURCES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All devices</option>
             {devices.map((d) => (
               <option key={d.id} value={d.id}>{d.name}</option>
@@ -344,7 +344,7 @@ export default function Notifications() {
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}
             placeholder="Search title or message…"
-            className="w-64 rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+            className="w-64 rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
           />
         </div>
 

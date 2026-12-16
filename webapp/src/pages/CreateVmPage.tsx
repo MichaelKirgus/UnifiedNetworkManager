@@ -7,7 +7,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { WizardLayout } from '../components/Wizard';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, Device, InputSchema } from '../api/client';
-import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from '../components/styles';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnGhostCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from '../components/styles';
 
 /**
  * CreateVmPage — "Create VM" as a full-page wizard on the shared <WizardLayout>
@@ -201,7 +201,7 @@ export default function CreateVmPage() {
             <button
               type="button"
               onClick={() => { setResult(null); setFormKey((k) => k + 1); setStep(1); }}
-              className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+              className={btnGhostCls}
             >
               Create another VM
             </button>
@@ -513,7 +513,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
               <div className="flex items-center gap-2">
                 <input type="text" value={macValue} onChange={(e) => setField('mac', e.target.value || undefined)}
                   pattern="^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$" placeholder="MAC address (auto-generated)"
-                  className="flex-1 rounded-md border border-border bg-transparent px-3 py-1.5 font-mono text-sm text-foreground placeholder:text-faint" />
+                  className="flex-1 rounded-md border border-strong bg-transparent px-3 py-1.5 font-mono text-sm text-foreground placeholder:text-faint" />
                 <button type="button" onClick={() => setField('mac', generateMac())} title="Generate a new MAC address" aria-label="Generate a new MAC address"
                   className={btnSecondaryCls}>
                   <RefreshCw size={13} />
@@ -526,7 +526,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
 
       {/* Step footer — Cancel (top bar has one too) + primary CTA. */}
       <div className="flex justify-end gap-2 border-t border-border pt-3">
-        <button type="button" onClick={onCancel} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+        <button type="button" onClick={onCancel} className={btnGhostCls}>
           Cancel
         </button>
         <button

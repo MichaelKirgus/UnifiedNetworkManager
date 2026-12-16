@@ -207,7 +207,7 @@ export default function FirewallEvents() {
         </div>
         <div>
           <label className="mb-1 block text-xs font-medium text-secondary">Device</label>
-          <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
+          <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
             <option value="">All devices</option>
             {devices.map((d) => (
               <option key={d.id} value={d.id}>
@@ -221,7 +221,7 @@ export default function FirewallEvents() {
           <label className="mb-1 block text-xs font-medium text-secondary">Search</label>
           <input
             type="text"
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm"
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm"
             placeholder="Source/destination IP or rule name…"
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}

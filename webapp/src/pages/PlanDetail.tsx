@@ -282,7 +282,7 @@ export default function PlanDetail() {
               disabled={!canApply || !editable}
               onChange={(e) => setRetryMax(e.target.value)}
               placeholder={`inherit (${globalRetryMax})`}
-              className="w-full rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50"
+              className="w-full rounded-md border border-strong px-3 py-2 text-sm disabled:opacity-50"
             />
           </label>
           <label className="block text-sm">
@@ -293,7 +293,7 @@ export default function PlanDetail() {
               disabled={!canApply || !editable}
               onChange={(e) => setRetryWaitS(e.target.value)}
               placeholder={`inherit (${Math.round(globalRetryWaitMs / 1000)})`}
-              className="w-full rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50"
+              className="w-full rounded-md border border-strong px-3 py-2 text-sm disabled:opacity-50"
             />
           </label>
         </div>
@@ -606,7 +606,7 @@ function StepEditor({ step, planId, onSaved, onClose }: {
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Action</label>
             <select value={actionId} onChange={(e) => { setActionId(e.target.value); setInput({}); }}
-              className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm">
+              className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm">
               {(actionsQuery.data ?? []).map((c) => (
                 <option key={c.id} value={c.id}>{c.label}</option>
               ))}
@@ -750,7 +750,7 @@ function AddStepModal({ plan, onDone, onClose }: { plan: PlanDetailType; onDone:
 
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Device</label>
-            <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm">
+            <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm">
               <option value="" disabled>Select a device</option>
               {eligibleDevices.map((d) => (
                 <option key={d.id} value={d.id}>{d.name}</option>
@@ -760,7 +760,7 @@ function AddStepModal({ plan, onDone, onClose }: { plan: PlanDetailType; onDone:
 
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Action</label>
-            <select value={actionId} onChange={(e) => { setActionId(e.target.value); setInput({}); }} className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm">
+            <select value={actionId} onChange={(e) => { setActionId(e.target.value); setInput({}); }} className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm">
               <option value="" disabled>Select an action</option>
               {(actionsQuery.data ?? []).map((c) => (
                 <option key={c.id} value={c.id}>{c.label}</option>

@@ -413,12 +413,12 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-secondary">Title regex (case-insensitive)</label>
-                <input type="text" value={titleRegex} onChange={(e) => setTitleRegex(e.target.value)} placeholder="e.g. ^.*link down$" className={clsx('w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs', titleRegexError ? 'border-danger-border' : 'border-border')} />
+                <input type="text" value={titleRegex} onChange={(e) => setTitleRegex(e.target.value)} placeholder="e.g. ^.*link down$" className={clsx('w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs', titleRegexError ? 'border-danger-border' : 'border-strong')} />
                 {titleRegexError && <p className="mt-1 text-xs text-danger-fg">{titleRegexError}</p>}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-secondary">Message regex (case-insensitive)</label>
-                <input type="text" value={messageRegex} onChange={(e) => setMessageRegex(e.target.value)} placeholder="e.g. carrier|timeout" className={clsx('w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs', messageRegexError ? 'border-danger-border' : 'border-border')} />
+                <input type="text" value={messageRegex} onChange={(e) => setMessageRegex(e.target.value)} placeholder="e.g. carrier|timeout" className={clsx('w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs', messageRegexError ? 'border-danger-border' : 'border-strong')} />
                 {messageRegexError && <p className="mt-1 text-xs text-danger-fg">{messageRegexError}</p>}
               </div>
             </div>
@@ -498,7 +498,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
         {/* ── Templates ──────────────────────────────────────────────────── */}
         <div>
           <label className="mb-1.5 block text-sm font-medium text-secondary">Title template</label>
-          <textarea value={titleTemplate} onChange={(e) => setTitleTemplate(e.target.value)} rows={2} placeholder="{{notification.title}}" className="w-full rounded-md border border-border bg-transparent px-3 py-2 font-mono text-xs" />
+          <textarea value={titleTemplate} onChange={(e) => setTitleTemplate(e.target.value)} rows={2} placeholder="{{notification.title}}" className="w-full rounded-md border border-strong bg-transparent px-3 py-2 font-mono text-xs" />
           <div className="mt-1.5 flex flex-wrap gap-1">
             {TEMPLATE_TOKENS.map((t) => (
               <button key={t} type="button" onClick={() => insertToken('title', t)} title={`Insert {{${t}}}`} className="rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground hover:border-focus-ring hover:bg-background hover:text-secondary">
@@ -510,7 +510,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
 
         <div>
           <label className="mb-1.5 block text-sm font-medium text-secondary">Body template (empty = the raw notification message)</label>
-          <textarea value={bodyTemplate} onChange={(e) => setBodyTemplate(e.target.value)} rows={4} placeholder={'{{device.name}}: {{notification.message}}\nSeverity: {{notification.severity}} · Occurrences: {{notification.occurrences}}'} className="w-full rounded-md border border-border bg-transparent px-3 py-2 font-mono text-xs" />
+          <textarea value={bodyTemplate} onChange={(e) => setBodyTemplate(e.target.value)} rows={4} placeholder={'{{device.name}}: {{notification.message}}\nSeverity: {{notification.severity}} · Occurrences: {{notification.occurrences}}'} className="w-full rounded-md border border-strong bg-transparent px-3 py-2 font-mono text-xs" />
           <div className="mt-1.5 flex flex-wrap gap-1">
             {TEMPLATE_TOKENS.map((t) => (
               <button key={t} type="button" onClick={() => insertToken('body', t)} title={`Insert {{${t}}}`} className="rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground hover:border-focus-ring hover:bg-background hover:text-secondary">

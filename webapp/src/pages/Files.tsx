@@ -645,7 +645,7 @@ export default function Files() {
                 value={uploadCategory}
                 onChange={(e) => setUploadCategory(e.target.value)}
                 title="Category for the uploaded file"
-                className="rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
+                className="rounded-md border border-strong bg-transparent px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
               >
                 {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>

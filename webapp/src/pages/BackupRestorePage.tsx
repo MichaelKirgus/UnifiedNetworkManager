@@ -6,7 +6,7 @@ import { ArchiveRestore, Check, FileUp, Loader2 } from 'lucide-react';
 import { api, BackupEntry, BackupManifest, SectionMergeReport } from '../api/client';
 import { takePendingRestoreFile } from '../pendingRestoreFile';
 import { WizardLayout } from '../components/Wizard';
-import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCompactCls, labelCls } from '../components/styles';
+import { bannerDangerCls, btnGhostCls, btnPrimaryCls, btnSecondaryCls, fieldCompactCls, labelCls } from '../components/styles';
 
 /**
  * BackupRestorePage — full-page restore wizard (3 steps on the shared shell):
@@ -244,7 +244,7 @@ export default function BackupRestorePage() {
           )}
 
           <div className="flex justify-end gap-2 border-t border-border pt-3">
-            <button type="button" onClick={() => navigate(from)} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">Cancel</button>
+            <button type="button" onClick={() => navigate(from)} className={btnGhostCls}>Cancel</button>
             <button
               type="button"
               disabled={sourceType === 'none' || stageUpload.isPending}
@@ -328,7 +328,7 @@ export default function BackupRestorePage() {
             </div>
           ) : (
             <div className="flex justify-end gap-2 border-t border-border pt-3">
-              <button type="button" onClick={() => setStep(1)} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">Back to source</button>
+              <button type="button" onClick={() => setStep(1)} className={btnGhostCls}>Back to source</button>
               <button
                 type="button"
                 disabled={selectedSections.size === 0 || !!versionWarning || (needsPassphrase && restorePassphrase === '')}

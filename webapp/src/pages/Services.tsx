@@ -274,7 +274,7 @@ export default function Services() {
               <select
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
-                className="rounded border border-border bg-transparent px-2 py-1 text-sm"
+                className="rounded border border-strong bg-transparent px-2 py-1 text-sm"
               >
                 <option value="">All</option>
                 {types.map((t) => (
@@ -287,7 +287,7 @@ export default function Services() {
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="rounded border border-border bg-transparent px-2 py-1 text-sm"
+                className="rounded border border-strong bg-transparent px-2 py-1 text-sm"
               >
                 <option value="">All</option>
                 <option value="running">Running</option>

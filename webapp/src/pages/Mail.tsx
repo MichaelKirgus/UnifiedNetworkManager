@@ -1321,7 +1321,7 @@ export default function Mail() {
         <div className="mb-3 flex items-center gap-2">
           <label className="flex items-center gap-2 text-sm text-secondary">
             Domain
-            <select value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)} className="rounded border border-border bg-transparent px-2 py-1 font-mono text-sm">
+            <select value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)} className="rounded border border-strong bg-transparent px-2 py-1 font-mono text-sm">
               <option value="">All</option>
               {Array.from(new Set(allDomains.map((d) => d.domain))).sort().map((d) => (
                 <option key={d} value={d}>{d}</option>

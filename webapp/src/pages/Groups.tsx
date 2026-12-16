@@ -279,7 +279,7 @@ export default function Groups() {
             <div>
               <label className="mb-1 block text-sm font-medium text-secondary">Site (optional)</label>
               <select
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 value={form.siteId}
                 onChange={(e) => setForm({ ...form, siteId: e.target.value })}
               >
@@ -294,7 +294,7 @@ export default function Groups() {
             <div className="sm:col-span-2">
               <label className="mb-1 block text-sm font-medium text-secondary">Description</label>
               <textarea
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 rows={2}
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}

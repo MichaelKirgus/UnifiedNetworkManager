@@ -1432,7 +1432,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         {f.description && <p className="mb-1 text-xs text-faint">{f.description}</p>}
         {f.enum && f.enum.length > 0 ? (
           <select value={v === undefined || v === null ? '' : String(v)} onChange={(e) => set(e.target.value === '' ? undefined : e.target.value)}
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
             <option value="" disabled>— select —</option>
             {f.enum.map((opt) => (<option key={String(opt)} value={String(opt)}>{String(opt)}</option>))}
           </select>
@@ -1445,11 +1445,11 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         ) : f.type === 'number' ? (
           <input type="number" step="any" inputMode="decimal" value={v === undefined || v === null ? '' : String(v)}
             onChange={(e) => set(e.target.value === '' ? (f.clearable ? '' : undefined) : Number(e.target.value))}
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring" />
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring" />
         ) : (
           <input type="text" value={v === undefined || v === null ? '' : String(v)}
             onChange={(e) => set(f.clearable ? e.target.value : (e.target.value === '' ? undefined : e.target.value))}
-            className={`w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring ${f.key === 'nodeset' || f.key === 'cpuset' ? 'font-mono' : ''}`} />
+            className={`w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring ${f.key === 'nodeset' || f.key === 'cpuset' ? 'font-mono' : ''}`} />
         )}
         {fieldErrors[f.key] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors[f.key]}</p>}
       </div>

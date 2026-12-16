@@ -161,7 +161,7 @@ function SortablePluginRow({
               Credentials{requiredTypes.length > 0 ? ` (${requiredTypes.join(' | ')})` : ''}
             </label>
             <select
-              className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+              className="w-full rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
               value={row.secretId}
               onChange={(e) => onUpdate({ secretId: e.target.value })}
             >
@@ -203,7 +203,7 @@ function SortablePluginRow({
                 {!slot.required && <span className="ml-1 font-normal text-faint">optional</span>}
               </label>
               <select
-                className="w-full rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
                 value={row.slotSecrets[slot.name] ?? ''}
                 onChange={(e) => onSlotSecret(slot.name, e.target.value)}
               >

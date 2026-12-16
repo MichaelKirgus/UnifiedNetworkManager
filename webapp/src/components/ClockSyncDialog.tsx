@@ -302,7 +302,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
                     type="datetime-local"
                     value={localValue}
                     onChange={(e) => setLocalValue(e.target.value)}
-                    className="w-full rounded-md border border-border bg-card px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong bg-card px-3 py-2 text-sm"
                   />
                   {targetUtcIso && (
                     <p className="text-xs text-faint">
@@ -322,7 +322,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
                   value={zoneText}
                   onChange={(e) => setZoneText(e.target.value)}
                   placeholder="Europe/Berlin"
-                  className="w-full rounded-md border border-border bg-card px-3 py-2 font-mono text-sm"
+                  className="w-full rounded-md border border-strong bg-card px-3 py-2 font-mono text-sm"
                 />
               )}
             </div>

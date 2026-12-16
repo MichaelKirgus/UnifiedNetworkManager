@@ -272,7 +272,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">Current password</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
                       autoComplete="current-password"
@@ -283,7 +283,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">New password (min 8 chars)</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       autoComplete="new-password"
@@ -293,7 +293,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">Confirm new password</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={confirmNew}
                       onChange={(e) => setConfirmNew(e.target.value)}
                       autoComplete="new-password"
@@ -414,7 +414,7 @@ export default function OnboardingPage() {
                 <input
                   type="text"
                   maxLength={64}
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                   value={instanceName}
                   onChange={(e) => {
                     setInstanceName(e.target.value);

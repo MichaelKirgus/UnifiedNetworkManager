@@ -27,7 +27,7 @@ import {
   suggestFreeIp,
 } from '../utils/hostAutofill';
 import { CsvImportField, CSV_IMPORT_FIELDS, parseCsv, splitCellValues, suggestHeaderMapping } from '../utils/csv';
-import { bannerDangerCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, bannerWarningCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
 
 /**
  * Documented hosts — the user-maintained host documentation page. Permanent
@@ -553,7 +553,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-sm font-medium text-secondary">Site</label>
-                <select className="w-full rounded-md border border-border px-2 py-1.5 text-sm" value={form.siteId} onChange={(e) => setForm((f) => ({ ...f, siteId: e.target.value }))}>
+                <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={form.siteId} onChange={(e) => setForm((f) => ({ ...f, siteId: e.target.value }))}>
                   <option value="">— none —</option>
                   {sites.map((s) => (
                     <option key={s.id} value={s.id}>{s.name}</option>
@@ -562,7 +562,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-secondary">Layer</label>
-                <select className="w-full rounded-md border border-border px-2 py-1.5 text-sm" value={form.layerId} onChange={(e) => setForm((f) => ({ ...f, layerId: e.target.value }))}>
+                <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={form.layerId} onChange={(e) => setForm((f) => ({ ...f, layerId: e.target.value }))}>
                   <option value="">— none —</option>
                   {layers.map((l) => (
                     <option key={l.id} value={l.id}>{l.name}</option>
@@ -593,7 +593,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Description</label>
             <textarea
-              className="w-full rounded-md border border-border px-3 py-1.5 text-sm"
+              className="w-full rounded-md border border-strong px-3 py-1.5 text-sm"
               rows={2}
               placeholder="Documentation — purpose, owner, notes…"
               value={form.description}
@@ -743,7 +743,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
 
           {/* Footer */}
           <div className="flex justify-end gap-2 border-t border-border pt-3">
-            <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnGhostCls}>
               Cancel
             </button>
             <button
@@ -886,7 +886,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
       footer={
         result ? (
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnGhostCls}>
               Close
             </button>
             <button
@@ -899,7 +899,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
           </div>
         ) : headers.length > 0 ? (
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }} className={btnGhostCls}>
               Choose another file
             </button>
             <button
@@ -1057,7 +1057,7 @@ function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPi
       maxWidth="max-w-sm"
       footer={
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnGhostCls}>
             Cancel
           </button>
           <button
@@ -1071,7 +1071,7 @@ function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPi
         </div>
       }
     >
-      <select className="w-full rounded-md border border-border px-2 py-1.5 text-sm" value={value} onChange={(e) => setValue(e.target.value)}>
+      <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={value} onChange={(e) => setValue(e.target.value)}>
         <option value="">— choose {label.toLowerCase()} —</option>
         {options.map((o) => (
           <option key={o.id} value={o.id}>{o.name}</option>

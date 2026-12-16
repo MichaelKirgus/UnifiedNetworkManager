@@ -871,7 +871,7 @@ export default function DeviceDetail() {
             <div className="flex flex-wrap items-center gap-2">
               <TimeRangeFilter value={logRange} onChange={setLogRange} />
               <select
-                className="rounded-md border border-border px-2 py-1.5 text-xs"
+                className="rounded-md border border-strong px-2 py-1.5 text-xs"
                 value={logLevelFilter}
                 onChange={(e) => setLogLevelFilter(e.target.value)}
               >

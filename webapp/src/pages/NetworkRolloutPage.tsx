@@ -76,7 +76,7 @@ function InterfaceField({ r, value, onCommit }: { r?: PreflightResultDto; value:
   return (
     <label className="block min-w-0 flex-1">
       <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-secondary">interface</span>
-      <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-border bg-transparent px-2 py-1 text-sm">
+      <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-strong bg-transparent px-2 py-1 text-sm">
         {all.map((o, i) => (
           <option key={`${o.name}-${i}`} value={o.name}>
             {o.kind ? `[${o.kind}] ` : ''}{o.name}{o.note ? ` — ${o.note}` : ''}
@@ -98,7 +98,7 @@ function PreflightField({ label, initial, onCommit }: { label: string; initial: 
         value={text}
         onChange={(e) => setText(e.target.value)}
         onBlur={() => onCommit(text.trim())}
-        className="w-full rounded border border-border bg-transparent px-2 py-1 text-sm"
+        className="w-full rounded border border-strong bg-transparent px-2 py-1 text-sm"
       />
     </label>
   );
@@ -564,28 +564,28 @@ export default function NetworkRolloutPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Site</span>
-                <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
                   <option value="">All sites</option>
                   {sites.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
                 </select>
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Group</span>
-                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
                   <option value="">All groups</option>
                   {groupsList.map((g) => (<option key={g.id} value={g.id}>{g.name} ({g.memberCount})</option>))}
                 </select>
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Topology layer</span>
-                <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
                   <option value="">All layers</option>
                   {layers.map((l) => (<option key={l.id} value={l.id}>{l.name}</option>))}
                 </select>
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Tags (comma-separated, OR)</span>
-                <input type="text" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="router, site-hq" className="w-full rounded-md border border-border px-2 py-2 text-sm" />
+                <input type="text" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="router, site-hq" className="w-full rounded-md border border-strong px-2 py-2 text-sm" />
               </label>
             </div>
 
@@ -619,7 +619,7 @@ export default function NetworkRolloutPage() {
             {(docNetsQuery.data ?? []).length > 0 && (
               <label className="mb-3 block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Pre-fill from documented network (optional)</span>
-                <select value={docNetId} onChange={(e) => applyDocumentedNetwork(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={docNetId} onChange={(e) => applyDocumentedNetwork(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
                   <option value="">— none —</option>
                   {(docNetsQuery.data ?? []).map((n) => (
                     <option key={n.id} value={n.id}>
@@ -632,7 +632,7 @@ export default function NetworkRolloutPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Name *</span>
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="NET_XY" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="NET_XY" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 flex items-center justify-between font-medium text-secondary">VLAN ID (optional)
@@ -642,7 +642,7 @@ export default function NetworkRolloutPage() {
                     </button>
                   )}
                 </span>
-                <input type="number" min={1} max={4094} value={vlanId} onChange={(e) => setVlanId(e.target.value)} placeholder="42 — omit for L3-only on default VLAN" className="w-full rounded-md border border-border px-2 py-2 text-sm" />
+                <input type="number" min={1} max={4094} value={vlanId} onChange={(e) => setVlanId(e.target.value)} placeholder="42 — omit for L3-only on default VLAN" className="w-full rounded-md border border-strong px-2 py-2 text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 flex items-center justify-between font-medium text-secondary">L3 address IPv4 (CIDR, optional)
@@ -652,7 +652,7 @@ export default function NetworkRolloutPage() {
                     </button>
                   )}
                 </span>
-                <input type="text" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.42.0.1/24 — per-device override in step 2" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+                <input type="text" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.42.0.1/24 — per-device override in step 2" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 flex items-center justify-between font-medium text-secondary">L3 address IPv6 (CIDR, optional)
@@ -662,7 +662,7 @@ export default function NetworkRolloutPage() {
                     </button>
                   )}
                 </span>
-                <input type="text" value={cidrV6} onChange={(e) => setCidrV6(e.target.value)} placeholder="fd00:42::1/64 — dual-stack when both are set" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+                <input type="text" value={cidrV6} onChange={(e) => setCidrV6(e.target.value)} placeholder="fd00:42::1/64 — dual-stack when both are set" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
               </label>
             </div>
             <label className="mt-3 flex items-start gap-2 text-sm">

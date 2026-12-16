@@ -323,7 +323,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
                 value={yaml}
                 onChange={(e) => setYaml(e.target.value)}
                 spellCheck={false}
-                className="h-[46vh] w-full resize-y rounded-md border border-border bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+                className="h-[46vh] w-full resize-y rounded-md border border-strong bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
               />
               <div className="mt-3 flex items-center justify-end gap-2">
                 <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
@@ -437,7 +437,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
               spellCheck={false}
               rows={4}
               placeholder={'nginx:alpine\nghcr.io/your-org/app:1.2.3'}
-              className="w-full resize-y rounded-md border border-border bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+              className="w-full resize-y rounded-md border border-strong bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
             />
           </>
         )}

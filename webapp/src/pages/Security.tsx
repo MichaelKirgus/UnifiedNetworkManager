@@ -9,7 +9,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { PageTabs } from '../components/PageTabs';
-import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
 import { api, ApiError, SecurityCheckRow, CvePackageRow, CveVulnerabilityRow, ThreatIntelSource, ThreatIntelSourceInput, ThreatIntelSourceTemplate, LogRule, LogRuleFeed, FeedSyncResult, LogRuleImportResult, DnsQueryEvent } from '../api/client';
 
 /** Check-kind pill — the vocabulary is shared across all plugins (SDK contract). */
@@ -826,7 +826,7 @@ function ThreatIntelSourceDialog({ source, preset, onClose }: { source: ThreatIn
         </div>
         <p className="text-xs text-faint">Findings raised by this feed use the selected severity — a hit matching several feeds escalates to the highest one. Existing open findings are never downgraded.</p>
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnGhostCls}>Cancel</button>
           <button
             type="button"
             onClick={() => void save()}
@@ -1767,7 +1767,7 @@ function LogRuleCreateDialog({ onClose }: { onClose: () => void }) {
           Add <span className="font-mono">unm.threshold</span> for rolling-window counting (brute-force style).
         </p>
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnGhostCls}>Cancel</button>
           <button type="button" onClick={() => void save()} disabled={saving || !yaml.trim()} className={btnPrimaryCls}>
             {saving && <Loader2 size={14} className="animate-spin" />}
             Create rule
@@ -1823,7 +1823,7 @@ function LogRuleImportDialog({ onClose }: { onClose: () => void }) {
           </div>
         )}
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">{results ? 'Close' : 'Cancel'}</button>
+          <button type="button" onClick={onClose} className={btnGhostCls}>{results ? 'Close' : 'Cancel'}</button>
           {!results && (
             <button type="button" onClick={() => void run()} disabled={saving || !yaml.trim()} className={btnPrimaryCls}>
               {saving && <Loader2 size={14} className="animate-spin" />}
@@ -1886,7 +1886,7 @@ function LogRuleYamlDialog({ rule, onClose }: { rule: LogRule; onClose: () => vo
           </div>
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-border pt-3">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">{yamlChanged || sevChanged ? 'Cancel' : 'Close'}</button>
+          <button type="button" onClick={onClose} className={btnGhostCls}>{yamlChanged || sevChanged ? 'Cancel' : 'Close'}</button>
           {(yamlChanged || sevChanged) && (
             <button type="button" onClick={() => void save()} disabled={saving} className={btnPrimaryCls}>
               {saving && <Loader2 size={14} className="animate-spin" />}

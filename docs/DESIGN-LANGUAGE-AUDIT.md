@@ -227,8 +227,9 @@ light theme `--foreground` **equals** `--primary` (15 23 42): dark-on-dark text.
 **Kept families (documented exceptions — no manifest chassis, tokens already canonical):**
 - dynamic-tone maps: `clsx`/`${}` conditional banners & buttons (`dangerous ? … : …`, `isReadOnly ? …`) — a static
   chassis cannot express a runtime tone without a rule-5 race;
-- ghost borderless buttons (`rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted` family, ~30 hits) —
-  candidate for a future `btnGhostCls` if unification is wanted;
+- ~~ghost borderless buttons~~ — **migrated 2026-12-16 (§6.7):** `btnGhostCls` added; the exact
+  chassis matched at 25 sites (9 files). The "~30" estimate included icon-button lookalikes
+  (h-6 w-6 squares, danger-hover variants), which stay ad-hoc;
 - danger-hover icon buttons (`hover:bg-danger hover:text-danger-fg`), drag handles (`cursor-grab` + `touch-none`),
   fixed-size `h-6 w-6`/`h-8 w-8` tiles, floating `bg-card/95` map controls, `bg-card` chips, pulse indicators
   (loading bars, tab dots), `rounded-full` pills, `font-mono`/bordered chips, accent chips, link-style buttons
@@ -284,10 +285,48 @@ no `rounded-full` or `text-[11/12px]` strings remain. The audit's P6 row was sta
 uppercase + semibold (status chips); these are `rounded-full` + `font-medium` + capitalize (tag pills) —
 a distinct shape family, internally consistent. App-wide `rounded-full` census: 152 strings mixing text
 pills with decorative circles (avatars, toggle knobs, spinners); a `pillCls` unification is a separate
-design decision (future candidate alongside `btnGhostCls`).
+design decision (still open; `btnGhostCls` has since been added — §6.7).
 
 Gates green (tsc 0 errors · vitest 24 files/165 tests · build ✓ 4.0s). Diff: 2 files, +4/−4 — the P6
 estimate (~8 files) is superseded. §8 caveat 6 corrected.
+
+### 6.7 Decision batch — ✅ executed 2026-12-16 (working tree, uncommitted)
+
+The three deferred design decisions (interview, 2026-12-16), executed as one batch.
+
+**1. Border-token 3:1 — targeted fix.** A new `--border-strong` token gives form-control
+boundaries ≥3:1 against both `--card` and `--background` in every theme, while the decorative
+`--border` (card/section separators) stays subtle:
+
+| Theme | `--border-strong` | vs card | vs background |
+|---|---|---|---|
+| Light | `100 116 139` (slate-500) | 4.76:1 | 4.55:1 |
+| Black | `122 122 122` (neutral) | 3.57:1 | 4.14:1 |
+| Slate | `100 116 139` (slate-500) | 3.75:1 | 4.24:1 |
+
+(Before: `--border` 1.23 / 1.60 / 1.72 on card. Hue-matched per theme — the black theme is fully
+neutral so it gets a neutral gray; slate-500 only reached 3.22 there.) Tailwind key `strong` →
+class `border-strong` (verified present in the built CSS). Applied to: `fieldCls`,
+`fieldCompactCls`, and **145 hand-written control borders in 43 files** (input/select/textarea
+only — a same-length `border-border`→`border-strong` swap inside scanned tag spans; buttons,
+cards, and separators untouched). `fieldErrorCls` keeps `border-danger-border` (tone token).
+
+**Measured, flagged, NOT changed** (adjacent boundary tokens outside the decision's scope):
+`--danger-border` 1.90 / 1.51 / 2.15 on card; `--focus-ring` light 2.56 (black 4.49);
+`btnSecondaryCls`'s outline rides decorative `--border`. Each is a future contrast candidate.
+
+**2. `btnDangerCls` / `cardCls` — removed** (zero-use confirmed by grep; leftovers rule).
+Re-add on first consumer.
+
+**3. `btnGhostCls` — added and migrated.** The §6.5 ghost family (`rounded-md px-3 py-1.5
+text-sm text-secondary hover:bg-muted`) matched **exactly at 25 sites in 9 files** — the audit's
+"~30" estimate included icon-button lookalikes (h-6 w-6 squares, danger-hover variants), which
+stay ad-hoc. All 25 sites → `className={btnGhostCls}` + import. **`pillCls` deferred** pending a
+census separating text pills from decorative circles among the 152 `rounded-full` strings.
+
+Gates green (tsc 0 · vitest 24 files/165 tests — a first run showed load-flake timeouts in
+untouched test files; all 4 pass in isolation and the suite is green at `--maxWorkers=2` ·
+build ✓; `.border-strong` verified in `dist/assets/*.css`).
 
 ## 7. Per-file appendix
 
@@ -452,8 +491,10 @@ Chips column is the runtime-dynamic `+N` counter pill (custom `rounded-full` sha
    render at fixed zoom. Review before bulk-applying the 12px floor there; exclude from P3 if so.
 3. **Inline banners/chips already use the correct tone tokens** (`border-X-border` + `bg-X` + `text-X-fg`) — they are
    visually consistent today. P5 is consistency/maintainability debt, not a readability bug; safe to defer.
-4. **Border-token contrast (the deferred `--border` 3:1 item from `DESIGN-LANGUAGE.md`) is unchanged by this audit** —
-   it needs a design decision, not a migration.
+4. **Border-token contrast — resolved 2026-12-16 (§6.7):** targeted fix chosen — a new
+   `--border-strong` control-boundary token (≥3:1 in all themes); the decorative `--border` is
+   unchanged. Adjacent boundary tokens (`--danger-border`, `--focus-ring` light, the
+   `btnSecondaryCls` outline) are measured and flagged as future candidates.
 5. Element-level bare-border attribution in the first scan pass had window-bleed artifacts; §4/§5/§7 use the corrected
    string-level counts (a string is flagged only when it contains a standalone `border` token and no `border-<color>`
    token). The one shared-component hit (`IpCidrInput:58`) was verified by hand.

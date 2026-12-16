@@ -13,7 +13,7 @@ import { useTimeFormat } from '../utils/time';
 import { isIpLiteral } from '../utils/address';
 import { ipFamily, ipv4FromInt, ipv6FromBigInt, splitCidr } from '../utils/ip';
 import { NETWORK_CSV_IMPORT_FIELDS, NetworkCsvImportField, parseCsv, splitCellValues, suggestNetworkHeaderMapping } from '../utils/csv';
-import { bannerDangerCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, bannerWarningCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
 
 /**
  * Documented networks — the user-maintained network documentation page. The
@@ -551,7 +551,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                   value={nextFreeFamily}
                   onChange={(e) => changeNextFreeFamily(e.target.value as 'v4' | 'v6')}
                   title="Address family of the network to look for."
-                  className="rounded-md border border-border bg-transparent px-1.5 py-0.5 text-xs"
+                  className="rounded-md border border-strong bg-transparent px-1.5 py-0.5 text-xs"
                 >
                   <option value="v4">IPv4</option>
                   <option value="v6">IPv6</option>
@@ -564,7 +564,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                     max={nextFreeFamily === 'v4' ? 32 : 128}
                     value={nextFreePrefix}
                     onChange={(e) => setNextFreePrefix(e.target.value)}
-                    className="w-14 rounded-md border border-border bg-transparent px-1.5 py-0.5 font-mono text-xs"
+                    className="w-14 rounded-md border border-strong bg-transparent px-1.5 py-0.5 font-mono text-xs"
                   />
                 </label>
                 <input
@@ -665,7 +665,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
 
         {/* Actions */}
         <div className="flex justify-end gap-2 border-t border-border pt-3">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnGhostCls}>
             Cancel
           </button>
           <button
@@ -862,7 +862,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
       footer={
         result ? (
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnGhostCls}>
               Close
             </button>
             <button
@@ -875,7 +875,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
           </div>
         ) : headers.length > 0 ? (
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }} className={btnGhostCls}>
               Choose another file
             </button>
             <button
@@ -1031,7 +1031,7 @@ function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPi
       maxWidth="max-w-sm"
       footer={
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnGhostCls}>
             Cancel
           </button>
           <button
@@ -1045,7 +1045,7 @@ function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPi
         </div>
       }
     >
-      <select className="w-full rounded-md border border-border px-2 py-1.5 text-sm" value={value} onChange={(e) => setValue(e.target.value)}>
+      <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={value} onChange={(e) => setValue(e.target.value)}>
         <option value="">— choose {label.toLowerCase()} —</option>
         {options.map((o) => (
           <option key={o.id} value={o.id}>{o.name}</option>

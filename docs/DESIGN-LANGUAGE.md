@@ -69,16 +69,16 @@ The December 2026 readability audit found:
    are composed onto the constant in a template literal:
    `` `mb-4 ${bannerDangerCls}` ``, `` `${chipWarningCls} hover:opacity-80` ``.
    Never append a second chassis of the same family (two border colors or
-   fills = a rule-5 race). Families with no manifest chassis (ghost
-   borderless buttons, drag handles, `rounded-full` pills, runtime-tone
-   `clsx` maps, fixed-size tiles) stay ad-hoc — the kept list lives in
+   fills = a rule-5 race). Families with no manifest chassis (drag handles,
+   `rounded-full` pills, runtime-tone `clsx` maps, fixed-size tiles) stay
+   ad-hoc — the kept list lives in
    audit §6.5; anything new must be added there, not sprinkled silently.
 
 ## Control manifest
 
 | Constant | Use for |
 |---|---|
-| `fieldCls` | Standard `<input>` / `<select>` / `<textarea>` in forms and dialogs. `w-full rounded-md border border-border bg-transparent px-3 py-2 text-sm text-foreground` + themed placeholder + focus ring + disabled state. |
+| `fieldCls` | Standard `<input>` / `<select>` / `<textarea>` in forms and dialogs. `w-full rounded-md border border-strong bg-transparent px-3 py-2 text-sm text-foreground` + themed placeholder + focus ring + disabled state. `border-strong` = ≥3:1 control boundary (see Tokens & contrast). |
 | `fieldErrorCls` | Same, error state (`border-danger-border`). Swap, don't append (rule 5). |
 | `fieldCompactCls` | Dense toolbars / table filters only — never forms. No `w-full` (hugs content), `px-2 py-1.5 text-xs`. |
 | `labelCls` | Field label above an input: `mb-1 block text-sm font-medium text-secondary`. |
@@ -88,9 +88,8 @@ The December 2026 readability audit found:
 | `chipSuccessCls` / `chipDangerCls` / `chipWarningCls` / `chipPrimaryCls` | Semantic status pills (translucent tone fill + tone fg). Icons: compose `` `inline-flex items-center gap-1 ${chipSuccessCls}` ``. |
 | `btnPrimaryCls` | Primary action (save / register / create). White on `--primary`, AA in all themes. |
 | `btnSecondaryCls` | Secondary action / dialog cancel. Outline on `border-border`. |
-| `btnDangerCls` | Destructive action, outline variant. For *filled* destructive buttons the theme provides `bg-danger-solid text-white hover:bg-danger-solid-hover`. |
 | `btnIconCls` | Icon-only button (toolbars, table rows). Pair with `title` + `aria-label`. |
-| `cardCls` | Standalone card / form panel: `rounded-md border border-border bg-card p-4 shadow-sm`. Dialogs bring their own chrome via `DialogShell` — never wrap dialog content in this. |
+| `btnGhostCls` | Ghost action — borderless text button (toolbars, secondary actions): `rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted`. |
 | `bannerDangerCls` / `bannerWarningCls` / `bannerSuccessCls` / `bannerInfoCls` | Feedback banners, one per tone (rule 8). |
 
 Additive, non-conflicting utilities may be composed at the call site
@@ -111,12 +110,15 @@ Text targets **4.5:1** on card surfaces; borders target **3:1** (UI component).
 The `--faint` bump heals every existing `text-faint` usage app-wide (850+
 occurrences in 101 files) without touching a single component.
 
-**Known deferred item — border contrast.** `--border` still measures below the
-3:1 UI threshold in all themes (light 1.2, black 1.6, slate 1.7 on card).
-Darkening candidates were measured and still fall short (light slate-300 →
-1.5, black #525252 → 2.3, slate slate-600 → 2.4); reaching 3:1 needs a design
-decision (e.g. heavier borders or a dedicated "control outline" token), so it
-is deliberately *not* bundled into the readability fix.
+**Resolved 2026-12-16 — border contrast (targeted fix).** The decorative `--border`
+stays as-is for card/section separators (1.2/1.6/1.7 on card — below 3:1 by design).
+Form-control boundaries get a dedicated `--border-strong` token, ≥3:1 against both
+`--card` and `--background` in all three themes (light/slate slate-500 `100 116 139` →
+4.8/4.6 and 3.8/4.2; black neutral `122 122 122` → 3.6/4.1; class `border-strong`).
+Applied to `fieldCls`/`fieldCompactCls` and 145 hand-written input/select/textarea
+borders (43 files) — audit §6.7. Measured, flagged, deliberately NOT changed (future
+candidates): `--danger-border` 1.9/1.5/2.2, `--focus-ring` light 2.6 (black 4.5), and
+the `btnSecondaryCls` outline (rides decorative `--border`).
 
 ## Anti-patterns found in the audit (do not reintroduce)
 
@@ -202,9 +204,15 @@ is deliberately *not* bundled into the readability fix.
   `<html>`); Radius' "4 residual chips" were already consumed by P5. Devices' `rounded-full` tag pills
   kept (distinct family from the `rounded` status chips).
 
-**Pending decisions (all migration batches P1–P6 executed):**
+- **Decision batch (audit §6.7):** the three deferred design decisions, executed — `--border-strong`
+  control-boundary token (3 themes, ≥3:1) + `border-strong` utility; 145 control borders swapped in
+  43 files + both field constants; zero-use `btnDangerCls`/`cardCls` removed; `btnGhostCls` added
+  and its 25-site ghost family migrated (9 files). `pillCls` deferred pending a census.
 
-1. Border-token 3:1 decision (see deferred item above).
-2. `btnDangerCls`/`cardCls` zero-use exports: keep or remove (audit §6.5).
-3. Optional unification candidates: `btnGhostCls` (~30 ghost borderless buttons), `pillCls` (152
-   `rounded-full` strings, mixed text pills and decorative circles).
+**Decisions (interview 2026-12-16 — all resolved):**
+
+1. **Border-token 3:1 — targeted fix (done):** `--border-strong` for form-control boundaries;
+   decorative `--border` unchanged; adjacent-boundary candidates flagged, not changed (audit §6.7).
+2. **`btnDangerCls`/`cardCls` — removed** (leftovers rule; re-add on first consumer).
+3. **`btnGhostCls` — done** (25 sites / 9 files); **`pillCls` — deferred** pending a census that
+   separates text pills from decorative circles among the 152 `rounded-full` strings.

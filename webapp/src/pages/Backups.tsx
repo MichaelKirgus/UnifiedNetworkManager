@@ -9,7 +9,7 @@ import { formatBytes } from '../components/formatMetric';
 import { api, BackupEntry, ReplicationTarget, ReplicationTargetInput } from '../api/client';
 import { setPendingRestoreFile } from '../pendingRestoreFile';
 import { useTimeFormat } from '../utils/time';
-import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, fieldCls, fieldCompactCls, labelCls } from '../components/styles';
+import { bannerDangerCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, fieldCls, fieldCompactCls, labelCls } from '../components/styles';
 
 /**
  * Backups — backup / restore / replication of UNM's own database.
@@ -111,7 +111,7 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
       maxWidth="max-w-lg"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} className={btnGhostCls}>Cancel</button>
           <button
             type="button"
             disabled={save.isPending || !name.trim() || !baseUrl.trim() || !token.trim() || (includeSecrets && !passphrase.trim())}

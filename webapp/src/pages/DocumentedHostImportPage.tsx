@@ -5,7 +5,7 @@ import { DatabaseZap, GitMerge, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, DocumentedHostInventoryImportResult } from '../api/client';
 import { WizardLayout } from '../components/Wizard';
-import { bannerDangerCls, btnPrimaryCls, chipInfoCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
+import { bannerDangerCls, btnGhostCls, btnPrimaryCls, chipInfoCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
 
 /**
  * DocumentedHostImportPage — "Import from live inventory" (documented hosts) as a
@@ -198,7 +198,7 @@ export default function DocumentedHostImportPage() {
           )}
 
           <div className="flex justify-end gap-2 border-t border-border pt-3">
-            <button type="button" onClick={() => navigate(from)} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={() => navigate(from)} className={btnGhostCls}>
               Cancel
             </button>
             <button
@@ -364,7 +364,7 @@ export default function DocumentedHostImportPage() {
                 </div>
               ) : (
                 <div className="flex justify-end gap-2 border-t border-border pt-3">
-                  <button type="button" onClick={() => setStep(1)} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+                  <button type="button" onClick={() => setStep(1)} className={btnGhostCls}>
                     Back to options
                   </button>
                   <button
@@ -407,7 +407,7 @@ export default function DocumentedHostImportPage() {
             <button
               type="button"
               onClick={() => { setPlan(null); setApplied(null); setStep(1); }}
-              className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+              className={btnGhostCls}
             >
               Import more
             </button>

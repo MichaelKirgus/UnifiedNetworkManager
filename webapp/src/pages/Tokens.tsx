@@ -261,7 +261,7 @@ export default function Tokens() {
               <select
                 value={targetUserId}
                 onChange={(e) => setTargetUserId(e.target.value)}
-                className="w-full rounded-md border border-border px-2 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong px-2 py-1.5 text-sm"
               >
                 <option value="">{selfUsername ?? 'me'} (the caller)</option>
                 {users
@@ -296,7 +296,7 @@ export default function Tokens() {
                 type="datetime-local"
                 value={expiresAt}
                 onChange={(e) => setExpiresAt(e.target.value)}
-                className="w-full rounded-md border border-border px-2 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong px-2 py-1.5 text-sm"
               />
             </div>
           </div>

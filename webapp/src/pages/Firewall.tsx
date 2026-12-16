@@ -963,7 +963,7 @@ export default function Firewall() {
                     id="fw-device-filter"
                     value={deviceFilter}
                     onChange={(e) => setDeviceFilter(e.target.value)}
-                    className="w-64 rounded-md border border-border bg-transparent px-2 py-1.5 text-sm"
+                    className="w-64 rounded-md border border-strong bg-transparent px-2 py-1.5 text-sm"
                   >
                     <option value="">All firewalls ({ruleDevices.length})</option>
                     {ruleDevices.map(([id, name]) => (
@@ -1148,7 +1148,7 @@ export default function Firewall() {
           <div className="mb-4 grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-3 shadow-sm sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-secondary">Device</label>
-              <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={sessionDevice} onChange={(e) => setSessionDevice(e.target.value)}>
+              <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={sessionDevice} onChange={(e) => setSessionDevice(e.target.value)}>
                 <option value="">All devices</option>
                 {sessionDevices.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -1161,7 +1161,7 @@ export default function Firewall() {
               <label className="mb-1 block text-xs font-medium text-secondary">Search</label>
               <input
                 type="text"
-                className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm"
                 placeholder="Source/destination IP, state or protocol…"
                 value={sessionSearchDraft}
                 onChange={(e) => setSessionSearchDraft(e.target.value)}

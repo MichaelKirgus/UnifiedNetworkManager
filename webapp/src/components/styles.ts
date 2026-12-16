@@ -9,9 +9,11 @@
  *  - Fields are transparent (`bg-transparent`): they sit on whatever surface
  *    they are placed on (card, dialog, page) instead of punching a
  *    `bg-background` "hole" through dark-theme cards.
- *  - Borders always name a theme token (`border-border`, `border-danger-border`,
- *    …). A bare `border` falls back to Tailwind's default gray-200, which is
- *    off-palette and nearly invisible in the dark themes.
+ *  - Borders always name a theme token. Form controls use `border-strong`
+ *    (≥3:1 against card/background in all themes — WCAG 1.4.11); decorative
+ *    surfaces and separators use `border-border`. A bare `border` falls back
+ *    to Tailwind's default gray-200, which is off-palette and nearly
+ *    invisible in the dark themes.
  *  - Error states use the danger *border* token, never the danger *fill* token
  *    (`--danger` is a pale red fill; as a border it vanishes on dark themes).
  *  - Minimum text size is `text-xs` (12px). Arbitrary `text-[7px]`…`text-[11px]`
@@ -35,7 +37,7 @@ const fieldBase =
   'placeholder:text-faint focus:border-focus-ring focus:outline-none disabled:opacity-50';
 
 /** Standard field for forms and dialogs (the Devices "Register device" style). */
-export const fieldCls = `border-border ${fieldBase}`;
+export const fieldCls = `border-strong ${fieldBase}`;
 
 /** Error state — same chassis, danger-border token. Use as:
  *  `className={hasError ? fieldErrorCls : fieldCls}` (never append the color on
@@ -45,7 +47,7 @@ export const fieldErrorCls = `border-danger-border ${fieldBase}`;
 /** Compact field for dense toolbars and table filters — never for forms.
  *  No `w-full`: compact fields hug their content. */
 export const fieldCompactCls =
-  'rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-foreground ' +
+  'rounded-md border border-strong bg-transparent px-2 py-1.5 text-xs text-foreground ' +
   'placeholder:text-faint focus:border-focus-ring focus:outline-none disabled:opacity-50';
 
 // ---------------------------------------------------------------------------
@@ -101,23 +103,18 @@ export const btnPrimaryCls =
 export const btnSecondaryCls =
   'inline-flex items-center gap-1.5 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted hover:text-foreground disabled:opacity-50';
 
-/** Destructive action (delete, revoke) — outline variant. For filled
- *  destructive buttons the theme also provides `bg-danger-solid
- *  text-white hover:bg-danger-solid-hover`. */
-export const btnDangerCls =
-  'inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-transparent px-3 py-1.5 text-sm font-medium text-danger-fg hover:bg-danger/10 disabled:opacity-50';
-
 /** Icon-only button (toolbars, table rows). Pair with `title` + aria-label. */
 export const btnIconCls =
   'rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40';
 
+/** Ghost action — borderless text button for toolbars and secondary actions
+ *  (no border, no fill; hover affordance only). */
+export const btnGhostCls =
+  'rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted';
+
 // ---------------------------------------------------------------------------
 // Surfaces & feedback
 // ---------------------------------------------------------------------------
-
-/** Standalone card / form panel. Dialogs bring their own chrome via
- *  DialogShell — do not wrap dialog content in this. */
-export const cardCls = 'rounded-md border border-border bg-card p-4 shadow-sm';
 
 /** Feedback banners — one constant per tone (static strings; Tailwind JIT
  *  cannot see interpolated class names). */

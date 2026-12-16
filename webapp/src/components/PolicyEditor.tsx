@@ -240,7 +240,7 @@ export function PolicyEditor({
                 placeholder={mode === 'perUser' ? 'inherit global' : f.key === 'minPasswordLength' ? 'default 8' : 'off'}
                 value={draftNums[f.key]}
                 onChange={(e) => setNum(f.key, e.target.value)}
-                className="w-full rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none"
+                className="w-full rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none"
               />
               <span className="mt-1 block text-xs leading-snug text-faint">{f.hint(mode)}</span>
             </label>

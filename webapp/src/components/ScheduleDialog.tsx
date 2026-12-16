@@ -198,7 +198,7 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
                   max={525600}
                   value={customMinutes}
                   onChange={(e) => setCustomMinutes(e.target.value)}
-                  className="w-24 rounded-md border border-border bg-transparent px-2 py-1 text-sm"
+                  className="w-24 rounded-md border border-strong bg-transparent px-2 py-1 text-sm"
                 />
                 minutes from now
               </label>

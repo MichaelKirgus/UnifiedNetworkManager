@@ -103,7 +103,7 @@ function OptionControl({ opt, value, error, onChange }: {
         value={value === null || value === undefined ? '' : String(value)}
         placeholder={opt.default !== undefined ? `default: ${String(opt.default)}` : 'optional'}
         onChange={(e) => { const raw = e.target.value; onChange(raw === '' ? null : Number(raw)); }}
-        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-border')} />
+        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')} />
     );
   }
   // String option: combobox when the descriptor declares a closed value set.
@@ -112,7 +112,7 @@ function OptionControl({ opt, value, error, onChange }: {
     return (
       <select id={id} value={(value as string | undefined) ?? ''}
         onChange={(e) => onChange(e.target.value)}
-        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-border')}>
+        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')}>
         {s.enumOptions.map((v) => (
           <option key={v} value={v}>{v}</option>
         ))}
@@ -124,7 +124,7 @@ function OptionControl({ opt, value, error, onChange }: {
       value={(value as string | undefined) ?? ''}
       placeholder={opt.default !== undefined ? `default: ${String(opt.default)}` : 'optional'}
       onChange={(e) => onChange(e.target.value)}
-      className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-border')} />
+      className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')} />
   );
 }
 

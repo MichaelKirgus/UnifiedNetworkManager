@@ -346,17 +346,17 @@ export function WorldTrafficMap({ from, to, siteId, onLoadingChange }: {
 
       {/* Local filters — scope, minimum size, top-N. Global range/site stay above. */}
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <select className="rounded-md border border-border px-2 py-1" value={scope} onChange={(e) => setScope(e.target.value as Scope)} title="Traffic scope">
+        <select className="rounded-md border border-strong px-2 py-1" value={scope} onChange={(e) => setScope(e.target.value as Scope)} title="Traffic scope">
           <option value="all">All traffic</option>
           <option value="international">International only</option>
           <option value="national">National only</option>
         </select>
-        <select className="rounded-md border border-border px-2 py-1" value={minBytes} onChange={(e) => setMinBytes(Number(e.target.value))} title="Minimum pair size">
+        <select className="rounded-md border border-strong px-2 py-1" value={minBytes} onChange={(e) => setMinBytes(Number(e.target.value))} title="Minimum pair size">
           {MIN_BYTES_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>
-        <select className="rounded-md border border-border px-2 py-1" value={topN} onChange={(e) => setTopN(Number(e.target.value))} title="Number of pairs shown">
+        <select className="rounded-md border border-strong px-2 py-1" value={topN} onChange={(e) => setTopN(Number(e.target.value))} title="Number of pairs shown">
           {[10, 25, 50].map((n) => (
             <option key={n} value={n}>Top {n}</option>
           ))}

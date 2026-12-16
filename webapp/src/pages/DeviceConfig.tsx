@@ -110,7 +110,7 @@ export default function DeviceConfig() {
             <select
               value={activePluginId ?? ''}
               onChange={(e) => setSelectedPluginId(e.target.value)}
-              className="rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+              className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
             >
               {configAssignments.map((a) => (
                 <option key={a.pluginId} value={a.pluginId}>
