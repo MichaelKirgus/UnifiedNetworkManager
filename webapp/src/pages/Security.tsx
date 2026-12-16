@@ -1194,7 +1194,7 @@ function ThreatIntelSection() {
       {/* Recent hits */}
       {hits.length > 0 && (
         <div className="mt-4">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-faint">Recent threat-intel hits</h3>
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">Recent threat-intel hits</h3>
           <ul className="space-y-1.5">
             {hits.slice(0, 10).map((h) => (
               <li key={h.id} className="flex items-baseline gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs" title={h.detail}>
@@ -1808,7 +1808,7 @@ function LogRuleImportDialog({ onClose }: { onClose: () => void }) {
         <textarea value={yaml} onChange={(e) => setYaml(e.target.value)} rows={14} spellCheck={false} placeholder={'title: First rule\n…\n---\ntitle: Second rule\n…'} className={`${fieldCls} font-mono`} />
         {results && (
           <div>
-            <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Results</h4>
+            <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Results</h4>
             <ul className="max-h-48 space-y-1 overflow-y-auto">
               {results.map((r, i) => (
                 <li key={`${r.name ?? 'doc'}-${i}`} className="flex items-baseline gap-2 rounded-md border border-border bg-muted/20 px-3 py-1.5 text-xs" title={r.error}>

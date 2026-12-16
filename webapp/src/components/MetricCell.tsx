@@ -32,7 +32,7 @@ function InlineText({ metric }: { metric: SummaryMetric }) {
   // values can't collide regardless of what the plugin reports.
   return (
     <div className="flex min-w-[120px] flex-col gap-1">
-      <span className="min-w-0 truncate text-xs uppercase tracking-wide text-faint" title={metric.label}>
+      <span className="min-w-0 truncate text-xs uppercase tracking-wide text-secondary" title={metric.label}>
         {metric.label}
       </span>
       <span className="text-xs font-semibold text-foreground">
@@ -65,7 +65,7 @@ function MiniGauge({ metric }: { metric: SummaryMetric }) {
           long label ("BANDWIDTH RX") and a wide value collide in narrow cells.
           Stacking guarantees clearance for any label/value combination; the
           label truncates (full text in the tooltip) if it still overflows. */}
-      <span className="min-w-0 truncate text-xs uppercase tracking-wide text-faint" title={metric.label}>
+      <span className="min-w-0 truncate text-xs uppercase tracking-wide text-secondary" title={metric.label}>
         {metric.label}
       </span>
       <span className="text-xs font-semibold text-foreground">

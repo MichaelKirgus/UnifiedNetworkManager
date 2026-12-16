@@ -416,7 +416,7 @@ export default function PlanDetail() {
 function Meta({ label, value, muted }: { label: string; value: React.ReactNode; muted?: boolean }) {
   return (
     <div className="min-w-0">
-      <p className="text-xs font-semibold uppercase tracking-wide text-faint">{label}</p>
+      <p className="text-xs font-semibold uppercase tracking-wide text-secondary">{label}</p>
       <p className={muted ? 'truncate text-secondary' : 'truncate text-foreground'} title={typeof value === 'string' ? value : undefined}>
         {value}
       </p>

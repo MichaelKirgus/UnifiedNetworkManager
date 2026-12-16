@@ -839,7 +839,7 @@ export default function DeviceDetail() {
               groups.map(([group, descs]) => (
                 <div key={group} className="mb-6">
                   {groups.length > 1 && (
-                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-faint">{group}</h3>
+                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">{group}</h3>
                   )}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {descs.map((d) => (

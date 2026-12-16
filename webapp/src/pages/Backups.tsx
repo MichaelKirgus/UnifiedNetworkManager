@@ -9,7 +9,7 @@ import { formatBytes } from '../components/formatMetric';
 import { api, BackupEntry, ReplicationTarget, ReplicationTargetInput } from '../api/client';
 import { setPendingRestoreFile } from '../pendingRestoreFile';
 import { useTimeFormat } from '../utils/time';
-import { fieldCls, fieldCompactCls } from '../components/styles';
+import { fieldCls, fieldCompactCls, labelCls } from '../components/styles';
 
 /**
  * Backups — backup / restore / replication of UNM's own database.
@@ -127,27 +127,27 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
       <div className="space-y-3 text-sm">
         {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
         <label className="block">
-          <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Name</span>
+          <span className={labelCls}>Name</span>
           <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-unm" />
         </label>
         <label className="block">
-          <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Peer base URL</span>
+          <span className={labelCls}>Peer base URL</span>
           <input className={`${fieldCls} font-mono`} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://unm.example.com" />
         </label>
         <label className="block">
-          <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Peer API token</span>
+          <span className={labelCls}>Peer API token</span>
           <input type="password" className={`${fieldCls} font-mono`} value={token} onChange={(e) => setToken(e.target.value)} placeholder="unm_…" />
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="block">
-            <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Direction</span>
+            <span className={labelCls}>Direction</span>
             <select className={fieldCls} value={direction} onChange={(e) => setDirection(e.target.value as 'push' | 'pull')}>
               <option value="push">Push — send this instance's config to the peer</option>
               <option value="pull">Pull — fetch and merge the peer's config here</option>
             </select>
           </label>
           <label className="block" title="Leave empty for manual-only sync. 1–1440 minutes.">
-            <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Interval (minutes)</span>
+            <span className={labelCls}>Interval (minutes)</span>
             <input type="number" min={1} max={1440} className={fieldCls} value={intervalText} onChange={(e) => setIntervalText(e.target.value)} placeholder="manual only" />
           </label>
         </div>
@@ -156,7 +156,7 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
           <span className="text-secondary">Enabled (scheduler runs due targets)</span>
         </label>        <div>
           <div className="mb-1 flex items-center justify-between">
-            <span className="block text-xs font-medium uppercase tracking-wide text-faint" title="Comma-separated backup sections to sync. Empty = all portable sections.">Sections</span>
+            <span className="block text-xs font-medium uppercase tracking-wide text-secondary" title="Comma-separated backup sections to sync. Empty = all portable sections.">Sections</span>
             <button type="button" onClick={applyRadiusSlavePreset} className="text-xs font-medium text-primary underline-offset-2 hover:underline">
               RADIUS failover slave preset
             </button>
@@ -169,11 +169,11 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
         </label>
         {includeSecrets && (
           <label className="block">
-            <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Secrets passphrase</span>
+            <span className={labelCls}>Secrets passphrase</span>
             <input type="password" className={`${fieldCls} font-mono`} value={passphrase} onChange={(e) => setPassphrase(e.target.value)} placeholder="encrypts the envelope on push; sent to the peer for unwrapping" />
           </label>
         )}        <label className="block" title="Setting keys stripped before sending/applying — one per line. Defaults cover identity-bound settings (instance name, update feed, provider bindings…).">
-          <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Excluded setting keys</span>
+          <span className={labelCls}>Excluded setting keys</span>
           <textarea rows={4} className={`${fieldCompactCls} w-full font-mono`} value={excludeText} onChange={(e) => setExcludeText(e.target.value)} placeholder={'instanceName\nupdateFeedUrl'} />
         </label>
       </div>
@@ -284,7 +284,7 @@ export default function Backups() {
             <div className="mb-4 space-y-3">
               {/* Preset row */}
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-xs font-medium uppercase tracking-wide text-faint">Preset</span>
+                <span className="text-xs font-medium uppercase tracking-wide text-secondary">Preset</span>
                 {Object.entries(meta.presets).map(([key, keys]) => (
                   <button
                     key={key}
@@ -320,19 +320,19 @@ export default function Backups() {
               {/* Destination + name + create */}
               <div className="flex flex-wrap items-end gap-3 border-t border-border pt-3">
                 <label className="block text-sm" title="Local volume (unm-backups) or a registered file-repo instance — the backup's bytes are bound to exactly one destination.">
-                  <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Destination</span>
+                  <span className={labelCls}>Destination</span>
                   <select className={fieldCompactCls} value={destination} onChange={(e) => setDestination(e.target.value as 'local' | 'repo')}>
                     <option value="local">Local volume (unm-backups)</option>
                     <option value="repo" disabled={providers.length === 0}>File repo {providers.length === 0 ? '(none registered)' : ''}</option>
                   </select>
                 </label>
                 <label className="block text-sm">
-                  <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Name (optional)</span>
+                  <span className={labelCls}>Name (optional)</span>
                   <input className={`${fieldCompactCls} w-56`} value={backupName} onChange={(e) => setBackupName(e.target.value)} placeholder={`backup-${preset}-…`} />
                 </label>
                 {includesSecrets && (
                   <label className="block text-sm">
-                    <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Credentials passphrase *</span>
+                    <span className={labelCls}>Credentials passphrase *</span>
                     <input
                       type="password"
                       className={`${fieldCompactCls} w-56`}
@@ -367,7 +367,7 @@ export default function Backups() {
               {/* Repo destination needs an explicit instance pick (strict binding — no fallback to a sibling). */}
               {destination === 'repo' && providers.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="text-xs font-medium uppercase tracking-wide text-faint">File-repo instance</span>
+                  <span className="text-xs font-medium uppercase tracking-wide text-secondary">File-repo instance</span>
                   {providers.map((p) => (
                     <label key={p.id} className={clsx('flex items-center gap-1.5 rounded-md border px-2 py-1', !p.online && 'opacity-50')} title={p.endpoint || undefined}>
                       <input type="radio" name="backup-provider" disabled={!p.online} checked={providerId === p.id} onChange={() => setProviderId(p.id)} />
@@ -451,7 +451,7 @@ export default function Backups() {
 
           {/* Restore entry point */}
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border pt-3 text-sm">
-            <span className="text-xs font-medium uppercase tracking-wide text-faint">Restore</span>
+            <span className="text-xs font-medium uppercase tracking-wide text-secondary">Restore</span>
             <button type="button" onClick={() => fileInputRef.current?.click()} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">
               Upload archive…
             </button>

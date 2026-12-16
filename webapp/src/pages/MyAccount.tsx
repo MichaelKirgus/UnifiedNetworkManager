@@ -70,11 +70,11 @@ export default function MyAccount() {
             <h2 className="mb-3 text-base font-semibold text-foreground">Profile</h2>
             <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
               <div>
-                <dt className="text-xs font-medium uppercase tracking-wide text-faint">Username</dt>
+                <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Username</dt>
                 <dd className="mt-0.5 text-sm font-medium text-foreground">{me.username}</dd>
               </div>
               <div>
-                <dt className="text-xs font-medium uppercase tracking-wide text-faint">Roles</dt>
+                <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Roles</dt>
                 <dd className="mt-0.5 flex flex-wrap gap-1">
                   {me.roles.length > 0 ? (
                     me.roles.map((r) => (
@@ -88,7 +88,7 @@ export default function MyAccount() {
                 </dd>
               </div>
               <div className="sm:col-span-2">
-                <dt className="text-xs font-medium uppercase tracking-wide text-faint">Effective permissions (this session)</dt>
+                <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Effective permissions (this session)</dt>
                 <dd className="mt-1 flex max-h-32 flex-wrap gap-1 overflow-y-auto pr-1">
                   {me.effectivePermissions.length > 0 ? (
                     me.effectivePermissions.map((p) => (

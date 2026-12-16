@@ -469,7 +469,7 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
         <div className="space-y-3 py-1">
           {steps.length > 0 && (
             <div>
-              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">Step progress</p>
+              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-secondary">Step progress</p>
               <div className="flex items-center gap-3">
                 <StepSegments steps={steps} className="max-w-md" />
                 <span className="text-xs tabular-nums text-faint">{doneSteps}/{steps.length}</span>
@@ -477,7 +477,7 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
             </div>
           )}
           <div>
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">Intent inputs</p>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-secondary">Intent inputs</p>
             <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
               {Object.keys(plan.intentInputs ?? {}).length > 0
                 ? JSON.stringify(plan.intentInputs, null, 2)
@@ -485,7 +485,7 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
             </pre>
           </div>
           <div>
-            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">Step payloads</p>
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-secondary">Step payloads</p>
             {detailQuery.isLoading && <p className="text-xs text-faint">Loading steps…</p>}
             {!detailQuery.isLoading && (detailQuery.data?.steps ?? []).length === 0 && (
               <p className="text-xs text-faint">No steps.</p>

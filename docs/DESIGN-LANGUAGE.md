@@ -54,6 +54,12 @@ The December 2026 readability audit found:
    and placeholders use `text-faint` (AA-compliant in every theme since the
    December 2026 token bump). Keep the ladder ordered per theme:
    `foreground` > `secondary` > `muted-foreground` > `faint`.
+   Form-field labels always use `labelCls`/`labelStackedCls`. Display-surface
+   keys (definition-list `dt`s, metric-grid labels, panel section captions,
+   dense inline row labels) keep their compact `text-xs … uppercase
+   tracking-wide` styling but must carry `text-secondary`. Table-header rows,
+   fieldset legends, menu section captions, and inline/decorative captions
+   may stay `text-faint` (caption role, AA-compliant).
 8. **Class strings must be static literals.** Tailwind JIT scans source text;
    interpolated names like `` `border-${tone}-border` `` are never generated.
    That is why tone-parameterized styles exist as one constant per tone.
@@ -154,12 +160,20 @@ is deliberately *not* bundled into the readability fix.
   `title` tooltips carry their readability. Re-scan: zero non-exception
   sub-12px strings remain.
 
+- **P4 batch (18 files, audit §6.4):** old-style labels split by role —
+  11 form-field labels (Backups ×10, BackupRestorePage) → `labelCls`;
+  42 display-surface keys/section captions raised `text-faint` →
+  `text-secondary` in place (compact uppercase style kept per rule 7);
+  33 intentional remainders documented (table headers/legends/menu
+  captions stay faint; 6 badges deferred to P5 chips; interactive/inline
+  captions; topology/rack exceptions). Re-scan: every remaining
+  D4-fingerprint string is an accounted role.
+
 **Pending batches (constants are ready; pages follow — full plan in
 `DESIGN-LANGUAGE-AUDIT.md` §6):**
 
-1. P4 — 87 old-style labels → `labelCls`/`labelStackedCls`.
-2. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
+1. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
    (consumes the currently-unused button/banner exports).
-3. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
+2. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
    Radius' 4 residual chips.
-5. Border-token 3:1 decision (see deferred item above).
+3. Border-token 3:1 decision (see deferred item above).

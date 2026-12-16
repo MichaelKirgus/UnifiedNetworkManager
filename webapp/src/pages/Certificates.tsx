@@ -49,11 +49,11 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
 
       <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
         <div>
-          <div className="text-xs uppercase tracking-wide text-faint">Trusted (pinned)</div>
+          <div className="text-xs uppercase tracking-wide text-secondary">Trusted (pinned)</div>
           <span className="font-mono text-xs break-all">{row.trustedFingerprint ?? '—'}</span>
         </div>
         <div>
-          <div className="text-xs uppercase tracking-wide text-faint">Observed now</div>
+          <div className="text-xs uppercase tracking-wide text-secondary">Observed now</div>
           <span className="font-mono text-xs break-all text-danger-fg">{row.fingerprint ?? '—'}</span>
         </div>
       </div>
@@ -80,7 +80,7 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
       )}
 
       <div>
-        <div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-wide text-faint">
+        <div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-wide text-secondary">
           <History className="h-3.5 w-3.5" /> Fingerprint history (newest first)
         </div>
         {historyQuery.isLoading && <span className="text-xs text-secondary">Loading…</span>}

@@ -213,7 +213,7 @@ function PluginDetailsModal({ pluginId, onClose }: { pluginId: string; onClose: 
           {/* Default capabilities (effective on every device of this plugin) */}
           {(support.defaultCapabilities?.length ?? 0) > 0 && (
             <section className="mb-4">
-              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Default capabilities</h3>
+              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Default capabilities</h3>
               <div className="flex flex-wrap gap-1.5">
                 {support.defaultCapabilities!.map((g) => (
                   <span key={g.name} title={conditionSummary(g.conditions)} className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs">
@@ -227,7 +227,7 @@ function PluginDetailsModal({ pluginId, onClose }: { pluginId: string; onClose: 
           {/* Supported-device matrix */}
           {(support.profiles?.length ?? 0) > 0 && (
             <section className="mb-2">
-              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Supported devices</h3>
+              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Supported devices</h3>
               <div className="space-y-2">
                 {support.profiles!.map((p, i) => (
                   <div key={i} className="rounded-md border border-border p-2.5">

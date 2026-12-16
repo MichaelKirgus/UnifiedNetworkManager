@@ -35,7 +35,7 @@ export function MetricView({
 function MetricText({ descriptor, value }: { descriptor: MetricDescriptor; value?: unknown }) {
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
-      <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+      <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
       <p className="mt-1 text-2xl font-semibold text-foreground">{formatValue(value, descriptor.unit, descriptor.format)}</p>
     </div>
   );
@@ -61,7 +61,7 @@ function Gauge({ descriptor, value }: { descriptor: MetricDescriptor; value?: un
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
       <div className="flex items-baseline justify-between">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
         <p className="text-lg font-semibold text-foreground">{valueText}</p>
       </div>
       <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted">
@@ -89,7 +89,7 @@ function Plot({
   if (points.length === 0) {
     return (
       <div className="rounded-md border border-border bg-card p-4 shadow-sm">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
         <p className="mt-1 text-sm text-faint">No history yet</p>
       </div>
     );
@@ -116,7 +116,7 @@ function Plot({
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
       <div className="flex items-baseline justify-between">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
         <p className="text-lg font-semibold text-foreground">
           {formatValue(points[points.length - 1].value, descriptor.unit, descriptor.format)}
         </p>
@@ -151,7 +151,7 @@ function MetricTable({ descriptor, value }: { descriptor: MetricDescriptor; valu
   return (
     <div className="rounded-md border border-border bg-card p-4 shadow-sm">
       <div className="flex items-baseline justify-between">
-        <p className="text-xs uppercase tracking-wide text-faint">{descriptor.label}</p>
+        <p className="text-xs uppercase tracking-wide text-secondary">{descriptor.label}</p>
         {hasRows && <p className="text-xs text-faint">{isMap ? mapRows.length : arrayRows.length} rows</p>}
       </div>
       {!hasRows ? (

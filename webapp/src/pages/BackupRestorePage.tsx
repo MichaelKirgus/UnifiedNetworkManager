@@ -6,7 +6,7 @@ import { ArchiveRestore, Check, FileUp, Loader2 } from 'lucide-react';
 import { api, BackupEntry, BackupManifest, SectionMergeReport } from '../api/client';
 import { takePendingRestoreFile } from '../pendingRestoreFile';
 import { WizardLayout } from '../components/Wizard';
-import { fieldCompactCls } from '../components/styles';
+import { fieldCompactCls, labelCls } from '../components/styles';
 
 /**
  * BackupRestorePage — full-page restore wizard (3 steps on the shared shell):
@@ -305,7 +305,7 @@ export default function BackupRestorePage() {
           {needsPassphrase && (
             <div className="rounded-md border border-warning/60 bg-background p-3">
               <label className="block text-sm">
-                <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Credentials passphrase *</span>
+                <span className={labelCls}>Credentials passphrase *</span>
                 <input
                   type="password"
                   className={`${fieldCompactCls} w-72`}
@@ -389,7 +389,7 @@ export default function BackupRestorePage() {
 
           {report.some((r) => (r.warnings ?? []).length > 0) && (
             <div className="rounded-md border border-border bg-background p-3">
-              <h4 className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Warnings</h4>
+              <h4 className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Warnings</h4>
               <ul className="list-inside list-disc space-y-0.5 text-xs text-secondary">
                 {report.flatMap((r) => (r.warnings ?? []).map((w, i) => <li key={`${r.section}-${i}`}>{w}</li>))}
               </ul>

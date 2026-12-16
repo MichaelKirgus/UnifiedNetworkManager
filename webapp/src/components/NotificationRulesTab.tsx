@@ -522,7 +522,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
 
         {/* Live preview with sample values */}
         <div className="rounded-md border border-border bg-background p-3">
-          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Preview (sample data)</p>
+          <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Preview (sample data)</p>
           <p className="text-sm font-medium text-foreground">{previewTemplate(titleTemplate) || '—'}</p>
           {bodyTemplate.trim() !== '' && <pre className="mt-2 whitespace-pre-wrap font-mono text-xs text-secondary">{previewTemplate(bodyTemplate)}</pre>}
         </div>

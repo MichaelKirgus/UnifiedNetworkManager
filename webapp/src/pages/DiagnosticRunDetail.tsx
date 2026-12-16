@@ -106,7 +106,7 @@ export default function DiagnosticRunDetail() {
           </div>
 
           <section className="mb-4">
-            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Params</h2>
+            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Params</h2>
             {/* Persisted params ARE meant to be shown verbatim — audit view, not an
                 error path (brief Step 4). */}
             <pre className="max-h-64 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">

@@ -122,7 +122,7 @@ const TRIGGER_CHIP: Record<AutomationTriggerBlock['type'], string> = {
 function RunHistory({ runs, loading, formatDateTime }: { runs: AutomationRun[]; loading: boolean; formatDateTime: (iso: string) => string }) {
   return (
     <div className="px-4 py-2">
-      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Recent runs</div>
+      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Recent runs</div>
       {loading ? (
         <div className="text-sm text-faint">Loading…</div>
       ) : runs.length === 0 ? (

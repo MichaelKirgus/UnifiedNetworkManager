@@ -1163,7 +1163,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           {/* Triggers */}
           <section>
-            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-faint">Triggers — any one firing runs the actions</h3>
+            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-secondary">Triggers — any one firing runs the actions</h3>
             <ZoneDrop id={ZONE_TRIGGERS}>
               {triggers.length === 0 && (
                 <p className="px-1 py-4 text-center text-xs text-faint">No triggers yet — drag a chip in, or click one to add it.</p>
@@ -1195,7 +1195,7 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
 
           {/* Actions */}
           <section>
-            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-faint">Actions — run in order on every firing</h3>
+            <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-secondary">Actions — run in order on every firing</h3>
             <ZoneDrop id={ZONE_ACTIONS}>
               {actions.length === 0 && (
                 <p className="px-1 py-4 text-center text-xs text-faint">No actions yet — drag a chip in, or click one to add it.</p>

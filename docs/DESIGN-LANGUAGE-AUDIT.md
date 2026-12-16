@@ -189,6 +189,24 @@ By value: `text-[10px]` ×119-ish, `text-[11px]` ×108-ish, `text-[9px]`, `text-
 Page-level UI inside those areas was still raised (Topology.tsx legend/captions ×4, WorldTrafficMap legend card ×1) —
 only strings inside node/port geometry are exempt.
 
+### 6.4 P4 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+
+**Old-style labels (`uppercase tracking-wide text-faint`) split by element role — 53 migrated across 18 files**
+(re-scan inventory: 86 hits / 29 files; audit baseline 87/30 — the delta were labels P1 had already migrated).
+Diff: 18 files. Gates green: tsc 0 errors · vitest 24/165 · build OK.
+
+| Bucket | Count | Treatment |
+|---|---|---|
+| **L — form-field labels** | 11 | → `labelCls` wholesale (Backups ×10, BackupRestorePage ×1; all `<label class="block">`+span+input — exact canonical structure). Imports added/extended. |
+| **S — display-surface keys** | 42 | In-place `text-faint` → `text-secondary` (rule 7), compact `text-xs uppercase tracking-wide` style kept: `dt` keys (MyAccount ×3, CredentialPolicies ×3, DiagnosticResult), metric labels (MetricCell ×2, MetricView ×5), panel/dialog section captions (Plans ×3, Plugins ×2, Security ×2, DeviceDetail, DiagnosticRunDetail, Automations, BackupRestorePage, NRT preview, NetworkRolloutPage ×3, RuleBuilderDialog h3 ×2), dense rollout row labels (NetworkRolloutPage ×2 truncate), Certificates keys ×3, Backups toolbar labels ×4. |
+| **K — table headers** | 15 | Kept faint: `tr`/`thead` header rows + captions (DataTable ×2, NRT legends ×2, ThemeToggle menu captions ×2, MetricView, DiagnosticResult ×4, DeviceDetail ×2, OnboardingPage, Certificates) — the shared DataTable quiet-caption pattern; AA-compliant post token-bump. |
+| **B — badges** | 6 | Deferred to P5 (`chip*Cls`): Automations source pill, Security ×2, Updates ×3. |
+| **I — interactive/inline** | 7 | Kept: RuleBuilder summary toggles ×2 (faint + `hover:text-secondary` affordance), "Add:" inline prefixes ×2, Login "or" separator, Files "tags:" caption, Containers "custom" marker. |
+| **X — exceptions** | 5 | Topology/rack widgets (HubNode ×2, SegmentNode, EnclosureTray, VirtualSwitch) — P3 rule 6. |
+
+All 25 replacement ops ran full-attribute-string with count assertions (0 mismatches); post-scan remainder = 33,
+each line accounted for by K/B/I/X.
+
 ## 7. Per-file appendix
 
 Verdicts: ✅ applied = manifest constants + zero defects · 🟡 partial = controls present, only consistency debt ·

@@ -74,7 +74,7 @@ function InterfaceField({ r, value, onCommit }: { r?: PreflightResultDto; value:
   const all = [...extra, ...opts];
   return (
     <label className="block min-w-0 flex-1">
-      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-faint">interface</span>
+      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-secondary">interface</span>
       <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-border bg-transparent px-2 py-1 text-sm">
         {all.map((o, i) => (
           <option key={`${o.name}-${i}`} value={o.name}>
@@ -91,7 +91,7 @@ function PreflightField({ label, initial, onCommit }: { label: string; initial: 
   const [text, setText] = useState(typeof initial === 'string' ? initial : initial == null ? '' : String(initial));
   return (
     <label className="block min-w-0 flex-1">
-      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-faint">{label}</span>
+      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-secondary">{label}</span>
       <input
         type="text"
         value={text}
@@ -746,7 +746,7 @@ export default function NetworkRolloutPage() {
             <>
               {/* Bulk controls — operate on every device of step 2 at once. */}
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background p-2 text-xs">
-                <span className="font-medium uppercase tracking-wide text-faint">Apply to all:</span>
+                <span className="font-medium uppercase tracking-wide text-secondary">Apply to all:</span>
                 <button type="button" onClick={() => bulkSetIp(true)} className={bulkBtnCls}>IP on</button>
                 <button type="button" onClick={() => bulkSetIp(false)} className={bulkBtnCls}>IP off (L2-only)</button>
                 {anyPortCapable && (<>
@@ -835,7 +835,7 @@ export default function NetworkRolloutPage() {
                               <div className="space-y-2 border-t border-border px-3 py-2">
                                 {portCapable && r!.ports!.length > 0 && (
                                   <div>
-                                    <p className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Ports carrying VLAN{st.portMode === 'custom' ? ' (click to toggle)' : ''}</p>
+                                    <p className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Ports carrying VLAN{st.portMode === 'custom' ? ' (click to toggle)' : ''}</p>
                                     <div className="flex flex-wrap gap-1">
                                       {r!.ports!.map((p) => {
                                         const active = st.portMode !== 'custom' || st.customPorts.includes(p.name);

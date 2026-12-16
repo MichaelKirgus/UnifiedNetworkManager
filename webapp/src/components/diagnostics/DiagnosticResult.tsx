@@ -43,7 +43,7 @@ function ErrorBanner({ text }: { text: string }) {
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
-      <dt className="text-xs uppercase tracking-wide text-faint">{label}</dt>
+      <dt className="text-xs uppercase tracking-wide text-secondary">{label}</dt>
       <dd className="text-foreground">{children}</dd>
     </div>
   );
@@ -202,7 +202,7 @@ function CapturePanel({
       </dl>
       {result.topTalkers.length > 0 && (
         <div className="space-y-1">
-          <p className="text-xs uppercase tracking-wide text-faint">Top talkers</p>
+          <p className="text-xs uppercase tracking-wide text-secondary">Top talkers</p>
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border text-xs uppercase tracking-wide text-faint">
@@ -223,7 +223,7 @@ function CapturePanel({
       )}
       {result.protocols.length > 0 && (
         <div className="space-y-1">
-          <p className="text-xs uppercase tracking-wide text-faint">Protocols</p>
+          <p className="text-xs uppercase tracking-wide text-secondary">Protocols</p>
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-border text-xs uppercase tracking-wide text-faint">
