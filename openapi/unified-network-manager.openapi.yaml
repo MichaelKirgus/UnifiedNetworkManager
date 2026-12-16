@@ -9149,6 +9149,69 @@ paths:
         '401':
           description: Authentication required
 
+  /gateway-groups:
+    get:
+      tags: [Inventory]
+      summary: List gateway groups across devices
+      description: >-
+        Every stored gateway group (OPNsense routing/groupsettings), one row per
+        group per device — no cross-device merge. Each row carries its tier
+        structure with the appliance's per-member live health pre-joined at
+        collection time (tiers[tierIdx][] = member objects). Filters narrow by
+        device or site.
+      parameters:
+        - name: deviceId
+          in: query
+          required: false
+          description: Filter to a single device (exact UUID)
+          schema: { type: string }
+        - name: siteId
+          in: query
+          required: false
+          description: Filter to devices in one site (UUID); combined with deviceId, returns empty when the device is not in the site
+          schema: { type: string }
+      responses:
+        '200':
+          description: Gateway group rows (empty array when no device matches)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/GatewayGroupRow' }
+        '401':
+          description: Authentication required
+
+  /gateways:
+    get:
+      tags: [Inventory]
+      summary: List gateways across devices
+      description: >-
+        Every stored gateway (OPNsense System > Routing > Gateways), one row per
+        gateway per device — no cross-device merge. Feeds the read-time
+        gateway/reply-to verdicts on firewall rules (see FirewallRuleRow.
+        gatewayVerdict / replyToVerdict). Filters narrow by device or site.
+      parameters:
+        - name: deviceId
+          in: query
+          required: false
+          description: Filter to a single device (exact UUID)
+          schema: { type: string }
+        - name: siteId
+          in: query
+          required: false
+          description: Filter to devices in one site (UUID); combined with deviceId, returns empty when the device is not in the site
+          schema: { type: string }
+      responses:
+        '200':
+          description: Gateway rows (empty array when no device matches)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/GatewayRow' }
+        '401':
+          description: Authentication required
+
   /host-states:
     get:
       tags: [Inventory]
@@ -15821,6 +15884,8 @@ components:
         enabled: { type: boolean, description: "Whether the rule is active on the device" }
         description: { type: string, description: "Rule description / comment; '' = none" }
         scope: { type: string, description: "Where the rule applies (OPNsense interface, RouterOS chain + iface lists)" }
+        gateway: { type: string, description: "Rule's gateway reference (gateway name; '' = unset)" }
+        replyTo: { type: string, description: "Rule's reply-to override (gateway name; '' = unset)" }
         ipVersion:
           type: string
           enum: [v4, v6, both]
@@ -15845,6 +15910,18 @@ components:
             - $ref: '#/components/schemas/FirewallAddressResolution'
           nullable: true
           description: "Cross-device resolution of the destination address against the networks + hosts inventory (null when nothing matched)"
+        gatewayVerdict:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/GatewayVerdict'
+          nullable: true
+          description: "Read-time health verdict for the gateway reference, computed against the device's gateway-group + gateway inventory (null = unset or no gateway data; 'unresolved' only when data exists but the name matches nothing)"
+        replyToVerdict:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/GatewayVerdict'
+          nullable: true
+          description: "Read-time health verdict for the reply-to override (same null semantics as gatewayVerdict)"
 
     FirewallResolvedHost:
       type: object
@@ -16741,6 +16818,85 @@ components:
         metrics:
           type: object
           additionalProperties: true
+
+    GatewayGroupMember:
+      type: object
+      required: [name, tier, status, loss, delay, statusTranslated, label]
+      properties:
+        name: { type: string, description: "Member name (gateway name as referenced by the tier)" }
+        tier: { type: integer, description: "0-based tier position (plain gateways are tier 0)" }
+        status: { type: string, description: "Raw appliance status ('online'/'down'/'loss'/...; '' = unknown)" }
+        loss: { type: [number, 'null'], description: "Packet loss percentage (null when not reported)" }
+        delay: { type: [number, 'null'], description: "RTT in ms (null when not reported)" }
+        statusTranslated: { type: string, description: "Appliance's human-readable verdict ('Online'/'Offline'/...)" }
+        label: { type: string, description: "Appliance health label ('success'/'warning'/'danger'/'default'; '' = n/a)" }
+
+    GatewayGroupRow:
+      type: object
+      required: [deviceId, pluginId, name, trigger, poolopts, descr, tiers, collectedAt]
+      properties:
+        deviceId: { type: string, description: "Owning device UUID" }
+        pluginId: { type: string, description: "Plugin that collected the row" }
+        name: { type: string, description: "Group name (referenced by firewall rule gateway/reply-to fields)" }
+        trigger: { type: string, description: "Trigger level (down | downloss | downlatency | downlosslatency; '' = unknown)" }
+        poolopts: { type: string, description: "Load-balancing mode ('' = default | roundrobin | roundrobinsticky)" }
+        descr: { type: string, description: "Group description" }
+        tiers:
+          type: array
+          description: "tiers[tierIdx] = members of that tier (empty array = tier without members); per-member live health pre-joined at collection time"
+          items:
+            type: array
+            items: { $ref: '#/components/schemas/GatewayGroupMember' }
+        collectedAt: { type: string, format: date-time, description: "Collection timestamp" }
+        deviceName: { type: [string, 'null'], description: "Device display name, or null when the device was deleted" }
+        managementAddress: { type: [string, 'null'], description: "Device management address, or null" }
+        siteName: { type: [string, 'null'], description: "Device's site name, or null" }
+        pluginName: { type: [string, 'null'], description: "Plugin's display name, or null" }
+
+    GatewayVerdictMember:
+      type: object
+      required: [name, tier, status, loss, delay, statusTranslated, label]
+      properties:
+        name: { type: string, description: "Member name (gateway or group tier entry)" }
+        tier: { type: integer, description: "0-based tier position (plain gateways are tier 0)" }
+        status: { type: string, description: "Raw appliance status ('' = unknown)" }
+        loss: { type: [number, 'null'], description: "Packet loss percentage (null when not reported)" }
+        delay: { type: [number, 'null'], description: "RTT in ms (null when not reported)" }
+        statusTranslated: { type: string, description: "Appliance's human-readable verdict" }
+        label: { type: string, description: "Appliance health label ('' = n/a)" }
+
+    GatewayVerdict:
+      type: object
+      required: [state, kind, note, members]
+      properties:
+        state:
+          type: string
+          enum: [ok, degraded, unavailable, empty, unresolved]
+          description: "ok = all members online; degraded = some online; unavailable = none online (or administratively disabled); empty = no members configured; unresolved = the reference matches no group/gateway despite inventory data"
+        kind: { type: string, enum: [group, gateway], description: "What the rule field referenced" }
+        note: { type: string, description: "Human-readable summary ('N/M members online; first unhealthy member', disabled-gateway note, or unresolved note)" }
+        members:
+          type: array
+          description: "Member snapshot (capped; empty when no member data applies)"
+          items: { $ref: '#/components/schemas/GatewayVerdictMember' }
+
+    GatewayRow:
+      type: object
+      required: [deviceId, pluginId, name, iface, gateway, ipProtocol, disabled, extra, collectedAt]
+      properties:
+        deviceId: { type: string, description: "Owning device UUID" }
+        pluginId: { type: string, description: "Plugin that collected the row" }
+        name: { type: string, description: "Gateway name (referenced by firewall rule gateway/reply-to fields)" }
+        iface: { type: string, description: "Interface the gateway lives on" }
+        gateway: { type: string, description: "Gateway address" }
+        ipProtocol: { type: string, description: "IP family (inet | inet6)" }
+        disabled: { type: boolean, description: "Administratively disabled — cannot carry policy-routed traffic" }
+        extra: { type: object, additionalProperties: true, description: "Raw appliance extra fields (live monitor probe: status, loss, delay, statusTranslated, ...)" }
+        collectedAt: { type: string, format: date-time, description: "Collection timestamp" }
+        deviceName: { type: [string, 'null'], description: "Device display name, or null when the device was deleted" }
+        managementAddress: { type: [string, 'null'], description: "Device management address, or null" }
+        siteName: { type: [string, 'null'], description: "Device's site name, or null" }
+        pluginName: { type: [string, 'null'], description: "Plugin's display name, or null" }
 
     FilesystemRequest:
       type: object
