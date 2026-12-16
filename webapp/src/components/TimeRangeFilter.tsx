@@ -134,7 +134,9 @@ export function TimeRangeFilter({ value, onChange, defaultValue = '24h', label, 
   }
 
   // Compact variant for dense filter bars — same controls, tighter metrics.
-  const fieldCls = compact ? 'rounded-md border border-border bg-background px-2 py-1 text-xs' : 'rounded-md border border-border bg-background px-2.5 py-1.5 text-sm';
+  const fieldCls = compact
+    ? 'rounded-md border border-strong bg-transparent px-2 py-1 text-xs focus:border-focus-ring focus:outline-none'
+    : 'rounded-md border border-strong bg-transparent px-2.5 py-1.5 text-sm focus:border-focus-ring focus:outline-none';
 
   return (
     <div className={className}>

@@ -3195,7 +3195,7 @@ export function CaSection() {
                 type="button"
                 disabled={isReadOnly || serverCertBusy}
                 onClick={() => void doIssueServerCert()}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+                className={btnPrimaryCls}
               >
                 {serverCertBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

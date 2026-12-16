@@ -688,7 +688,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       onClick={() => pickType(t)}
                       className={clsx(
                         'rounded-md border px-2.5 py-1 text-xs font-medium',
-                        t.dtype === dtype ? 'border-primary bg-primary text-primary-fg' : 'border-border bg-background text-secondary hover:bg-muted',
+                        t.dtype === dtype ? 'border-primary bg-primary text-white' : 'border-border bg-background text-secondary hover:bg-muted',
                         (blocked || isReadOnly) && 'cursor-not-allowed opacity-40',
                       )}
                     >

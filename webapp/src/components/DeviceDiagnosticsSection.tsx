@@ -311,7 +311,7 @@ export default function DeviceDiagnosticsSection({
 
   const fieldSpecs = fieldSpecsFor(activeType, limits);
   const inputClass =
-    'w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50';
+    'w-full rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50';
 
   return (
     <section className="mb-8 rounded-md border border-border bg-card p-4 shadow-sm">

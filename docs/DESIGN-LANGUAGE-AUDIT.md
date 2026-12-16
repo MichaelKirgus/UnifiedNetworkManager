@@ -328,6 +328,45 @@ Gates green (tsc 0 · vitest 24 files/165 tests — a first run showed load-flak
 untouched test files; all 4 pass in isolation and the suite is green at `--maxWorkers=2` ·
 build ✓; `.border-strong` verified in `dist/assets/*.css`).
 
+### 6.8 Post-merge defect batch — ✅ executed 2026-12-16 (branch `fix/webapp-design-defects`, base `09a01fb`)
+
+A violation scan of merge `d311c71` (PR #257) found **zero newly-introduced violations**
+(all `bg-background` counts went down or held; bare-`border` and sub-12px hits were doc
+comments / `fieldBase` by design) — but it surfaced **pre-existing defects on main** that
+the migration's literal `className=`-attribute scans missed: class strings hiding behind
+local `const` definitions.
+
+**1. Dead token `text-primary-fg` ×2.** Light theme has `--primary` = `--foreground` =
+`15 23 42`, so `bg-primary text-primary-fg` = navy-on-navy (invisible label). P5 fixed 14
+of the family; these two carried different chassis strings and slipped through:
+- `Radius.tsx:3198` filled primary CTA → `{btnPrimaryCls}` (constant already imported;
+  `bg-primary text-white hover:bg-primary-hover`).
+- `Vms.tsx:691` selected dtype tab → `text-white` (matches the `btnPrimaryCls` pairing;
+  white on `--primary` passes AA in all three themes).
+
+**2. `bg-background` field holes ×3 constants / 8 controls.** P2's "zero remain" was an
+attribute-scoped census; constant-hidden field chassis escaped it:
+- `Diagnostics.tsx:28` `selectClass` → 3 filter selects (also gained the missing
+  `focus:border-focus-ring focus:outline-none`).
+- `DeviceDiagnosticsSection.tsx:314` `inputClass` → 3 inputs.
+- `TimeRangeFilter.tsx:137` `fieldCls` → preset select + 2 `datetime-local` inputs;
+  **shared component** — every filter bar using it was affected.
+
+Fix: `bg-background` → `bg-transparent`, `border-border` → `border-strong`, focus ring
+added where missing. Filter-bar geometry (`px-2.5 py-1.5`) kept per the Logs/Flows
+precedent; consolidating these constants onto `fieldCls` (`py-2`) is deferred as a
+geometry decision.
+
+**Sweep scope:** all 75 non-hover `bg-background` literals on main were triaged — the
+remaining ~70 are surface conventions (recessed wizard panels, sticky `thead` needing
+opacity, page shells, the log console, badges, topology nodes), not field holes.
+`PluginAssignmentBuilder:105` (`<li>` drag card) verified as a surface.
+
+**Lesson (recorded in skill):** class-string censuses must scan string-literal assignments
+(`const xClass = '…'`) and trace usage to elements — not just `className=` attributes.
+
+Gates green (tsc 0 · vitest 25 files/173 tests at `--maxWorkers=2` · build ✓).
+
 ## 7. Per-file appendix
 
 Verdicts: ✅ applied = manifest constants + zero defects · 🟡 partial = controls present, only consistency debt ·
