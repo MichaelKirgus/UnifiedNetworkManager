@@ -442,7 +442,11 @@ async function latestTelemetryForPairs(deviceIds: string[]): Promise<Map<string,
        FROM telemetry
       WHERE "deviceId" = ANY($1::text[])
       ORDER BY "deviceId", "pluginId", "collectedAt" DESC`,
-    pairDeviceIds,
+    // Wrap: node-postgres binds the values array POSITIONALLY — an unwrapped
+    // string[] would expand into N parameters against the single $1
+    // placeholder ("bind message supplies N parameters, but prepared
+    // statement requires 1"). Pinned by devicePlugins.telemetryBind.test.ts.
+    [pairDeviceIds],
   );
   for (const r of rows) {
     out.set(`${r['deviceId']}|${r['pluginId']}`, r as TelemetryRow);
