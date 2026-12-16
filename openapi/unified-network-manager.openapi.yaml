@@ -2739,7 +2739,7 @@ paths:
       description: >-
         Requires permission `configs:apply` (no 2FA-completed session — creation
         is staging; execution stays 2FA-gated) AND the action's domain permission
-        (`radius:write` or `ca:manage`). Unlike POST /plans this needs NO device
+        (`radius:write`, `ca:manage` or `ca:certs:delete`). Unlike POST /plans this needs NO device
         and NO plugin — the step is executed by the API's own plan executor
         (local mutation). The plan lands as 'ready' with sentinel plugin/device
         ids; execution goes through the same 2FA-gated POST /plans/{id}/execute.
@@ -2762,14 +2762,16 @@ paths:
                   description: >-
                     One of radius.nas-client.create|update|delete|bulk-delete,
                     radius.profile.create|update|delete|bulk-delete,
-                    ca.client-cert.enroll|revoke|bulk-revoke. Step input shapes —
+                    ca.client-cert.enroll|revoke|bulk-revoke|delete. Step input shapes —
                     create/update/delete: RadiusNasClientCreateRequest /
                     RadiusNasClientUpdateRequest (+ { id }) for nas-client actions;
                     RadiusUserProfileCreateRequest / RadiusUserProfileUpdateRequest
                     (+ { id }) for profile actions; bulk-delete variants take
                     { ids: string[] } (1..500); ca.client-cert.enroll takes
                     CaEnrollRequest; ca.client-cert.revoke takes { serial };
-                    ca.client-cert.bulk-revoke takes { serials: string[] }.
+                    ca.client-cert.bulk-revoke takes { serials: string[] };
+                    ca.client-cert.delete takes { serial } (the certificate must
+                    already be revoked; requires permission `ca:certs:delete`).
                 inputs:
                   type: object
                   description: Step input for a single-step plan (mutually exclusive with `steps`).
@@ -11742,6 +11744,16 @@ paths:
   # step input) or `ca.client-cert.bulk-revoke` ({ serials } in one step), executed
   # through the 2FA-gated plan workflow. Per-serial outcomes land in each step's
   # result.
+
+  # NOTE: there is deliberately NO direct delete route for WiFi client certs
+  # either. Deletion of a REVOKED cert is plan-gated via POST /plans/system with
+  # intentActionId `ca.client-cert.delete` (step input { serial }), executed
+  # through the 2FA-gated plan workflow, and requires the dedicated permission
+  # `ca:certs:delete` (not ca:manage). The executor refuses serials that are not
+  # revoked; deleting frees the cert's name for re-enrollment, destroys its
+  # stored private key + P12 password, removes its reply profile and revokes any
+  # pending enrollment invites — while the serial STAYS on the RADIUS revocation
+  # enforcement list, so the deleted certificate can never authenticate again.
 
   /ca/wifi-certs/{serial}/download:
     get:
