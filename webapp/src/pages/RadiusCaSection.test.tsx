@@ -6,10 +6,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { CaSection } from './Radius';
 
 // CaSection = the Radius page's CA tab (name + subject-DN inputs,
-// re-bootstrap, chain import). Exported for this test only — same pattern as
-// RadiusNasClientDialog / RadiusUserProfileDialog.
+// re-bootstrap, chain import, RADIUS server TLS identity). Exported for this
+// test only — same pattern as RadiusNasClientDialog / RadiusUserProfileDialog.
 
-// The api object is mocked partially: the six functions CaSection's queries
+// The api object is mocked partially: the eight functions CaSection's queries
 // and actions hit get stubs; everything else in the module (types, ApiError,
 // the remaining endpoints) stays real.
 const apiMock = vi.hoisted(() => ({
@@ -18,6 +18,8 @@ const apiMock = vi.hoisted(() => ({
   caImportStatus: vi.fn(),
   caImport: vi.fn(),
   caImportRemove: vi.fn(),
+  caRadiusServerCertStatus: vi.fn(),
+  caRadiusServerCertIssue: vi.fn(),
   secrets: vi.fn(),
 }));
 
@@ -78,6 +80,29 @@ beforeEach(() => {
   apiMock.secrets.mockResolvedValue([]);
   apiMock.caImport.mockResolvedValue({ ok: true });
   apiMock.caImportRemove.mockResolvedValue({ ok: true });
+  // Default: the container is on its self-signed fallback (subject === issuer).
+  apiMock.caRadiusServerCertStatus.mockResolvedValue({
+    present: true,
+    certPath: '/data/radius/server.crt',
+    keyPath: '/data/radius/server.key',
+    serial: 'SELF123',
+    subject: 'CN=unm-radius,O=UnifiedNetworkManager',
+    issuer: 'CN=unm-radius,O=UnifiedNetworkManager',
+    notBefore: '2026-12-16T16:00:00.000Z',
+    notAfter: '2027-12-16T16:00:00.000Z',
+    sanDns: ['unm-radius', 'localhost'],
+    selfSigned: true,
+  });
+  apiMock.caRadiusServerCertIssue.mockResolvedValue({
+    ok: true,
+    serial: 'NEW456',
+    subject: 'CN=unm-radius,O=UnifiedNetworkManager',
+    notBefore: '2026-12-16T19:00:00.000Z',
+    notAfter: '2029-12-15T19:00:00.000Z',
+    issuer: 'O=Kirgus IT, CN=Kirgus IT Intermediate CA',
+    certPath: '/data/radius/server.crt',
+    keyPath: '/data/radius/server.key',
+  });
 });
 
 afterEach(cleanup);
@@ -151,5 +176,51 @@ describe('CaSection — subject-DN inputs + re-bootstrap payload', () => {
     await user.click(screen.getByRole('button', { name: /re-bootstrap ca…/i }));
     await user.click(await screen.findByRole('button', { name: /^cancel$/i }));
     expect(apiMock.caRebootstrap).not.toHaveBeenCalled();
+  }, 15000);
+});
+
+describe('CaSection — RADIUS server TLS identity card', () => {
+  it('flags the self-signed fallback that clients will not trust', async () => {
+    renderSection();
+    await waitFor(() => expect(screen.getByText(/will not trust/i)).toBeTruthy());
+  }, 15000);
+
+  it('shows the CA-issued identity (issuer + serial) when the rendered cert chains', async () => {
+    apiMock.caRadiusServerCertStatus.mockResolvedValue({
+      present: true,
+      certPath: '/data/radius/server.crt',
+      keyPath: '/data/radius/server.key',
+      serial: 'CA789',
+      subject: 'CN=unm-radius,O=UnifiedNetworkManager',
+      issuer: 'O=Kirgus IT, CN=Kirgus IT Intermediate CA',
+      notBefore: '2026-12-16T18:00:00.000Z',
+      notAfter: '2029-12-15T18:00:00.000Z',
+      sanDns: ['unm-radius', 'localhost'],
+      selfSigned: false,
+    });
+    renderSection();
+    await waitFor(() => expect(screen.getByText(/CA-issued/i)).toBeTruthy());
+    expect(screen.getByText(/CA789/)).toBeTruthy();
+    expect(screen.getByText(/Kirgus IT Intermediate CA/)).toBeTruthy();
+  }, 15000);
+
+  it('issues from the UNM CA on click, shows the new serial, and refetches status', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    await user.click(await screen.findByRole('button', { name: /issue from unm ca/i }));
+    await waitFor(() => expect(apiMock.caRadiusServerCertIssue).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText(/NEW456/)).toBeTruthy());
+    // The status query refetches so the card flips to the CA-issued state.
+    await waitFor(() =>
+      expect(apiMock.caRadiusServerCertStatus.mock.calls.length).toBeGreaterThanOrEqual(2),
+    );
+  }, 15000);
+
+  it('surfaces the API error when issuance fails', async () => {
+    apiMock.caRadiusServerCertIssue.mockRejectedValue(new Error('CA unreachable'));
+    const user = userEvent.setup();
+    renderSection();
+    await user.click(await screen.findByRole('button', { name: /issue from unm ca/i }));
+    await waitFor(() => expect(screen.getByText(/CA unreachable/)).toBeTruthy());
   }, 15000);
 });

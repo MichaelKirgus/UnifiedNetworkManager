@@ -75,6 +75,20 @@ import { getSecretFields, resolveSecretsProvider } from '../secretsProvider';
  * encrypted (keyVault) and decrypted ONLY for the download route.
  */
 
+/**
+ * Settle delay before re-signing after the CA restarts (chain import or
+ * re-bootstrap): step-ca re-bootstraps on restart and then rejects management
+ * OTTs whose `iat` precedes its bootstrap time. UNM admin tokens are minted
+ * with `iat = now - 5s` (clock-skew margin, adminKey.ts), so a re-sign within
+ * ~5s of the restart fails with 401 "token issued before the bootstrap of
+ * certificate authority". 7s (5s skew + 2s margin) lets the first re-sign land
+ * after the new bootstrap; later re-sign calls take seconds anyway.
+ * Prod incident 2026-12-16: the re-bootstrap path lacked this wait, its
+ * server-cert re-issuance 401'd ~3s after the swap, and RADIUS kept serving
+ * the self-signed fallback that clients importing the new root did not trust.
+ */
+const CA_RESTART_SETTLE_MS = 7_000;
+
 const ROOT_PEM_PATH = '/data/ca/root_ca.crt';
 
 const router = Router();
@@ -329,6 +343,7 @@ router.get(
       try {
         const bundle = await buildWifiP12({
           id: row.id,
+          name: row.name,
           certPem: row.certPem,
           keyEncrypted: row.keyEncrypted,
           p12PasswordEncrypted: row.p12PasswordEncrypted,
@@ -837,9 +852,17 @@ router.post(
       return;
     }
 
-    // The new CA is live. Re-issue every enrolled client cert from its stored
-    // key (per-row isolation: a failure leaves that row valid under the old
-    // issuer and is reported, never silently dropped).
+    // The new CA is live. Settle wait before re-signing — same window as the
+    // chain-import path (CA_RESTART_SETTLE_MS, full rationale at its
+    // declaration): step-ca rejects admin OTTs whose `iat` precedes its new
+    // bootstrap, so without the wait the first re-sign 401s (prod incident
+    // 2026-12-16: the server-cert re-issuance failed and RADIUS kept serving
+    // the self-signed fallback clients did not trust).
+    await new Promise((resolve) => setTimeout(resolve, CA_RESTART_SETTLE_MS));
+
+    // Re-issue every enrolled client cert from its stored key (per-row
+    // isolation: a failure leaves that row valid under the old issuer and is
+    // reported, never silently dropped).
     let reissue: ReissueSummary | null = null;
     let reissueError = '';
     try {
@@ -1054,14 +1077,10 @@ router.post(
     // server identity, ask FreeRADIUS for a full restart. Each step isolated —
     // a failure is reported, never fatal (the import itself succeeded).
     //
-    // Settle wait before re-signing: the import restarted step-ca, which
-    // re-bootstraps and then rejects management OTTs whose `iat` precedes its
-    // bootstrap time. UNM admin tokens are minted with `iat = now - 5s`
-    // (clock-skew margin, adminKey.ts), so a re-sign within ~5s of the restart
-    // would fail with 401 "token issued before the bootstrap of certificate
-    // authority". Waiting out the skew window (+2s margin) lets the first
-    // re-sign attempt land after the new bootstrap.
-    await new Promise((resolve) => setTimeout(resolve, 7_000));
+    // Settle wait before re-signing (shared constant + full rationale at its
+    // declaration): the import restarted step-ca, so the first re-sign must
+    // wait out the admin-token `iat` skew window or it 401s.
+    await new Promise((resolve) => setTimeout(resolve, CA_RESTART_SETTLE_MS));
     let reissue: ReissueSummary | null = null;
     let reissueError = '';
     try {
