@@ -19,6 +19,8 @@ export interface DeviceScope {
   siteIds?: string[];
   tags?: string[];
   deviceIds?: string[];
+  /** Group-level scope: every member of any of these device groups. */
+  groupIds?: string[];
 }
 
 // ── Trigger blocks ───────────────────────────────────────────────────────────
@@ -71,12 +73,14 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
  * Fires when NEW log rows appear since the last evaluation (watermark in
  * automation_state) whose message matches `pattern` (JS regex, search).
  * source 'plugin' scans plugin_logs (emittedAt axis); 'firewall' scans
- * firewall_events (tsMs epoch-ms axis). Bounded to 5000 rows per tick.
+ * firewall_events and 'security' scans syslog security_events (both on the tsMs
+ * epoch-ms axis; only 'security' rows carry a normalized level column, so the
+ * `levels` filter applies there too). Bounded to 5000 rows per tick.
  */
 export interface LogTrigger {
   id: string;
   type: 'log';
-  source: 'plugin' | 'firewall';
+  source: 'plugin' | 'firewall' | 'security';
   scope?: DeviceScope;
   pluginId?: string;
   /** Only these levels (absent = all). */
@@ -190,7 +194,30 @@ export interface ContainerLogTrigger {
   pattern: string;
 }
 
-export type TriggerBlock = ScheduleTrigger | MetricTrigger | LogTrigger | DeviceStatusTrigger | FlowTrigger | ContainerLogTrigger | UpdateTrigger;
+/** Finding kinds produced into flow_security_findings.kind. Mirrors FLOW_SECURITY_KINDS in workers/flowSecurity.ts — 'ioc-hit' + 'dns-ioc-hit' rows are written by the threat-intel worker, 'dga' + 'dns-tunnel' by the DNS security heuristics worker and 'log-rule' by the Sigma log-rule worker. */
+export const FLOW_SECURITY_FINDING_KINDS = ['new-destination', 'port-scan', 'egress-baseline', 'beacon', 'ioc-hit', 'dns-ioc-hit', 'dga', 'dns-tunnel', 'log-rule'] as const;
+export type FlowSecurityFindingKind = (typeof FLOW_SECURITY_FINDING_KINDS)[number];
+
+/**
+ * Fires when the flow security worker records a NEW open finding in
+ * flow_security_findings after this trigger's watermark. The worker scans the
+ * 5-minute aggregates for new internet destinations, port scans and egress
+ * baseline breaches; each distinct (kind, srcIp, dstIp) tuple is one finding
+ * row that stays 'open' until it goes quiet for a day. A per-trigger ISO
+ * timestamp watermark in automation_state means only findings first seen after
+ * the rule existed fire — creating a rule never replays history. Scope matches
+ * against the finding's deviceId when present; findings without a device (e.g.
+ * scans from unknown sources) only match an empty scope.
+ */
+export interface SecurityFindingTrigger {
+  id: string;
+  type: 'securityFinding';
+  scope?: DeviceScope;
+  /** Only these finding kinds fire (absent = all kinds). */
+  kinds?: FlowSecurityFindingKind[];
+}
+
+export type TriggerBlock = ScheduleTrigger | MetricTrigger | LogTrigger | DeviceStatusTrigger | FlowTrigger | ContainerLogTrigger | UpdateTrigger | SecurityFindingTrigger;
 
 // ── Action blocks ────────────────────────────────────────────────────────────
 
@@ -218,7 +245,13 @@ export interface IntentAction {
   pluginId?: string;
   /** Catalog action id (plugins.actionDescriptors). Required unless resolveFromTrigger fills it. */
   actionId?: string;
-  devices: { scope?: DeviceScope; deviceIds?: string[] };
+  /**
+   * Target selection. `deviceIds` narrow/override `scope`; an empty scope with no
+   * explicit ids targets EVERY device assigned to the plugin (incl. future
+   * assignments) and is a no-op skip when none are assigned yet. `all` is a UI
+   * hint for that "all devices" mode — the engine derives it from the shape.
+   */
+  devices: { scope?: DeviceScope; deviceIds?: string[]; all?: boolean };
   input?: Record<string, unknown>;
   /** Fill pluginId/actionId/input from the firing update row's apply path. */
   resolveFromTrigger?: 'update';
@@ -260,14 +293,14 @@ export type BackupPreset = (typeof BACKUP_PRESETS)[number];
 
 /**
  * Runs an internal UNM operation: a section-based backup of this instance's own
- * database, or a sync push to one replication target. No 2FA gate — these are
- * read-only-from-the-fleet operations on UNM itself, same class as the
- * auto-backup worker.
+ * database, a sync push to one replication target, or an on-demand file-repo
+ * retention sweep. No 2FA gate — these are read-only-from-the-fleet operations
+ * on UNM itself, same class as the auto-backup worker.
  */
 export interface InternalAction {
   id: string;
   type: 'internal';
-  kind: 'backup' | 'replicationSync';
+  kind: 'backup' | 'replicationSync' | 'retentionSweep';
   /** backup only: preset (default 'config') or explicit section list. */
   preset?: BackupPreset;
   sections?: string[];
@@ -332,6 +365,8 @@ export interface TriggerContext {
   logMessage?: string | null;
   /** Flow tuple + measured bytes, for flow triggers. */
   flow?: { ip: string; estBytes: number; windowSec: number; direction: string } | null;
+  /** Finding snapshot at firing time, for securityFinding triggers ({{finding.*}} tokens). */
+  finding?: { kind: string; srcIp: string; dstIp: string | null; severity: string; detail: string } | null;
   /** Update row snapshot at firing time, for updateAvailable triggers ({{update.*}} tokens). */
   update?: {
     kind: string;

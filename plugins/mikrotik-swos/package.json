@@ -1,6 +1,6 @@
 {
   "name": "unm-plugin-mikrotik-swos",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "license": "EUPL-1.2",
   "private": true,
   "description": "UnifiedNetworkManager plugin for MikroTik SwOS / SwOS Lite switches (CRS + CSS series): monitoring via the .b-file HTTP API with Digest auth, port/PoE/LAG/VLAN/SFP inventory propagation, and plan/config actions (port config, PoE, LAG, VLANs, SNMP, system identity/management access, backup download).",
@@ -13,15 +13,19 @@
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
     "bonjour-service": "^1.2.1",
+    "cors": "^2.8.5",
     "express": "^5.2.1",
-    "cors": "^2.8.5"
+    "ssh2": "^1.16.0"
   },
   "devDependencies": {
-    "@types/express": "^5.0.6",
     "@types/cors": "^2.8.17",
-    "@types/node": "^20.10.0",
-    "typescript": "^5.3.2",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "ts-node": "^10.9.2"
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "brace-expansion@1": "^1.1.21"
   }
 }

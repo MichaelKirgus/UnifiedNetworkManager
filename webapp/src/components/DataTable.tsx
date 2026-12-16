@@ -1,7 +1,10 @@
-import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import clsx from 'clsx';
-import { ChevronDown, ChevronRight, Download, Filter, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useTablePrefs } from './useTablePrefs';
+import { LoadingBar } from './LoadingBar';
+import { ALL_PAGES } from './useServerTable';
+import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
 
 /** Context handed to `expandable.renderChild` for one child row. The page uses
  * this to build a FULL `<tr>` (one cell per visible column) so expanded children
@@ -34,8 +37,13 @@ export interface DataTableColumn<T> {
   sortAccessor?: (row: T) => string | number | null | undefined;
   /** Default width in px when the user has not resized this column. Defaults to 160. */
   width?: number;
-  /** Whether a per-column filter input is offered for this column. Defaults to true. */
+  /** Whether a per-column filter input is offered for this column (client mode). Defaults to true. */
   filterable?: boolean;
+  /** SERVER-PAGINATION MODE ONLY: offer a per-column filter input that is applied
+   * on the server — DataTable debounces it and hands the COLUMN KEY + text to
+   * `serverPagination.onFiltersChange`; the owning page maps keys to API params.
+   * Ignored in client mode (use `filterable` there). */
+  serverFilter?: boolean;
   /** Explicit value used by CSV/JSON export (and quick search). Falls back to sortAccessor, then row[key]. */
   exportValue?: (row: T) => string | number | null | undefined;  /** Custom text used ONLY for quick-search / column-filter matching. Lets a
    * parent row be found by data that lives in its children (e.g. a device row
@@ -54,7 +62,10 @@ export interface DataTableBulkAction<T> {
   label: string;
   /** Optional confirmation dialog text; receives the number of selected rows. */
   confirm?: (count: number) => string;
-  /** Called with the currently selected rows (resolved from the full row list). */
+  /** Called with the currently selected rows, resolved from the row list handed to
+   * DataTable. In SERVER-PAGINATION mode that is only the CURRENT PAGE — a
+   * selection spanning pages yields fewer rows than `confirm`'s count says; act
+   * on row keys (via rowKey) if you need the full cross-page set. */
   onClick: (rows: T[]) => void | Promise<void>;
   /** When set, the button is disabled unless this returns true for the current selection. */
   enabled?: (rows: T[]) => boolean;
@@ -124,6 +135,52 @@ interface DataTableProps<T> {
     /** The page's auto-refreshing queries (any useQuery result works). */
     queries: AutoRefreshable[];
   };
+  /** SERVER-SIDE PAGINATION mode — `rows` is ONE page of a larger server-filtered,
+   * set. When set, DataTable stops applying its own search / column-filter pipeline
+   * (the API already did), wires the quick-search box to `onSearch` (debounced
+   * internally) and renders a pager footer with prev/next (+ optional page-size
+   * select). Header sorting stays DISABLED unless `sort` + `onSortChange` are
+   * provided — then it cycles asc → desc → off against the server. Per-column
+   * filters appear for columns marked `serverFilter: true` when `onFiltersChange`
+   * is wired (also debounced internally). */
+  serverPagination?: {
+    /** Total rows for the current filters (across all pages). */
+    total: number;
+    /** Current page, 1-based — controlled by the parent. */
+    page: number;
+    pageSize: number;
+    onPageChange: (page: number) => void;
+    /** When provided, a rows-per-page select appears in the pager footer. */
+    onPageSizeChange?: (size: number) => void;
+    /** The select's choices (default [25, 50, 100]). Include 0 to offer an "All"
+     * (unpaginated) option — prev/next then hide and every row is shown. */
+    pageSizeOptions?: number[];
+    /** Current server sort — with `onSortChange`, header sorting works in this mode. */
+    sort?: { key: string; dir: 'asc' | 'desc' } | null;
+    /** Receives the NEXT sort state (null = off). Cycles asc → desc → off like client mode. */
+    onSortChange?: (next: { key: string; dir: 'asc' | 'desc' } | null) => void;
+    /** Committed per-column filter values (COLUMN KEY → text, non-empty only) —
+     * shown in the server-mode filter row + status chips. */
+    filters?: Record<string, string>;
+    /** Receives the NEXT full column-filter map (COLUMN KEY → text). Debounced
+     * internally like search; pass {} to clear all. Only columns with
+     * `serverFilter: true` produce entries — the parent maps keys to API params. */
+    onFiltersChange?: (next: Record<string, string>) => void;
+  };
+  /** A refetch is in flight — dims the body and shows a progress strip under the
+   * toolbar so page changes don't flash as "no data". Pair with keepPreviousData. */
+  isFetching?: boolean;
+  /** Called with the quick-search text on every keystroke — only meaningful together
+   * with `serverPagination` (the parent debounces and refetches). */
+  onSearch?: (q: string) => void;
+  /** Parent-driven search text (e.g. drill-down from a grouped row into the raw list).
+   * Synced into the search box whenever it changes; pass '' to clear. */
+  externalSearch?: string | null;
+  /** Hide the toolbar quick-search input (default: shown). Use when the page
+   * carries its own filter-bar search that drives `onSearch`/`externalSearch`. */
+  showSearch?: boolean;
+  /** Row click handler — adds cursor-pointer + onClick to data rows. */
+  onRowClick?: (row: T) => void;
 }
 
 const MIN_COL_WIDTH = 80;
@@ -228,6 +285,24 @@ function downloadFile(filename: string, content: string, mime: string): void {
   URL.revokeObjectURL(url);
 }
 
+/** Mount registry so every DataTable knows how many siblings are visible on the
+ * page right now. Drives AUTO FULL-HEIGHT: when exactly ONE table is mounted it
+ * can fill the whole page column (list pages like Devices, Sites, Logs…). Pages
+ * with splitters or several stacked tables mount ≥2 at once — or nest their
+ * table inside a card/grid — so they keep the fixed max-height cap. Explicit
+ * `fillHeight` always wins over this auto behavior. */
+let dataTableMounts = 0;
+const dataTableListeners = new Set<() => void>();
+function subscribeDataTableCount(listener: () => void): () => void {
+  dataTableListeners.add(listener);
+  return () => {
+    dataTableListeners.delete(listener);
+  };
+}
+function getDataTableCount(): number {
+  return dataTableMounts;
+}
+
 export function DataTable<T>({
   columns,
   rows = [],
@@ -244,12 +319,114 @@ export function DataTable<T>({
   expandable,
   fillHeight = false,
   autoRefresh,
+  serverPagination,
+  onSearch,
+  externalSearch,
+  showSearch = true,
+  onRowClick,
+  isFetching = false,
 }: DataTableProps<T>) {
   const { prefs, setPrefs, reset } = useTablePrefs(storageKey);
+  // Rows-per-page choices for server mode — the global `tablePageSizeOptions`
+  // setting (via /auth/me); an explicit serverPagination.pageSizeOptions wins.
+  const tablePageSizeOptions = useTablePageSizeOptions();
+  // AUTO FULL-HEIGHT — register this mount, watch how many tables are visible,
+  // and whether we sit directly in the page container (<main>). All three must
+  // hold (and no explicit fillHeight) for the table to fill the viewport:
+  //   • sole mounted table on the page (no splitters / stacked tables),
+  //   • direct child of <main> — nested tables (cards, grids, tab components)
+  //     can't own the page column and keep the capped behavior,
+  //   • explicit `fillHeight` always wins.
+  const mountedTables = useSyncExternalStore(subscribeDataTableCount, getDataTableCount);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [directPageChild, setDirectPageChild] = useState(false);
+  useLayoutEffect(() => {
+    dataTableMounts += 1;
+    dataTableListeners.forEach((l) => l());
+    return () => {
+      dataTableMounts -= 1;
+      dataTableListeners.forEach((l) => l());
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const mainEl = el.closest('main');
+    setDirectPageChild(!!mainEl && el.parentElement === mainEl);
+  }, []);
+  const autoFill = !fillHeight && mountedTables === 1 && directPageChild;
   const [menuOpen, setMenuOpen] = useState(false); // column visibility picker
   const [exportOpen, setExportOpen] = useState(false); // export dropdown
   const menuRef = useRef<HTMLDivElement>(null);
   const [searchText_, setSearchText_] = useState('');
+  // Every search-text mutation goes through here so server-pagination mode
+  // ALWAYS notifies the parent — including the clear actions below (a stale
+  // server `q` would otherwise keep filtering while the box reads empty).
+  // Server-mode search commits are debounced HERE so pages don't each re-implement
+  // it. Clears (empty text) commit immediately — a stale server filter behind an
+  // empty box is confusing.
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+  }, []);
+  function emitSearch(v: string) {
+    if (!onSearch) return;
+    if (searchTimer.current) clearTimeout(searchTimer.current);
+    if (v.trim() === '') {
+      onSearch(v);
+      return;
+    }
+    searchTimer.current = setTimeout(() => onSearch(v), 300);
+  }
+
+  function updateSearch(v: string) {
+    setSearchText_(v);
+    emitSearch(v);
+  }
+  // Parent-driven search sync (drill-down etc.) — also runs on mount, which is a
+  // no-op when the parent starts with ''/null.
+  useEffect(() => {
+    if (externalSearch !== undefined) setSearchText_(externalSearch ?? '');
+  }, [externalSearch]);
+
+  // SERVER-MODE per-column filter DRAFTS — what the input boxes hold right now.
+  // Committed values live in serverPagination.filters; drafts debounce into them
+  // via onFiltersChange (same 300ms pattern as quick search). One shared timer:
+  // typing across several columns coalesces into a single commit, so the page
+  // resets at most once per pause.
+  const [serverFilterDrafts, setServerFilterDrafts] = useState<Record<string, string>>({});
+  const filterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (filterTimer.current) clearTimeout(filterTimer.current);
+  }, []);
+  function emitFilters(drafts: Record<string, string>) {
+    const cb = serverPagination?.onFiltersChange;
+    if (!cb) return;
+    if (filterTimer.current) clearTimeout(filterTimer.current);
+    // Commit immediately when the map becomes empty — a stale server filter behind
+    // emptied boxes is confusing (same rule as search).
+    if (!Object.values(drafts).some((v) => v.trim() !== '')) {
+      cb({});
+      return;
+    }
+    filterTimer.current = setTimeout(() => cb(drafts), 300);
+  }
+  function updateServerFilter(key: string, value: string) {
+    const next = { ...serverFilterDrafts, [key]: value };
+    setServerFilterDrafts(next);
+    emitFilters(next);
+  }
+  // Parent-driven CLEAR-ALL sync — when the committed map goes empty while the
+  // boxes still hold text, wipe the drafts. Normal commits need no sync: the box
+  // already shows what was emitted (empties render as '' via `?? ''`).
+  useEffect(() => {
+    if (!serverPagination?.onFiltersChange) return;
+    const committed = serverPagination.filters ?? {};
+    setServerFilterDrafts((prev) =>
+      Object.keys(committed).length === 0 && Object.values(prev).some((v) => v.trim() !== '') ? {} : prev
+    );
+  }, [serverPagination?.filters]);
+
   const [colFilters, setColFilters] = useState<Record<string, string>>({});
   const [showFilters, setShowFilters] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -333,10 +510,16 @@ export function DataTable<T>({
     [columns, prefs.hiddenKeys, prefs.visibilityTouched]
   );
 
+  // Server-pagination mode: the API already applied search/filters/sort — render
+  // the page AS-IS and skip the whole client-side pipeline below.
+  const serverMode = !!serverPagination;
+
   // Row pipeline: search (visible cols) → per-column filters (AND) → sort. With
   // expandable rows, matching also considers each row's nested children so an
   // app is found by any of its containers' images/volumes/networks.
   const viewRows = useMemo(() => {
+    filteredRef.current = rows;
+    if (serverMode) return rows;
     let out = rows;
     const kidsOf = expandable ? (r: T) => expandable.childrenOf(r) : () => [] as T[];
     const q = searchText_.trim().toLowerCase();
@@ -352,11 +535,15 @@ export function DataTable<T>({
     }
     filteredRef.current = out;
     return prefs.sort ? sortRows(out, columns, prefs.sort.key, prefs.sort.dir) : out;
-  }, [rows, visibleColumns, colFilters, searchText_, prefs.sort, columns, expandable]);
+  }, [rows, visibleColumns, colFilters, searchText_, prefs.sort, columns, expandable, serverMode]);
 
   // Drop selected keys whose rows disappeared from the dataset (e.g. deleted).
+  // SERVER MODE: skipped — `rows` is only the CURRENT PAGE, so garbage-collecting
+  // against it would wipe selections made on other pages while navigating. The
+  // selection therefore persists across page changes (rowKey must be globally
+  // unique); rows deleted server-side linger until "Clear selection".
   useEffect(() => {
-    if (!selectable || selectedKeys.size === 0) return;
+    if (!selectable || selectedKeys.size === 0 || serverMode) return;
     const current = new Set(rows.map(rowKey));
     for (const k of Array.from(selectedKeys)) {
       if (!current.has(k)) setSelectedKeys((prev) => { const n = new Set(prev); n.delete(k); return n; });
@@ -364,7 +551,18 @@ export function DataTable<T>({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, selectable]);
 
-  const hasActiveNarrowing = searchText_.trim() !== '' || Object.values(colFilters).some((f) => (f ?? '').trim() !== '');
+  // Server-mode column filters — committed values come from the parent (the
+  // useServerTable hook); only columns marked `serverFilter: true` participate.
+  const serverFilterableCols = visibleColumns.filter((c) => c.serverFilter === true);
+  const hasServerFilters = !!serverPagination?.onFiltersChange && serverFilterableCols.length > 0;
+  const activeServerFilterCols = serverFilterableCols.filter(
+    (c) => ((serverPagination?.filters ?? {})[c.key] ?? '').trim() !== ''
+  );
+
+  const hasActiveNarrowing =
+    searchText_.trim() !== '' ||
+    Object.values(colFilters).some((f) => (f ?? '').trim() !== '') ||
+    activeServerFilterCols.length > 0;
   const activeFilterCols = visibleColumns.filter((c) => (colFilters[c.key] ?? '').trim() !== '');
 
   /** Explicit width for a column (user-resized or declared by the page), if any. */
@@ -415,8 +613,14 @@ export function DataTable<T>({
   }
 
   function clearNarrowing() {
-    setSearchText_('');
+    updateSearch('');
     setColFilters({});
+    // Server-mode column filters — commit the wipe immediately (no debounce) and
+    // empty the local drafts so the boxes read clean at once.
+    if (hasServerFilters && serverPagination?.onFiltersChange) {
+      setServerFilterDrafts({});
+      serverPagination.onFiltersChange({});
+    }
   }
 
   /* ------------------------------ selection ------------------------------ */
@@ -517,8 +721,35 @@ export function DataTable<T>({
     });
   };
 
-  if (!rows || rows.length === 0) {
-    return <div className="rounded-md border border-border bg-card p-6 text-center text-sm text-muted-foreground">{emptyMessage}</div>;
+  // Truly empty dataset → compact empty state. But when an ACTIVE search or
+  // filter is what emptied the view, keep the FULL card (toolbar with the
+  // search box, header row) and let the body below render the "no rows match"
+  // state with a Clear button — otherwise the whole dataview vanishes and the
+  // user can neither see nor clear the very search that hid it.
+  // AND while a first fetch is still in flight (isFetching), show a loading
+  // state instead of the empty card — under a slow/heavy appliance the empty
+  // state would otherwise flash for a few seconds before real data lands.
+  if ((!rows || rows.length === 0) && !hasActiveNarrowing) {
+    // Sole table on the page → stretch the empty state to fill the column too,
+    // so a short/empty list shows a full-height card instead of a small box
+    // with dead space below it.
+    return (
+      <div
+        ref={rootRef}
+        className={clsx(
+          'rounded-md border border-border bg-card p-6 text-center text-sm text-muted-foreground',
+          autoFill && 'flex min-h-[160px] flex-1 items-center justify-center'
+        )}
+      >
+        {isFetching ? (
+          <div className="flex w-full items-center justify-center">
+            <LoadingBar label="Loading…" className="w-full max-w-xs" />
+          </div>
+        ) : (
+          emptyMessage
+        )}
+      </div>
+    );
   }
 
   const sortKey = prefs.sort?.key ?? null;
@@ -526,25 +757,41 @@ export function DataTable<T>({
   return (
     // NOTE: no overflow-hidden here — the toolbar dropdowns are absolutely
     // positioned and must be allowed to extend beyond the card's edges.
-    // Flex column with a viewport-based cap: tall tables scroll INTERNALLY so
-    // the toolbar, status line and (sticky) header rows never leave the screen.
-    // With fillHeight the parent's height is authoritative (no viewport cap);
-    // otherwise tall tables are capped so they scroll internally on normal pages.
-    <div className={clsx('flex flex-col rounded-md border border-border bg-card shadow-sm', fillHeight ? 'h-full' : 'max-h-[calc(100vh-200px)]')}>
+    // Flex column; height strategy:
+    //   • fillHeight (explicit) → parent's height is authoritative,
+    //   • autoFill (sole mounted table AND direct child of <main>) → flex-1
+    //     fills exactly the remaining page column below toolbar/tabs, so list
+    //     pages like Devices use the full viewport with no dead gap at the
+    //     bottom — splitter/multi-table pages never reach this branch,
+    //   • otherwise a viewport-based cap so tall tables scroll INTERNALLY and
+    //     the toolbar, status line and (sticky) header rows stay on screen.
+    <div
+      ref={rootRef}
+      className={clsx(
+        'flex flex-col rounded-md border border-border bg-card shadow-sm',
+        fillHeight ? 'h-full' : autoFill ? 'min-h-0 flex-1' : 'max-h-[calc(100vh-200px)]'
+      )}
+    >
       {/* Toolbar: quick search + filter toggle | column picker + export */}
       <div className="relative flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5" ref={menuRef}>
+        {showSearch && (
         <div className="relative min-w-[180px] flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
           <input
             type="text"
             value={searchText_}
-            onChange={(e) => setSearchText_(e.target.value)}
+            onChange={(e) => updateSearch(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label="Quick search rows"
             className="w-full rounded-md border border-border py-1 pl-7 pr-2 text-xs text-secondary focus:border-focus-ring focus:outline-none"
           />
         </div>
+        )}
 
+        {/* Per-column filters — client-side by default; in server-pagination mode
+            they appear only when the parent wired onFiltersChange (applied on the
+            server, debounced like search). */}
+        {(!serverMode || hasServerFilters) && (
         <button
           type="button"
           onClick={() => setShowFilters((v) => !v)}
@@ -552,17 +799,18 @@ export function DataTable<T>({
           title="Toggle per-column filters"
           className={clsx(
             'flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium',
-            showFilters || activeFilterCols.length > 0
+            showFilters || activeFilterCols.length > 0 || activeServerFilterCols.length > 0
               ? 'border-focus-ring bg-muted text-foreground'
               : 'border-border text-secondary hover:bg-background'
           )}
         >
           <Filter className="h-3.5 w-3.5" />
           Filter
-          {activeFilterCols.length > 0 && (
-            <span className="rounded-full bg-primary-hover px-1.5 text-[10px] font-semibold leading-4 text-white">{activeFilterCols.length}</span>
+          {(activeFilterCols.length + activeServerFilterCols.length) > 0 && (
+            <span className="rounded-full bg-primary-hover px-1.5 text-[10px] font-semibold leading-4 text-white">{activeFilterCols.length + activeServerFilterCols.length}</span>
           )}
         </button>
+        )}
 
         {autoRefresh && (
           <button
@@ -617,7 +865,7 @@ export function DataTable<T>({
               // clipped by anything with overflow hidden.
               <div className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-border bg-card p-1 shadow-lg">
                 <p className="px-1.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-faint">
-                  Export {viewRows.length} row{viewRows.length === 1 ? '' : 's'} (current view)
+                  Export {viewRows.length} row{viewRows.length === 1 ? '' : 's'} ({serverMode ? 'this page only' : 'current view'})
                 </p>
                 <button type="button" onClick={() => handleExport('csv')} className="block w-full rounded px-1.5 py-1 text-left text-sm text-secondary hover:bg-background">
                   CSV
@@ -671,16 +919,25 @@ export function DataTable<T>({
         )}
       </div>
 
-      {/* Status line: row count + active filter chips (only when narrowing) */}
+      {/* Fetch-in-flight strip — keeps page changes from reading as "no data";
+          role=status announces the refresh to screen readers (sr-only text). */}
+      {isFetching && (
+        <div role="status" className="h-0.5 shrink-0 animate-pulse bg-primary">
+          <span className="sr-only">Refreshing…</span>
+        </div>
+      )}
+
+      {/* Status line: row count + active filter chips (only when narrowing). In
+          server-pagination mode the denominator is the FILTERED TOTAL, not this page. */}
       {hasActiveNarrowing && (
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-background/60 px-3 py-1 text-xs text-muted-foreground">
           <span>
-            {viewRows.length} of {rows.length} rows
+            {viewRows.length} of {(serverMode ? serverPagination.total : rows.length).toLocaleString()} rows
           </span>
           {searchText_.trim() !== '' && (
             <button
               type="button"
-              onClick={() => setSearchText_('')}
+              onClick={() => updateSearch('')}
               className="flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-secondary hover:bg-muted"
             >
               search: “{searchText_.trim()}” <X className="h-3 w-3" />
@@ -694,6 +951,16 @@ export function DataTable<T>({
               className="flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-secondary hover:bg-muted"
             >
               {col.header}: “{(colFilters[col.key] ?? '').trim()}” <X className="h-3 w-3" />
+            </button>
+          ))}
+          {activeServerFilterCols.map((col) => (
+            <button
+              key={col.key}
+              type="button"
+              onClick={() => updateServerFilter(col.key, '')}
+              className="flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-secondary hover:bg-muted"
+            >
+              {col.header}: “{(serverPagination?.filters ?? {})[col.key]?.trim()}” <X className="h-3 w-3" />
             </button>
           ))}
           <button type="button" onClick={clearNarrowing} className="ml-auto font-medium text-muted-foreground underline-offset-2 hover:text-secondary hover:underline">
@@ -736,8 +1003,9 @@ export function DataTable<T>({
         </div>
       ) : (
         // The ONLY scroll container of the card — header rows below are sticky
-        // inside it, so they stay visible while the body scrolls.
-        <div className="min-h-0 flex-1 overflow-auto">
+        // inside it, so they stay visible while the body scrolls. Dimmed (not
+        // hidden) while a server refetch is in flight.
+        <div className={clsx('min-h-0 flex-1 overflow-auto transition-opacity duration-150', isFetching && 'opacity-60')}>
         <table className="min-w-full table-fixed text-sm">
           {/* Only columns with an explicit width (resized or declared) are pinned;
               the rest share the remaining space, so the table fits its container
@@ -770,8 +1038,14 @@ export function DataTable<T>({
                   </th>
                 )}
               {visibleColumns.map((col) => {
-                const sortable = col.sortable !== false;
-                const active = sortKey === col.key && prefs.sort ? prefs.sort.dir : null;
+                // Client mode: always sortable (unless the page opts out). Server
+                // mode: only when the parent wired onSortChange — otherwise sorting
+                // one page client-side would be misleading.
+                const serverSortable = !serverMode || !!serverPagination?.onSortChange;
+                const sortable = col.sortable !== false && serverSortable;
+                const active = serverMode
+                  ? (serverPagination?.sort?.key === col.key ? serverPagination.sort.dir : null)
+                  : (sortKey === col.key && prefs.sort ? prefs.sort.dir : null);
                 return (
                   <th
                     key={col.key}
@@ -784,7 +1058,25 @@ export function DataTable<T>({
                     className="sticky top-0 z-10 select-none border-b border-r border-border bg-background px-4 py-2 text-left font-semibold text-secondary last:border-r-0"
                   >
                     {sortable ? (
-                      <button type="button" onClick={() => cycleSort(col.key)} className="group flex w-full items-center gap-1.5 text-left">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (serverMode && serverPagination?.onSortChange) {
+                            // Same 3-state cycle as client mode: none → asc → desc → off.
+                            const cur = serverPagination.sort;
+                            serverPagination.onSortChange(
+                              !cur || cur.key !== col.key
+                                ? { key: col.key, dir: 'asc' }
+                                : cur.dir === 'asc'
+                                  ? { key: col.key, dir: 'desc' }
+                                  : null
+                            );
+                          } else {
+                            cycleSort(col.key);
+                          }
+                        }}
+                        className="group flex w-full items-center gap-1.5 text-left"
+                      >
                         <span className="truncate">{col.header}</span>
                         <span aria-hidden="true" className={clsx('text-[10px] leading-none', active ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
                           {active === 'asc' ? '▲' : active === 'desc' ? '▼' : '↕'}
@@ -811,7 +1103,7 @@ export function DataTable<T>({
                 );
               })}
             </tr>
-              {showFilters && (
+              {showFilters && !serverMode && (
                 <tr className="bg-card">
                   {/* top-[37px] = header row height (py-2 + 20px line-height +
                       1px border) — keeps the filter inputs pinned directly
@@ -827,6 +1119,30 @@ export function DataTable<T>({
                           onChange={(e) => setColFilters((f) => ({ ...f, [col.key]: e.target.value }))}
                           placeholder={`Filter ${col.header.toLowerCase()}`}
                           aria-label={`Filter by ${col.header}`}
+                          className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                        />
+                      ) : (
+                        <span />
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              )}
+              {/* Server-mode filter row — same sticky placement; only columns the
+                  page marked `serverFilter` get an input, values commit to the API. */}
+              {showFilters && hasServerFilters && (
+                <tr className="bg-card">
+                  {expandable && <td className="sticky top-[37px] z-10 border-b border-r border-border bg-card" />}
+                  {selectable && <td className="sticky top-[37px] z-10 border-b border-r border-border bg-card" />}
+                  {visibleColumns.map((col) => (
+                    <td key={col.key} className="sticky top-[37px] z-10 border-b border-r border-border bg-card px-2 py-1 last:border-r-0">
+                      {col.serverFilter === true ? (
+                        <input
+                          type="text"
+                          value={serverFilterDrafts[col.key] ?? ''}
+                          onChange={(e) => updateServerFilter(col.key, e.target.value)}
+                          placeholder={`Filter ${col.header.toLowerCase()}`}
+                          aria-label={`Filter by ${col.header} (applied on the server)`}
                           className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                         />
                       ) : (
@@ -853,7 +1169,8 @@ export function DataTable<T>({
               return (
                 <Fragment key={key}>
                   <tr
-                    className={clsx('hover:bg-background', selectable && selectedKeys.has(key) && 'bg-info/40', rowClassName?.(row))}
+                    className={clsx('hover:bg-background', selectable && selectedKeys.has(key) && 'bg-info/40', rowClassName?.(row), onRowClick && 'cursor-pointer')}
+                    onClick={onRowClick ? () => onRowClick(row) : undefined}
                     onMouseEnter={() => onRowHover?.(row)}
                   >
                     {expandable && (
@@ -867,6 +1184,7 @@ export function DataTable<T>({
                               return next;
                             })}
                             aria-expanded={expanded}
+                            aria-label={expanded ? 'Collapse row' : `Expand row — ${children.length} item${children.length === 1 ? '' : 's'}`}
                             title={expanded ? 'Collapse' : `Show ${children.length} item${children.length === 1 ? '' : 's'}`}
                             className="flex h-6 w-6 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
                           >
@@ -914,6 +1232,58 @@ export function DataTable<T>({
         </table>
         </div>
       )}
+
+      {/* Pager footer — server-pagination mode only. Rendered on TOTAL (not page
+          length) so an out-of-range/empty page still shows where the user is. */}
+      {serverPagination && serverPagination.total > 0 && (() => {
+        const allMode = serverPagination.pageSize === 0; // "All" — one unpaginated response
+        const totalPages = Math.max(1, Math.ceil(serverPagination.total / Math.max(1, serverPagination.pageSize)));
+        const start = allMode ? 1 : (serverPagination.page - 1) * serverPagination.pageSize + 1;
+        const end = allMode ? serverPagination.total : Math.min(serverPagination.total, serverPagination.page * serverPagination.pageSize);
+        return (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
+            {/* aria-live: page changes announce the new range to screen readers. */}
+            <span aria-live="polite">
+              Showing {start.toLocaleString()}–{end.toLocaleString()} of {serverPagination.total.toLocaleString()}
+            </span>
+            <div className="flex items-center gap-2">
+              {serverPagination.onPageSizeChange && (
+                <select
+                  value={serverPagination.pageSize}
+                  onChange={(e) => serverPagination.onPageSizeChange?.(Number(e.target.value))}
+                  aria-label="Rows per page"
+                  className="rounded-md border border-border bg-background px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                >
+                  {(serverPagination.pageSizeOptions ?? [...tablePageSizeOptions, ALL_PAGES]).map((n) => (
+                    <option key={n} value={n}>{n === 0 ? 'All' : n}</option>
+                  ))}
+                </select>
+              )}
+              {!allMode && (<>
+                <button
+                  type="button"
+                  disabled={serverPagination.page <= 1}
+                  onClick={() => serverPagination.onPageChange(serverPagination.page - 1)}
+                  aria-label="Previous page"
+                  className="flex h-6 w-6 items-center justify-center rounded border border-border text-secondary hover:bg-background disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span>{serverPagination.page} / {totalPages.toLocaleString()}</span>
+                <button
+                  type="button"
+                  disabled={serverPagination.page >= totalPages}
+                  onClick={() => serverPagination.onPageChange(serverPagination.page + 1)}
+                  aria-label="Next page"
+                  className="flex h-6 w-6 items-center justify-center rounded border border-border text-secondary hover:bg-background disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </>)}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

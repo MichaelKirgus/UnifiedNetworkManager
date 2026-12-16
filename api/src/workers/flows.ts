@@ -1,6 +1,8 @@
-import { pool } from '../db';
+import {pool, poolTelemetry} from '../db';
 import { getEffectiveSettingValue, getEffectiveValues } from '../systemSettings';
 import { lookupGeoIp } from '../utils/geoIp';
+import { resolveInternalCountry } from '../utils/flowCountry';
+import { resolveHostnames } from '../utils/reverseDns';
 import {
   classifyIp,
   ipv4CidrToNetMask,
@@ -128,12 +130,15 @@ interface EnrichmentMap {
   /** IPv4 CIDR entries from the networks inventory (longest-prefix match). */
   cidrs: NetworkEntry[];
   /** Per-IP hostnames from the live hosts inventory — identifies WHICH host on a
-   *  device an IP belongs to (e.g. container "torserver01" on KIRGUSBANDE), not
+   *  device an IP belongs to (e.g. a container on the TrueNAS host), not
    *  just which device. Newest lastSeenAt wins per ip. */
   hostnames: Map<string, string>;
+  /** deviceId → assigned site's ISO-3166 alpha-2 country (only sites that have
+   *  one set). Used to attribute INTERNAL endpoints to their site's country. */
+  siteCountries: Map<string, string>;
 }
 
-let enrichment: EnrichmentMap = { exact: new Map(), cidrs: [], hostnames: new Map() };
+let enrichment: EnrichmentMap = { exact: new Map(), cidrs: [], hostnames: new Map(), siteCountries: new Map() };
 let lastEnrichmentRefresh = 0;
 
 /**
@@ -146,7 +151,7 @@ async function refreshEnrichment(): Promise<void> {
   if (now - lastEnrichmentRefresh < 60_000) return;
 
   try {
-    const [hosts, deviceIps, devices, networks] = await Promise.all([
+    const [hosts, deviceIps, devices, networks, siteRows] = await Promise.all([
       // Hostname + deviceId in one pass — the hostname is what identifies the
       // actual host behind an IP (container/VM name from the docker plugin,
       // DHCP/WLAN lease names from routers).
@@ -160,6 +165,11 @@ async function refreshEnrichment(): Promise<void> {
       ),
       pool.query(
         `SELECT ip, prefix, version, name, "vlanId", "deviceId" FROM networks WHERE ip <> '' AND prefix IS NOT NULL`
+      ),
+      // Site countries for INTERNAL endpoint attribution: device → its site's
+      // country (devices.siteId). Only sites with a country set contribute.
+      pool.query(
+        `SELECT d.id AS "deviceId", s.country FROM devices d JOIN sites s ON s.id = d."siteId" WHERE s.country IS NOT NULL AND s.country <> ''`
       ),
     ]);
 
@@ -192,12 +202,23 @@ async function refreshEnrichment(): Promise<void> {
       });
     }
 
-    enrichment = { exact, cidrs, hostnames };
+    // Device → site country (a device belongs to exactly one site).
+    const siteCountries = new Map<string, string>();
+    for (const r of siteRows.rows) {
+      siteCountries.set(String(r.deviceId), String(r.country));
+    }
+
+    enrichment = { exact, cidrs, hostnames, siteCountries };
     lastEnrichmentRefresh = now;
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn('[flows] enrichment refresh failed:', (err as Error).message);
   }
+}
+
+/** rDNS scope gate — 'all' covers every endpoint; otherwise only internet-classified ones. */
+function scopeAllOrInternet(scopeAll: boolean, cls: string): boolean {
+  return scopeAll || cls === 'internet';
 }
 
 /** Load the configured internal/external range lists (settings, cached). */
@@ -220,7 +241,24 @@ async function loadRangeLists(): Promise<RangeLists> {
 const DRAIN_INTERVAL_MS = 1_000;
 const INSERT_BATCH_SIZE = 5_000;
 
+let drainInFlight = false;
+
+/**
+ * One drain at a time — when the DB is slow, timer beats are skipped instead
+ * of stacking parallel insert storms against the pool (each beat can carry up
+ * to INSERT_BATCH_SIZE rows).
+ */
 async function drainQueue(): Promise<void> {
+  if (drainInFlight) return;
+  drainInFlight = true;
+  try {
+    await drainQueueOnce();
+  } finally {
+    drainInFlight = false;
+  }
+}
+
+async function drainQueueOnce(): Promise<void> {
   if (queue.length === 0) return;
 
   const rawBatch = queue.splice(0, Math.min(queue.length, INSERT_BATCH_SIZE));
@@ -273,7 +311,7 @@ async function drainQueue(): Promise<void> {
     });
 
     try {
-      await pool.query(
+      await poolTelemetry.query(
         `INSERT INTO flow_micro (ts, "collectorId", "srcIp", "dstIp", proto, bytes, packets, "sampleCount", "sampleRate", "srcPort", "dstPort", "agentIp", "agentCount")
          VALUES ${values.join(', ')}
          ON CONFLICT (ts, "srcIp", "dstIp", proto, "collectorId") DO UPDATE SET
@@ -315,7 +353,26 @@ const ROLLUP_5M_INTERVAL_MS = 5 * 60_000;
 let lastRolled5mBucketMs = Math.floor(Date.now() / 300_000) * 300_000;
 const ROLLUP_MAX_CATCHUP_MS = 24 * 3600_000; // never roll more than a day at once
 
+let rollup5mInFlight = false;
+
+/**
+ * One rollup at a time. A slow tick (rDNS batch, big catch-up) would otherwise
+ * overlap the next timer beat: both read the same cursor and re-roll the same
+ * window. The upserts below are idempotent, so an overlap can no longer
+ * double-count — but it still wastes a full enrichment + aggregate pass, so
+ * skip it.
+ */
 async function rollupTo5m(): Promise<void> {
+  if (rollup5mInFlight) return;
+  rollup5mInFlight = true;
+  try {
+    await rollupTo5mOnce();
+  } finally {
+    rollup5mInFlight = false;
+  }
+}
+
+async function rollupTo5mOnce(): Promise<void> {
   await refreshEnrichment();
 
   const nowBucketMs = Math.floor(Date.now() / 300_000) * 300_000;
@@ -324,7 +381,7 @@ async function rollupTo5m(): Promise<void> {
   const fromMs = Math.max(lastRolled5mBucketMs, nowBucketMs - ROLLUP_MAX_CATCHUP_MS);
   // Grouped per EXPORTER (agentIp) as well — the JS pass below keeps only the
   // best observation per tuple (multi-exporter dedup, see db.ts comment).
-  const rows = await pool.query(
+  const rows = await poolTelemetry.query(
     `SELECT date_trunc('minute', ts) AS minute, "srcIp", "dstIp", proto,
             COALESCE("agentIp", '') AS agent_ip,
             SUM(bytes)::bigint AS bytes, SUM(packets)::bigint AS packets,
@@ -408,6 +465,8 @@ async function rollupTo5m(): Promise<void> {
 
   // Load the configured range lists once per tick (settings are cached).
   const ranges = await loadRangeLists();
+  // Default country for INTERNAL endpoints without a site country (setting).
+  const localDefault = String((await getEffectiveValues()).localTrafficCountry ?? '');
 
   interface RollupRow {
     bucket: string; srcIp: string; dstIp: string; proto: number; bytes: number; packets: number; estBytes: number;
@@ -416,6 +475,9 @@ async function rollupTo5m(): Promise<void> {
     srcDeviceId: string | null; dstDeviceId: string | null; srcClass: string; dstClass: string;
     srcNetworkName: string | null; dstNetworkName: string | null; srcVlanId: number | null; dstVlanId: number | null;
     srcHostname: string | null; dstHostname: string | null;
+    /** Where the stored hostname came from — 'inventory' (hosts table) or
+     *  'reverse-dns' (PTR via utils/reverseDns.ts); NULL when no name known. */
+    srcHostnameSource: string | null; dstHostnameSource: string | null;
     /** Stored GeoIP country (ISO-3166 alpha-2) — enables the /flows/internet
      *  country aggregation without per-request lookups. */
     srcCountryCode: string | null; dstCountryCode: string | null;
@@ -449,6 +511,15 @@ async function rollupTo5m(): Promise<void> {
       src.cls === 'internet' ? lookupGeoIp(a.srcIp) : Promise.resolve(null),
       dst.cls === 'internet' ? lookupGeoIp(a.dstIp) : Promise.resolve(null),
     ]);
+    // INTERNAL endpoints are not GeoIP-resolvable — attribute them explicitly:
+    // the device's site country first, then the localTrafficCountry default
+    // (devices without a site / discovered hosts). Unknown endpoints stay null.
+    const srcCountry =
+      srcGeo?.countryCode ??
+      (src.cls === 'internal' ? resolveInternalCountry(src.deviceId, enrichment.siteCountries, localDefault) : null);
+    const dstCountry =
+      dstGeo?.countryCode ??
+      (dst.cls === 'internal' ? resolveInternalCountry(dst.deviceId, enrichment.siteCountries, localDefault) : null);
     // estBytes: reported bytes × sampling rate, capped at int8.
     aggRows.push({
       bucket: a.bucket, srcIp: a.srcIp, dstIp: a.dstIp, proto: a.proto, bytes: best!.bytes, packets: best!.packets,
@@ -462,30 +533,79 @@ async function rollupTo5m(): Promise<void> {
       srcNetworkName: srcNet?.name ?? null, dstNetworkName: dstNet?.name ?? null,
       srcVlanId: srcNet?.vlanId ?? null, dstVlanId: dstNet?.vlanId ?? null,
       // Which host on the device — container/VM name or DHCP lease hostname.
+      // rDNS fills the gaps below; inventory names always win (source tag).
       srcHostname: enrichment.hostnames.get(a.srcIp) ?? null, dstHostname: enrichment.hostnames.get(a.dstIp) ?? null,
-      srcCountryCode: srcGeo?.countryCode ?? null, dstCountryCode: dstGeo?.countryCode ?? null,
+      srcHostnameSource: enrichment.hostnames.has(a.srcIp) ? 'inventory' : null,
+      dstHostnameSource: enrichment.hostnames.has(a.dstIp) ? 'inventory' : null,
+      srcCountryCode: srcCountry, dstCountryCode: dstCountry,
     });
+  }
+
+  // Reverse-DNS gap-fill — endpoints WITHOUT an inventory hostname get a PTR
+  // lookup per the rdns* settings (scope external|all). Results persist in
+  // reverse_dns_cache keyed by ADDRESS, so each distinct IP is resolved once
+  // per TTL no matter how many tuples reference it; the batch limit bounds
+  // live lookups this tick (the backfill worker drains any remainder).
+  const rdnsValues = await getEffectiveValues();
+  if (rdnsValues.rdnsEnabled === true) {
+    const scopeAll = String(rdnsValues.rdnsScope ?? 'external') === 'all';
+    const candidates: string[] = [];
+    for (const r of aggRows) {
+      if (!r.srcHostname && (scopeAll || r.srcClass === 'internet')) candidates.push(r.srcIp);
+      if (!r.dstHostname && (scopeAll || r.dstClass === 'internet')) candidates.push(r.dstIp);
+    }
+    if (candidates.length > 0) {
+      const budget = Number(rdnsValues.rdnsBatchLimit) || 200;
+      try {
+        const names = await resolveHostnames(candidates, budget);
+        for (const r of aggRows) {
+          if (!r.srcHostname && scopeAllOrInternet(scopeAll, r.srcClass)) {
+            const h = names.get(r.srcIp);
+            if (h) { r.srcHostname = h; r.srcHostnameSource = 'reverse-dns'; }
+          }
+          if (!r.dstHostname && scopeAllOrInternet(scopeAll, r.dstClass)) {
+            const h = names.get(r.dstIp);
+            if (h) { r.dstHostname = h; r.dstHostnameSource = 'reverse-dns'; }
+          }
+        }
+      } catch (err) {
+        // Enrichment must never break the rollup — log and move on.
+        console.warn('[flows] reverse-DNS enrichment failed:', (err as Error).message);
+      }
+    }
   }
 
   // Chunk the INSERT — Postgres caps bind parameters at 65535 (int16) per
   // statement; a busy catch-up window can easily exceed that. 2_500 rows ×
   // 23 params = 57.5k, safely under the limit (same pattern as drainQueue).
+  // Every chunk of ONE rollup runs inside a single transaction: a failure
+  // mid-window rolls back every chunk of this pass, so the next tick's retry
+  // can never re-upsert chunks that already landed and double-count them.
   const ROLLUP_INSERT_CHUNK_ROWS = 2_500;
-  for (let i = 0; i < aggRows.length; i += ROLLUP_INSERT_CHUNK_ROWS) {
-    const chunk = aggRows.slice(i, i + ROLLUP_INSERT_CHUNK_ROWS);
-    const params: unknown[] = [];
-    let p = 1;
-    const values = chunk.map((r) => {
-      params.push(r.bucket, r.srcIp, r.dstIp, r.proto, r.bytes, r.packets, r.estBytes, r.srcPort, r.dstPort, r.agentIp ?? null, Math.max(0, r.agentCount | 0), r.srcDeviceId, r.dstDeviceId, r.srcClass, r.dstClass, r.srcNetworkName, r.dstNetworkName, r.srcVlanId, r.dstVlanId, r.srcHostname, r.dstHostname, r.srcCountryCode ?? null, r.dstCountryCode ?? null);
-      return `($${p++}, $${p++}::inet, $${p++}::inet, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++})`;
-    });
-    await pool.query(
-      `INSERT INTO flow_agg_5m (bucket, "srcIp", "dstIp", proto, bytes, packets, "estBytes", "srcPort", "dstPort", "agentIp", "agentCount", "srcDeviceId", "dstDeviceId", "srcClass", "dstClass", "srcNetworkName", "dstNetworkName", "srcVlanId", "dstVlanId", "srcHostname", "dstHostname", "srcCountryCode", "dstCountryCode")
+  const insertClient = await poolTelemetry.connect();
+  try {
+    await insertClient.query('BEGIN');
+    for (let i = 0; i < aggRows.length; i += ROLLUP_INSERT_CHUNK_ROWS) {
+      const chunk = aggRows.slice(i, i + ROLLUP_INSERT_CHUNK_ROWS);
+      const params: unknown[] = [];
+      let p = 1;
+      const values = chunk.map((r) => {
+        params.push(r.bucket, r.srcIp, r.dstIp, r.proto, r.bytes, r.packets, r.estBytes, r.srcPort, r.dstPort, r.agentIp ?? null, Math.max(0, r.agentCount | 0), r.srcDeviceId, r.dstDeviceId, r.srcClass, r.dstClass, r.srcNetworkName, r.dstNetworkName, r.srcVlanId, r.dstVlanId, r.srcHostname, r.dstHostname, r.srcHostnameSource ?? null, r.dstHostnameSource ?? null, r.srcCountryCode ?? null, r.dstCountryCode ?? null);
+        return `($${p++}, $${p++}::inet, $${p++}::inet, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++})`;
+      });
+      await insertClient.query(
+        `INSERT INTO flow_agg_5m (bucket, "srcIp", "dstIp", proto, bytes, packets, "estBytes", "srcPort", "dstPort", "agentIp", "agentCount", "srcDeviceId", "dstDeviceId", "srcClass", "dstClass", "srcNetworkName", "dstNetworkName", "srcVlanId", "dstVlanId", "srcHostname", "dstHostname", "srcHostnameSource", "dstHostnameSource", "srcCountryCode", "dstCountryCode")
        VALUES ${values.join(', ')}
        ON CONFLICT (bucket, "srcIp", "dstIp", proto) DO UPDATE SET
-         bytes = flow_agg_5m.bytes + EXCLUDED.bytes,
-         packets = flow_agg_5m.packets + EXCLUDED.packets,
-         "estBytes" = flow_agg_5m."estBytes" + EXCLUDED."estBytes",
+         -- Idempotent recompute, not an increment: a rolled bucket is a pure
+         -- function of flow_micro at roll time and the cursor keeps windows
+         -- disjoint, so a conflict means the SAME window was re-rolled.
+         -- Replacing the counters with the fresh totals stays exact; adding
+         -- them would double-count the overlap. (Micro rows that land after
+         -- the cursor passed are not rolled — unchanged from before.)
+         bytes = EXCLUDED.bytes,
+         packets = EXCLUDED.packets,
+         "estBytes" = EXCLUDED."estBytes",
          -- Representative ports: keep the highest seen across ticks.
          "srcPort" = GREATEST(flow_agg_5m."srcPort", EXCLUDED."srcPort"),
          "dstPort" = GREATEST(flow_agg_5m."dstPort", EXCLUDED."dstPort"),
@@ -499,15 +619,32 @@ async function rollupTo5m(): Promise<void> {
          "dstNetworkName" = COALESCE(EXCLUDED."dstNetworkName", flow_agg_5m."dstNetworkName"),
          "srcVlanId" = COALESCE(EXCLUDED."srcVlanId", flow_agg_5m."srcVlanId"),
          "dstVlanId" = COALESCE(EXCLUDED."dstVlanId", flow_agg_5m."dstVlanId"),
-         -- Hostnames: fill gaps, never overwrite known values.
+         -- Hostnames: fill gaps, never overwrite known values; the source tag
+         -- travels with the name (inventory beats reverse-dns on conflict).
          "srcHostname" = COALESCE(EXCLUDED."srcHostname", flow_agg_5m."srcHostname"),
          "dstHostname" = COALESCE(EXCLUDED."dstHostname", flow_agg_5m."dstHostname"),
+         "srcHostnameSource" = CASE WHEN EXCLUDED."srcHostname" IS NOT NULL AND (flow_agg_5m."srcHostname" IS NULL OR EXCLUDED."srcHostnameSource" = 'inventory') THEN EXCLUDED."srcHostnameSource"
+                                    ELSE flow_agg_5m."srcHostnameSource" END,
+         "dstHostnameSource" = CASE WHEN EXCLUDED."dstHostname" IS NOT NULL AND (flow_agg_5m."dstHostname" IS NULL OR EXCLUDED."dstHostnameSource" = 'inventory') THEN EXCLUDED."dstHostnameSource"
+                                    ELSE flow_agg_5m."dstHostnameSource" END,
          -- Stored GeoIP country: fill gaps, never overwrite known values.
          "srcCountryCode" = COALESCE(EXCLUDED."srcCountryCode", flow_agg_5m."srcCountryCode"),
          "dstCountryCode" = COALESCE(EXCLUDED."dstCountryCode", flow_agg_5m."dstCountryCode")`,
-      params
-    );
+        params
+      );
+    }
+    await insertClient.query('COMMIT');
+  } catch (err) {
+    try {
+      await insertClient.query('ROLLBACK');
+    } catch {
+      // The connection is already gone — release() below still has to run.
+    }
+    throw err;
+  } finally {
+    insertClient.release();
   }
+
 
   lastRolled5mBucketMs = nowBucketMs;
   rollup5mLastError = null; // window settled — clear any earlier failure
@@ -522,13 +659,26 @@ const ROLLUP_1H_INTERVAL_MS = 60 * 60_000;
 let lastRolled1hBucketMs = Math.floor(Date.now() / 3600_000) * 3600_000;
 const ROLLUP_1H_MAX_CATCHUP_MS = 72 * 3600_000; // never roll more than 3 days at once
 
+let rollup1hInFlight = false;
+
+/** Same overlap rationale as the 5-min tier — see rollupTo5m. */
 async function rollupTo1h(): Promise<void> {
+  if (rollup1hInFlight) return;
+  rollup1hInFlight = true;
+  try {
+    await rollupTo1hOnce();
+  } finally {
+    rollup1hInFlight = false;
+  }
+}
+
+async function rollupTo1hOnce(): Promise<void> {
   const nowBucketMs = Math.floor(Date.now() / 3600_000) * 3600_000;
   if (nowBucketMs <= lastRolled1hBucketMs) return; // nothing new yet
 
   const fromMs = Math.max(lastRolled1hBucketMs, nowBucketMs - ROLLUP_1H_MAX_CATCHUP_MS);
-  const res = await pool.query(
-     `INSERT INTO flow_agg_1h (bucket, "srcIp", "dstIp", proto, bytes, packets, "estBytes", "srcPort", "dstPort", "agentIp", "agentCount", "srcDeviceId", "dstDeviceId", "srcClass", "dstClass", "srcNetworkName", "dstNetworkName", "srcVlanId", "dstVlanId", "srcHostname", "dstHostname", "srcCountryCode", "dstCountryCode")
+  const res = await poolTelemetry.query(
+     `INSERT INTO flow_agg_1h (bucket, "srcIp", "dstIp", proto, bytes, packets, "estBytes", "srcPort", "dstPort", "agentIp", "agentCount", "srcDeviceId", "dstDeviceId", "srcClass", "dstClass", "srcNetworkName", "dstNetworkName", "srcVlanId", "dstVlanId", "srcHostname", "dstHostname", "srcHostnameSource", "dstHostnameSource", "srcCountryCode", "dstCountryCode")
      SELECT date_trunc('hour', bucket), "srcIp", "dstIp", proto,
             SUM(bytes)::bigint, SUM(packets)::bigint, SUM("estBytes")::bigint,
             MAX("srcPort"), MAX("dstPort"),
@@ -546,6 +696,10 @@ async function rollupTo1h(): Promise<void> {
             MAX("srcNetworkName"), MAX("dstNetworkName"),
             MAX("srcVlanId"), MAX("dstVlanId"),
             MAX("srcHostname"), MAX("dstHostname"),
+            -- Hostname source: an inventory name anywhere in the hour wins
+            -- (it is authoritative); otherwise carry the PTR tag if present.
+            CASE WHEN BOOL_OR("srcHostnameSource" = 'inventory') THEN 'inventory' ELSE MAX("srcHostnameSource") END,
+            CASE WHEN BOOL_OR("dstHostnameSource" = 'inventory') THEN 'inventory' ELSE MAX("dstHostnameSource") END,
             -- Stored GeoIP country: an IP's country is stable within an hour —
             -- MAX ignores NULLs, so a partially-filled hour still carries the code.
             MAX("srcCountryCode"), MAX("dstCountryCode")
@@ -553,9 +707,12 @@ async function rollupTo1h(): Promise<void> {
      WHERE bucket >= $1 AND bucket < $2
      GROUP BY 1, 2, 3, 4
      ON CONFLICT (bucket, "srcIp", "dstIp", proto) DO UPDATE SET
-       bytes = flow_agg_1h.bytes + EXCLUDED.bytes,
-       packets = flow_agg_1h.packets + EXCLUDED.packets,
-       "estBytes" = flow_agg_1h."estBytes" + EXCLUDED."estBytes",
+       -- Idempotent recompute (same rationale as the 5-min tier): a conflict
+       -- means this hour window was rolled twice; replacing with the fresh SUM
+       -- over flow_agg_5m stays exact, adding would double-count.
+       bytes = EXCLUDED.bytes,
+       packets = EXCLUDED.packets,
+       "estBytes" = EXCLUDED."estBytes",
        -- Representative ports: keep the highest seen across ticks.
        "srcPort" = GREATEST(flow_agg_1h."srcPort", EXCLUDED."srcPort"),
        "dstPort" = GREATEST(flow_agg_1h."dstPort", EXCLUDED."dstPort"),
@@ -568,9 +725,14 @@ async function rollupTo1h(): Promise<void> {
        "dstNetworkName" = COALESCE(flow_agg_1h."dstNetworkName", EXCLUDED."dstNetworkName"),
        "srcVlanId" = COALESCE(flow_agg_1h."srcVlanId", EXCLUDED."srcVlanId"),
        "dstVlanId" = COALESCE(flow_agg_1h."dstVlanId", EXCLUDED."dstVlanId"),
-       -- Hostnames: prefer what is already stored.
+       -- Hostnames: prefer what is already stored; the source tag follows the
+       -- same rule (inventory beats reverse-dns when both appear).
        "srcHostname" = COALESCE(flow_agg_1h."srcHostname", EXCLUDED."srcHostname"),
        "dstHostname" = COALESCE(flow_agg_1h."dstHostname", EXCLUDED."dstHostname"),
+       "srcHostnameSource" = CASE WHEN flow_agg_1h."srcHostname" IS NOT NULL AND (EXCLUDED."srcHostname" IS NULL OR flow_agg_1h."srcHostnameSource" = 'inventory') THEN flow_agg_1h."srcHostnameSource"
+                                  ELSE EXCLUDED."srcHostnameSource" END,
+       "dstHostnameSource" = CASE WHEN flow_agg_1h."dstHostname" IS NOT NULL AND (EXCLUDED."dstHostname" IS NULL OR flow_agg_1h."dstHostnameSource" = 'inventory') THEN flow_agg_1h."dstHostnameSource"
+                                  ELSE EXCLUDED."dstHostnameSource" END,
        -- Stored GeoIP country: fill gaps, never overwrite known values.
        "srcCountryCode" = COALESCE(EXCLUDED."srcCountryCode", flow_agg_1h."srcCountryCode"),
        "dstCountryCode" = COALESCE(EXCLUDED."dstCountryCode", flow_agg_1h."dstCountryCode")`,
@@ -603,7 +765,20 @@ function isoWeekBounds(weekStart: Date): { from: string; to: string } {
   return { from, to };
 }
 
+let partitionInFlight = false;
+
+/** One maintenance pass at a time — the DDL is slow and stacked passes only contend. */
 async function ensureFlowPartitions(): Promise<void> {
+  if (partitionInFlight) return;
+  partitionInFlight = true;
+  try {
+    await ensureFlowPartitionsOnce();
+  } finally {
+    partitionInFlight = false;
+  }
+}
+
+async function ensureFlowPartitionsOnce(): Promise<void> {
   const now = new Date();
   const currentWeek = startOfWeek(now);
 
@@ -618,7 +793,7 @@ async function ensureFlowPartitions(): Promise<void> {
       ['flow_agg_1h', 'bucket'],
     ] as const) {
       // DDL does not support bind parameters — inline the internally-generated ISO strings.
-      await pool.query(
+      await poolTelemetry.query(
         `CREATE TABLE IF NOT EXISTS ${table}${suffix} PARTITION OF ${table} FOR VALUES FROM ('${from}') TO ('${to}')`
       );
     }
@@ -636,7 +811,7 @@ async function ensureFlowPartitions(): Promise<void> {
   ] as const) {
     const cutoff = new Date(Date.now() - days * 86_400_000);
     // Find child partitions whose upper bound is fully before the cutoff.
-    const found = await pool.query(
+    const found = await poolTelemetry.query(
       `SELECT c.relname AS name, (regexp_match(c.relname, '_([0-9]{8})$'))[1] AS week_start
        FROM pg_inherits i
        JOIN pg_class p ON p.oid = i.inhparent
@@ -650,13 +825,76 @@ async function ensureFlowPartitions(): Promise<void> {
       const start = new Date(`${String(r.week_start).slice(0, 4)}-${String(r.week_start).slice(4, 6)}-${String(r.week_start).slice(6, 8)}T00:00:00.000Z`);
       const end = new Date(start.getTime() + 7 * 86_400_000);
       if (end <= cutoff) {
-        await pool.query(`DROP TABLE IF EXISTS ${table}_${r.week_start}`);
+        await poolTelemetry.query(`DROP TABLE IF EXISTS ${table}_${r.week_start}`);
         // eslint-disable-next-line no-console
         console.log(`[flows] dropped expired partition ${table}_${r.week_start} (${col} retention ${days}d)`);
       }
     }
   }
   partitionLastError = null; // pass completed — clear any earlier failure
+}
+
+// ── Backfill: internal country attribution for pre-feature rows ─────────────
+
+const BACKFILL_INTERNAL_INTERVAL_MS = 60_000;
+// Distinct IPs handled per table/direction per tick — bounds the catch-up work
+// after a long idle (the partial pending indexes make discovery an index-only scan).
+const BACKFILL_BATCH_LIMIT = 200;
+let backfillInFlight = false;
+
+/**
+ * Fills the stored country on INTERNAL aggregate rows that predate site-country
+ * attribution (srcCountryCode/dstCountryCode still NULL). Mirrors the geoip
+ * worker's backfillStoredGeo: pending work is discovered via the partial
+ * "internal country pending" indexes, only NULLs are filled — existing codes are
+ * never rewritten, so later site/settings changes don't rewrite history.
+ */
+async function backfillInternalCountries(): Promise<void> {
+  if (backfillInFlight) return;
+  backfillInFlight = true;
+  try {
+    await refreshEnrichment();
+    const localDefault = String((await getEffectiveValues()).localTrafficCountry ?? '');
+    // Nothing can be attributed yet — no site has a country and no default is
+    // set, so skip the pending scans entirely (the default configuration).
+    if (localDefault === '' && enrichment.siteCountries.size === 0) return;
+
+    const ranges = await loadRangeLists();
+    const targets: Array<{ table: string; ipCol: string; classCol: string; codeCol: string }> = [
+      { table: 'flow_agg_5m', ipCol: 'srcIp', classCol: 'srcClass', codeCol: 'srcCountryCode' },
+      { table: 'flow_agg_5m', ipCol: 'dstIp', classCol: 'dstClass', codeCol: 'dstCountryCode' },
+      { table: 'flow_agg_1h', ipCol: 'srcIp', classCol: 'srcClass', codeCol: 'srcCountryCode' },
+      { table: 'flow_agg_1h', ipCol: 'dstIp', classCol: 'dstClass', codeCol: 'dstCountryCode' },
+    ];
+
+    for (const t of targets) {
+      const res = await poolTelemetry.query(
+        `SELECT "${t.ipCol}" AS ip FROM ${t.table} WHERE "${t.classCol}" = 'internal' AND "${t.codeCol}" IS NULL LIMIT ${BACKFILL_BATCH_LIMIT}`
+      );
+      // The index returns rows, not distinct IPs — dedupe in memory.
+      const seen = new Set<string>();
+      for (const r of res.rows) {
+        const ip = String(r.ip);
+        if (seen.has(ip)) continue;
+        seen.add(ip);
+        // Attribute only IPs that are STILL internal under the current inventory —
+        // an IP that left the internal ranges is left as-is.
+        const cls = classifyIp(ip, enrichment.exact.get(ip) ?? null, enrichment.cidrs, ranges);
+        if (cls.cls !== 'internal') continue;
+        const country = resolveInternalCountry(cls.deviceId, enrichment.siteCountries, localDefault);
+        if (!country) continue;
+        await poolTelemetry.query(
+          `UPDATE ${t.table} SET "${t.codeCol}" = $1 WHERE "${t.classCol}" = 'internal' AND "${t.codeCol}" IS NULL AND "${t.ipCol}" = $2`,
+          [country, ip]
+        );
+      }
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn('[flows] internal country backfill failed:', (err as Error).message);
+  } finally {
+    backfillInFlight = false;
+  }
 }
 
 // ── Worker lifecycle ─────────────────────────────────────────────────────────
@@ -702,6 +940,10 @@ export function startFlowsWorker(): () => void {
     });
   }, PARTITION_INTERVAL_MS);
 
+  const backfillTimer = setInterval(() => {
+    void backfillInternalCountries();
+  }, BACKFILL_INTERNAL_INTERVAL_MS);
+
   // First pass: partitions immediately (so the first ingest can land), rollups
   // on their normal cadence.
   void ensureFlowPartitions().catch((err) => {
@@ -715,5 +957,9 @@ export function startFlowsWorker(): () => void {
     clearInterval(rollup5mTimer);
     clearInterval(rollup1hTimer);
     clearInterval(partitionTimer);
+    clearInterval(backfillTimer);
   };
 }
+
+// drainQueue / rollupTo5m are exported for the busy-flag and transaction tests.
+export { drainQueue, rollupTo5m };

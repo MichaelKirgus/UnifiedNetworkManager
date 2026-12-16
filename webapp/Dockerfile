@@ -3,7 +3,7 @@
 # a tiny manifest.json into dist/ that the webapp fetches from its own origin.
 ARG UNM_BUILD_TAG=
 
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 
 WORKDIR /app
 
@@ -24,7 +24,7 @@ RUN npm install --legacy-peer-deps
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 # `serve` stays for backward compatibility (compose files may override the CMD

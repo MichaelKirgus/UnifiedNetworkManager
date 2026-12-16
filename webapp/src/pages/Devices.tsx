@@ -60,7 +60,7 @@ export default function Devices() {
   // firmwareVersion are optional — chosen from the assigned plugins' catalogs.
   // deviceTypes is a multi-value list (a box can be router AND firewall);
   // tags are free-form user labels for future filtering / plan targeting.
-  const emptyIdentity = { name: '', vendor: '', deviceTypes: ['firewall'] as string[], tags: [] as string[], managementAddress: '', siteId: '', model: '', firmwareVersion: '', layerOverride: '', pollIntervalMs: '' };
+  const emptyIdentity = { name: '', vendor: '', deviceTypes: ['firewall'] as string[], tags: [] as string[], managementAddress: '', siteId: '', groupId: '', model: '', firmwareVersion: '', layerOverride: '', pollIntervalMs: '' };
   const [identity, setIdentity] = useState(emptyIdentity);
 
   // Telemetry polling toggle (create + edit modes). Default enabled — disabled
@@ -106,6 +106,8 @@ export default function Devices() {
   const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets, enabled: canWriteDevices && can('secrets:read') });
   // Site picker options (the Sites page owns creation; this is read-only here).
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites, enabled: can('sites:read') && canWriteDevices });
+  // Group picker options — the Groups page owns creation; this is read-only here.
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: can('groups:read') && canWriteDevices });
   // Layer registry — drives the manual topology-layer override select.
   const layersQuery = useQuery({ queryKey: ['layers'], queryFn: () => api.layers() });
 
@@ -215,27 +217,25 @@ export default function Devices() {
     cloneDevice.mutate(row.id);
   }
 
-  // Bulk delete (selection bar). Devices referenced by plans fail with 409 —
-  // the rest still go through, so report per-device outcomes.
+  // Bulk delete (selection bar) — one server-side round-trip. The batch is
+  // all-or-nothing: if ANY device is still referenced by plan steps, nothing is
+  // deleted and every blocker is reported (409).
   const bulkDeleteDevices = useMutation({
     mutationFn: async (rows: Device[]) => {
-      const blockedByPlans: string[] = [];
-      const otherErrors: string[] = [];
-      for (const row of rows) {
-        try {
-          await api.deleteDevice(row.id);
-        } catch (err) {
-          if ((err as { status?: number }).status === 409) blockedByPlans.push(row.name);
-          else otherErrors.push(`${row.name}: ${(err as Error).message}`);
-        }
+      try {
+        const out = await api.bulkDeleteDevices(rows.map((r) => r.id));
+        return { total: rows.length, deleted: out.deleted, blockedByPlans: [] as string[], otherErrors: [] as string[] };
+      } catch (err) {
+        const e = err as { status?: number; blockers?: string[]; message?: string };
+        if (e.status === 409 && Array.isArray(e.blockers)) return { total: rows.length, deleted: 0, blockedByPlans: e.blockers, otherErrors: [] as string[] };
+        return { total: rows.length, deleted: 0, blockedByPlans: [] as string[], otherErrors: [e.message ?? 'Internal server error'] };
       }
-      return { total: rows.length, blockedByPlans, otherErrors };
     },
-    onSuccess: ({ total, blockedByPlans, otherErrors }) => {
+    onSuccess: ({ total, deleted, blockedByPlans, otherErrors }) => {
       queryClient.invalidateQueries({ queryKey: ['devices'] });
       if (blockedByPlans.length > 0 || otherErrors.length > 0) {
         const parts = [
-          `Deleted ${total - blockedByPlans.length - otherErrors.length} of ${total} device(s).`,
+          `Deleted ${deleted} of ${total} device(s).`,
           ...blockedByPlans.length > 0 ? [`Not deleted — still referenced by plans (delete those plans first):\n${blockedByPlans.join(', ')}`] : [],
           ...otherErrors.length > 0 ? [`Other errors:\n${otherErrors.join('\n')}`] : [],
         ];
@@ -287,6 +287,7 @@ export default function Devices() {
         tags: identity.tags,
         managementAddress: identity.managementAddress.trim(),
         siteId: identity.siteId || null,
+        groupId: identity.groupId || null,
         model: identity.model.trim() || null,
         firmwareVersion: identity.firmwareVersion.trim() || null,
         layerOverride: identity.layerOverride || null,
@@ -371,6 +372,7 @@ export default function Devices() {
       createDevice.mutate({
         ...identity,
         siteId: identity.siteId || null,
+        groupId: identity.groupId || null,
         ips: additionalIps.length > 0 ? additionalIps : undefined,
         plugins: assignments,
         model: identity.model.trim() || null,
@@ -407,6 +409,7 @@ export default function Devices() {
       tags: device.tags ?? [],
       managementAddress: device.managementAddress,
       siteId: device.siteId ?? '',
+      groupId: device.groupId ?? '',
       model: device.model ?? '',
       firmwareVersion: device.firmwareVersion ?? '',
       layerOverride: device.layerOverride ?? '',
@@ -499,6 +502,7 @@ export default function Devices() {
       render: (row) => row.serialNumber ? <span className="font-mono text-xs">{row.serialNumber}</span> : <span className="text-faint">—</span>,
     },
     { header: 'Site', key: 'siteName', render: (row) => row.siteName ?? <span className="text-faint">—</span> },
+    { header: 'Group', key: 'groupName', render: (row) => row.groupName ?? <span className="text-faint">—</span> },
     {
       // Manual topology-layer override — most devices stay on "Auto" (the
       // plugin suggestion / heuristic decides); a badge shows the pinned layer.
@@ -565,20 +569,20 @@ export default function Devices() {
     {
       header: 'Status',
       key: 'status',
-      render: (row) => (
-        <span className="inline-flex items-center gap-1.5">
-          {/* Tooltip lists which plugin is non-ok and why (worst-wins rollup). */}
+      render: (row) =>
+        row.enabled === false ? (
+          // Polling disabled → the last status is stale and misleading; show
+          // ONLY the disabled tag.
+          <span
+            title="Telemetry polling disabled — live status hidden, historical data and last metrics are preserved"
+            className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary"
+          >
+            disabled
+          </span>
+        ) : (
+          // Tooltip lists which plugin is non-ok and why (worst-wins rollup).
           <StatusBadge status={row.status} title={statusReasonsTitle(row.status, row.healthReasons)} />
-          {row.enabled === false && (
-            <span
-              title="Telemetry polling disabled — historical data and last metrics are preserved"
-              className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary"
-            >
-              disabled
-            </span>
-          )}
-        </span>
-      ),
+        ),
     },
     {
       header: 'Metrics',
@@ -868,6 +872,21 @@ export default function Devices() {
               ))}
             </select>
           </div>
+          <div>
+            <label className="mb-1 block text-sm font-medium text-secondary">Group</label>
+            <select
+              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              value={identity.groupId}
+              onChange={(e) => setIdentity({ ...identity, groupId: e.target.value })}
+            >
+              <option value="">— unassigned —</option>
+              {(groupsQuery.data ?? []).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.memberCount} device{g.memberCount === 1 ? '' : 's'})
+                </option>
+              ))}
+            </select>
+          </div>
 
           {/* Per-device metrics poll window — overrides the plugin/system default. */}
           <div>
@@ -1079,18 +1098,18 @@ export default function Devices() {
               confirm: (count) =>
                 `Stop polling ${count} device(s)?\nTheir historical data and last metrics are preserved — re-enable any time to resume polling.`,
               onClick: async (rows) => {
-                const { errors } = await api.setDevicesEnabled(rows.map((r) => r.id), false);
+                const out = await api.setDevicesEnabled(rows.map((r) => r.id), false);
                 queryClient.invalidateQueries({ queryKey: ['devices'] });
-                if (errors.length > 0) window.alert(`Some devices could not be disabled:\n${errors.join('\n')}`);
+                if (out.missing.length > 0) window.alert(`Skipped — no such device(s):\n${out.missing.join('\n')}`);
               },
             },
             {
               label: 'Enable selected',
               confirm: (count) => `Resume polling ${count} device(s)?`,
               onClick: async (rows) => {
-                const { errors } = await api.setDevicesEnabled(rows.map((r) => r.id), true);
+                const out = await api.setDevicesEnabled(rows.map((r) => r.id), true);
                 queryClient.invalidateQueries({ queryKey: ['devices'] });
-                if (errors.length > 0) window.alert(`Some devices could not be enabled:\n${errors.join('\n')}`);
+                if (out.missing.length > 0) window.alert(`Skipped — no such device(s):\n${out.missing.join('\n')}`);
               },
             },
             {

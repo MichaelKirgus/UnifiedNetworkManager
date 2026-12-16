@@ -9,13 +9,19 @@
  *   - FRESH database (no core tables): run `drizzle-kit push --force` with retries
  *     until Postgres accepts connections and the schema lands. Nothing exists yet,
  *     so there is no data to lose — --force only suppresses confirmation prompts.
- *   - EXISTING database: run a plain `drizzle-kit push` (NO --force) once per boot.
- *     Additive changes (new tables / columns — the normal upgrade case) apply
- *     automatically, exactly like dev's setup.sh does on every start. A data-loss
- *     change is REFUSED in non-interactive mode without --force, so it can never
- *     silently destroy production data; we log a loud warning and continue startup
- *     (the existing schema stays usable) until an operator reviews and runs the
- *     destructive push manually.
+ *   - EXISTING database: run the ADDITIVE SCHEMA SYNC (src/schemaSync.ts) once per boot.
+ *     It renders the current code's DDL via `drizzle-kit generate` and applies only what is
+ *     missing — new tables, new columns on existing tables, indexes, foreign keys. This
+ *     replaces the old plain `drizzle-kit push`, which could NOT run unattended here: this
+ *     database holds objects deliberately absent from src/db/schema.ts (raw-SQL tables such as
+ *     radacct / radius_monitor_state and the monthly flow-aggregation partition children), and
+ *     whenever new items AND "missing" items coexist, drizzle-kit's rename-detection demands an
+ *     interactive prompt — impossible without a TTY. It then ABORTS before applying anything
+ *     while still exiting 0, so every image-tag upgrade silently skipped its migrations
+ *     (notification_*, security_events, threat_iocs, …). The additive sync never sees those
+ *     DB-only objects and can therefore never hit the prompt; it also never drops or alters
+ *     existing structures, so data loss is impossible. Structural changes (dropping/renaming
+ *     columns or tables) remain manual DDL, exactly as a refused drizzle push used to be.
  *
  * drizzle-kit therefore ships in the runtime image (api/Dockerfile excludes it from
  * the dev prune). A Postgres advisory lock serializes concurrent boots (HA replicas)
@@ -24,8 +30,10 @@
 
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import type { PoolClient } from 'pg';
-import { pool } from './db';
+import type { Pool, PoolClient } from 'pg';
+import { isTelemetrySplit, pool, poolTelemetry } from './db';
+import { applyAdditiveSchema } from './schemaSync';
+import { TIER2_TABLES } from './db/telemetrySplit';
 
 /** Tables whose existence proves the schema was created (any one suffices). */
 const CORE_TABLES = ['users', 'telemetry', 'devices'];
@@ -67,19 +75,11 @@ async function detectCoreTablesPresent(): Promise<boolean> {
   throw new Error(`could not reach the database to check schema state: ${(lastErr as Error)?.message ?? 'unknown'}`);
 }
 
-/**
- * Marker drizzle-kit prints when it detects destructive statements. NOTE: in non-interactive
- * mode a refused data-loss push still EXITS 0 (it throws on the missing TTY but swallows it),
- * so the exit code alone cannot tell "applied" from "refused" — we must inspect the output.
- */
-const DATA_LOSS_MARKER = /Found data-loss statements/;
-
-/** Runs `drizzle-kit push` once, streaming its output to our stdout and returning it for analysis. */
-function runPush(force: boolean): Promise<{ output: string }> {
+/** Runs `drizzle-kit push --force` once (fresh-database bootstrap only), streaming output to stdout. */
+function runFreshPush(): Promise<{ output: string }> {
   const bin = path.join(process.cwd(), 'node_modules', '.bin', 'drizzle-kit');
   return new Promise((resolve, reject) => {
-    const args = [bin, 'push'];
-    if (force) args.push('--force');
+    const args = [bin, 'push', '--force'];
     const child = spawn(process.execPath, args, {
       cwd: process.cwd(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -116,16 +116,49 @@ function runPush(force: boolean): Promise<{ output: string }> {
 }
 
 /** Runs `fn` while holding a session-scoped Postgres advisory lock on a dedicated client. */
-async function withAdvisoryLock<T>(fn: () => Promise<T>): Promise<T> {
-  const client: PoolClient = await pool.connect();
+async function withAdvisoryLock<T>(p: Pool, key: string, fn: () => Promise<T>): Promise<T> {
+  const client: PoolClient = await p.connect();
   try {
-    await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [ADVISORY_LOCK_KEY]);
+    await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [key]);
     return await fn();
   } finally {
     try {
-      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [ADVISORY_LOCK_KEY]);
+      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [key]);
     } catch { /* best-effort release */ }
     client.release();
+  }
+}
+
+/** Tier-2 lock key — separate from the core lock so the two passes never block each other. */
+const ADVISORY_LOCK_KEY_TIER2 = 'unm_schema_bootstrap_telemetry';
+
+/**
+ * Tier-2 (telemetry) additive sync — runs only when the split is configured
+ * (DATABASE_URL_TELEMETRY). Creates the drizzle-declared tier-2 tables on the
+ * telemetry instance with the same additive-only guarantees as the core sync
+ * (never drops; per-statement try/catch; advisory-locked on the tier-2 pool).
+ * Non-fatal: failures are logged and initDbTelemetry()'s raw DDL still creates
+ * the flow tier + partitioned security_events afterwards.
+ */
+async function syncTelemetrySchema(): Promise<void> {
+  if (!isTelemetrySplit || poolTelemetry === pool) return; // single-instance mode
+  try {
+    const summary = await withAdvisoryLock(poolTelemetry, ADVISORY_LOCK_KEY_TIER2, () =>
+      applyAdditiveSchema(poolTelemetry, undefined, { onlyTables: TIER2_TABLES })
+    );
+    if (summary.createdTables.length === 0 && summary.addedColumns.length === 0 && summary.ensuredIndexes === 0) {
+      console.log('[api] tier-2 schema up to date.');
+    } else {
+      console.log(
+        `[api] tier-2 schema sync applied: ${summary.createdTables.length} table(s) [${summary.createdTables.join(', ')}], ` +
+          `${summary.addedColumns.length} column(s), ${summary.ensuredIndexes} index(es) created.`
+      );
+    }
+    if (summary.errors.length > 0) {
+      console.warn(`[api] tier-2 schema sync completed with ${summary.errors.length} error(s): ${summary.errors.join(' | ')}`);
+    }
+  } catch (err) {
+    console.warn(`[api] tier-2 schema sync failed — telemetry tables may be missing on the tier-2 instance; check the logs. Cause: ${(err as Error).message}`);
   }
 }
 
@@ -133,40 +166,46 @@ async function withAdvisoryLock<T>(fn: () => Promise<T>): Promise<T> {
  * Ensures the schema matches src/db/schema.ts before initDb() runs. No-op (fast) on a
  * steady-state deployment; bootstraps a fresh database; and applies additive upgrades
  * automatically. Throws only when a FRESH database cannot be brought up (at which point
- * startup would have crashed anyway). Never throws for an existing database — a refused
- * data-loss change is logged, not fatal.
+ * startup would have crashed anyway). Never throws for an existing database — sync
+ * failures are logged, not fatal.
  */
 export async function ensureSchemaBootstrapped(): Promise<void> {
   const coreTablesPresent = await detectCoreTablesPresent();
 
   if (coreTablesPresent) {
-    // Existing deployment: sync additive changes (new tables/columns). Non-fatal by design —
-    // a pending data-loss change is refused without --force and must be applied manually.
+    // Existing deployment: apply additive changes automatically — new tables/columns/indexes
+    // from this image's schema.ts land here on first boot after a tag change. Additive-only and
+    // non-fatal by design; see src/schemaSync.ts for the mechanics and safety properties.
     try {
-      const { output } = await withAdvisoryLock(() => runPush(false));
-      if (DATA_LOSS_MARKER.test(output)) {
-        console.warn(
-          `[api] schema sync REFUSED a data-loss change — review it and apply manually ` +
-            `(docker exec <api> sh -c "cd /app/api && node_modules/.bin/drizzle-kit push --force"). Continuing with the existing schema.`
-        );
-      } else {
+      const summary = await withAdvisoryLock(pool, ADVISORY_LOCK_KEY, () => applyAdditiveSchema(pool));
+      if (summary.createdTables.length === 0 && summary.addedColumns.length === 0 && summary.ensuredIndexes === 0) {
         console.log('[api] schema up to date.');
+      } else {
+        console.log(
+          `[api] schema sync applied: ${summary.createdTables.length} table(s) [${summary.createdTables.join(', ')}], ` +
+            `${summary.addedColumns.length} column(s), ${summary.ensuredIndexes} index(es) created, ` +
+            `${summary.appliedForeignKeys} foreign key(s).`
+        );
+      }
+      if (summary.errors.length > 0) {
+        console.warn(`[api] schema sync completed with ${summary.errors.length} error(s): ${summary.errors.join(' | ')}`);
       }
     } catch (err) {
       console.warn(
-        `[api] schema sync failed — if this is a data-loss change, review it and apply manually ` +
-          `(docker exec <api> sh -c "cd /app/api && node_modules/.bin/drizzle-kit push --force"). Continuing with the existing schema. Cause: ${(err as Error).message}`
+        `[api] schema sync failed — new tables/columns from this release may be missing; check the logs and ` +
+          `re-run after fixing the cause. Continuing with the existing schema. Cause: ${(err as Error).message}`
       );
     }
+    await syncTelemetrySchema();
     return;
   }
 
   // Fresh database: bootstrap until the core tables exist.
   console.log(`[api] fresh database detected — running first-boot schema bootstrap (drizzle-kit push --force)…`);
-  await withAdvisoryLock(async () => {
+  await withAdvisoryLock(pool, ADVISORY_LOCK_KEY, async () => {
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       try {
-        await runPush(true);
+        await runFreshPush();
         if (await hasCoreTables()) {
           console.log(`[api] schema bootstrap complete (attempt ${attempt}) — core tables present.`);
           return;
@@ -179,4 +218,5 @@ export async function ensureSchemaBootstrapped(): Promise<void> {
     }
     throw new Error(`schema bootstrap failed after ${ATTEMPTS} attempts — check DATABASE_URL and Postgres health`);
   });
+  await syncTelemetrySchema();
 }

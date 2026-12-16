@@ -29,6 +29,7 @@ import { ActionDescriptor, ActionResult, createRegistry, isTransientTransportErr
 import type { ScpClient, ScpServer, ScpSnapshot, ScpFirewallPolicy, ScpFirewallRule, ScpTaskInfo } from './client/scpClient';
 import { ScpApiError } from './client/scpClient';
 import { normalizeVmState } from './monitoring';
+import { CANONICAL_FIREWALL_ACTIONS } from './firewallCanonical';
 
 /** Executor context for one /config step — the client is already bound + authenticated. */
 export interface ScpActionContext {
@@ -1316,6 +1317,7 @@ export const registry = createRegistry<ScpActionContext>([
   firewallPolicyUpdateAction,
   firewallPolicyDeleteAction,
   firewallInterfaceApplyAction,
+  ...CANONICAL_FIREWALL_ACTIONS,
   rdnsSetAction,
   rdnsDeleteAction,
   taskCancelAction,

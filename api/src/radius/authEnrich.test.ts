@@ -1,0 +1,311 @@
+/**
+ * authEnrich.test.ts — unit tests for the shared inventory-enrichment helper
+ * (docs/superpowers/plans/2026-12-15-radius-auth-enrichment.md, Task 1).
+ *
+ * House style (per deviceDiagnostics.test.ts): mock the db module, route
+ * fixture rows by SQL substring. Every SQL string the helper may issue is
+ * pinned in the fixtures below, so an unexpected query shape returns no rows
+ * and fails loudly through the assertions instead of silently matching.
+ */
+
+jest.mock('../db', () => ({ pool: { query: jest.fn() } }));
+
+import { pool } from '../db';
+import {
+  normalizeClientMac,
+  enrichmentSummary,
+  buildRejectNotification,
+  enrichAuthRows,
+  type AuthMatch,
+} from './authEnrich';
+
+const q = pool.query as jest.Mock;
+
+// prod-shaped fixtures
+const DOC = {
+  id: 'h1',
+  friendlyName: 'kiris-laptop',
+  dnsNames: '["laptop.lan"]',
+  description: 'Work laptop',
+  siteId: 's1',
+  tags: '["work"]',
+  macs: '["aa:bb:cc:dd:ee:01"]',
+  isActive: true,
+};
+const LIVE = { mac: 'aa:bb:cc:dd:ee:02', hostname: 'pixel-9', ip: '10.0.0.5', source: 'wlan', deviceId: 'd1' };
+const DEV = { id: 'd1', name: 'AP-Lobby', siteId: 's2' };
+const S1 = { id: 's1', name: 'Office' };
+const S2 = { id: 's2', name: 'Home' };
+const CERT = { cn: 'kiris-laptop', name: 'kiris-laptop', status: 'issued' };
+const NAS = { name: 'Lobby-AP', ip: '10.99.0.1' };
+
+/** Route mock responses by SQL fragment; default empty. */
+function route(fixtures: Record<string, any[]>) {
+  q.mockImplementation(async (sql: string) => {
+    for (const frag of Object.keys(fixtures)) if (sql.includes(frag)) return { rows: fixtures[frag] };
+    return { rows: [] };
+  });
+}
+
+const ALL_FIXTURES: Record<string, any[]> = {
+  'FROM documented_hosts': [DOC],
+  'documented_host_ips': [],
+  'FROM hosts': [LIVE],
+  'FROM devices': [DEV],
+  'FROM sites': [S1, S2],
+  'wifi_client_certs': [CERT],
+  'radius_nas_clients': [NAS],
+};
+
+const ALL = () => route({ ...ALL_FIXTURES });
+/** Same fixture set as ALL(), with selected fragments replaced. */
+const routeOver = (over: Record<string, any[]>) => route({ ...ALL_FIXTURES, ...over });
+
+const match = (r: Partial<AuthMatch>): AuthMatch => r as AuthMatch;
+
+beforeEach(() => {
+  q.mockReset();
+});
+
+// 1-4: normalizeClientMac
+it('normalizeClientMac: colon form lowercased', () => {
+  expect(normalizeClientMac('AA:BB:CC:DD:EE:FF')).toBe('aa:bb:cc:dd:ee:ff');
+});
+
+it('normalizeClientMac: dash form converted', () => {
+  expect(normalizeClientMac('aa-bb-cc-dd-ee-ff')).toBe('aa:bb:cc:dd:ee:ff');
+});
+
+it('normalizeClientMac: SSID suffix stripped', () => {
+  expect(normalizeClientMac('aa:bb:cc:dd:ee:ff:KIRGUSNET')).toBe('aa:bb:cc:dd:ee:ff');
+});
+
+it('normalizeClientMac: garbage/null rejected', () => {
+  expect(normalizeClientMac('hello')).toBeNull();
+  expect(normalizeClientMac(null)).toBeNull();
+  expect(normalizeClientMac(undefined)).toBeNull();
+  expect(normalizeClientMac('aa:bb:cc:dd:ee')).toBeNull();
+});
+
+// 5-15, 19: enrichAuthRows
+it('documented host wins over live host and cert', async () => {
+  ALL();
+  const [row] = await enrichAuthRows([
+    { username: 'someone', calledStationId: '10.99.0.1', callingStationId: 'AA:BB:CC:DD:EE:01' },
+  ]);
+  expect(row.clientName).toBe('kiris-laptop');
+  expect(row.clientKind).toBe('documented-host');
+  expect(row.clientDetail).toBe('Work laptop · Site: Office · work');
+  expect(row.nasName).toBe('Lobby-AP');
+  expect(row.site).toBe('Office');
+});
+
+it('documented host without friendlyName falls back to first dnsName', async () => {
+  routeOver({ 'FROM documented_hosts': [{ ...DOC, friendlyName: null }] });
+  const [row] = await enrichAuthRows([{ callingStationId: 'aa:bb:cc:dd:ee:01' }]);
+  expect(row.clientName).toBe('laptop.lan');
+});
+
+it('retired documented host is marked in detail', async () => {
+  routeOver({ 'FROM documented_hosts': [{ ...DOC, isActive: false }] });
+  const [row] = await enrichAuthRows([{ callingStationId: 'aa:bb:cc:dd:ee:01' }]);
+  expect(row.clientDetail).toContain('retired');
+});
+
+it('live host used when no documented match', async () => {
+  ALL();
+  const [row] = await enrichAuthRows([{ callingStationId: 'aa:bb:cc:dd:ee:02' }]);
+  expect(row.clientName).toBe('pixel-9');
+  expect(row.clientKind).toBe('live-host');
+  expect(row.clientDetail).toBe('via wlan on AP-Lobby · Site: Home');
+  expect(row.source).toBe('wlan');
+  expect(row.deviceName).toBe('AP-Lobby');
+});
+
+it('live host without hostname falls through to cert', async () => {
+  routeOver({ 'FROM hosts': [{ ...LIVE, hostname: null }] });
+  const [row] = await enrichAuthRows([{ username: 'kiris-laptop', callingStationId: 'aa:bb:cc:dd:ee:02' }]);
+  expect(row.clientKind).toBe('cert');
+  expect(row.clientName).toBe('kiris-laptop');
+  expect(row.clientDetail).toBe('enrolled');
+});
+
+it('cert match by name; revoked marked', async () => {
+  routeOver({
+    'wifi_client_certs': [
+      { cn: 'diff-cn', name: 'kiris-laptop', status: 'issued' },
+      { cn: 'rev-cn', name: 'revoked-user', status: 'revoked' },
+    ],
+  });
+  const rows = await enrichAuthRows([{ username: 'kiris-laptop' }, { username: 'revoked-user' }]);
+  // matched via the cert's `name` column; its `cn` differs
+  expect(rows[0].clientKind).toBe('cert');
+  expect(rows[0].clientName).toBe('kiris-laptop');
+  expect(rows[1].clientKind).toBe('cert');
+  expect(rows[1].clientDetail).toBe('enrolled — REVOKED');
+});
+
+it('nasName resolves by ip and by name, case-insensitive', async () => {
+  ALL();
+  const rows = await enrichAuthRows([
+    { calledStationId: '10.99.0.1' },
+    { calledStationId: 'lobby-ap' },
+    { calledStationId: '1.2.3.4' },
+  ]);
+  expect(rows[0].nasName).toBe('Lobby-AP');
+  expect(rows[1].nasName).toBe('Lobby-AP');
+  expect(rows[2].nasName).toBeNull();
+});
+
+it('all lookups failing degrades to nulls and never throws', async () => {
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  q.mockRejectedValue(new Error('db down'));
+  const rows = await enrichAuthRows([
+    { username: 'someone', calledStationId: '10.99.0.1', callingStationId: 'aa:bb:cc:dd:ee:01' },
+    { username: 'other', calledStationId: '10.0.0.9' },
+  ]);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.clientName).toBeNull();
+    expect(row.clientKind).toBeNull();
+    expect(row.clientDetail).toBeNull();
+    expect(row.site).toBeNull();
+    expect(row.source).toBeNull();
+    expect(row.deviceName).toBeNull();
+    expect(row.nasName).toBeNull();
+  }
+  expect(warnSpy).toHaveBeenCalled();
+  warnSpy.mockRestore();
+});
+
+it('partial failure keeps other sources', async () => {
+  const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  q.mockImplementation(async (sql: string) => {
+    if (sql.includes('FROM documented_hosts')) throw new Error('doc hosts down');
+    for (const frag of Object.keys(ALL_FIXTURES)) if (sql.includes(frag)) return { rows: ALL_FIXTURES[frag] };
+    return { rows: [] };
+  });
+  const rows = await enrichAuthRows([
+    { callingStationId: 'aa:bb:cc:dd:ee:02', calledStationId: '10.99.0.1' },
+    { username: 'kiris-laptop' },
+  ]);
+  // documented lookup failed (warned) but live host + cert + nas still enriched
+  expect(rows[0].clientKind).toBe('live-host');
+  expect(rows[0].clientName).toBe('pixel-9');
+  expect(rows[0].nasName).toBe('Lobby-AP');
+  expect(rows[1].clientKind).toBe('cert');
+  expect(rows[1].clientName).toBe('kiris-laptop');
+  expect(warnSpy).toHaveBeenCalled();
+  warnSpy.mockRestore();
+});
+
+it('batch: one query per source, shared MAC matched once', async () => {
+  ALL();
+  const rows = await enrichAuthRows([
+    { callingStationId: 'aa:bb:cc:dd:ee:02' },
+    { callingStationId: 'aa:bb:cc:dd:ee:02' },
+  ]);
+  const hostsCalls = q.mock.calls.filter((c) => String(c[0]).includes('FROM hosts'));
+  expect(hostsCalls).toHaveLength(1);
+  // the shared MAC is passed exactly once (deduplicated + normalized)
+  expect(hostsCalls[0][1][0]).toEqual(['aa:bb:cc:dd:ee:02']);
+  expect(rows[0].clientName).toBe('pixel-9');
+  expect(rows[1].clientName).toBe('pixel-9');
+});
+
+it('empty inputs skip queries', async () => {
+  ALL();
+  const rows = await enrichAuthRows([{ username: '', calledStationId: '', callingStationId: '' }]);
+  for (const call of q.mock.calls) {
+    const sql = String(call[0]);
+    expect(sql).not.toContain('FROM hosts');
+    expect(sql).not.toContain('wifi_client_certs');
+  }
+  expect(rows[0].clientName).toBeNull();
+  expect(rows[0].clientKind).toBeNull();
+  expect(rows[0].clientDetail).toBeNull();
+  expect(rows[0].nasName).toBeNull();
+});
+
+// 16: enrichmentSummary
+it('enrichmentSummary: exact strings', () => {
+  expect(enrichmentSummary(match({ clientName: 'kiris-laptop', clientKind: 'documented-host', site: 'Office' }))).toBe(
+    '"kiris-laptop" [documented host, Office]'
+  );
+  expect(enrichmentSummary(match({ clientName: 'kiris-laptop', clientKind: 'documented-host', site: null }))).toBe(
+    '"kiris-laptop" [documented host]'
+  );
+  expect(
+    enrichmentSummary(match({ clientName: 'pixel-9', clientKind: 'live-host', source: 'wlan', deviceName: 'AP-Lobby' }))
+  ).toBe('"pixel-9" [discovered host, via wlan on AP-Lobby]');
+  expect(enrichmentSummary(match({ clientName: 'kiris-laptop', clientKind: 'cert' }))).toBe(
+    '"kiris-laptop" [client cert]'
+  );
+  expect(enrichmentSummary(match({ clientName: 'kiris-laptop', clientKind: null }))).toBeNull();
+});
+
+// 17-18: buildRejectNotification
+const DOC_MATCH: AuthMatch = {
+  clientName: 'kiris-laptop',
+  clientKind: 'documented-host',
+  clientDetail: 'Work laptop · Site: Office · work',
+  nasName: 'Lobby-AP',
+  site: 'Office',
+  source: null,
+  deviceName: null,
+};
+const NO_MATCH: AuthMatch = {
+  clientName: null,
+  clientKind: null,
+  clientDetail: null,
+  nasName: null,
+  site: null,
+  source: null,
+  deviceName: null,
+};
+
+it('buildRejectNotification: local variant', () => {
+  const withMatch = buildRejectNotification({
+    username: 'kiris-laptop',
+    calledStationId: '10.99.0.1',
+    callingStationId: 'aa:bb:cc:dd:ee:01',
+    authdateText: '2026-12-15T10:00:00.000Z',
+    enrichment: DOC_MATCH,
+  });
+  expect(withMatch.title).toBe('Failed RADIUS login: kiris-laptop');
+  expect(withMatch.message).toBe(
+    'EAP-TLS authentication was REJECTED from NAS 10.99.0.1 "Lobby-AP" (client aa:bb:cc:dd:ee:01 → "kiris-laptop" [documented host, Office]) at 2026-12-15T10:00:00.000Z. Repeated rejects for the same user are deduplicated.'
+  );
+
+  const noMatch = buildRejectNotification({
+    username: 'kiris-laptop',
+    calledStationId: '10.99.0.1',
+    callingStationId: 'aa:bb:cc:dd:ee:01',
+    authdateText: '2026-12-15T10:00:00.000Z',
+    enrichment: NO_MATCH,
+  });
+  // no → clause, no NAS name
+  expect(noMatch.message).toBe(
+    'EAP-TLS authentication was REJECTED from NAS 10.99.0.1 (client aa:bb:cc:dd:ee:01) at 2026-12-15T10:00:00.000Z. Repeated rejects for the same user are deduplicated.'
+  );
+  expect(noMatch.message).not.toContain('→');
+});
+
+it('buildRejectNotification: slave variant', () => {
+  const n = buildRejectNotification({
+    username: 'kiris-laptop',
+    calledStationId: '10.99.0.1',
+    callingStationId: 'aa:bb:cc:dd:ee:01',
+    authdateText: '2026-12-15T10:00:00.000Z',
+    enrichment: DOC_MATCH,
+    slaveName: 'slave-1',
+  });
+  expect(n.title).toBe('Failed RADIUS login on slave "slave-1": kiris-laptop');
+  expect(n.message).toContain(' on failover slave "slave-1".');
+});
+
+// 19: empty input
+it('enrichAuthRows: empty array', async () => {
+  const rows = await enrichAuthRows([]);
+  expect(rows).toEqual([]);
+});

@@ -12,6 +12,7 @@ import devicesRouter from './routes/devices';
 import pluginsRouter from './routes/plugins';
 import secretsRouter from './routes/secrets';
 import sitesRouter from './routes/sites';
+import deviceGroupsRouter from './routes/deviceGroups';
 import layersRouter from './routes/layers';
 import usersRouter from './routes/users';
 import credentialPoliciesRouter from './routes/credentialPolicies';
@@ -29,12 +30,29 @@ import documentedNetworksRouter from './routes/documentedNetworks';
 import updatesRouter from './routes/updates';
 import securityChecksRouter from './routes/securityChecks';
 import cveRouter from './routes/cve';
+import securityEventsRouter from './routes/securityEvents';
+import logRulesRouter from './routes/logRules';
+import logRuleFeedsRouter from './routes/logRuleFeeds';
+import threatIntelRouter from './routes/threatIntel';
+// DNS query events (/dns-queries) — read view of the per-query log pushed via
+// POST /plugin/dns-queries (OPNsense unbound qstats); feeds the Security page.
+import dnsQueriesRouter from './routes/dnsQueries';
+// Device diagnostics (/devices/:id/diagnostics/*, /diagnostics/runs*) — runs
+// from the managed device via its diagnostics-capable plugin assignment.
+import { diagnosticsRouter } from './routes/diagnostics';
 import topologyRouter from './routes/topology';
 import logsRouter from './routes/logs';
 import notificationsRouter from './routes/notifications';
+// Notification senders — delivery channels + rules (self-defining paths).
+import notificationChannelsRouter from './routes/notificationChannels';
+import notificationRulesRouter from './routes/notificationRules';
 import systemRouter from './routes/system';
 import settingsRouter from './routes/settings';
 import caRouter from './routes/ca';
+import caInvitesRouter from './routes/caInvites';
+import publicEnrollmentRouter from './routes/publicEnrollment';
+// RADIUS NAS clients (unm-radius sidecar) — self-defining /radius/nas-clients paths.
+import radiusRouter from './routes/radius';
 import countsRouter from './routes/counts';
 import { filesRouter, internalFileRepoRouter } from './routes/files';
 import { backupsRouter } from './routes/backups';
@@ -42,21 +60,36 @@ import { startNotificationsWorker } from './workers/notifications';
 import { startTelemetryWorker } from './workers/telemetry';
 import { startTelemetryRetentionWorker } from './workers/telemetryRetention';
 import { startFirewallEventRetentionWorker } from './workers/firewallEventRetention';
+import { startDnsQueryRetentionWorker } from './workers/dnsQueryRetention';
+import { startSecurityEventRetentionWorker } from './workers/securityEventRetention';
+import { startSyslogSilenceWorker } from './workers/syslogSilence';
+import { startFlowSilenceWorker } from './workers/flowSilence';
+import { initDeviceIndex } from './deviceIndex';
 import { startHostStateRetentionWorker } from './workers/hostStateRetention';
 import { startPluginDiscovery } from './plugins/discovery';
 import { startPlanExecutorWorker } from './workers/planExecutor';
 import { startPlanSchedulerWorker } from './workers/planScheduler';
+import { startLogRulesWorker } from './workers/logRules';
+import { startLogRuleFeedsWorker } from './workers/logRuleFeeds';
 import { startLogRetentionWorker } from './workers/logRetention';
+import { startDiagnosticRetentionWorker } from './workers/diagnosticRetention';
+import { startFileRepoRetentionWorker } from './workers/fileRepoRetention';
 import { startPluginMetricsWorker } from './workers/pluginMetrics';
 import { startNtpReferencesWorker } from './workers/ntpReferences';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
+import { startMapBasemapWorker } from './workers/mapBasemap';
 import { startCveWorker } from './cve/worker';
 import { startFlowsWorker } from './workers/flows';
+import { startDnsSecurityWorker } from './workers/dnsSecurity';
+import { startFlowSecurityWorker } from './workers/flowSecurity';
+import { startReverseDnsWorker } from './workers/reverseDns';
+import { startThreatIntelWorker } from './workers/threatIntel';
 import { startInactiveUsersWorker } from './workers/inactiveUsers';
 import { startReplicationSchedulerWorker } from './workers/replication';
 import { startAutoBackupWorker } from './workers/autoBackup';
 import { startAutomationEvaluatorWorker } from './workers/automations';
+import { startRadiusMonitorWorker } from './workers/radiusMonitor';
 import { LEADER_KEYS, runAsLeader } from './workers/leader';
 import { initWorker } from './workers/stats';
 import { attachConsoleProxy } from './consoleProxy';
@@ -64,7 +97,8 @@ import { clientIpKeyGenerator, parseTrustProxy } from './utils/clientIp';
 import { setPluginTransports } from './utils/pluginHttp';
 import { startApiMtls } from './ca/apiMtls';
 import { apiVersion } from './version';
-import { db } from './db';
+import { db, applyPoolSettings } from './db';
+import { installCrashGuards } from './utils/crashGuards';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const API_PREFIX = '/v1';
@@ -152,12 +186,26 @@ const authLimiter = rateLimit({
 });
 
 async function main(): Promise<void> {
+  // LAST LINE OF DEFENSE (v0.19.3): a single unhandled promise rejection must
+  // never kill the process (Node ≥15 default) — e.g. the v0.19.x deadlock
+  // incident took the whole API down from one 40P01 in a fire-and-forget write.
+  installCrashGuards();
+
   // Fresh-install bootstrap: create the core schema if it doesn't exist yet.
   // No-op on every existing deployment (one pg_class query); production images
   // have no host-side `drizzle-kit push` step, so this is what makes a fresh
   // database bootable. See src/schemaBootstrap.ts.
   await ensureSchemaBootstrapped();
   await initDb();
+  // v0.19.4: the pool connection timeout is settings-configurable
+  // (`dbPoolConnectionTimeoutMs`). The Pool was constructed with the env/default
+  // value; pg-pool reads options.connectionTimeoutMillis on every connect(), so
+  // applying any stored override here makes it live for every subsequent
+  // connection. A DB hiccup at this point keeps the env/default timeout.
+  try {
+    const poolTimeoutMs = await getEffectiveSettingValue('dbPoolConnectionTimeoutMs');
+    if (poolTimeoutMs !== undefined) applyPoolSettings({ connectionTimeoutMs: Number(poolTimeoutMs) });
+  } catch { /* keep the env/default timeout */ }
   await backfillAdminRole();
   await backfillAdminPermissions();
   // New permission: keep every pre-existing user able to sign in until an
@@ -257,6 +305,11 @@ async function main(): Promise<void> {
   // /plugin/* paths: plugins do repo CRUD here and NEVER touch the volume.
   api.use(internalFileRepoRouter);
 
+  // Public EAP-TLS enrollment portal (single-use invite links) — mounted
+  // BEFORE the OpenApi validator (undocumented paths 404 there); it has its
+  // own per-IP limiter and never requires a session.
+  api.use(publicEnrollmentRouter);
+
   api.use(
     OpenApiValidator.middleware({
       apiSpec: spec as never,
@@ -271,6 +324,7 @@ async function main(): Promise<void> {
   api.use(pluginsRouter);
   api.use('/secrets', secretsRouter);
   api.use(sitesRouter);
+  api.use(deviceGroupsRouter);
   // Network layer registry (topology bands) — self-defining /layers paths.
   api.use(layersRouter);
   api.use(usersRouter);
@@ -306,12 +360,20 @@ async function main(): Promise<void> {
   api.use(logsRouter);
   // Notification center (bell badge, panel, full page with filters + prefs).
   api.use(notificationsRouter);
+  // Notification senders — delivery channels (CRUD + test) and rules
+  // (filter → templates → channels), plus the delivery audit trail.
+  api.use(notificationChannelsRouter);
+  api.use(notificationRulesRouter);
   // System/HA observability + runtime tuning (/system/status, /system/settings).
   api.use(systemRouter);
   // Central system settings (the Settings page) — app-wide knobs.
   api.use(settingsRouter);
   // Certificate Authority management (/ca/status, /ca/certificates, /ca/revoke).
   api.use(caRouter);
+  // EAP-TLS enrollment invites — single-use portal links (F3 admin side).
+  api.use(caInvitesRouter);
+  // RADIUS NAS clients (/radius/nas-clients) — the FreeRADIUS EAP-TLS allowlist.
+  api.use(radiusRouter);
   // Aggregated nav-badge counts for the sidebar (permission-aware).
   api.use(countsRouter);
   // Central file repository (/files: list/upload/download/delete + usage audit).
@@ -324,6 +386,24 @@ async function main(): Promise<void> {
   // Actions & Schedules — automation rules CRUD + test-run + run history
   // (self-defining /automations/... paths; engine in workers/automations.ts).
   api.use(automationsRouter);
+  // Syslog security events (/security-events) — read view of the append-only log
+  // filled by the syslog-collector plugin via POST /plugin/security-events.
+  api.use(securityEventsRouter);
+  api.use(logRulesRouter);
+  // Sigma rule feeds (/log-rule-feeds) — URL/GitHub sources of log rules, synced
+  // by the leader worker (workers/logRuleFeeds.ts) + on demand.
+  api.use(logRuleFeedsRouter);
+  // Threat intelligence (/threat-intel) — IOC feed sources + status; matching
+  // runs in workers/threatIntel.ts and raises 'ioc-hit' findings.
+  api.use(threatIntelRouter);
+  // DNS query events (/dns-queries) — windowed read view of the per-query log
+  // (OPNsense unbound qstats); aggregates + top blocked domains for the UI.
+  api.use(dnsQueriesRouter);
+  // Device diagnostics (/devices/:id/diagnostics/*) — ping / port-check /
+  // traceroute / dns-check / route-lookup run from the device itself through
+  // its diagnostics-capable plugin assignment; broker in deviceDiagnostics.ts.
+  // Capture artifacts + run history (GET /diagnostics/runs*) are included.
+  api.use(diagnosticsRouter());
 
   // OpenAPI validation error handler.
   api.use(
@@ -378,6 +458,11 @@ async function main(): Promise<void> {
       console.log('[api] UNM_TLS not set — skipping API self-enrollment (plain HTTP only)');
     }
 
+    // In-memory device index for syslog sender-IP attribution (deviceIndex.ts).
+    // Runs on EVERY replica — any of them can serve POST /plugin/security-events —
+    // and refreshes itself every 60s; the first build is fire-and-forget.
+    initDeviceIndex();
+
     void runAsLeader(LEADER_KEYS.telemetry, 'telemetry', () => startTelemetryWorker()).then((stop) => workerStops.push(stop));
     void runAsLeader(LEADER_KEYS.planExecutor, 'planExecutor', () => startPlanExecutorWorker()).then((stop) => workerStops.push(stop));
     // Scheduled plans: flips due 'scheduled' plans to executing (leader-gated).
@@ -386,20 +471,25 @@ async function main(): Promise<void> {
       const stopLogs = startLogRetentionWorker();
       return () => stopLogs();
     }).then((stop) => workerStops.push(stop));
-    void runAsLeader(LEADER_KEYS.telemetryRetention, 'telemetryRetention', () => {
-      const timer = startTelemetryRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    // Diagnostics run-history retention: deletes diagnostic_runs rows past
+    // diagnosticRetentionDays (default 14) together with their pcap artifacts.
+    void runAsLeader(LEADER_KEYS.diagnosticsRetention, 'diagnostics-retention', () => startDiagnosticRetentionWorker()).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.telemetryRetention, 'telemetryRetention', () => startTelemetryRetentionWorker()).then((stop) => workerStops.push(stop));
     // Firewall event-log retention (append-only log pushed via /plugin/firewall-events).
-    void runAsLeader(LEADER_KEYS.firewallEventRetention, 'firewallEventRetention', () => {
-      const timer = startFirewallEventRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.firewallEventRetention, 'firewallEventRetention', () => startFirewallEventRetentionWorker()).then((stop) => workerStops.push(stop));
+    // Syslog security-event retention (append-only log pushed via /plugin/security-events).
+    void runAsLeader(LEADER_KEYS.securityEventRetention, 'securityEventRetention', () => startSecurityEventRetentionWorker()).then((stop) => workerStops.push(stop));
+    // Syslog silence detection — alerts when an expected log sender goes quiet (Settings-tunable heuristics).
+    void runAsLeader(LEADER_KEYS.syslogSilence, 'syslogSilence', () => startSyslogSilenceWorker()).then((stop) => workerStops.push(stop));
+    // Flow silence detection — alerts when an expected flow exporter (an IP sending
+    // sFlow/NetFlow to a collector) goes quiet; the flow twin of syslog-silence.
+    void runAsLeader(LEADER_KEYS.flowSilence, 'flowSilence', () => startFlowSilenceWorker()).then((stop) => workerStops.push(stop));
+    // DNS query-event retention (append-only log pushed via /plugin/dns-queries).
+    void runAsLeader(LEADER_KEYS.dnsQueryRetention, 'dnsQueryRetention', () => startDnsQueryRetentionWorker()).then((stop) => workerStops.push(stop));
     // Per-host state snapshot retention (append-only log pushed via /plugin/host-states).
-    void runAsLeader(LEADER_KEYS.hostStateRetention, 'hostStateRetention', () => {
-      const timer = startHostStateRetentionWorker();
-      return () => clearInterval(timer);
-    }).then((stop) => workerStops.push(stop));
+    void runAsLeader(LEADER_KEYS.hostStateRetention, 'hostStateRetention', () => startHostStateRetentionWorker()).then((stop) => workerStops.push(stop));
+    // File-repo retention: policy-driven sweep of repo files (no-policy files are kept forever).
+    void runAsLeader(LEADER_KEYS.fileRepoRetention, 'fileRepoRetention', () => startFileRepoRetentionWorker()).then((stop) => workerStops.push(stop));
     void runAsLeader(LEADER_KEYS.pluginMetrics, 'pluginMetrics', () => startPluginMetricsWorker()).then((stop) => workerStops.push(stop));
     // Public NTP reference polling (Time page "Time base" card — fleet time-base check).
     void runAsLeader(LEADER_KEYS.ntpReferences, 'ntpReferences', () => startNtpReferencesWorker()).then((stop) => workerStops.push(stop));
@@ -416,9 +506,33 @@ async function main(): Promise<void> {
     // Flow data: drains the POST /plugin/flows queue into flow_micro and runs
     // the 5m/hourly rollups + partition maintenance (sFlow/NetFlow feature).
     void runAsLeader(LEADER_KEYS.flows, 'flows', () => startFlowsWorker()).then((stop) => workerStops.push(stop));
+    // Flow security insights — new-destination / port-scan / egress-baseline /
+    // beaconing detectors over the enriched flow tiers (findings + notifications).
+    void runAsLeader(LEADER_KEYS.flowSecurity, 'flowSecurity', () => startFlowSecurityWorker()).then((stop) => workerStops.push(stop));
+    // Threat-intel feed fetch + IOC matching (Security page; cadence from threatIntelFetchIntervalMinutes).
+    void runAsLeader(LEADER_KEYS.threatIntel, 'threatIntel', () => startThreatIntelWorker()).then((stop) => workerStops.push(stop));
+    // DNS security heuristics — DGA-like domains + tunneling over dns_query_events
+    // (findings into the shared flow_security_findings pipeline).
+    void runAsLeader(LEADER_KEYS.dnsSecurity, 'dnsSecurity', () => startDnsSecurityWorker()).then((stop) => workerStops.push(stop));
+
+    // Log rules — Sigma detection over ingested device log lines (Security page;
+    // watermark scan of security_events, findings into the shared pipeline).
+    void runAsLeader(LEADER_KEYS.logRules, 'logRules', () => startLogRulesWorker()).then((stop) => workerStops.push(stop));
+
+    // Log-rule feeds — scheduled sync of URL/GitHub Sigma rule sources (Phase 2;
+    // per-feed intervalMinutes, manual sync runs in-process via the routes).
+    void runAsLeader(LEADER_KEYS.logRuleFeeds, 'logRuleFeeds', () => startLogRuleFeedsWorker()).then((stop) => workerStops.push(stop));
 
     // GeoIP database refresh (leader-gated; cadence from geoipFetchIntervalHours).
     void runAsLeader(LEADER_KEYS.geoip, 'geoip', () => startGeoIpWorker()).then((stop) => workerStops.push(stop));
+
+    // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
+    // cadence from mapBasemapRefreshDays).
+    void runAsLeader(LEADER_KEYS.mapBasemap, 'mapBasemap', () => startMapBasemapWorker()).then((stop) => workerStops.push(stop));
+
+    // Reverse-DNS backfill — drains pre-existing/unresolved flow endpoint IPs
+    // through the configured resolver (budgeted per beat; gated by rdnsEnabled).
+    void runAsLeader(LEADER_KEYS.reverseDns, 'reverseDns', () => startReverseDnsWorker()).then((stop) => workerStops.push(stop));
 
     // CVE advisory fetch + device matching (Security page; cadence from cveFetchIntervalHours).
     void runAsLeader(LEADER_KEYS.cve, 'cve', () => startCveWorker()).then((stop) => workerStops.push(stop));
@@ -426,6 +540,11 @@ async function main(): Promise<void> {
     // Actions & Schedules: evaluates automation rule triggers and fires their
     // actions (leader-gated; gated by the automationsEnabled setting).
     void runAsLeader(LEADER_KEYS.automationEvaluator, 'automationEvaluator', () => startAutomationEvaluatorWorker()).then((stop) => workerStops.push(stop));
+
+    // RADIUS self-monitoring: probes the unm-radius sidecar with the internal
+    // probe client + audits radpostauth for failed logins (leader-gated; no-op
+    // while radiusEnabled is off).
+    void runAsLeader(LEADER_KEYS.radiusMonitor, 'radiusMonitor', () => startRadiusMonitorWorker()).then((stop) => workerStops.push(stop));
 
     // CA config rendering: the API owns ca.json (rendered from global settings)
     // on the shared volume; the CA service SIGHUPs itself when it changes.
@@ -451,6 +570,34 @@ async function main(): Promise<void> {
     void (async () => {
       for (;;) {
         if (await renderCaConfig()) break;
+        await new Promise((r) => setTimeout(r, 15_000));
+      }
+    })();
+
+    // RADIUS config rendering: the API owns the raddb files on the shared volume
+    // (rendered from global settings + DATABASE_URL); the unm-radius service
+    // SIGHUPs itself when they change. Same retry pattern as the CA — the volume
+    // may not be mounted yet at our first write; after that, setting changes
+    // re-render via their onChange hooks (systemSettings.ts).
+    let radiusRenderWarned = false;
+    const renderRadiusConfig = async (): Promise<boolean> => {
+      try {
+        const { changed } = await require('./radius/radiusConfig').writeRadiusConfig();
+        if (changed) console.log('[api] rendered RADIUS config from global settings');
+        return true;
+      } catch (err) {
+        // Volume not mounted yet — retry on next beat.
+        const e = err as { message?: string };
+        if (!radiusRenderWarned) {
+          radiusRenderWarned = true;
+          console.log(`[api] RADIUS config render deferred (volume not ready?): ${e.message}`);
+        }
+        return false;
+      }
+    };
+    void (async () => {
+      for (;;) {
+        if (await renderRadiusConfig()) break;
         await new Promise((r) => setTimeout(r, 15_000));
       }
     })();

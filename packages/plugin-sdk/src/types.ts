@@ -99,8 +99,10 @@ export const CAPABILITIES = [
   // segments; an S3/cloud backend would be another plugin with this capability.
   'fileRepo',
   'identityProvider',
-  // Reserved for future log-forwarder plugins (syslog daemon, OpenSearch, ...).
-  // Regular plugins do NOT advertise this — they ship logs via createPluginLogger.
+  // Ingests device LOGS into UNM's security-events store: the syslog-collector
+  // plugin listens on UDP/TCP 514 (RFC5424 + BSD), parses each line and pushes
+  // normalized rows to POST /plugin/security-events. Regular plugins do NOT
+  // advertise this — they ship their own logs via createPluginLogger.
   'logIngestion',
   // Serves POST /quick-action — resolves a plugin-declared quick action of kind
   // 'url' into the device's management web-UI URL (see QuickAction + buildWebUiUrl).
@@ -124,6 +126,35 @@ export const CAPABILITIES = [
   // the GeoIP worker to pull database files into the file repository (and available
   // to any future web-data feature).
   'webFetch',
+  // Manages a RADIUS server (FreeRADIUS) for WiFi EAP-TLS authentication — the
+  // consumer of UNM's CA-issued client certificates (POST /ca/enroll). The
+  // Certificates page gates its "WiFi (EAP-TLS) client certificates" section on
+  // at least one plugin advertising this capability. The plugin owns config
+  // management (reload/restart/test-auth actions), monitoring (auth counters,
+  // active sessions) and accounting visibility; the API renders the server's
+  // config from settings + CA state into a shared volume. Advertise when /discover
+  // carries radius-management actions in `actions`.
+  'radius',
+  // Delivers UNM notifications to external endpoints (email, webhooks, chat
+  // messengers, …). The API owns WHAT gets sent and TO WHOM (notification rules
+  // + channels in Postgres); the plugin is a stateless TRANSPORT that serves
+  // POST /notify with an already-rendered title+body. A plugin advertises its
+  // channel catalog via `notificationChannels` in /discover — each entry
+  // declares the non-secret config fields (rendered by the webapp) and which
+  // bound secret types it accepts for credentials. Adding a new service later =
+  // another catalog entry here or another plugin with this capability; no API
+  // or webapp changes needed. See NotificationChannelDescriptor + NotifyRequestBody.
+  'notificationSender',
+  // Runs device-originated network diagnostics (ping, port-check, traceroute,
+  // dns-check, route-lookup, capture) FROM the managed device — the device is
+  // the vantage point — and serves POST /diagnostics/<type>. The plugin's
+  // /discover carries a `diagnostics` descriptor block
+  // (PluginDiagnosticsDescriptor) advertising which test types it supports and
+  // its hard limits; the API validates request params against those limits
+  // before forwarding. Credentials ride the assignment's existing credential
+  // slots (e.g. 'ssh') — a diagnostics run needs the same device access as an
+  // interactive session, nothing new. See diagnostics.ts.
+  'diagnostics',
 ] as const;
 export type PluginCapability = (typeof CAPABILITIES)[number];
 
@@ -213,6 +244,14 @@ export interface MetricDescriptor {
   group?: string;
   min?: number;
   max?: number;
+  /**
+   * For 'gauge' with an explicit `max`: render the value as "current / max"
+   * (e.g. "1234 / 65536") in both the detail view and the overview table's
+   * Metrics column. Use for capacity gauges where the ceiling is meaningful
+   * data (state tables, quotas) — not for percentage gauges whose max of 100
+   * is self-evident.
+   */
+  showMax?: boolean;
   color?: string;
   /** For 'table': the row keys (e.g. interface names). */
   rows?: string[];
@@ -1014,4 +1053,65 @@ export interface InventoryHostsQuery {
 /** Response of the API's internal GET /plugin/inventory/hosts endpoint. */
 export interface InventoryHostsResponse {
   snapshot: InventorySnapshot;
+}
+
+// ---------------------------------------------------------------------------
+// Notification senders (capability 'notificationSender') — plugins that deliver
+// UNM notifications to external endpoints. The API owns the notification RULES
+// (which events fire) and CHANNELS (where they go, incl. bound secrets); it
+// renders title/body from templates and brokers POST /notify here. The plugin
+// is a stateless transport: it knows how to deliver one rendered message over
+// one channel type, nothing about UNM's notification model.
+// ---------------------------------------------------------------------------
+
+/** One non-secret config field of a notification channel (webapp-rendered form). */
+export interface NotificationChannelField {
+  /** Stable key inside the channel's `config` object. */
+  name: string;
+  /** Human label for the form. */
+  label: string;
+  /** 'text' | 'number' | 'select' | 'boolean'. */
+  input: 'text' | 'number' | 'select' | 'boolean';
+  required?: boolean;
+  /** Closed value set — only meaningful with input 'select'. */
+  options?: string[];
+  placeholder?: string;
+}
+
+/** One deliverable channel type a sender plugin supports (its catalog). */
+export interface NotificationChannelDescriptor {
+  /** Stable channel-type id, e.g. 'smtp' | 'webhook' | 'telegram'. Unique per plugin. */
+  type: string;
+  /** Human label for the webapp's channel picker, e.g. "Email (SMTP)". */
+  label: string;
+  description?: string;
+  /** Non-secret config fields — rendered by the webapp, validated by the API. */
+  fields: NotificationChannelField[];
+  /** Secret types acceptable as this channel's bound credential (webapp filters
+   * the secret picker). Empty/absent = the channel needs no credentials. */
+  secretTypes?: string[];
+}
+
+/** Body of POST /notify as sent by the API to a notification-sender plugin. */
+export interface NotifyRequestBody {
+  /** Channel type from this plugin's catalog (the API validated it exists). */
+  channelType: string;
+  /** Non-secret config fields, already validated against the descriptor. */
+  config: Record<string, unknown>;
+  /** Decrypted credential fields of the bound secret (empty object when none). */
+  credentials: Record<string, string>;
+  severity: 'info' | 'warning' | 'critical';
+  /** Rendered by the API from the rule's title template. */
+  title: string;
+  /** Rendered by the API from the rule's body template (plain text). */
+  body: string;
+}
+
+/** Response of POST /notify — success or a human-readable delivery error. */
+export interface NotifyResponseBody {
+  success: boolean;
+  /** Human-readable failure reason (absent on success). */
+  error?: string;
+  /** Free-form details for the API's delivery audit log (e.g. message-id). */
+  details?: Record<string, unknown>;
 }

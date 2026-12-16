@@ -15,19 +15,13 @@ export type { PluginServerOptions, PluginServer, DiscoveryExtras } from './serve
 // primary discovery mechanism; no pre-configured endpoint list needed. See register.ts.
 export { startRegistration, registerWithApi } from './register';
 export type { RegisterOptions } from './register';
-// Interactive SSH console (capability 'sshConsole'): PTY sessions + pool (terminal.ts)
-// and the WebSocket bridge helper plugins pass to createPluginServer (consoleWs.ts).
-export { SshTerminalSession, SshTerminalConnection, createTerminalPool } from './terminal';
-export type { TerminalCredentials, TerminalPtyOptions, TerminalConnectionOptions, TerminalPool, TerminalPoolOptions } from './terminal';
-export { makeConsoleUpgrade } from './consoleWs';
-export type { ConsoleEndpointOptions, ConsoleUpgradeHandler } from './consoleWs';
 export { readSettings, readGlobalSettings, clampInt, hostFromAddress, pickString, pickNumber, pickBool, normalizeMac, resolveUserPass } from './settings';
 export type { UserPassCreds, ResolveUserPassResult } from './settings';
 // IP address math — the ONE place that parses IPv4/IPv6 literals and does CIDR
 // containment / network-address / scope (loopback, link-local, private,
 // multicast, public) classification. Pure + browser-safe; the webapp keeps a
 // documented mirror at webapp/src/utils/ip.ts. See ip.ts.
-export { stripZoneId, ipFamily, ipv4ToInt, ipv4FromInt, ipv6ToWords, ipv6FromWords, ipv6ToBigInt, ipv6FromBigInt, splitCidr, ipInCidr, cidrsOverlap, v4PrefixMatch, v6PrefixMatch, subnetOf, isPrivateIpv4, isLoopbackIpv4, isLinkLocalIpv4, isMulticastIpv4, isReservedIpv4, isUlaIpv6, isLoopbackIpv6, isLinkLocalIpv6, isMulticastIpv6, isDocumentationIpv6, isPublicIpv4, isPublicIpv6, ipScope, nextFreeAddressInCidr } from './ip';
+export { stripZoneId, ipFamily, ipv4ToInt, ipv4FromInt, ipv6ToWords, ipv6FromWords, ipv6ToBigInt, ipv6FromBigInt, splitCidr, ipInCidr, cidrsOverlap, v4PrefixMatch, v6PrefixMatch, ipToWords, wordsContain, subnetOf, isPrivateIpv4, isLoopbackIpv4, isLinkLocalIpv4, isMulticastIpv4, isReservedIpv4, isUlaIpv6, isLoopbackIpv6, isLinkLocalIpv6, isMulticastIpv6, isDocumentationIpv6, isPublicIpv4, isPublicIpv6, ipScope, nextFreeAddressInCidr } from './ip';
 export type { IpScope } from './ip';
 // Outbound device-HTTP shared layer (endpoint resolution + TLS/error primitives). See http.ts.
 export { withPort, resolveEndpointCandidates, toWsUrl, buildWebUiUrl, insecureHttpsAgent, isNetworkLevelError, isTransientTransportError, basicAuthHeader } from './http';
@@ -38,7 +32,7 @@ export { validateInput, isValidInput, createRegistry } from './actions';
 export type { ValidationIssue, ActionDescriptor, ActionRegistry } from './actions';
 export { PlanningError, STEP_TOKEN_PATTERN, shiftStepTokens, finalizePlan, SYSTEM_STEP_WAIT, SYSTEM_STEP_INVENTORY_REFRESH, isSystemStepAction, appendSettleAndRefresh } from './planning';
 // Canonical fleet intents (cross-vendor network rollout contract). See intents.ts.
-export { INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, INTENT_DNS_SET, INTENT_DNS_DELETE, INTENT_DNS_RENAME, INTENT_CONTAINERS_IMAGE_SET, CANONICAL_INTENTS, isCanonicalIntent, NETWORK_CREATE_SCHEMA, NETWORK_DELETE_SCHEMA, DNS_SET_SCHEMA, DNS_DELETE_SCHEMA, DNS_RENAME_SCHEMA, CONTAINER_IMAGE_SET_SCHEMA, CANONICAL_INTENT_SCHEMAS } from './intents';
+export { INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, INTENT_DNS_SET, INTENT_DNS_DELETE, INTENT_DNS_RENAME, INTENT_CONTAINERS_IMAGE_SET, INTENT_FIREWALL_RULE_ADD, INTENT_FIREWALL_RULE_UPDATE, INTENT_FIREWALL_RULE_TOGGLE, INTENT_FIREWALL_RULE_DELETE, INTENT_FIREWALL_APPLY, CANONICAL_INTENTS, isCanonicalIntent, NETWORK_CREATE_SCHEMA, NETWORK_DELETE_SCHEMA, DNS_SET_SCHEMA, DNS_DELETE_SCHEMA, DNS_RENAME_SCHEMA, CONTAINER_IMAGE_SET_SCHEMA, FIREWALL_RULE_ADD_SCHEMA, FIREWALL_RULE_UPDATE_SCHEMA, FIREWALL_RULE_TOGGLE_SCHEMA, FIREWALL_RULE_DELETE_SCHEMA, FIREWALL_APPLY_SCHEMA, CANONICAL_INTENT_SCHEMAS } from './intents';
 export type { PreflightConfidence, PreflightValue, PreflightResult, PreflightRequest, PreflightPort, PreflightInterfaceOption, PreflightCapabilities } from './intents';
 // L2 topology abstraction (interface layering: ports → bundles/bridges). See intents.ts.
 export { INTENT_L2_TOPOLOGY_READ, suggestL2AttachPoint, suggestL2VlanPorts, portTrunkStatus } from './intents';
@@ -54,8 +48,8 @@ export { CounterTracker } from './rates';
 export type { CounterTrackerOptions } from './rates';
 export { TtlCache } from './ttlCache';
 export type { TtlCacheOptions } from './ttlCache';
-export { createApiClient, isNotFound } from './apiClient';
-export type { ApiClientOptions } from './apiClient';
+export { createApiClient, isNotFound, webFetchViaApi } from './apiClient';
+export type { ApiClientOptions, WebFetchViaApiOptions, WebFetchViaApiResult } from './apiClient';
 // Central file repository client (capability 'fileRepo'): the ONE implementation of
 // the API's /plugin/files/* contract — list/get/upload/remove/recordUse. See fileRepo.ts.
 export { createFileRepoClient } from './fileRepo';
@@ -82,6 +76,10 @@ export type { NtpQueryResult } from './ntp';
 export { compareVersions, isUpdateAvailable, firmwareRow, extractMajorMinor, latestCatalogLine, catalogFirmwareRow, PACKAGE_MANAGER_ADAPTERS, detectPackageManager, readOsReleaseIds, listUpgradablePackages, listInstalledPackages, readAlpineRelease, runPackageUpgrade, runPackageUpgradeList, holdPackages, unholdPackages, listHeldPackages, runForceFullUpgrade, packageRequiresReboot, buildDetachedUpgradeScript, buildUpgradeStatusScript, parseDetachedUpgradeStatus, UPGRADE_DONE_MARKER, DETACHED_ALREADY_RUNNING_EXIT } from './updates';
 export type { InstalledPackage, InstalledPackagesResult } from './updates';
 export type { UpdateKind, UpdateRow, UpdateExecBackend, UpgradablePackage, PmAdapter, SshUpdatesOptions, PackageUpgradeResult, DetachedUpgradeStatus } from './updates';
+// Container BOM probe (installedPackages with component='container'): shared
+// in-container shell script + line-protocol parser. See bom.ts.
+export { BOM_PROBE_SCRIPT, bomExecCommand, parseBomOutput } from './bom';
+export type { BomPackage, BomProbeResult } from './bom';
 // Security checks (capability 'securityChecks'): row contract for the cross-device
 // Security page. See security.ts.
 export type { SecurityCheckKind, SecurityCheckRow } from './security';
@@ -92,6 +90,11 @@ export type { DhcpNetworkRow, DhcpReservationRow } from './dhcp';
 // sysfs + nvidia-smi / rocm-smi parsers — vendor-neutral (NVIDIA/AMD/Intel). See gpu.ts.
 export { collectGpuRows, buildGpuProbeScript, parsePciGpuSection, parseNvidiaSmiSection, normalizeNvidiaSlot, detectGpuVendor, gpuNameFromPci } from './gpu';
 export type { GpuRow, GpuExecBackend, PciGpuEntry } from './gpu';
+// Rotation-aware plain log file tailing — shared core for any plugin with a
+// shell-exec primitive (config grammar, rotation decision table, host read
+// script + sectioned output codec, line heuristics, security-events push). See fileTail.ts.
+export { FILE_TAIL_STATE_NAMESPACE, FILE_TAIL_MAX_FILES_PER_BEAT, FILE_TAIL_MAX_BYTES_PER_FILE, FILE_TAIL_DEFAULT_BASELINE_LINES, FILE_TAIL_DEFAULT_INTERVAL_MS, FILE_TAIL_BASELINE_BYTES, FILE_TAIL_MARKER_OFFSET, FILE_TAIL_MARKER_STAT, FILE_TAIL_MARKER_FILE, FILE_TAIL_MARKER_DATA_BEGIN, FILE_TAIL_MARKER_DATA_END, parseLogSources, decideFileTailActions, decodeBase64Block, buildFileTailReadScript, parseFileTailOutput, parseHostZuluOffset, parseLogLineTimestampMs, detectLogLevel, fileTailVendorEventId, buildFileTailRows, logSourcePatternToRegex, matchLogSource, collectAndPushFileTailLines } from './fileTail';
+export type { LogLineLevel, LogSourceSpec, FileTailCursor, FileTailStat, FileTailPlan, FileTailDecision, FileTailReadOptions, FileTailSection, ParsedFileTailRead, FileTailEventRow, BuildFileTailRowsArgs, BuildFileTailRowsResult, FileTailExecResult, FileTailExec, FileTailCollectOptions } from './fileTail';
 // Generic plugin state store — persistent opaque JSON blobs in the UNM database
 // across polls/restarts (baselines, counters, TOFU fingerprints). See stateStore.ts.
 export { createPluginStateStore } from './stateStore';
@@ -99,13 +102,13 @@ export { createPluginStateStore } from './stateStore';
 // Automation template advertisement (see automations.ts).
 export type { AutomationTemplate } from './automations';
 export type { PluginStateStore, PluginStateEntry, PluginStateRow, PluginStateStoreOptions } from './stateStore';
-// SSH access for plugins (shared transport + credential resolution). See ssh.ts.
-export { SshClient, createSshPool, resolveSshCredentials, resolveSlotFields, resolveRootSlotCredentials, wrapSudo, probePrivilege, shQuote, normalizeFingerprint, fingerprintMatches, computeFingerprint, normalizePrivateKey } from './ssh';
-export type { SshCredentials, SshClientOptions, ExecResult, SshPool, SshPoolOptions, SshFingerprint, SudoExecBackend, PrivilegeMode, PrivilegeProbe } from './ssh';
-export { SshError, SshAuthError, SshHostKeyError, SshTimeoutError } from './ssh';
-// SFTP file-system access for plugins (shared transport + path safety). See sftp.ts.
-export { SftpSession, createSftpPool, resolvePath, SftpPathError } from './sftp';
-export type { SftpCredentials, SftpSessionOptions, SftpPool, SftpPoolOptions, FsEntry, FsListResult, FsStat } from './sftp';// Certificate collection + chain validation for the Certificates page. See certificates.ts.
+// Pure SSH helpers (credential resolution, privilege wrapping, fingerprint + PEM
+// normalization). No ssh2 dependency, so the root entry loads without the optional
+// ssh2/ws peers. The ssh2-dependent client/pool lives at '@unm/plugin-sdk/ssh'.
+export { resolveSshCredentials, resolveSlotFields, resolveRootSlotCredentials, wrapSudo, probePrivilege, shQuote, normalizeFingerprint, fingerprintMatches, computeFingerprint, normalizePrivateKey } from './sshPrimitives';
+export { SshError, SshAuthError, SshHostKeyError, SshTimeoutError } from './sshPrimitives';
+export type { SshCredentials, ExecResult, SshFingerprint, SudoExecBackend, PrivilegeMode, PrivilegeProbe, ResolveSshOptions } from './sshPrimitives';
+// Certificate collection + chain validation for the Certificates page. See certificates.ts.
 export { parseCertificate, validateChain, probeTlsEndpoint, probeSshHostKey, collectDeviceCertificates, collectCertificatesForBaseUrl, parseProbeTarget } from './certificates';
 export type { CertificateInfo, RawCertificate, CertificateRow, TlsProbeOptions, TlsProbeResult, SshProbeOptions, SshProbeResult, DeviceCertOptions, ChainValidation } from './certificates';
 // Service-inventory contract for the Services page (see services.ts).
@@ -123,3 +126,29 @@ export type { TlsIdentity, TlsIdentityOptions, TlsCertInfo } from './tlsIdentity
 // Client-only mTLS enrollment (services that present a leaf but never serve TLS). See clientMtls.ts.
 export { startClientMtls } from './clientMtls';
 export type { ClientMtlsHandle, ClientMtlsOptions } from './clientMtls';
+// Vendor-neutral firewall alias resolution: expand alias/address-list refs in
+// rule fields to their concrete members (case-insensitive, cycle/depth-capped).
+// Shared by the firewall plugins so every vendor resolves aliases the same way. See firewallAliases.ts.
+export * from './firewallAliases';
+// Device-originated network diagnostics (capability 'diagnostics'): request/
+// result contracts, default hard limits, the shared request validator + ping
+// parser, and the /discover descriptor shape. See diagnostics.ts.
+export { DEFAULT_DIAGNOSTIC_LIMITS, validateDiagnosticsRequest, parsePingOutput } from './diagnostics';
+export type {
+  DiagnosticsTestType,
+  DiagnosticsPingParams,
+  DiagnosticsPortCheckParams,
+  DiagnosticsTracerouteParams,
+  DiagnosticsDnsCheckParams,
+  DiagnosticsRouteLookupParams,
+  DiagnosticsCaptureParams,
+  DiagnosticsPingResult,
+  DiagnosticsPortCheckResult,
+  DiagnosticsTracerouteResult,
+  DiagnosticsTracerouteHop,
+  DiagnosticsDnsCheckResult,
+  DiagnosticsRouteLookupResult,
+  DiagnosticsCaptureSummary,
+  DiagnosticsCaptureResult,
+  PluginDiagnosticsDescriptor,
+} from './diagnostics';

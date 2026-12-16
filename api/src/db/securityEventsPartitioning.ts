@@ -1,0 +1,141 @@
+import type { Pool } from 'pg';
+import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './partitioning';
+
+/**
+ * Creates or heals the partitioned security_events table on the given pool.
+ *
+ * Shared by BOTH bootstraps (telemetry split, point 4): initDbSteps() runs
+ * it against the core pool, initDbTelemetry() against the tier-2 pool.
+ * Extracted verbatim from db.ts (2026-12) — idempotent: an existing plain
+ * table is renamed aside (data preserved), an already-partitioned table is
+ * left alone, an absent table is created fresh. Best-effort semantics kept:
+ * a failed catalog read skips the conversion (batched-delete retention still
+ * works); a failed partition ensure is retried by the hourly retention sweep.
+ */
+export async function ensureSecurityEventsPartitioning(p: Pool): Promise<void> {
+  // Security events — syslog lines ingested by the syslog-collector plugin
+  // (UDP/TCP 514, RFC5424 + BSD) via POST /plugin/security-events. Append-only
+  // log: `level` is the syslog severity normalized to UNM levels so the
+  // automation log trigger's level filter works uniformly across all three
+  // sources; `severity`/`facility` keep the raw RFC5424 names for display.
+  // deviceId is resolved at ingest from an in-memory index (deviceIndex.ts):
+  // per-row/top-level deviceId, then the packet sender address (registered
+  // device primary/secondary IPs, then discovered hosts), then hostname —
+  // NULL when unresolvable. `senderIp` stores the packet's network origin.
+  // Dedupe key = vendorEventId (plugin-computed stable hash of host+ts+message),
+  // so a re-sent batch after a lost ack is harmless. Swept after
+  // securityEventRetentionDays (workers/securityEventRetention.ts).
+  //
+  // security_events became RANGE("tsMs")-partitioned by UTC day (2026-12):
+  // retention DROPs whole expired days instead of batched DELETEs churning a
+  // 68 GB heap (the 2026-12 pool-starvation incident). An existing plain
+  // table is renamed aside — data preserved for inspection/rollback — and the
+  // partitioned parent below is created empty and fills from the next ingest.
+  // Best-effort: a failed rename (e.g. an unexpected lock) leaves the plain
+  // table in place; the batched-delete retention still works on it.
+  try {
+    const kindRes = await p.query(
+      `SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = 'security_events'`
+    );
+    if (kindRes.rows.length > 0 && kindRes.rows[0].relkind === 'r') {
+      await p.query(`ALTER TABLE security_events RENAME TO security_events_pre_partition`);
+      // eslint-disable-next-line no-console
+      console.log(
+        '[db] security_events converted to a partitioned table — previous data kept in ' +
+          'security_events_pre_partition (inspect, then DROP TABLE when satisfied)'
+      );
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.warn('[db] security_events partition conversion skipped:', (err as Error).message);
+  }
+  await p.query(`
+    CREATE TABLE IF NOT EXISTS security_events (
+      -- NO PRIMARY KEY here: Postgres requires every PK/unique constraint on a
+      -- partitioned table to include the partition key (tsMs) — "id TEXT
+      -- PRIMARY KEY" aborts startup (CI smoke 2026-12-15). Identity/dedupe is
+      -- uq_security_events_vendor (pluginId, vendorEventId, tsMs) below, the
+      -- same target ingest's ON CONFLICT uses. schema.ts keeps .primaryKey()
+      -- on id because it describes the pre-conversion heap form.
+      id TEXT NOT NULL,
+      "pluginId" TEXT NOT NULL,
+      "deviceId" TEXT,
+      "tsMs" BIGINT NOT NULL,
+      level TEXT NOT NULL DEFAULT 'info',
+      severity TEXT,
+      facility TEXT,
+      hostname TEXT,
+      appname TEXT,
+      "senderIp" TEXT,
+      "srcIp" TEXT,
+      "dstIp" TEXT,
+      message TEXT NOT NULL,
+      "vendorEventId" TEXT NOT NULL
+    )
+    PARTITION BY RANGE ("tsMs")`);
+  // Defensive migration for existing installs (pre-senderIp schema).
+  await p.query(`ALTER TABLE security_events ADD COLUMN IF NOT EXISTS "senderIp" TEXT`);
+  // Unique indexes on a partitioned table must include the partition key.
+  // Dedupe semantics are preserved: vendorEventId is a plugin-computed stable
+  // hash of host+ts+message, so a re-sent batch carries the same tsMs (still
+  // deduped) and a different ts hashes to a different vendorEventId anyway.
+  // DROP-then-CREATE (instead of bare IF NOT EXISTS) also replaces an older
+  // 2-column version of the index that survives on unconverted installs —
+  // the ingest conflict target now includes tsMs.
+  await p.query(`DROP INDEX IF EXISTS uq_security_events_vendor`);
+  await p.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_security_events_vendor
+      ON security_events ("pluginId", "vendorEventId", "tsMs")`);
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_device_ts_ms
+      ON security_events ("deviceId", "tsMs")`);
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_ts_ms
+      ON security_events ("tsMs")`);
+  // Same trigram treatment as plugin_logs.message — device log lines are the
+  // bulk of search volume on the unified Logs page.
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_message_trgm
+      ON security_events USING gin (message gin_trgm_ops)`);
+  // The unified Logs page also ILIKEs these six columns (btree cannot serve a
+  // leading-wildcard LIKE). Values are short (hostnames, IPs, app names), so the
+  // per-insert GIN cost stays low; retention caps table size.
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_hostname_trgm
+      ON security_events USING gin (hostname gin_trgm_ops)`);
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_appname_trgm
+      ON security_events USING gin (appname gin_trgm_ops)`);
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_facility_trgm
+      ON security_events USING gin (facility gin_trgm_ops)`);
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_src_ip_trgm
+      ON security_events USING gin ("srcIp" gin_trgm_ops)`);
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_dst_ip_trgm
+      ON security_events USING gin ("dstIp" gin_trgm_ops)`);
+  await p.query(`
+    CREATE INDEX IF NOT EXISTS idx_security_events_sender_ip_trgm
+      ON security_events USING gin ("senderIp" gin_trgm_ops)`);
+  // DEFAULT partition + the first daily partitions, created at boot so ingest
+  // never hits a routing gap. The DEFAULT partition is the safety net for
+  // device clock skew: syslog timestamps come from DEVICE clocks, so rows
+  // outside every daily range (skewed-old, skewed-future) must still be
+  // accepted — without it one bad row would fail the whole batched INSERT
+  // (poison batch → 500 → collector retry loop). The retention sweep extends
+  // the covered window hourly and drops expired days; the DEFAULT partition
+  // itself is kept (out-of-window stragglers are swept by the batched delete).
+  try {
+    await p.query(`
+      CREATE TABLE IF NOT EXISTS security_events_default PARTITION OF security_events DEFAULT`);
+    for (let d = 0; d <= 2; d++) {
+      await p.query(dailyPartitionDDL('security_events', utcDayStartMs(Date.now() + d * DAY_MS)));
+    }
+  } catch (err) {
+    // Best-effort at boot — the hourly sweep retries maintenance.
+    // eslint-disable-next-line no-console
+    console.warn('[db] security_events initial partition ensure failed (sweep will retry):', (err as Error).message);
+  }
+}

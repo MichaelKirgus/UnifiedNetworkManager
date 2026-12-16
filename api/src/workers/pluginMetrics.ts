@@ -1,10 +1,11 @@
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { pluginAxios } from '../utils/pluginHttp';
 import { registerLeaf, pruneStale } from '../ca/registry';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 
 /**
  * Plugin self-metrics poller.
@@ -68,7 +69,7 @@ async function pollOne(pluginId: string, pluginName: string, endpoint: string): 
 
     ingestTlsCert(pluginName, d);
 
-    await db.insert(schema.pluginMetrics).values({
+    await dbTelemetry.insert(schema.pluginMetrics).values({
       id: uuidv4(),
       pluginId,
       uptimeSeconds: num(d.uptimeSeconds),
@@ -131,5 +132,10 @@ export function startPluginMetricsWorker(): () => void {
     }
   }, POLL_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('pluginMetrics', () => trackBeat('pluginMetrics', pollAllPlugins), POLL_INTERVAL_MS);
+
+  return () => {
+    unregisterWorkerTrigger('pluginMetrics');
+    clearInterval(timer);
+  };
 }

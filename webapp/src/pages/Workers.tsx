@@ -1,12 +1,13 @@
 import { ReactNode, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
+import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { api, PostgresTableStat, SystemEvent, WorkerRuntime } from '../api/client';
 import { formatMs } from '../components/formatMetric';
 import { useTimeFormat } from '../utils/time';
 import { can } from '../auth/permissions';
-import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Save, ServerCog, TimerReset } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset, AlertTriangle, Clock, TrendingUp } from 'lucide-react';
 
 /** Window duration in compact form (ms → "15 min" / "2 h" / "90 s"). */
 function fmtWindow(ms?: number | null): string {
@@ -34,6 +35,7 @@ const EVENT_STYLES: Record<SystemEvent['type'], string> = {
   'leadership-lost': 'bg-warning text-warning-fg',
   'worker-started': 'bg-info text-info-fg',
   'beat-error': 'bg-danger text-danger-fg',
+  'manual-trigger': 'bg-primary/20 text-foreground',
 };
 
 /** Small stat card used in the telemetry + Postgres sections. */
@@ -55,9 +57,27 @@ function Stat({ label, value, sub }: { label: string; value: ReactNode; sub?: st
  * leadership/error events, a read-only Postgres snapshot (version,
  * connections, table sizes), and the admin-tunable HA settings (poll cadence
  * + concurrency — live effect on the next beat, no restart).
+ *
+ * Laid out as four tabs (Flows pattern): Workers (leadership table +
+ * dispatcher stats + rDNS), Events (leadership/beat trail), Settings (the
+ * tuning form) and Postgres. All tabs share the same queries — switching
+ * never re-fetches.
  */
 export default function Workers() {
-  const { formatTime } = useTimeFormat();
+  const { formatTime, formatDateTime } = useTimeFormat();
+
+  // "Next planned execution": relative while still in the future ("in 2m"),
+  // absolute timestamp once the estimate has slipped into the past.
+  const fmtRelative = (iso: string | null | undefined) => {
+    if (!iso) return '—';
+    const diff = new Date(iso).getTime() - Date.now();
+    if (diff < 0) return formatDateTime(iso);
+    const s = Math.floor(diff / 1000);
+    if (s < 60) return `in ${s}s`;
+    if (s < 3600) return `in ${Math.floor(s / 60)}m`;
+    if (s < 86400) return `in ${Math.floor(s / 3600)}h`;
+    return formatDateTime(iso);
+  };
   const queryClient = useQueryClient();
 
   // Status auto-refreshes every 10 s so leadership changes + beat stats stay current.
@@ -99,6 +119,24 @@ export default function Workers() {
 
   const status = statusQuery.data;
   const canWrite = can('system:write');
+
+  // Manual re-trigger ("Run now"): fires ONE beat of a worker for
+  // troubleshooting. The API answers 202 immediately — the beat itself runs
+  // async, so refresh shortly to pick up the "running…" state on the row.
+  const [triggerError, setTriggerError] = useState<{ name: string; message: string } | null>(null);
+  const triggerMutation = useMutation({
+    mutationFn: api.runWorker,
+    onSuccess: () => {
+      setTriggerError(null);
+      setTimeout(() => void queryClient.invalidateQueries({ queryKey: ['systemStatus'] }), 1_500);
+    },
+    onError: (err: Error, name) => setTriggerError({ name, message: err.message }),
+  });
+
+  // Page tabs (Flows pattern) — the long scroll split into live engine view,
+  // event trail, tuning form and database health. All tabs share the same
+  // status/settings queries, so switching never re-fetches.
+  const [tab, setTab] = useState<'workers' | 'events' | 'settings' | 'postgres'>('workers');
 
   const workerColumns: DataTableColumn<WorkerRuntime>[] = [
     {
@@ -166,6 +204,52 @@ export default function Workers() {
       filterable: false,
       render: (row) =>
         row.lastError ? <span className="block truncate text-xs text-danger-fg" title={row.lastError}>{row.lastError}</span> : <span className="text-faint">—</span>,
+    },
+    {
+      header: 'Last run',
+      key: 'lastBeatFinishedAt',
+      width: 170,
+      filterable: false,
+      render: (row) => (row.lastBeatFinishedAt ? formatDateTime(row.lastBeatFinishedAt) : <span className="text-faint">—</span>),
+    },
+    {
+      header: 'Next planned execution',
+      key: 'nextBeatAt',
+      width: 170,
+      filterable: false,
+      render: (row) => fmtRelative(row.nextBeatAt),
+    },
+    {
+      // Manual re-trigger (troubleshooting): fire one beat of a running worker now.
+      header: 'Run',
+      key: 'manualTrigger',
+      width: 120,
+      filterable: false,
+      render: (row) => {
+        if (!canWrite) return <span className="text-faint">—</span>;
+        const busy = Boolean(row.manualTrigger?.inFlight) || (triggerMutation.isPending && triggerMutation.variables === row.name);
+        return (
+          <div>
+            <button
+              type="button"
+              onClick={() => triggerMutation.mutate(row.name)}
+              disabled={busy}
+              title={`Fire one manual beat of "${row.name}" now (troubleshooting)`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-muted disabled:opacity-50"
+            >
+              {busy ? (
+                <span className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
+              ) : (
+                <Play className="h-3 w-3" />
+              )}
+              {busy ? 'running…' : 'Run now'}
+            </button>
+            {triggerError?.name === row.name && (
+              <div className="mt-1 text-[11px] text-danger-fg">{triggerError.message}</div>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -260,8 +344,21 @@ export default function Workers() {
         )
       }
     >
+      <PageTabs
+        tabs={[
+          { id: 'workers', label: 'Workers', icon: <Activity className="h-3.5 w-3.5" />, count: status?.workers.length ?? null },
+          { id: 'events', label: 'Events', icon: <Cpu className="h-3.5 w-3.5" />, count: status ? status.events.length : null },
+          { id: 'settings', label: 'Settings', icon: <Gauge className="h-3.5 w-3.5" /> },
+          { id: 'postgres', label: 'Postgres', icon: <Database className="h-3.5 w-3.5" />, count: pg?.tables.length ?? null },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
       <div className="space-y-4">
 
+        {/* Workers tab — live engine view: leadership table, dispatcher stats, rDNS. */}
+        {tab === 'workers' && (<>
         {/* Workers table */}
         <section className="rounded-md border border-border bg-card shadow-sm">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
@@ -274,6 +371,7 @@ export default function Workers() {
             rows={status?.workers ?? []}
             rowKey={(row) => row.name}
             storageKey="unm:table:workers"
+            isFetching={statusQuery.isFetching}
             autoRefresh={{ intervalMs: 10_000, queries: [statusQuery] }}
             emptyMessage="No workers registered yet (API still starting up)"
           />
@@ -303,7 +401,42 @@ export default function Workers() {
           </section>
         )}
 
-        {/* HA & worker settings */}
+        {/* Reverse-DNS resolver rate */}
+        {status && status.rdns && (
+          <section className="rounded-md border border-border bg-card shadow-sm">
+            <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+              <Globe className="h-4 w-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">Reverse DNS resolver</h2>
+              <span className="ml-auto text-xs text-faint">live wire queries — cache hits are not counted</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 p-4 md:grid-cols-4">
+              <Stat
+                label="DNS rate"
+                value={`${(status.rdns.reqPerSec ?? 0).toFixed(1)}/s`}
+                sub={`trailing 60 s · ${status.rdns.mode ?? 'no queries yet'}`}
+              />
+              <Stat
+                label="Queries (60 s)"
+                value={(status.rdns.queriesPerMinute ?? 0).toLocaleString()}
+                sub="live PTR lookups sent"
+              />
+              <Stat
+                label="Total queries"
+                value={(status.rdns.totalQueries ?? 0).toLocaleString()}
+                sub="since process start"
+              />
+              <Stat
+                label="Last query"
+                value={status.rdns.at ? formatTime(status.rdns.at) : '—'}
+                sub={status.rdns.mode ? `via ${status.rdns.mode} resolver` : undefined}
+              />
+            </div>
+          </section>
+        )}
+        </>)}
+
+        {/* Settings tab — HA & worker tuning form. */}
+        {tab === 'settings' && (
         <section className="rounded-md border border-border bg-card shadow-sm">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
             <Gauge className="h-4 w-4 text-muted-foreground" />
@@ -399,9 +532,10 @@ export default function Workers() {
             </div>
           )}
         </section>
+        )}
 
-        {/* Postgres */}
-        {pg && (
+        {/* Postgres tab — database health + table sizes. */}
+        {tab === 'postgres' && (pg ? (
           <section className="rounded-md border border-border bg-card shadow-sm">
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
               <Database className="h-4 w-4 text-muted-foreground" />
@@ -417,6 +551,11 @@ export default function Workers() {
                 value={`${pg.connectionsTotal} / ${pg.maxConnections}`}
                 sub={`${pg.connectionsActive} active · ${pg.connectionsIdle} idle`}
               />
+              <Stat
+                label="Cache Hit Ratio"
+                value={`${(pg.cacheHitRatio * 100).toFixed(2)}%`}
+                sub={pg.cacheHitRatio > 0.95 ? 'Healthy' : pg.cacheHitRatio > 0.90 ? 'Warning' : 'Critical'}
+              />
               <div className="col-span-2">
                 <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
                   <span>Connection usage</span>
@@ -430,6 +569,83 @@ export default function Workers() {
                 </div>
               </div>
             </div>
+            
+            {/* Wait Events Summary */}
+            {pg.waitEvents && pg.waitEvents.length > 0 && (
+              <div className="border-t border-border px-4 py-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-muted-foreground" />
+                  <h3 className="text-sm font-semibold text-foreground">Wait Events</h3>
+                </div>
+                <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+                  {pg.waitEvents.slice(0, 4).map((we, idx) => (
+                    <div key={idx} className="rounded border border-border bg-muted/30 px-3 py-2">
+                      <div className="text-xs font-medium text-muted-foreground">{we.waitType}</div>
+                      <div className="text-sm font-semibold text-foreground">{we.count}</div>
+                      <div className="text-xs text-muted-foreground truncate" title={we.waitEvent}>{we.waitEvent}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            
+            {/* Long-Running Transactions */}
+            {pg.longRunningTransactions && pg.longRunningTransactions.length > 0 && (
+              <div className="border-t border-border px-4 py-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 text-status-warn" />
+                  <h3 className="text-sm font-semibold text-foreground">Long-Running Transactions</h3>
+                  <span className="ml-auto text-xs text-muted-foreground">{pg.longRunningTransactions.length} found</span>
+                </div>
+                <div className="space-y-2">
+                  {pg.longRunningTransactions.slice(0, 5).map((tx, idx) => (
+                    <div key={idx} className="rounded border border-status-warn/30 bg-status-warn/5 px-3 py-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-foreground">PID {tx.pid} · {tx.usename}</span>
+                        <span className="text-xs text-muted-foreground">{tx.state}</span>
+                      </div>
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        Transaction: {Math.round(tx.transactionDurationSec / 60)}m · Query: {Math.round(tx.queryDurationSec / 60)}m
+                      </div>
+                      <div className="mt-1 text-xs text-foreground truncate" title={tx.query}>
+                        {tx.query}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            
+            {/* Table Bloat */}
+            {pg.tableBloat && pg.tableBloat.length > 0 && (
+              <div className="border-t border-border px-4 py-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-muted-foreground" />
+                  <h3 className="text-sm font-semibold text-foreground">Table Bloat (Dead Tuples)</h3>
+                </div>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {pg.tableBloat.slice(0, 6).map((tb, idx) => (
+                    <div key={idx} className="rounded border border-border bg-muted/30 px-3 py-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-foreground">{tb.name}</span>
+                        <span className={`text-xs font-semibold ${tb.deadTuplesPct > 20 ? 'text-status-critical' : tb.deadTuplesPct > 10 ? 'text-status-warn' : 'text-muted-foreground'}`}>
+                          {tb.deadTuplesPct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {tb.liveTuples.toLocaleString()} live · {tb.deadTuples.toLocaleString()} dead
+                      </div>
+                      {tb.lastAutovacuum && (
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          Last autovacuum: {new Date(tb.lastAutovacuum).toLocaleString()}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            
             <DataTable<PostgresTableStat>
               columns={tableColumns}
               rows={pg.tables}
@@ -442,9 +658,16 @@ export default function Workers() {
               }}
             />
           </section>
-        )}
+        ) : (
+          <div className="rounded-md border border-border bg-card shadow-sm">
+            <div className="px-4 py-6 text-center text-sm text-faint">
+              {statusQuery.isLoading ? 'Loading Postgres stats…' : 'No Postgres stats reported by this API instance.'}
+            </div>
+          </div>
+        ))}
 
-        {/* Recent events */}
+        {/* Events tab — leadership transitions + beat errors. */}
+        {tab === 'events' && (
         <section className="rounded-md border border-border bg-card shadow-sm">
           <div className="flex items-center gap-2 border-b border-border px-4 py-3">
             <Cpu className="h-4 w-4 text-muted-foreground" />
@@ -467,6 +690,7 @@ export default function Workers() {
             <div className="px-4 py-6 text-center text-sm text-faint">No events recorded yet</div>
           )}
         </section>
+        )}
       </div>
     </Layout>
   );

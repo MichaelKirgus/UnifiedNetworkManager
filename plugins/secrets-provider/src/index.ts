@@ -119,6 +119,12 @@ export const SECRET_TYPES: SecretType[] = [
     fields: [{ name: 'psk', label: 'Pre-Shared Key (hex)', input: 'password', secret: true, required: true }],
   },
   {
+    type: 'wireguardPsk',
+    label: 'WireGuard Pre-Shared Key',
+    generatable: true,
+    fields: [{ name: 'psk', label: 'Pre-Shared Key (base64)', input: 'password', secret: true, required: true }],
+  },
+  {
     type: 'openvpnProfile',
     label: 'OpenVPN Certificate Bundle (CA + cert + key)',
     generatable: true,
@@ -151,6 +157,23 @@ export const SECRET_TYPES: SecretType[] = [
       // plugin enforces client-cert completeness at runtime with a clear error.
       { name: 'cert', label: 'Client Certificate (PEM)', input: 'textarea', secret: true, required: false },
       { name: 'key', label: 'Client Private Key (PEM)', input: 'textarea', secret: true, required: false },
+    ],
+  },
+  // --- External CA chain import -----------------------------------------------
+  // Upload-only (no generator): the admin pastes an existing chain; the provider
+  // stores the PEM fields encrypted (aes-256-gcm, advertised in /discover). The
+  // CA container pulls the secret at import time (see ca/entrypoint.sh); field
+  // completeness — intermediate cert+key as a pair, at least one signing key —
+  // is enforced by the importer with clear errors, the same division of labor as
+  // dockerTls above.
+  {
+    type: 'caChain',
+    label: 'CA Chain for Import (root + intermediate certs and private keys)',
+    fields: [
+      { name: 'rootCert', label: 'Root Certificate (PEM)', input: 'textarea', secret: true, required: true },
+      { name: 'intermediateCert', label: 'Intermediate Certificate (PEM — leave empty for a single-root CA)', input: 'textarea', secret: true, required: false },
+      { name: 'intermediateKey', label: 'Intermediate Private Key (PEM — required together with the intermediate cert)', input: 'textarea', secret: true, required: false },
+      { name: 'rootKey', label: 'Root Private Key (PEM — optional; needed for intermediate re-issue/rotation and disaster re-seed)', input: 'textarea', secret: true, required: false },
     ],
   },
 ];

@@ -1,9 +1,9 @@
 {
   "name": "unm-plugin-ix-truenas",
-  "version": "0.6.5",
+  "version": "0.9.0",
   "license": "EUPL-1.2",
   "private": true,
-  "description": "UnifiedNetworkManager plugin for TrueNAS SCALE appliances (JSON-RPC API monitoring).",
+  "description": "UnifiedNetworkManager plugin for TrueNAS SCALE appliances (JSON-RPC API monitoring + rotation-aware log tailing over SSH).",
   "main": "dist/src/index.js",
   "scripts": {
     "dev": "ts-node-dev --respawn src/index.ts",
@@ -12,19 +12,23 @@
   },
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
-    "axios": "^1.7.9",
+    "axios": "^1.22.0",
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
     "express": "^5.2.1",
-    "ws": "^8.21.3"
+    "ws": "^8.23.1",
+    "ssh2": "^1.16.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
-    "@types/node": "^20.10.0",
-    "@types/ws": "^8.18.1",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^5.3.2"
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "brace-expansion@1": "^1.1.21"
   }
 }

@@ -1,12 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, Globe, Radio, ArrowLeftRight, Server, X } from 'lucide-react';
+import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower, History } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn } from '../components/DataTable';
+import { LoadingBar } from '../components/LoadingBar';
+import { WorldTrafficMap } from '../components/WorldTrafficMap';
 import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../components/TimeRangeFilter';
 import { formatBytes, formatNumber } from '../components/formatMetric';
 import { can } from '../auth/permissions';
-import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowPortRow, FlowNetworkRow } from '../api/client';
+import { useTimeFormat } from '../utils/time';
+import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
 const PORT_NAMES: Record<number, string> = {
@@ -59,6 +63,41 @@ function orDash(v?: string | null): string {
   return v && v.trim() !== '' ? v : '—';
 }
 
+/** Compact relative age for the flow-sources table ("3m ago", "2h ago"). */
+function fmtRelative(tsMs: number): string {
+  if (!Number.isFinite(tsMs)) return '—';
+  const diffMs = Date.now() - tsMs;
+  if (diffMs < 0) return new Date(tsMs).toISOString().slice(11, 16);
+  const s = Math.floor(diffMs / 1000);
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ago`;
+  return new Date(tsMs).toISOString().slice(0, 10);
+}
+
+/** Human labels for the flow security finding kinds. */
+const FINDING_KIND_LABEL: Record<FlowSecurityFindingKind, string> = {
+  'new-destination': 'New destination',
+  'port-scan': 'Port scan',
+  'egress-baseline': 'Egress spike',
+  beacon: 'Beaconing',
+  'ioc-hit': 'Threat intel hit',
+  'dns-ioc-hit': 'DNS domain hit',
+  dga: 'DGA domain',
+  'dns-tunnel': 'DNS tunnel',
+  'log-rule': 'Log rule hit',
+};
+
+/** Severity pill — same palette as the Notifications page. */
+function SeverityPill({ severity }: { severity: FlowSecurityFinding['severity'] }) {
+  const styles = severity === 'critical' ? 'bg-danger text-danger-fg'
+    : severity === 'warning' ? 'bg-warning text-warning-fg'
+      : 'bg-info text-info-fg';
+  return <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${styles}`}>{severity}</span>;
+}
+
 /** ISO-3166 alpha-2 → flag emoji (regional indicators), e.g. "US" → 🇺🇸. */
 function flagEmoji(code: string | null | undefined): string {
   if (!code || code.length !== 2) return '';
@@ -107,53 +146,91 @@ function CountryCell({ row }: { row: FlowInternetCountry }) {
  * samples (5-minute / hourly rollups). Gated by `flows:read`.
  */
 export default function Flows() {
-  const [range, setRange] = useState<TimeRangeValue>('24h');
+  const [range, setRange] = useState<TimeRangeValue>('6h');
   // Site filter — '' = all sites. Options come from /sites (gated on sites:read).
   const [siteId, setSiteId] = useState('');
   // Port drilldown — click a talker IP to scope the port tables to that host.
   const [drillIp, setDrillIp] = useState<string | null>(null);
+  // Page tabs (Mail/Security pattern) — one long scroll was hard to read with
+  // live traffic; each view group gets its own tab. Filters stay global above.
+  const [tab, setTab] = useState<'traffic' | 'internet' | 'map' | 'networks' | 'ipHistory' | 'security' | 'collectors'>('traffic');
 
-  // The `from` bound is computed at fetch time so relative presets keep sliding
-  // as the page refetches; custom ranges are absolute. Rollups land every 5
-  // minutes — refresh on that cadence.
-  const windowParams = () => resolveTimeRangeIso(range);
+  // The Flows defaults come from central settings (system:read) so the page
+  // opens on the configured range/site instead of hard-coded 24h / all sites.
+  // Users without system:read keep the 6h / all-sites fallback.
+  const settingsQ = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => api.listSettings(),
+    enabled: can('system:read'),
+    staleTime: 60_000,
+  });
+  const flowsDefaults = useMemo(() => {
+    if (!settingsQ.data) return null;
+    const settings = settingsQ.data.settings;
+    const rangeRaw = settings.find((s) => s.key === 'flowsDefaultTimeRange')?.value;
+    const siteRaw = settings.find((s) => s.key === 'flowsDefaultSiteId')?.value;
+    const PRESETS: TimeRangeValue[] = ['all', '15m', '1h', '6h', '24h', '7d', '30d'];
+    return {
+      range:
+        typeof rangeRaw === 'string' && PRESETS.includes(rangeRaw as TimeRangeValue)
+          ? (rangeRaw as TimeRangeValue)
+          : '6h' as TimeRangeValue,
+      siteId: typeof siteRaw === 'string' ? siteRaw : '',
+    };
+  }, [settingsQ.data]);
+  const defaultsApplied = useRef(false);
+  useEffect(() => {
+    if (!flowsDefaults || defaultsApplied.current) return;
+    defaultsApplied.current = true;
+    setRange(flowsDefaults.range);
+    setSiteId(flowsDefaults.siteId);
+  }, [flowsDefaults]);
+
+  // Memoized per range so query keys stay stable across re-renders. The Map
+  // tab takes from/to as props (part of its query key) — recomputing fresh ISO
+  // timestamps on every render would change that key and restart the fetch on
+  // each page-level refetch (visible flicker). The window now slides at most
+  // one refresh cycle behind real time, which is imperceptible; custom ranges
+  // are absolute anyway. Rollups land every 5 minutes — refresh on that cadence.
+  const windowIso = useMemo(() => resolveTimeRangeIso(range), [range]);
   // Every flow query shares the site filter (null = no filter).
   const siteParam = () => (siteId || undefined);
+  const { formatDateTime } = useTimeFormat();
 
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: () => api.sites(), enabled: can('sites:read') });
 
   const talkersQuery = useQuery({
     queryKey: ['flows', 'top-talkers', range, siteId],
-    queryFn: () => api.flowsTopTalkers({ ...windowParams(), limit: 20, siteId: siteParam() }),
+    queryFn: () => api.flowsTopTalkers({ ...windowIso, limit: 20, siteId: siteParam() }),
     refetchInterval: 60_000,
   });
   const internetQuery = useQuery({
     queryKey: ['flows', 'internet', range, siteId],
-    queryFn: () => api.flowsInternet({ ...windowParams(), siteId: siteParam() }),
+    queryFn: () => api.flowsInternet({ ...windowIso, siteId: siteParam() }),
     refetchInterval: 60_000,
   });
   const pairsQuery = useQuery({
     queryKey: ['flows', 'pairs', range, siteId],
-    queryFn: () => api.flowsPairs({ ...windowParams(), limit: 20, siteId: siteParam() }),
+    queryFn: () => api.flowsPairs({ ...windowIso, limit: 20, siteId: siteParam() }),
     refetchInterval: 60_000,
   });
   // Internet egress over time — the page's headline chart. Hourly buckets for
   // multi-day ranges keep the point count sane; 5-minute otherwise.
   const seriesQuery = useQuery({
     queryKey: ['flows', 'timeseries', range, siteId],
-    queryFn: () => api.flowsTimeseries({ ...windowParams(), bucket: range === '7d' || range === '30d' ? '1h' : '5m', class: 'internet', siteId: siteParam() }),
+    queryFn: () => api.flowsTimeseries({ ...windowIso, bucket: range === '7d' || range === '30d' ? '1h' : '5m', class: 'internet', siteId: siteParam() }),
     refetchInterval: 60_000,
   });
   // Port usage — top source/destination ports (optionally scoped to one host).
   const portsQuery = useQuery({
     queryKey: ['flows', 'ports', range, siteId, drillIp],
-    queryFn: () => api.flowsPorts({ ...windowParams(), limit: 15, ip: drillIp ?? undefined, siteId: siteParam() }),
+    queryFn: () => api.flowsPorts({ ...windowIso, limit: 15, ip: drillIp ?? undefined, siteId: siteParam() }),
     refetchInterval: 60_000,
   });
   // Traffic per inventoried network (name + VLAN) — the "which networks" view.
   const networksQuery = useQuery({
     queryKey: ['flows', 'networks', range, siteId],
-    queryFn: () => api.flowsNetworks({ ...windowParams(), limit: 20, siteId: siteParam() }),
+    queryFn: () => api.flowsNetworks({ ...windowIso, limit: 20, siteId: siteParam() }),
     refetchInterval: 60_000,
   });
   const collectorsQuery = useQuery({
@@ -161,6 +238,59 @@ export default function Flows() {
     queryFn: () => api.flowCollectors(),
     refetchInterval: 30_000,
   });
+  // Per-exporter source stats — which IPs send flow data to which collector and
+  // when they last spoke. Window-scoped like the other tabs (the server clamps
+  // it to the raw tier's retention, since only flow_micro keeps collectorId).
+  const sourcesQuery = useQuery({
+    queryKey: ['flows', 'collector-sources', range],
+    queryFn: () => api.flowCollectorSources(windowIso),
+    refetchInterval: 60_000,
+  });
+  // Security findings — new internet destinations, port scans and egress
+  // baseline breaches written by the flowSecurity worker (not time-ranged).
+  const securityQuery = useQuery({
+    queryKey: ['flows', 'security'],
+    queryFn: () => api.flowsSecurity({ limit: 100 }),
+    refetchInterval: 60_000,
+  });
+  // IP history — abuse-notice triage: every flow row for one IP across the
+  // aggregate tiers. Inputs are committed by the Search button (not per
+  // keystroke) and the query only runs once an IP is committed. No polling —
+  // this is an investigation view, not a live one. Window + site come from
+  // the global filter bar like every other tab.
+  const [ipInput, setIpInput] = useState('');
+  const [peerInput, setPeerInput] = useState('');
+  const [dirFilter, setDirFilter] = useState<'' | 'in' | 'out'>('');
+  const [ipSearch, setIpSearch] = useState<{ ip: string; peerIp: string; direction: '' | 'in' | 'out' } | null>(null);
+  const ipHistoryQuery = useQuery({
+    queryKey: ['flows', 'ip-history', range, siteId, ipSearch],
+    queryFn: () => {
+      const search = ipSearch!; // enabled: !!ipSearch gates the query
+      return api.flowsIpHistory({
+        ip: search.ip,
+        ...windowIso,
+        peerIp: search.peerIp || undefined,
+        direction: search.direction || undefined,
+        siteId: siteParam(),
+      });
+    },
+    enabled: !!ipSearch,
+  });
+
+  // Per-tab loading flags — while none of a tab's queries has data yet and at
+  // least one is still fetching, the tab shows a marquee LoadingBar (and its
+  // tab label gets a pulsing dot) instead of an empty pane. On big flow_agg
+  // tables the first fetch can take >10 s; refetches never re-trigger this.
+  const [mapLoading, setMapLoading] = useState(false);
+  const initialLoad = (queries: Array<{ isLoading: boolean; data?: unknown }>) =>
+    !queries.some((q) => q.data != null) && queries.some((q) => q.isLoading);
+
+  const trafficTabLoading = initialLoad([talkersQuery, seriesQuery, portsQuery, pairsQuery, internetQuery]);
+  const internetTabLoading = initialLoad([internetQuery]);
+  const networksTabLoading = initialLoad([networksQuery]);
+  const securityTabLoading = initialLoad([securityQuery]);
+  const collectorsTabLoading = initialLoad([collectorsQuery, sourcesQuery]);
+  const ipHistoryTabLoading = initialLoad([ipHistoryQuery]);
 
   const talkerColumns: DataTableColumn<FlowTalker>[] = [
     {
@@ -443,6 +573,220 @@ export default function Flows() {
   const topPair = pairsQuery.data?.pairs[0];
   const collectors = collectorsQuery.data?.collectors ?? [];
   const ingest = collectorsQuery.data?.ingest;
+  const securityWorker = securityQuery.data?.worker;
+  const securityDns = securityQuery.data?.dnsHeuristics;
+
+  const findingColumns: DataTableColumn<FlowSecurityFinding>[] = [
+    {
+      header: 'Kind',
+      key: 'kind',
+      width: 130,
+      exportValue: (row) => FINDING_KIND_LABEL[row.kind] ?? row.kind,
+      render: (row) => <span className="text-xs font-medium">{FINDING_KIND_LABEL[row.kind] ?? row.kind}</span>,
+    },
+    {
+      header: 'Severity',
+      key: 'severity',
+      width: 90,
+      sortAccessor: (row) => ({ critical: 2, warning: 1, info: 0 }[row.severity] ?? 0),
+      render: (row) => <SeverityPill severity={row.severity} />,
+    },
+    {
+      header: 'Source',
+      key: 'srcIp',
+      width: 200,
+      exportValue: (row) => row.deviceName ? `${row.srcIp} (${row.deviceName})` : row.srcIp,
+      render: (row) => (
+        <div className="flex flex-col">
+          {row.deviceName && <span className="truncate text-xs font-medium" title={row.deviceName}>{row.deviceName}</span>}
+          <span className="font-mono text-xs">{row.srcIp}</span>
+        </div>
+      ),
+    },
+    {
+      header: 'Destination',
+      key: 'dstIp',
+      width: 150,
+      exportValue: (row) => row.dstIp ?? '',
+      render: (row) => row.dstIp ? <span className="font-mono text-xs">{row.dstIp}</span> : <span className="text-faint" title="Port scans touch many destinations — no single destination.">—</span>,
+    },
+    {
+      header: 'Detail',
+      key: 'detail',
+      render: (row) => <span className="block truncate text-xs" title={row.detail}>{orDash(row.detail)}</span>,
+    },
+    {
+      header: 'First seen',
+      key: 'firstSeenAt',
+      width: 170,
+      sortAccessor: (row) => row.firstSeenAt,
+      render: (row) => <span className="text-xs text-secondary">{formatDateTime(row.firstSeenAt)}</span>,
+    },
+    {
+      header: 'Last seen',
+      key: 'lastSeenAt',
+      width: 170,
+      sortAccessor: (row) => row.lastSeenAt,
+      render: (row) => <span className="text-xs text-secondary">{formatDateTime(row.lastSeenAt)}</span>,
+    },
+    {
+      header: '×',
+      key: 'occurrences',
+      width: 50,
+      sortAccessor: (row) => row.occurrences,
+      render: (row) => <span className="font-mono text-xs">{formatNumber(row.occurrences)}</span>,
+    },
+  ];
+
+  // Flow sources — which exporter IPs send flow data to each collector (raw tier, window-scoped).
+  const sourceColumns: DataTableColumn<FlowCollectorSource>[] = [
+    {
+      header: 'Exporter',
+      key: 'agentIp',
+      width: 240,
+      sortable: false,
+      exportValue: (row) => row.deviceName ? `${row.agentIp} (${row.deviceName})` : row.agentIp,
+      render: (row) => (
+        <div className="flex flex-col">
+          <span className="font-mono text-xs">{row.agentIp}</span>
+          {row.deviceName ? (
+            <span className="text-xs text-secondary">{row.deviceName}</span>
+          ) : (
+            <span className="text-xs text-faint">unattributed</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Collector',
+      key: 'collectorId',
+      width: 200,
+      sortable: false,
+      exportValue: (row) => row.collectorName ?? row.collectorId,
+      render: (row) => <span className="text-sm" title={row.collectorId}>{orDash(row.collectorName)}</span>,
+    },
+    {
+      header: 'Tuples',
+      key: 'tuples',
+      width: 120,
+      sortAccessor: (row) => row.tuples,
+      exportValue: (row) => row.tuples,
+      render: (row) => <span className="font-mono text-xs">{formatNumber(row.tuples)}</span>,
+    },
+    {
+      header: 'Est. bytes',
+      key: 'estBytes',
+      width: 130,
+      sortAccessor: (row) => row.estBytes,
+      exportValue: (row) => row.estBytes,
+      render: (row) => <span className="font-mono text-xs">{formatBytes(row.estBytes)}</span>,
+    },
+    {
+      header: 'Last seen',
+      key: 'lastSeenMs',
+      width: 220,
+      sortAccessor: (row) => row.lastSeenMs,
+      exportValue: (row) => new Date(row.lastSeenMs).toISOString(),
+      render: (row) => (
+        <span className="font-mono text-xs">
+          {formatDateTime(new Date(row.lastSeenMs).toISOString())}
+          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs)}</span>
+        </span>
+      ),
+    },
+  ];
+
+  const ipHistoryColumns: DataTableColumn<FlowIpHistoryRow>[] = [
+    {
+      header: 'Time',
+      key: 'bucket',
+      width: 165,
+      sortAccessor: (row) => row.bucket,
+      exportValue: (row) => row.bucket,
+      render: (row) => <span className="font-mono text-xs">{formatDateTime(row.bucket)}</span>,
+    },
+    {
+      header: 'Dir',
+      key: 'direction',
+      width: 70,
+      sortAccessor: (row) => row.direction,
+      render: (row) =>
+        row.direction === 'out' ? (
+          <span className="font-medium text-accent-teal" title="Queried IP is the source">out ↑</span>
+        ) : (
+          <span className="text-secondary" title="Queried IP is the destination">in ↓</span>
+        ),
+    },
+    {
+      header: 'Source',
+      key: 'srcIp',
+      width: 230,
+      sortAccessor: (row) => row.srcIp,
+      exportValue: (row) => [row.srcIp, row.srcHostname, row.srcDeviceName].filter(Boolean).join(' '),
+      render: (row) => (
+        <span className="block truncate text-xs" title={[row.srcIp, row.srcHostname, row.srcDeviceName].filter(Boolean).join(' · ')}>
+          <span className="font-mono">{row.srcIp}</span>
+          {row.srcHostname && <span className="ml-1 text-secondary">({row.srcHostname})</span>}
+          {row.srcCountryCode && <span className="ml-1 text-faint">{flagEmoji(row.srcCountryCode)}</span>}
+        </span>
+      ),
+    },
+    {
+      header: 'Destination',
+      key: 'dstIp',
+      width: 230,
+      sortAccessor: (row) => row.dstIp,
+      exportValue: (row) => [row.dstIp, row.dstHostname, row.dstDeviceName].filter(Boolean).join(' '),
+      render: (row) => (
+        <span className="block truncate text-xs" title={[row.dstIp, row.dstHostname, row.dstDeviceName].filter(Boolean).join(' · ')}>
+          <span className="font-mono">{row.dstIp}</span>
+          {row.dstHostname && <span className="ml-1 text-secondary">({row.dstHostname})</span>}
+          {row.dstCountryCode && <span className="ml-1 text-faint">{flagEmoji(row.dstCountryCode)}</span>}
+        </span>
+      ),
+    },
+    {
+      header: 'Proto',
+      key: 'proto',
+      width: 80,
+      sortAccessor: (row) => row.proto,
+      render: (row) => <span className="text-xs">{PROTO_NAMES[row.proto] ?? row.proto}</span>,
+    },
+    {
+      header: 'Port',
+      key: 'dstPort',
+      width: 120,
+      sortAccessor: (row) => row.dstPort,
+      render: (row) => <span className="font-mono text-xs">{row.dstPort ? portLabel(row.dstPort) : '—'}</span>,
+    },
+    {
+      header: 'Bytes (est.)',
+      key: 'estBytes',
+      width: 110,
+      sortAccessor: (row) => row.estBytes,
+      exportValue: (row) => String(row.estBytes),
+      render: (row) => <span className="font-mono text-xs">{formatBytes(row.estBytes)}</span>,
+    },
+    {
+      header: 'Packets',
+      key: 'packets',
+      width: 100,
+      sortAccessor: (row) => row.packets,
+      exportValue: (row) => String(row.packets),
+      render: (row) => <span className="font-mono text-xs">{formatNumber(row.packets)}</span>,
+    },
+    {
+      header: 'Our side',
+      key: 'ourDevice',
+      width: 180,
+      sortAccessor: (row) => (row.direction === 'out' ? row.srcDeviceName : row.dstDeviceName),
+      exportValue: (row) => (row.direction === 'out' ? row.srcDeviceName : row.dstDeviceName),
+      render: (row) => {
+        const name = row.direction === 'out' ? row.srcDeviceName : row.dstDeviceName;
+        return <span className="block truncate text-xs" title={orDash(name)}>{orDash(name)}</span>;
+      },
+    },
+  ];
 
   return (
     <Layout title="Flows">
@@ -476,6 +820,24 @@ export default function Flows() {
           </button>
         )}
       </div>
+
+      <PageTabs
+        tabs={[
+          { id: 'traffic', label: 'Traffic', icon: <Activity className="h-3.5 w-3.5" />, count: talkersQuery.data ? talkersQuery.data.sources.length + talkersQuery.data.destinations.length : null, loading: trafficTabLoading },
+          { id: 'internet', label: 'Internet egress', icon: <Globe className="h-3.5 w-3.5" />, count: internetQuery.data?.perDevice.length ?? null, loading: internetTabLoading },
+          { id: 'map', label: 'Map', icon: <MapIcon className="h-3.5 w-3.5" />, loading: mapLoading },
+          { id: 'networks', label: 'Networks', icon: <Network className="h-3.5 w-3.5" />, count: networksQuery.data?.networks.length ?? null, loading: networksTabLoading },
+          { id: 'ipHistory', label: 'IP history', icon: <History className="h-3.5 w-3.5" />, count: ipHistoryQuery.data?.rows.length ?? null, loading: ipHistoryTabLoading },
+          { id: 'security', label: 'Security', icon: <ShieldAlert className="h-3.5 w-3.5" />, count: securityQuery.data ? securityQuery.data.findings.length : null, loading: securityTabLoading },
+          { id: 'collectors', label: 'Collectors & sources', icon: <Server className="h-3.5 w-3.5" />, count: sourcesQuery.data?.sources.length ?? null, loading: collectorsTabLoading },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
+      {tab === 'traffic' && (<>
+      {/* Initial-load indicator — big flow tables can take >10 s on first fetch. */}
+      {trafficTabLoading && <div className="mb-3 shrink-0"><LoadingBar label="Loading traffic…" /></div>}
 
       {/* Summary strip — internet egress total, top talker, busiest pair. */}
       {internetQuery.data && (
@@ -519,34 +881,6 @@ export default function Flows() {
           <p className="mt-1 text-sm text-faint">No internet egress in this window.</p>
         )}
       </div>
-
-      {/* Internet egress per device. */}
-      {internetQuery.data && (
-        <DataTable
-          columns={internetColumns}
-          rows={internetQuery.data.perDevice}
-          rowKey={(row) => row.deviceId}
-          storageKey="flows-internet"
-          searchPlaceholder="Search devices…"
-          emptyMessage="No internet egress recorded in this window — start the flow-collector plugin and point an sFlow or NetFlow exporter at it."
-        />
-      )}
-
-      {/* Internet egress per country — from the stored GeoIP codes (Settings →
-       *  GeoIP). Hidden entirely until a database has resolved ≥1 destination. */}
-      {internetQuery.data?.perCountry && internetQuery.data.perCountry.length > 0 && (
-        <div className="mt-3">
-          <p className="mb-2 text-xs font-medium text-secondary">Internet egress by country</p>
-          <DataTable
-            columns={countryColumns}
-            rows={internetQuery.data.perCountry}
-            rowKey={(row) => `c|${row.countryCode ?? 'unknown'}`}
-            storageKey="flows-internet-countries"
-            searchPlaceholder="Search countries…"
-            emptyMessage="No country data yet — fetch a GeoIP database (Settings → GeoIP)."
-          />
-        </div>
-      )}
 
       {/* Top talkers — sources and destinations side by side. */}
       <div className="mt-3 grid shrink-0 grid-cols-1 gap-3 xl:grid-cols-2">
@@ -607,8 +941,61 @@ export default function Flows() {
         )}
       </div>
 
+      {/* Device-to-device pairs. */}
+      {pairsQuery.data && (
+        <DataTable
+          columns={pairColumns}
+          rows={pairsQuery.data.pairs}
+          rowKey={(row) => `${row.srcDeviceId}|${row.dstDeviceId}`}
+          storageKey="flows-pairs"
+          searchPlaceholder="Search device pairs…"
+          emptyMessage="No internal device-to-device traffic recorded in this window."
+        />
+      )}
+      </>)}
+
+      {tab === 'internet' && (<>
+      {internetTabLoading && <div className="mb-3 shrink-0"><LoadingBar label="Loading internet egress…" /></div>}
+
+      {/* Internet egress per device. */}
+      {internetQuery.data && (
+        <DataTable
+          columns={internetColumns}
+          rows={internetQuery.data.perDevice}
+          rowKey={(row) => row.deviceId}
+          storageKey="flows-internet"
+          searchPlaceholder="Search devices…"
+          emptyMessage="No internet egress recorded in this window — start the flow-collector plugin and point an sFlow or NetFlow exporter at it."
+        />
+      )}
+
+      {/* Internet egress per country — from the stored GeoIP codes (Settings →
+       *  GeoIP). Hidden entirely until a database has resolved ≥1 destination. */}
+      {internetQuery.data?.perCountry && internetQuery.data.perCountry.length > 0 && (
+        <div className="mt-3">
+          <p className="mb-2 text-xs font-medium text-secondary">Internet egress by country</p>
+          <DataTable
+            columns={countryColumns}
+            rows={internetQuery.data.perCountry}
+            rowKey={(row) => `c|${row.countryCode ?? 'unknown'}`}
+            storageKey="flows-internet-countries"
+            searchPlaceholder="Search countries…"
+            emptyMessage="No country data yet — fetch a GeoIP database (Settings → GeoIP)."
+          />
+        </div>
+      )}
+      </>)}
+
+      {/* World map — international country→country + national site→site arcs.
+       *  Inherits the global time range and site filter from above. The
+       *  component reports its own initial-load state for the tab dot. */}
+      {tab === 'map' && <WorldTrafficMap {...windowIso} siteId={siteParam()} onLoadingChange={setMapLoading} />}
+
+      {tab === 'networks' && (<>
+      {networksTabLoading && <div className="mb-3 shrink-0"><LoadingBar label="Loading network traffic…" /></div>}
+
       {/* Traffic per network — which documented networks the traffic lives on. */}
-      <div className="mt-3 shrink-0 rounded-lg border border-border bg-card px-4 py-2">
+      <div className="shrink-0 rounded-lg border border-border bg-card px-4 py-2">
         <p className="flex items-center gap-2 text-xs font-medium text-secondary">
           <Globe size={13} /> Traffic per network
         </p>
@@ -624,21 +1011,142 @@ export default function Flows() {
           />
         )}
       </div>
+      </>)}
 
-      {/* Device-to-device pairs. */}
-      {pairsQuery.data && (
-        <DataTable
-          columns={pairColumns}
-          rows={pairsQuery.data.pairs}
-          rowKey={(row) => `${row.srcDeviceId}|${row.dstDeviceId}`}
-          storageKey="flows-pairs"
-          searchPlaceholder="Search device pairs…"
-          emptyMessage="No internal device-to-device traffic recorded in this window."
-        />
+      {/* IP history — abuse-notice triage: every flow row for one IP across
+          the aggregate tiers. Window + site come from the global filter bar;
+          the query only runs once an IP is committed via Search/Enter. */}
+      {tab === 'ipHistory' && (<>
+      <div className="shrink-0 rounded-lg border border-border bg-card px-4 py-3">
+        <p className="flex items-center gap-2 text-xs font-medium text-secondary">
+          <History size={13} /> Connection history for one IP
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            value={ipInput}
+            onChange={(e) => setIpInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && ipInput.trim()) setIpSearch({ ip: ipInput.trim(), peerIp: peerInput.trim(), direction: dirFilter }); }}
+            placeholder="IP — e.g. 116.202.82.204"
+            className="w-60 rounded-md border border-border px-2.5 py-1.5 font-mono text-sm"
+            aria-label="IP address"
+          />
+          <input
+            value={peerInput}
+            onChange={(e) => setPeerInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && ipInput.trim()) setIpSearch({ ip: ipInput.trim(), peerIp: peerInput.trim(), direction: dirFilter }); }}
+            placeholder="peer IP (optional)"
+            className="w-60 rounded-md border border-border px-2.5 py-1.5 font-mono text-sm"
+            aria-label="Peer IP (optional)"
+          />
+          <select
+            value={dirFilter}
+            onChange={(e) => setDirFilter(e.target.value as '' | 'in' | 'out')}
+            className="rounded-md border border-border px-2 py-1.5 text-sm"
+            aria-label="Direction"
+          >
+            <option value="">any direction</option>
+            <option value="out">out — IP is source</option>
+            <option value="in">in — IP is destination</option>
+          </select>
+          <button
+            type="button"
+            disabled={!ipInput.trim()}
+            onClick={() => setIpSearch({ ip: ipInput.trim(), peerIp: peerInput.trim(), direction: dirFilter })}
+            className="rounded-md bg-accent-teal px-3 py-1.5 text-sm font-medium text-accent-teal-fg hover:opacity-90 disabled:opacity-50"
+          >
+            Search
+          </button>
+          {ipSearch && (
+            <button
+              type="button"
+              onClick={() => { setIpSearch(null); setIpInput(''); setPeerInput(''); setDirFilter(''); }}
+              className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1.5 text-xs hover:bg-muted"
+              title="Clear IP history search"
+            >
+              <span className="font-mono">{ipSearch.ip}</span>
+              {ipSearch.peerIp && <span className="font-mono">↔ {ipSearch.peerIp}</span>}
+              <X size={12} />
+            </button>
+          )}
+        </div>
+        <p className="mt-1.5 text-xs text-faint">
+          Window and site come from the filter bar above. Rows are per bucket (5-minute for windows up to 31 days, hourly beyond), endpoint pair and protocol — newest first.
+        </p>
+      </div>
+
+      {ipHistoryTabLoading && <div className="mb-3 shrink-0"><LoadingBar label="Loading IP history…" /></div>}
+      {ipSearch && !ipHistoryQuery.isLoading && ipHistoryQuery.data && (
+        <div className="mt-3 shrink-0 rounded-lg border border-border bg-card px-4 py-2">
+          <p className="text-xs font-medium text-secondary">
+            {formatNumber(ipHistoryQuery.data.rows.length)} row{ipHistoryQuery.data.rows.length === 1 ? '' : 's'} for{' '}
+            <span className="font-mono">{ipHistoryQuery.data.ip}</span> · tier{' '}
+            <span className="font-mono">{ipHistoryQuery.data.table}</span>
+            {ipHistoryQuery.data.rows.length >= 100 && (
+              <span className="text-faint"> · row limit reached — narrow the window or add a peer filter</span>
+            )}
+          </p>
+          <DataTable
+            columns={ipHistoryColumns}
+            rows={ipHistoryQuery.data.rows}
+            rowKey={(row) => `${row.bucket}|${row.srcIp}|${row.dstIp}|${row.proto}`}
+            storageKey="flows-ip-history"
+            searchPlaceholder="Search history…"
+            emptyMessage={`No flows recorded for ${ipSearch.ip} in this window.`}
+          />
+        </div>
       )}
+      {ipSearch && ipHistoryQuery.isError && (
+        <p className="mt-3 shrink-0 text-sm text-danger-fg">{(ipHistoryQuery.error as Error)?.message || 'Query failed'}</p>
+      )}
+      </>)}
+
+      {/* Security findings — new destinations, port scans, egress baseline breaches. */}
+      {tab === 'security' && (<>
+      {securityTabLoading && <div className="mb-3 shrink-0"><LoadingBar label="Loading security findings…" /></div>}
+
+      <div className="shrink-0 rounded-lg border border-border bg-card px-4 py-2">
+        <p className="flex items-center gap-2 text-xs font-medium text-secondary">
+          <ShieldAlert size={13} /> Security findings
+        </p>
+        {securityQuery.isLoading && <p className="mt-1 text-sm text-muted-foreground">Loading…</p>}
+        {!securityQuery.isLoading && securityQuery.data && (
+          <>
+            {securityWorker && (
+              <p className="mt-1 text-xs text-faint">
+                {securityWorker.enabled
+                  ? `Flow worker active · last run ${formatDateTime(securityWorker.lastRunAt)} · ${formatNumber(securityWorker.seenDstCount)} known destinations`
+                  : 'Flow worker disabled — enable “Flow security insights” in Settings → Flows.'}
+                {securityWorker.seenBackfill?.pending && <span> · backfilling history — new-destination detection suppressed until coverage completes</span>}
+                {securityWorker.lastError && <span className="text-danger-fg"> · last error: {securityWorker.lastError}</span>}
+              </p>
+            )}
+            {securityDns && (
+              <p className="mt-1 text-xs text-faint">
+                {securityDns.enabled
+                  ? `DNS heuristics active · last run ${formatDateTime(securityDns.lastRunAt)} · ${formatNumber(securityDns.dgaDomainCacheSize)} domains scored · ${formatNumber(securityDns.tunnelTrackedPairs)} tunnel pairs tracked`
+                    + (securityDns.dgaConfirmedClients > 0 ? ` · ${formatNumber(securityDns.dgaConfirmedClients)} client(s) confirmed DGA` : '')
+                  : 'DNS heuristics disabled — enable “DNS security heuristics” in Settings → Security.'}
+                {securityDns.lastError && <span className="text-danger-fg"> · last error: {securityDns.lastError}</span>}
+              </p>
+            )}
+            <DataTable
+              columns={findingColumns}
+              rows={securityQuery.data.findings}
+              rowKey={(row) => row.id}
+              storageKey="flows-security"
+              searchPlaceholder="Search findings…"
+              emptyMessage="No open security findings — new internet destinations, port scans and egress baseline breaches will appear here."
+            />
+          </>
+        )}
+      </div>
+      </>)}
 
       {/* Collector health — live plugin stats + API ingest queue. */}
-      <div className="mt-3 shrink-0 rounded-lg border border-border bg-card px-4 py-2">
+      {tab === 'collectors' && (<>
+      {collectorsTabLoading && <div className="mb-3 shrink-0"><LoadingBar label="Loading collector stats…" /></div>}
+
+      <div className="shrink-0 rounded-lg border border-border bg-card px-4 py-2">
         <p className="flex items-center gap-2 text-xs font-medium text-secondary">
           <Server size={13} /> Collectors &amp; ingest
         </p>
@@ -666,6 +1174,32 @@ export default function Flows() {
           </p>
         )}
       </div>
+
+      {/* Flow sources — which exporter IPs send flow data to each collector (raw tier, window-scoped). */}
+      <div className="mt-3 shrink-0 rounded-lg border border-border bg-card px-4 py-2">
+        <p className="flex items-center gap-2 text-xs font-medium text-secondary">
+          <RadioTower size={13} /> Flow sources — who sends flow data
+        </p>
+        {sourcesQuery.isLoading && <p className="mt-1 text-sm text-muted-foreground">Loading…</p>}
+        {sourcesQuery.isError && <p className="mt-1 text-sm text-danger-fg">Failed to load flow sources: {sourcesQuery.error?.message}</p>}
+        {!sourcesQuery.isLoading && !sourcesQuery.isError && sourcesQuery.data && (
+          <>
+            <p className="mt-1 text-xs text-faint">
+              {formatNumber(sourcesQuery.data.sources.length)} exporter(s) · {formatNumber(sourcesQuery.data.totalTuples)} tuples ·{' '}
+              {formatBytes(sourcesQuery.data.totalEstBytes)} in range. Silence detection + thresholds configurable in Settings → Flows.
+            </p>
+            <DataTable
+              columns={sourceColumns}
+              rows={sourcesQuery.data.sources}
+              rowKey={(row) => `${row.collectorId}|${row.agentIp}`}
+              storageKey="flows-collector-sources"
+              searchPlaceholder="Search exporter IPs…"
+              emptyMessage="No flow data with exporter identity in this range yet — collector plugins report the sending device's IP (agentIp) per push."
+            />
+          </>
+        )}
+      </div>
+      </>)}
     </Layout>
   );
 }

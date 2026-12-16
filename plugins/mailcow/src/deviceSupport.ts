@@ -22,5 +22,6 @@ export const MAILCOW_DEVICE_SUPPORT: DeviceSupport = {
     { name: 'configuration', label: 'Domain / mailbox / alias CRUD actions' },
     { name: 'planning', label: 'Planning / rollouts' },
     { name: 'securityChecks', label: 'Security checks (failed logins)' },
+    { name: 'updates', label: 'Stack update detection (GitHub release feed)' },
   ],
 };

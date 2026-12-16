@@ -14,6 +14,7 @@
  */
 
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 
 /** Shared server factory: records requests, delegates routing to `handler`. */
 function makeServer(handler) {
@@ -57,12 +58,79 @@ function json(res, status, obj, extraHeaders = {}) {
  * `GET /api/core/system/status` → `{metadata:{system:{status:2}}}`. Every other
  * endpoint is best-effort and answered with an empty JSON object so the poll's
  * parallel calls resolve without sinking health.
+ *
+ * The Diagnostics → Ping job API is emulated in full (firmware: PingController
+ * + scripts_interfaces_ping.py) so a plugin's device-originated ping lifecycle
+ * — set/ → start/<uuid> → poll search_jobs/ → stop → remove — runs end-to-end
+ * against the mock:
+ *   POST set/          → {result:'ok', uuid}    (job created, settings echoed)
+ *   POST start/<uuid>  → {status:'ok'}          (job flips to running)
+ *   GET  search_jobs/  → {rows:[…]}             (job rows + live stats)
+ *   POST stop/<uuid>   → {status:'ok'}
+ *   POST remove/<uuid> → {status:'ok'}
+ * Both trailing-slash and bare forms are accepted on every verb (the live
+ * router's acceptance is a checklist item — the mock must not be what trips
+ * it). A started job reports a completed run — send=received=4 (the SDK's
+ * default echo count), loss '0.0%', plausible RTT stats — so a poll
+ * "wait until received ≥ count" resolves on its first read. Stat keys mirror
+ * the firmware's list output: loss/send/received/min/max/avg/std-dev/last_error.
  */
 export function startOpnsenseMock() {
-  return makeServer((req, res) => {
+  // Diagnostics ping-job registry: uuid → {settings, started, stopped}.
+  const pingJobs = new Map();
+  return makeServer((req, res, body) => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/api/core/system/status') {
       json(res, 200, { metadata: { system: { status: 2 } }, status: 'ok' });
+      return;
+    }
+    // Diagnostics → Ping job verbs; trailing slash optional on every one.
+    const m = /^\/api\/diagnostics\/ping\/(set|start|stop|remove|search_jobs)\/?([^/]*)\/?$/.exec(u.pathname);
+    if (m !== null) {
+      const [, verb, tail] = m;
+      if (verb === 'set') {
+        // Body is {[node]:{settings}} — keep the settings to echo on the row.
+        let settings = {};
+        try {
+          const parsed = JSON.parse(body || '{}');
+          const node = Object.values(parsed)[0];
+          if (node !== null && typeof node === 'object' && node.settings !== null && typeof node.settings === 'object') {
+            settings = node.settings;
+          } else if (parsed.settings !== null && typeof parsed.settings === 'object') {
+            settings = parsed.settings;
+          }
+        } catch { /* unparseable body → empty settings; the job still creates */ }
+        const uuid = randomUUID();
+        pingJobs.set(uuid, { settings, started: false, stopped: false });
+        json(res, 200, { result: 'ok', uuid });
+        return;
+      }
+      if (verb === 'search_jobs') {
+        const rows = [];
+        for (const [uuid, job] of pingJobs) {
+          // Firmware: a started job's log yields parsed stats; an unstarted
+          // job has no log yet, so every stat is null until it is started.
+          const stats = job.started
+            ? { loss: '0.0%', send: 4, received: 4, min: 0.042, max: 0.187, avg: 0.064, 'std-dev': 0.031, last_error: null }
+            : { loss: null, send: null, received: null, min: null, max: null, avg: null, 'std-dev': null, last_error: null };
+          rows.push({
+            ...job.settings,
+            id: uuid,
+            status: job.started && !job.stopped ? 'running' : 'stopped',
+            ...stats,
+          });
+        }
+        json(res, 200, { rows });
+        return;
+      }
+      // start | stop | remove — act on /<uuid>; unknown uuids are tolerated
+      // (a plugin only ever acts on uuids it created; a strict mock would add
+      // a failure mode the lifecycle contract never exercises).
+      const job = pingJobs.get(tail);
+      if (verb === 'start' && job !== undefined) job.started = true;
+      if (verb === 'stop' && job !== undefined) job.stopped = true;
+      if (verb === 'remove') pingJobs.delete(tail);
+      json(res, 200, { status: 'ok' });
       return;
     }
     // Best-effort endpoints — empty but well-formed so parsing never throws.

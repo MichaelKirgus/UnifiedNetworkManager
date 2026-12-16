@@ -1,4 +1,5 @@
-import type { ActionDescriptor as SdkActionDescriptor, SshPool, SftpPool } from '@unm/plugin-sdk';
+import type { ActionDescriptor as SdkActionDescriptor } from '@unm/plugin-sdk';
+import type { SshPool, SftpPool } from '@unm/plugin-sdk/ssh';
 import { isValidInput, validateInput } from '@unm/plugin-sdk';
 import type {
   ActionResult,

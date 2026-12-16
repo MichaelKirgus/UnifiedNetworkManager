@@ -13,7 +13,10 @@ import type {
   SupportIntentGrant,
 } from '../types/deviceSupport';
 import { CredentialSlotDescriptor, normalizeCredentialSlots } from '../types/credentialSlots';
+import type { PluginDiagnosticsDescriptor } from '@unm/plugin-sdk';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
+import { setWorkerSchedule, trackBeat } from '../workers/stats';
 import { normalizeAutomationTemplates } from '../automations/templates';
 import type { AutomationTemplate } from '../automations/templates';
 
@@ -37,6 +40,10 @@ export interface PluginIdentity {
   buildTag?: string;
   /** Metric descriptors declared by the plugin (drives webapp visualization). */
   metrics?: unknown[];
+  /** Diagnostics descriptor declared by a capability-'diagnostics' plugin —
+   * which device-originated tests it can run and with which per-type limits
+   * (cached verbatim in plugins.diagnosticsDescriptor). */
+  diagnostics?: PluginDiagnosticsDescriptor;
   /** Option descriptors declared by the plugin (drives the settings form + API-side persistence/validation). */
   options?: PluginOptionDescriptor[];
   /** Action catalog declared by the plugin (drives plan creation in the webapp). */
@@ -53,6 +60,8 @@ export interface PluginIdentity {
   deviceSupport?: DeviceSupport;
   /** Ready-made automation rule drafts advertised in /discover (validated at normalization). */
   automationTemplates?: AutomationTemplate[];
+  /** Notification channel catalog of a notification-sender plugin (validated at normalization). */
+  notificationChannels?: unknown[];
   /** mTLS state — true when this discovery pass reached the plugin over https. */
   tlsLive?: boolean;
 }
@@ -103,6 +112,52 @@ function strArray(raw: unknown): string[] | undefined {
 function strOrNull(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || raw.trim() === '') return undefined;
   return raw.trim();
+}
+
+/**
+ * Defensively normalizes a raw `notificationChannels` catalog from /discover:
+ * keeps only entries with a non-empty string type + label and a fields array,
+ * coerces each field to the expected shape (dropping malformed ones), and drops
+ * duplicate channel types. Returns undefined when nothing valid remains — an
+ * invalid catalog must never fail discovery.
+ */
+function normalizeNotificationChannels(raw: unknown): unknown[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: unknown[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const e = item as Record<string, unknown>;
+    const type = strOrNull(e.type);
+    const label = strOrNull(e.label);
+    if (!type || !label || seen.has(type)) continue;
+    const fields: unknown[] = [];
+    if (Array.isArray(e.fields)) {
+      for (const f of e.fields) {
+        if (!f || typeof f !== 'object') continue;
+        const fe = f as Record<string, unknown>;
+        const name = strOrNull(fe.name);
+        const flabel = strOrNull(fe.label);
+        const input = ['text', 'number', 'select', 'boolean'].includes(String(fe.input)) ? String(fe.input) : undefined;
+        if (!name || !flabel || !input) continue;
+        const field: Record<string, unknown> = { name, label: flabel, input };
+        if (fe.required === true) field.required = true;
+        const options = strArray(fe.options);
+        if (options && input === 'select') field.options = options;
+        const placeholder = strOrNull(fe.placeholder);
+        if (placeholder) field.placeholder = placeholder;
+        fields.push(field);
+      }
+    }
+    seen.add(type);
+    const entry: Record<string, unknown> = { type, label, fields };
+    const description = strOrNull(e.description);
+    if (description) entry.description = description;
+    const secretTypes = strArray(e.secretTypes);
+    if (secretTypes) entry.secretTypes = secretTypes;
+    out.push(entry);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 /** Normalizes one gating condition object, dropping empty fields. */
@@ -348,6 +403,7 @@ interface RawDiscover {
   authType?: unknown;
   buildTag?: unknown;
   metrics?: unknown;
+  diagnostics?: unknown;
   options?: unknown;
   actions?: unknown;
   quickActions?: unknown;
@@ -356,6 +412,7 @@ interface RawDiscover {
   credentialSlots?: unknown;
   deviceSupport?: unknown;
   automationTemplates?: unknown;
+  notificationChannels?: unknown;
 }
 
 /**
@@ -380,6 +437,13 @@ export function normalizeDiscoverPayload(raw: RawDiscover, sourceEndpoint: strin
     authType: typeof raw.authType === 'string' ? raw.authType : 'none',
     buildTag: typeof raw.buildTag === 'string' && raw.buildTag.trim() !== '' ? raw.buildTag : undefined,
     metrics: Array.isArray(raw.metrics) ? raw.metrics : undefined,
+    // Diagnostics descriptor — passed through as-is (the SDK's
+    // validateDiagnosticsRequest gates it at execution time; discovery only
+    // caches what the plugin advertises). Absent/non-object = no capability.
+    diagnostics:
+      raw.diagnostics && typeof raw.diagnostics === 'object'
+        ? (raw.diagnostics as PluginDiagnosticsDescriptor)
+        : undefined,
     // Standard scheduling options are injected for every plugin so the
     // Workers/Plugins settings UIs can tune per-plugin poll windows.
     options: withStandardOptions(Array.isArray(raw.options) ? (raw.options as PluginOptionDescriptor[]) : undefined),
@@ -390,6 +454,7 @@ export function normalizeDiscoverPayload(raw: RawDiscover, sourceEndpoint: strin
     credentialSlots: normalizeCredentialSlots(raw.credentialSlots),
     deviceSupport: normalizeDeviceSupport(raw.deviceSupport as DeviceSupport | undefined),
     automationTemplates: normalizeAutomationTemplates(raw.automationTemplates),
+    notificationChannels: normalizeNotificationChannels(raw.notificationChannels),
   };
 }
 
@@ -455,6 +520,10 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
   // wipes descriptors set by the HTTP polling path. Same guard for options.
   const hasMetrics = Array.isArray(identity.metrics) && identity.metrics.length > 0;
   const metricDescriptors = hasMetrics ? JSON.stringify(identity.metrics) : null;
+  // Diagnostics descriptor: same guard — only overwrite when this discovery
+  // source actually carries one (the mDNS TXT path does not), so a
+  // diagnostics-less upsert never wipes the cached descriptor.
+  const diagnosticsDescriptor = identity.diagnostics ? JSON.stringify(identity.diagnostics) : null;
   const hasOptions = Array.isArray(identity.options) && identity.options.length > 0;
   const optionDescriptors = hasOptions ? JSON.stringify(identity.options) : null;
   // Same guard: only overwrite the stored catalog when this discovery source
@@ -483,6 +552,10 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
   // already dropped invalid entries, so a non-undefined value is safe to store.
   const hasTemplates = Array.isArray(identity.automationTemplates) && identity.automationTemplates.length > 0;
   const automationTemplatesJson = hasTemplates ? JSON.stringify(identity.automationTemplates) : null;
+  // Notification channel catalog: same guard — the mDNS TXT path carries none,
+  // so a TXT upsert must never wipe the catalog set by the HTTP polling path.
+  const hasChannels = Array.isArray(identity.notificationChannels) && identity.notificationChannels.length > 0;
+  const notificationChannelsJson = hasChannels ? JSON.stringify(identity.notificationChannels) : null;
   // mTLS state: only the HTTP-polling path knows it (mDNS TXT carries none),
   // so an undefined value must never wipe what a probe established.
   const hasTlsLive = typeof identity.tlsLive === 'boolean';
@@ -506,6 +579,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
         endpoint: identity.endpoint,
         authType: identity.authType,
         ...(hasMetrics ? { metricDescriptors } : {}),
+        ...(identity.diagnostics ? { diagnosticsDescriptor } : {}),
         ...(hasOptions ? { optionDescriptors } : {}),
         ...(hasActions ? { actionDescriptors } : {}),
         ...(hasQuickActions ? { quickActions: quickActionsJson } : {}),
@@ -514,6 +588,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
         ...(hasSlots ? { credentialSlots: credentialSlotsJson } : {}),
         ...(deviceSupportJson !== null ? { deviceSupport: deviceSupportJson } : {}),
         ...(automationTemplatesJson !== null ? { automationTemplates: automationTemplatesJson } : {}),
+        ...(notificationChannelsJson !== null ? { notificationChannels: notificationChannelsJson } : {}),
         ...(hasBuildTag ? { buildTag: identity.buildTag } : {}),
         ...(hasTlsLive ? { tlsLive: identity.tlsLive ?? false } : {}),
         lastSeenAt: now,
@@ -530,6 +605,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       endpoint: identity.endpoint,
       authType: identity.authType,
       metricDescriptors,
+      diagnosticsDescriptor,
       optionDescriptors,
       actionDescriptors,
       quickActions: quickActionsJson,
@@ -538,6 +614,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       credentialSlots: credentialSlotsJson,
       deviceSupport: deviceSupportJson,
       automationTemplates: automationTemplatesJson,
+      notificationChannels: notificationChannelsJson,
       buildTag: hasBuildTag ? identity.buildTag : null,
       ...(hasTlsLive ? { tlsLive: identity.tlsLive ?? false } : {}),
       createdAt: now,
@@ -616,6 +693,11 @@ export function startPluginDiscovery(options: DiscoveryOptions = {}): () => void
     console.warn('[discovery] mDNS browsing unavailable, using polling only:', (err as Error).message);
   }
 
+  const runPass = async (): Promise<void> => {
+    const endpoints = await collectEndpoints();
+    if (endpoints.length > 0) await pollEndpoints(endpoints);
+  };
+
   // HTTP polling. The interval is re-read from Settings on every cycle
   // (self-rescheduling timer), so changing the discovery poll interval takes
   // effect without a restart. The endpoint set is RE-COLLECTED every cycle:
@@ -628,21 +710,28 @@ export function startPluginDiscovery(options: DiscoveryOptions = {}): () => void
       .then((v) => Number(v) || fallbackIntervalMs)
       .catch(() => fallbackIntervalMs)
       .then((ms) => {
+        setWorkerSchedule('discovery', ms); // exact next run for the Workers page
         pollTimer = setTimeout(async () => {
-          const endpoints = await collectEndpoints();
-          if (endpoints.length > 0) await pollEndpoints(endpoints);
+          await trackBeat('discovery', runPass).catch((err) => {
+            // eslint-disable-next-line no-console
+            console.warn('[discovery] pass failed:', (err as Error).message);
+          });
           scheduleNext();
         }, ms);
       });
   };
-  void (async () => {
-    const endpoints = await collectEndpoints(); // initial pass
-    if (endpoints.length > 0) await pollEndpoints(endpoints);
-  })();
+  void trackBeat('discovery', runPass) // initial pass
+    .catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn('[discovery] initial pass failed:', (err as Error).message);
+    });
   scheduleNext();
+
+  registerWorkerTrigger('discovery', () => trackBeat('discovery', runPass));
 
   return () => {
     stopped = true;
+    unregisterWorkerTrigger('discovery');
     if (browser) browser.stop();
     if (bonjour) bonjour.destroy();
     if (pollTimer) clearTimeout(pollTimer);

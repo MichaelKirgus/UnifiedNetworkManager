@@ -117,10 +117,10 @@ export async function serializeUser(row: typeof schema.users.$inferSelect) {
 function validateDeviceScopeField(raw: unknown): { value?: Record<string, string[]>; error?: string } {
   if (raw === null) return { value: {} }; // explicit clear
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds arrays' };
+    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds/groupIds arrays' };
   }
   const out: Record<string, string[]> = {};
-  for (const key of ['siteIds', 'tags', 'deviceIds'] as const) {
+  for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
     if (!(key in raw)) continue;
     const arr = (raw as Record<string, unknown>)[key];
     if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string' || String(v).trim() === '')) {

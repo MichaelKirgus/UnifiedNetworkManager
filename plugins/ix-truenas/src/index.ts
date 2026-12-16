@@ -15,6 +15,8 @@ import {
   pickString,
   readSettings,
   resolvePluginIdentity,
+  createPluginStateStore,
+  collectAndPushFileTailLines,
   stateHandler,
   probeHandler,
   filesystemHandler,
@@ -22,7 +24,6 @@ import {
   buildWebUiUrl,
   type FilesystemRequestBody,
   type FilesystemResponseBody,
-  createSftpPool,
   textMetric,
   validateInput,
   PortRow,
@@ -30,8 +31,6 @@ import {
   StateRequestBody,
   ProbeRequestBody,
   resolveSshCredentials,
-  makeConsoleUpgrade,
-  createTerminalPool,
   createPinningGuard,
   dynamicSshHostVerifier,
   resolveHttpsPort,
@@ -46,11 +45,17 @@ import {
   isUpdateAvailable,
   type GpuRow,
   type SshCredentials,
-  type SshTerminalSession,
   type UpdateRow,
   type QuickAction,
+  type AutomationTemplate,
   SshError,
 } from '@unm/plugin-sdk';
+import {
+  createSftpPool,
+  makeConsoleUpgrade,
+  createTerminalPool,
+  type SshTerminalSession,
+} from '@unm/plugin-sdk/ssh';
 import { IX_TRUENAS_DEVICE_SUPPORT } from './deviceSupport';
 import { TruenasClient, TruenasCredentials, TruenasRpcError, TruenasTransport } from './client/truenasClient';
 import {
@@ -77,6 +82,7 @@ import {
   type ServiceNetDetail,
   buildVirshPreamble,
 } from './enrichment';
+import { ensureBom, getBomRows } from './bom';
 import { hostSshPort, setHostSshPort, sshPool } from './ssh';
 import { alertDedupeKey, bootPoolName, PREFLIGHT_RESOLVERS, queryBootEnvs, registry as actionRegistry, type BootEnvRow, TruenasActionContext } from './actions';
 import { collectServices } from './services';
@@ -331,10 +337,21 @@ const identity = resolvePluginIdentity({
   // app.update (the matched `image:` fields of their structured config are
   // rewritten and the app redeployed); catalog apps have no editable compose
   // config and are skipped with a note — version bumps stay on containers.upgrade.
-  version: '0.29.0',
+  // 0.31.0 — Container software inventory (BOM): each running container's
+  // installed packages are probed via `docker exec` over the bound SSH slot
+  // (per-container, TTL-cached, background — /monitoring never blocks) and
+  // reported as `installedPackages` rows with component=container for the CVE
+  // tracker. Gated by the new `collectContainerPackages` option (default ON);
+  // OFF = no SSH probe traffic + previously collected container package rows
+  // are cleared.
+  version: '0.31.0',
   vendors: ['truenas'],
   capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions'],
 });
+
+// Instance-scoped state store (SDK, DB-backed) — file-tail cursors + throttle
+// stamps live here so a container rebuild never re-baselines watched files.
+const pluginStateStore = createPluginStateStore(identity);
 
 /**
  * The options this plugin exposes for configuration. Declared in /discover so
@@ -439,12 +456,48 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
       "Enumerate GPUs (NVIDIA / AMD / Intel, incl. enabled iGPUs) via the appliance's own PCI inventory and read live counters over SSH when a slot is bound. Disable on GPU-less appliances to skip the probe entirely.",
   },
   {
+    key: 'collectContainerPackages',
+    label: 'Collect container software inventory (BOM)',
+    type: 'boolean' as const,
+    default: true,
+    description:
+      "Probe each RUNNING container's installed packages via `docker exec` over the bound SSH slot and report them to the CVE tracker with component=container. Background + TTL-cached per container (6 h) so steady-state polls cost nothing; requires a bound SSH secret — without one this is a no-op. Disable to stop the probe traffic entirely: previously collected container package rows are cleared.",
+  },
+  {
     key: 'uploadViaSftp',
     label: 'Upload files via SFTP',
     type: 'boolean' as const,
     default: true,
     description:
       'Stream file-repo uploads (e.g. ISOs for VM CD-ROM attach) over the bound SSH slot instead of the appliance\'s /_upload HTTP endpoint — bypassing middlewared/nginx entirely, which stalls on some appliances (uploads killed after ~60 s, 0-byte files). Requires a bound "SSH" secret; without one the HTTP path is used. Disable to force the classic /_upload path.',
+  },
+  {
+    key: 'logSources',
+    label: 'Log file sources (one per line)',
+    type: 'string' as const,
+    default: '',
+    description:
+      'Plain log files on the appliance to tail rotation-aware and push into UNM\'s security-events pipeline — for logs that never reach stdout or the journal. One source per line: <absolute-path-or-glob> [label] [level]. Globs (* and recursive **) are expanded over SSH, so subdirs scale: /var/log/apps/**/*.log app-logs, /var/log/middlewared.log middleware error. Compressed archives (.gz/.xz/…) and binary files are skipped automatically — broad patterns like /var/log/*.log are safe; large files only ever contribute their newest lines or capped byte ranges per read. Empty = disabled.',
+  },
+  {
+    key: 'logTailIntervalMs',
+    label: 'Log tail read interval (ms)',
+    type: 'integer' as const,
+    default: 300_000,
+    min: 10_000,
+    max: 86_400_000,
+    description:
+      'Minimum time between log-file reads per appliance. New lines are delayed by up to one interval on quiet hosts; in return busy appliances stay free of stat/tail churn between reads.',
+  },
+  {
+    key: 'logTailBaselineLines',
+    label: 'Log tail baseline lines',
+    type: 'integer' as const,
+    default: 200,
+    min: 1,
+    max: 5_000,
+    description:
+      'When a file is first seen (or rotated), only its newest N lines are ingested — older content is skipped and the cursor starts at EOF.',
   },
 ];
 
@@ -460,7 +513,9 @@ function buildMetricDescriptors(): MetricDescriptor[] {
     gaugeMetric('system.cpuLoad', 'CPU Load (1-min avg)', { unit: '%', min: 0, max: 100, group: 'System', summary: true }),
     { key: 'system.memoryTotal', label: 'Memory Total', type: 'number', visualization: 'text', unit: 'bytes', format: 'bytes', group: 'System' },
     gaugeMetric('storage.poolUsedPct', 'Pool Usage (all pools)', { unit: '%', min: 0, max: 100, group: 'Storage', summary: true }),
-    textMetric('system.version', 'Version', { group: 'System', intervalMs: INVENTORY_INTERVAL_MS }),
+    // Canonical contract (docs/PLUGIN-DEVELOPMENT.md §5): running software version
+    // under system.swVersion on every poll — the Devices page column reads this.
+    textMetric('system.swVersion', 'Software version', { group: 'System' }),
     textMetric('system.hostname', 'Hostname', { group: 'System', intervalMs: INVENTORY_INTERVAL_MS }),
     textMetric('system.model', 'Model', { group: 'System', intervalMs: INVENTORY_INTERVAL_MS }),
     textMetric('system.serialNumber', 'Serial Number', { group: 'System', intervalMs: INVENTORY_INTERVAL_MS }),
@@ -798,6 +853,27 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
 ];
 
+/** Ready-made automation rule drafts — served by GET /automations/templates. */
+const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
+  {
+    id: 'daily-config-backup',
+    name: 'Daily config backup (03:00)',
+    description:
+      "Every day at 03:00, download the appliance's full configuration database (config.save) of every TrueNAS SCALE system managed by this plugin into UNM's central file repository — read-only on the appliance. Adjust the time or scope before saving.",
+    draft: {
+      name: 'Daily config backup — TrueNAS SCALE',
+      description: 'Fleet-wide scheduled config backup (read-only) via config.backup.download.',
+      enabled: true,
+      cooldownSec: 3600,
+      triggers: [{ id: 't-sched', type: 'schedule', schedule: { kind: 'dailyAt', time: '03:00' } }],
+      actions: [
+        // Empty scope = every device; the engine narrows it to devices this plugin is assigned to.
+        { id: 'a-backup', type: 'intent', pluginId: PLUGIN_UUID, actionId: 'config.backup.download', devices: {} },
+      ],
+    },
+  },
+];
+
 // Pre-wired app: cors + json + /healthz + /discover (+ static icons, mDNS on
 // listen) come from @unm/plugin-sdk — this file only registers its own routes.
 const server = createPluginServer({
@@ -848,6 +924,7 @@ const server = createPluginServer({
     iconUrl: '/icons/truenas.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: IX_TRUENAS_DEVICE_SUPPORT,
+    automationTemplates: AUTOMATION_TEMPLATES,
   },
 });
 const app = server.app;
@@ -1325,7 +1402,7 @@ interface NetworkRow {
 /**
  * Maps interface.query rows to networks-inventory rows — one row per IP alias.
  * v26 encodes each alias as a JSON STRING inside the `aliases` array
- * ({"type":"INET","address":"10.25.0.10","netmask":16}); older releases used
+ * ({"type":"INET","address":"203.0.113.10","netmask":16}); older releases used
  * plain objects — both are handled. Interfaces without IPs contribute nothing
  * (the inventory is about addressable networks, not raw NICs).
  */
@@ -2104,6 +2181,9 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   // App/Container collection toggle — off = skip app.query/docker.network + all
   // enrichment and emit empty containers[]/dockerHosts[] to clear stale rows.
   const collectApps = settings.collectApps !== false;
+  // Container BOM (installed packages) toggle — off = no SSH probe traffic and
+  // an authoritative wipe of previously collected container package rows.
+  const collectBom = settings.collectContainerPackages !== false;
   // VM collection toggle — off = skip vm.query + the SSH virsh enrichment and
   // emit empty vms[]/vmHosts[] to clear stale rows (same contract as apps).
   const collectVms = settings.collectVms !== false;
@@ -2128,6 +2208,28 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       metricDescriptors: [textMetric('system.error', 'Error', { group: 'System' })],
     });
     return;
+  }
+
+  // Rotation-aware plain log tailing (SDK fileTail core) — fire-and-forget over
+  // the shared SSH pool, same contract as generic-ssh: one bounded read per
+  // interval, cursors in the instance-scoped state store, rows pushed to
+  // /plugin/security-events with this device's scope. No-op when `logSources`
+  // is empty or no SSH credential is bound; never affects poll health.
+  const logTailCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (String(settings.logSources ?? '').trim() !== '' && logTailCreds) {
+    void collectAndPushFileTailLines(host, deviceId ?? null, async (cmd, t) => {
+      try {
+        const c = await sshPool.get(host, hostSshPort(host), logTailCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+        return await c.exec(cmd, logTailCreds, t);
+      } catch {
+        return null; // appliance unreachable / SSH refused — SDK throttles + retries next interval
+      }
+    }, pluginStateStore, {
+      pluginId: identity.effectiveUuid,
+      sourcesText: String(settings.logSources),
+      intervalMs: Number(settings.logTailIntervalMs),
+      baselineLines: Number(settings.logTailBaselineLines),
+    }).catch(() => { /* best-effort — never break the poll */ });
   }
 
   const client = getClient(host, transport, timeoutMs, ports);
@@ -2321,7 +2423,8 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       if (typeof memTotal === 'number' && memTotal > 0) metrics['system.memoryTotal'] = memTotal;
       // Inventory text (changes rarely — cheap to re-read every poll).
       const version = pickString(si, ['version']);
-      if (version) metrics['system.version'] = version;
+      // Canonical contract: system.swVersion on every poll (Devices page column).
+      if (version) metrics['system.swVersion'] = version;
       const hostname = pickString(si, ['hostname']);
       if (hostname) metrics['system.hostname'] = hostname;
       const model = pickString(si, ['model', 'cpu_model']);
@@ -2705,6 +2808,7 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     // enrichment (app.config wave / SSH inspect) is scheduled while disabled.
     metrics['containers'] = [];
     metrics['dockerHosts'] = [];
+    metrics['installedPackages'] = [];
   } else if (collectInventory && appsRes.status === 'fulfilled' && Array.isArray(appsRes.value)) {
     const apps = appsRes.value as Record<string, unknown>[];
 
@@ -2721,6 +2825,18 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       log: (level, message) => (level === 'warn' ? logger.warn(message, { deviceId }) : logger.info(message, { deviceId })),
     });
 
+    // Container BOM — background `docker exec` probe over the SAME ssh slot as
+    // the enrichment above (6 h TTL cache, 15-min retry while uncovered).
+    // Schedules only; /monitoring reads whatever cached rows exist right now.
+    // Skipped entirely when the option is off (no SSH traffic at all).
+    if (collectBom) {
+      ensureBom(
+        host,
+        sshCreds,
+        (level, message) => (level === 'warn' ? logger.warn(message, { deviceId }) : logger.info(message, { deviceId }))
+      );
+    }
+
     const enrichment = getEnrichment(host);
     const serviceDetailsByApp = enrichment?.serviceDetails ?? new Map<string, ServiceNetDetail[]>();
     const dockerInfo = enrichment?.dockerInfo; // undefined until the first SSH cycle completes
@@ -2730,6 +2846,18 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
         ? parseDockerNetworks(dockerNetsRes.value as Record<string, unknown>[])
         : new Map<string, { driver: string; subnets: string[] }>();
     metrics['containers'] = buildContainerRows(apps, serviceDetailsByApp, dockerNets, dockerInfo, enrichment?.dockerStats);
+
+    // Container BOM rows (`component: 'container'`) for the CVE/vulnerability
+    // feature. Option OFF → authoritative wipe ([]). ON → emit whatever the
+    // cache holds for running containers (partial coverage is fine — ingestion
+    // never wipes a container missing from this batch); null omits the key so
+    // the API keeps its previous rows.
+    if (!collectBom) {
+      metrics['installedPackages'] = [];
+    } else {
+      const bomRows = getBomRows(host);
+      if (bomRows !== null) metrics['installedPackages'] = bomRows;
+    }
 
     // Host inventory (source 'docker'): one row per container with a REAL MAC —
     // only possible via `docker inspect` over SSH (the public API exposes no
@@ -2809,7 +2937,7 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     (collectApps ? appsRes.status === 'fulfilled' && appImagesRes.status === 'fulfilled' : true);
   if (updatesReady) {
     metrics['updates'] = buildUpdateRows({
-      version: pickString(metrics, ['system.version']),
+      version: pickString(metrics, ['system.swVersion']),
       updateAvail: updateAvailRes.status === 'fulfilled' ? updateAvailRes.value : null,
       branch: updateConfigRes.status === 'fulfilled' && updateConfigRes.value ? (pickString(updateConfigRes.value, ['profile']) ?? null) : null,
       apps: collectApps && appsRes.status === 'fulfilled' && Array.isArray(appsRes.value) ? (appsRes.value as Record<string, unknown>[]) : [],
@@ -3027,7 +3155,7 @@ function descriptorsFromMetrics(metrics: Record<string, unknown>): MetricDescrip
   if ('system.memoryTotal' in metrics)
     out.push({ key: 'system.memoryTotal', label: 'Memory Total', type: 'number', visualization: 'text', unit: 'bytes', format: 'bytes', group: 'System' });
   if ('storage.poolUsedPct' in metrics) out.push(gaugeMetric('storage.poolUsedPct', 'Pool Usage (all pools)', { unit: '%', min: 0, max: 100, group: 'Storage', summary: true }));
-  for (const key of ['system.version', 'system.hostname', 'system.model', 'system.serialNumber'] as const) {
+  for (const key of ['system.swVersion', 'system.hostname', 'system.model', 'system.serialNumber'] as const) {
     if (key in metrics) out.push(textMetric(key, key.split('.')[1] ?? key, { group: 'System' }));
   }
   if ('system.uptime' in metrics)

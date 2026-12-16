@@ -22,7 +22,7 @@
  * fields, and a failed exec resolves to null (caller omits the key — no wipe).
  */
 
-import type { ExecResult } from './ssh';
+import type { ExecResult } from './sshPrimitives';
 
 /** One GPU row → `metrics['gpus']` (mirrors api/src/db/schema.ts `gpus`). */
 export interface GpuRow {

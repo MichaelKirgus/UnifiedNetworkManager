@@ -1,7 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
-import { and, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { TtlCache } from '@unm/plugin-sdk';
 import { db, pool } from './db';
 import * as schema from './db/schema';
+import { dispatchNotification } from './notificationDispatch';
+import { fnv1a, settingTtlMs } from './responseCache';
 
 /**
  * Notification center — shared service used by the API workers (device status
@@ -157,6 +160,11 @@ export async function emitNotification(input: EmitNotificationInput): Promise<st
         occurrences: 1,
         status: 'open',
       });
+      // External delivery (notification rules → sender plugins) — fire-and-forget.
+      // Only NEW rows dispatch: dedupe upserts above refresh an ongoing condition
+      // without re-sending; the race-fallback path below returns a row another
+      // replica already dispatched. dispatchNotification never throws.
+      void dispatchNotification(id);
       return id;
     } catch (err) {
       // Lost a dedupe race (another replica inserted the same key first) —
@@ -297,9 +305,22 @@ export function isVisibleFor(severity: NotificationSeverity, source: Notificatio
   return allowed.includes(severity);
 }
 
-/** Count of OPEN notifications visible to the user (the bell badge). */
+/** Per-user badge counts, short TTL — the sidebar polls every 30 s (B7). */
+const notificationCountCache = new TtlCache<number>({ maxSize: 1024 });
+
+/** Count of OPEN notifications visible to the user (the bell badge).
+ *
+ * B7: the badge previously materialized EVERY open row just to take .length —
+ * now it is one count(*), and the result is cached per user + visibility-prefs
+ * set for notificationCountCacheTtlSec seconds (0 = disabled). */
 export async function countOpenForUser(userId: string): Promise<number> {
   const prefs = await getVisibilityPrefs(userId);
+  const key = `${userId}|${fnv1a(JSON.stringify(prefs))}`;
+  const ttlMs = await settingTtlMs('notificationCountCacheTtlSec');
+  if (ttlMs > 0) {
+    const hit = notificationCountCache.get(key, ttlMs);
+    if (hit !== undefined) return hit;
+  }
   const clauses = [];
   for (const source of NOTIFICATION_SOURCES) {
     const allowed = prefs[source];
@@ -307,11 +328,12 @@ export async function countOpenForUser(userId: string): Promise<number> {
     clauses.push(and(eq(schema.notifications.source, source), inArray(schema.notifications.severity, allowed)));
   }
   if (clauses.length === 0) return 0;
-  const rows = await db.query.notifications.findMany({
-    where: and(eq(schema.notifications.status, 'open'), or(...clauses)),
-    columns: { id: true },
-  });
-  return rows.length;
+  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(schema.notifications).where(
+    and(eq(schema.notifications.status, 'open'), or(...clauses))
+  );
+  const n = Number(row?.n ?? 0);
+  if (ttlMs > 0) notificationCountCache.set(key, n);
+  return n;
 }
 
 export interface ListNotificationsParams {
@@ -322,17 +344,28 @@ export interface ListNotificationsParams {
   pluginId?: string;
   search?: string;
   limit?: number;
+  /** Row offset for paged mode (always paired with an explicit limit). */
+  offset?: number;
+  /** Allowlisted sort override; default is lastSeenAt DESC, createdAt DESC. */
+  orderBy?: { col: 'lastSeenAt' | 'createdAt'; dir: 'asc' | 'desc' };
   /** When true, only rows visible to the user's prefs are returned. */
   respectPrefs?: boolean;
 }
 
-/** List notifications (newest first) with optional filters + name enrichment. */
-export async function listNotifications(
-  params: ListNotificationsParams,
-  userId?: string
-): Promise<Array<NotificationRow & { deviceName?: string | null; pluginName?: string | null }>> {
-  const limit = Math.min(500, Math.max(1, Number(params.limit ?? 200) || 200));
+/** ORDER BY for listNotifications — allowlisted columns only (no interpolation). */
+function notificationOrderBy(params: ListNotificationsParams): SQL[] {
+  const asc = params.orderBy?.dir === 'asc';
+  if (params.orderBy?.col === 'createdAt') return [asc ? sql`"createdAt" ASC` : sql`"createdAt" DESC`];
+  return [
+    asc ? sql`"lastSeenAt" ASC` : sql`"lastSeenAt" DESC`,
+    asc ? sql`"createdAt" ASC` : sql`"createdAt" DESC`,
+  ];
+}
 
+/** Build the shared WHERE clause — filters + optional visibility-prefs filter.
+ * Used by BOTH listNotifications and countNotifications so paged totals always
+ * match the listed rows exactly. */
+async function notificationWhere(params: ListNotificationsParams, userId?: string): Promise<SQL | undefined> {
   const statuses = (params.status ?? 'open,acknowledged')
     .split(',')
     .map((s) => s.trim())
@@ -374,10 +407,22 @@ export async function listNotifications(
     if (visClauses.length > 0) clauses.push(or(...visClauses));
   }
 
+  return clauses.length > 0 ? and(...clauses) : undefined;
+}
+
+/** List notifications (newest first) with optional filters + name enrichment. */
+export async function listNotifications(
+  params: ListNotificationsParams,
+  userId?: string
+): Promise<Array<NotificationRow & { deviceName?: string | null; pluginName?: string | null }>> {
+  const limit = Math.min(500, Math.max(1, Number(params.limit ?? 200) || 200));
+  const where = await notificationWhere(params, userId);
+
   const rows = await db.query.notifications.findMany({
-    ...(clauses.length > 0 ? { where: and(...clauses) } : {}),
-    orderBy: [sql`"lastSeenAt" DESC`, sql`"createdAt" DESC`],
+    ...(where ? { where } : {}),
+    orderBy: notificationOrderBy(params),
     limit,
+    ...(params.offset !== undefined ? { offset: params.offset } : {}),
   });
 
   // Enrich with display names (same batch pattern as routes/logs.ts).
@@ -395,6 +440,13 @@ export async function listNotifications(
     deviceName: r.deviceId ? (deviceNameById.get(r.deviceId) ?? null) : null,
     pluginName: r.pluginId ? (pluginNameById.get(r.pluginId) ?? null) : null,
   }));
+}
+
+/** Count rows matching the SAME filters as listNotifications (paged-mode total). */
+export async function countNotifications(params: ListNotificationsParams, userId?: string): Promise<number> {
+  const where = await notificationWhere(params, userId);
+  const rows = await db.select({ n: sql<number>`count(*)::int` }).from(schema.notifications).where(where);
+  return Number(rows[0]?.n ?? 0);
 }
 
 /**
@@ -436,6 +488,15 @@ export async function autoResolveStaleDeviceNotifications(): Promise<number> {
 export async function pruneOldNotifications(cutoffIso: string): Promise<number> {
   const result = await pool.query(
     `DELETE FROM notifications WHERE "status" IN ('resolved', 'closed') AND "createdAt" < $1`,
+    [cutoffIso]
+  );
+  return result.rowCount ?? 0;
+}
+
+/** Retention sweep for the delivery audit log: drop send attempts older than the cutoff. */
+export async function pruneOldDeliveries(cutoffIso: string): Promise<number> {
+  const result = await pool.query(
+    `DELETE FROM notification_deliveries WHERE "sentAt" < $1`,
     [cutoffIso]
   );
   return result.rowCount ?? 0;

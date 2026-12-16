@@ -13,7 +13,7 @@
  */
 
 import https from 'https';
-import { SshError } from './ssh';
+import { SshError } from './sshPrimitives';
 
 /**
  * The canonical result envelope for one device-API call. Non-2xx and network

@@ -10,6 +10,7 @@ import PlanDetail from './pages/PlanDetail';
 import Automations from './pages/Automations';
 import Plugins from './pages/Plugins';
 import Sites from './pages/Sites';
+import Groups from './pages/Groups';
 import Layers from './pages/Layers';
 import Networks from './pages/Networks';
 import NetworkRolloutPage from './pages/NetworkRolloutPage';
@@ -27,8 +28,11 @@ import Mail from './pages/Mail';
 import Firewall from './pages/Firewall';
 import FirewallEvents from './pages/FirewallEvents';
 import Certificates from './pages/Certificates';
+import Radius from './pages/Radius';
 import RoutesPage from './pages/Routes';
 import Logs from './pages/Logs';
+import Diagnostics from './pages/Diagnostics';
+import DiagnosticRunDetail from './pages/DiagnosticRunDetail';
 import Notifications from './pages/Notifications';
 import Wifi from './pages/Wifi';
 import Storage from './pages/Storage';
@@ -93,7 +97,15 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/firewall', permission: 'firewall:read' },
   // Firewall event log (blocked/allowed traffic) — same read perm as the rules page.
   { path: '/firewall-events', permission: 'firewall:read' },
+  // Diagnostics run history + per-run audit detail (list/detail gated on
+  // diagnostics:execute; the capture-artifact download additionally requires
+  // diagnostics:capture, enforced in-page and server-side).
+  { path: '/diagnostics', permission: 'diagnostics:execute' },
+  { path: '/diagnostics/runs/:runId', permission: 'diagnostics:execute' },
   { path: '/certificates', permission: 'certificates:read' },
+  // RADIUS server (unm-radius sidecar) — self-monitoring probe, auth-fail audit
+  // trail, NAS client allowlist, per-user reply profiles + EAP-TLS client certs.
+  { path: '/radius', permission: 'radius:read' },
   { path: '/routes', permission: 'routes:read' },
   { path: '/logs', permission: 'logs:read' },
   // Notification center — full history + filters (the bell is visible to everyone
@@ -130,6 +142,7 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   // on auth:policies:write (the page renders read-only without it).
   { path: '/credential-policies' },
   { path: '/sites', permission: 'sites:read' },
+  { path: '/groups', permission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { path: '/secrets', permission: ['secrets:read', 'secrets:self-write'] },
   { path: '/plans', permission: 'plans:read' },
@@ -191,6 +204,7 @@ export default function App() {
       <Route path="/automations" element={<Page permission="automations:read"><Automations /></Page>} />
       <Route path="/plugins" element={<Page permission="plugins:read"><Plugins /></Page>} />
       <Route path="/sites" element={<Page permission="sites:read"><Sites /></Page>} />
+      <Route path="/groups" element={<Page permission="groups:read"><Groups /></Page>} />
       <Route path="/networks" element={<Page permission="networks:read"><Networks /></Page>} />
       {/* Full-page rollout wizard (replaces the old dialog) — same read perm as /networks. */}
       <Route path="/networks/rollout" element={<Page permission="networks:read"><NetworkRolloutPage /></Page>} />
@@ -215,7 +229,13 @@ export default function App() {
       <Route path="/firewall" element={<Page permission="firewall:read"><Firewall /></Page>} />
       {/* Firewall event log — which traffic is allowed and which is blocked. */}
       <Route path="/firewall-events" element={<Page permission="firewall:read"><FirewallEvents /></Page>} />
+      {/* Diagnostics run history (AI/human audit trail) + per-run detail. List/detail
+          gated on diagnostics:execute; the capture-artifact download additionally
+          requires diagnostics:capture (enforced in-page and server-side). */}
+      <Route path="/diagnostics" element={<Page permission="diagnostics:execute"><Diagnostics /></Page>} />
+      <Route path="/diagnostics/runs/:runId" element={<Page permission="diagnostics:execute"><DiagnosticRunDetail /></Page>} />
       <Route path="/certificates" element={<Page permission="certificates:read"><Certificates /></Page>} />
+      <Route path="/radius" element={<Page permission="radius:read"><Radius /></Page>} />
       <Route path="/routes" element={<Page permission="routes:read"><RoutesPage /></Page>} />
       <Route path="/logs" element={<Page permission="logs:read"><Logs /></Page>} />
       {/* Notification center — full history with filters + visibility settings. */}

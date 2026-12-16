@@ -17,7 +17,8 @@
  */
 
 import { dynamicSshHostVerifier, resolveSshCredentials } from '@unm/plugin-sdk';
-import type { SshClient, SshCredentials, SftpSession } from '@unm/plugin-sdk';
+import type { SshCredentials } from '@unm/plugin-sdk';
+import type { SshClient, SftpSession } from '@unm/plugin-sdk/ssh';
 import type { ActionContext } from './types';
 
 /** Resolves SSH credentials for this step (slot wins over primary). */

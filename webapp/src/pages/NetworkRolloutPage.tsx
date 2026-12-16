@@ -126,6 +126,7 @@ export default function NetworkRolloutPage() {
 
   // --- Step 1: scope -----------------------------------------------------------
   const [siteId, setSiteId] = useState('');
+  const [groupId, setGroupId] = useState('');
   const [tagInput, setTagInput] = useState('');
   const [layerId, setLayerId] = useState('');
   const tags = useMemo(() => tagInput.split(',').map((t) => t.trim()).filter(Boolean), [tagInput]);
@@ -151,6 +152,8 @@ export default function NetworkRolloutPage() {
   const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices });
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites });
   const layersQuery = useQuery({ queryKey: ['layers'], queryFn: api.layers });
+  // Device groups — the rollout scope can target a whole group.
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups });
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
   // Documented networks — prefill selector (name collisions are checked server-side).
   const docNetsQuery = useQuery({ queryKey: ['documentedNetworks'], queryFn: () => api.documentedNetworks() });
@@ -172,11 +175,12 @@ export default function NetworkRolloutPage() {
     const all = devicesQuery.data ?? [];
     return all.filter((d) => {
       if (siteId && d.siteId !== siteId) return false;
+      if (groupId && d.groupId !== groupId) return false;
       if (layerId && layerOfDevice.get(d.id) !== layerId) return false;
       if (tags.length > 0 && !tags.some((t) => d.tags.includes(t))) return false;
       return true;
     });
-  }, [devicesQuery.data, siteId, layerId, tags, layerOfDevice]);
+  }, [devicesQuery.data, siteId, groupId, layerId, tags, layerOfDevice]);
 
   // Manual selection: once the user touches it, only checked devices count.
   const [manualMode, setManualMode] = useState(false);
@@ -475,6 +479,7 @@ export default function NetworkRolloutPage() {
   const totalTargets = [...groups.values()].reduce((n, l) => n + l.length, 0);
   const sites: Site[] = sitesQuery.data ?? [];
   const layers: NetworkLayer[] = (layersQuery.data ?? []).slice().sort((a, b) => a.sort - b.sort);
+  const groupsList = groupsQuery.data ?? [];
   const pluginName = (id: string) => pluginsQuery.data?.find((p) => p.id === id)?.name ?? id;
 
   // --- Step 2 bulk controls -------------------------------------------------------
@@ -555,12 +560,19 @@ export default function NetworkRolloutPage() {
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Site</span>
                 <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
                   <option value="">All sites</option>
                   {sites.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
+                </select>
+              </label>
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium text-secondary">Group</span>
+                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                  <option value="">All groups</option>
+                  {groupsList.map((g) => (<option key={g.id} value={g.id}>{g.name} ({g.memberCount})</option>))}
                 </select>
               </label>
               <label className="block text-sm">
