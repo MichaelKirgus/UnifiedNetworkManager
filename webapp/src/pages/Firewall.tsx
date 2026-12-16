@@ -962,7 +962,7 @@ export default function Firewall() {
                     id="fw-device-filter"
                     value={deviceFilter}
                     onChange={(e) => setDeviceFilter(e.target.value)}
-                    className="w-64 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+                    className="w-64 rounded-md border border-border bg-transparent px-2 py-1.5 text-sm"
                   >
                     <option value="">All firewalls ({ruleDevices.length})</option>
                     {ruleDevices.map(([id, name]) => (

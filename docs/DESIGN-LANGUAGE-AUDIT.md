@@ -138,6 +138,38 @@ Deferred as planned: CaInvites' 17 sub-12px strings (P3) and dynamic `${cls}` ch
 `btnDangerCls`, `cardCls`, `bannerWarning/Success/InfoCls` — these are the documented button/banner API reserved for
 P5 (~70 files) and P2 cards; they are consumed the moment those batches land. Remove-on-demand is also an option.
 
+### 6.2 P2 status — ✅ executed 2026-12-16 (working tree, uncommitted)
+
+**154/154 `bg-background` field holes migrated across 31 files** (verification re-scan: 0 remaining control holes).
+Diff: 31 files, +175/−158. Gates green: tsc 0 errors · vitest 24/165 · build OK. 21 files gained a `styles` import;
+10 were in-place-only.
+
+| Migration | Count |
+|---|---|
+| → `fieldCls` (direct) | 44 |
+| → `` `${fieldCls} font-mono` `` / `mb-2` / `mb-3` / `mt-1` compositions | 31 |
+| → `fieldCompactCls` (direct) | 16 |
+| → `` `${fieldCompactCls} w-56/w-72/w-full/max-w-[180px]/mt-2` `` compositions | 11 |
+| → `fieldErrorCls`/`fieldCls` clsx swaps (Dhcp ×7, Dns ×2) | 9 |
+| In-place token fixes (conflicting shapes) | 43 |
+
+**In-place fixes** — shapes that race the canonical chassis keep their geometry, tokens get fixed:
+
+- `Settings.tsx` ×8: `bg-card` fields → `bg-transparent`; **`disabled:bg-background` (disabled-state hole) →
+  `disabled:opacity-50`**.
+- `NotificationRulesTab.tsx`: ×2 regex fields `border-danger` **fill** → `border-danger-border` (rule 5) + de-holed;
+  ×2 mono `text-xs` fields de-holed (size floor is P3).
+- `Workers.tsx` ×4: fields with **no background** + `disabled:bg-background` → `` `${fieldCls} mt-1` ``.
+- Micro/geometry shapes (bg→transparent only): CreateAppPage icon-padded (pl-6/pl-7) + px-1.5/w-24/w-40/flex-1 micros,
+  DocumentedNetworks inline editors (px-1.5/w-14/min-w-[220px]), CreateVmPage flex-1 mono, Firewall `w-64`,
+  ScheduleDialog `w-24`, Secrets `text-muted-foreground`, NetworkRollout/Services `rounded` (≠ `rounded-md`),
+  PolicyEditor `py-1.5`, big textareas (`h-[46vh]`/`h-[50vh]`/`p-3`), DataTable/ContainerLogs/FileBrowser/
+  PluginCatalogPicker micro-fields.
+- `Containers.tsx:629` keeps its intentional `border-accent-sky-border` changed-highlight; hole removed only.
+
+**Leftover hygiene:** two unused style imports introduced by the migration were removed (NRT `fieldErrorCls`,
+Containers both) — verified zero unused imports app-wide.
+
 ## 7. Per-file appendix
 
 Verdicts: ✅ applied = manifest constants + zero defects · 🟡 partial = controls present, only consistency debt ·

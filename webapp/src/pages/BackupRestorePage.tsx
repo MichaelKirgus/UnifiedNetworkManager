@@ -6,6 +6,7 @@ import { ArchiveRestore, Check, FileUp, Loader2 } from 'lucide-react';
 import { api, BackupEntry, BackupManifest, SectionMergeReport } from '../api/client';
 import { takePendingRestoreFile } from '../pendingRestoreFile';
 import { WizardLayout } from '../components/Wizard';
+import { fieldCompactCls } from '../components/styles';
 
 /**
  * BackupRestorePage — full-page restore wizard (3 steps on the shared shell):
@@ -307,7 +308,7 @@ export default function BackupRestorePage() {
                 <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Credentials passphrase *</span>
                 <input
                   type="password"
-                  className="w-72 rounded-md border border-border bg-background px-2 py-1.5"
+                  className={`${fieldCompactCls} w-72`}
                   value={restorePassphrase}
                   onChange={(e) => setRestorePassphrase(e.target.value)}
                   placeholder="The passphrase used when the backup was created"

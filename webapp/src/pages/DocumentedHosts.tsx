@@ -27,6 +27,7 @@ import {
   suggestFreeIp,
 } from '../utils/hostAutofill';
 import { CsvImportField, CSV_IMPORT_FIELDS, parseCsv, splitCellValues, suggestHeaderMapping } from '../utils/csv';
+import { fieldCompactCls } from '../components/styles';
 
 /**
  * Documented hosts — the user-maintained host documentation page. Permanent
@@ -960,7 +961,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
                 <label key={field} className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm" title={hint}>
                   <span className="text-secondary">{label}</span>
                   <select
-                    className="max-w-[180px] rounded-md border border-border bg-background px-2 py-1 text-xs"
+                    className={`${fieldCompactCls} max-w-[180px]`}
                     value={mapping[field] ?? -1}
                     onChange={(e) => setMapping((m) => ({ ...m, [field]: Number(e.target.value) }))}
                   >
@@ -977,7 +978,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
             <div className="mb-4 flex flex-wrap items-center gap-5 text-sm">
               <label className="flex items-center gap-2">
                 Match existing hosts by
-                <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={matchBy} onChange={(e) => setMatchBy(e.target.value as 'dns' | 'mac')}>
+                <select className={fieldCompactCls} value={matchBy} onChange={(e) => setMatchBy(e.target.value as 'dns' | 'mac')}>
                   <option value="dns">DNS name</option>
                   <option value="mac">documented MAC</option>
                 </select>

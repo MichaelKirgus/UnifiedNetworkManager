@@ -9,6 +9,7 @@ import { formatBytes } from '../components/formatMetric';
 import { api, BackupEntry, ReplicationTarget, ReplicationTargetInput } from '../api/client';
 import { setPendingRestoreFile } from '../pendingRestoreFile';
 import { useTimeFormat } from '../utils/time';
+import { fieldCls, fieldCompactCls } from '../components/styles';
 
 /**
  * Backups — backup / restore / replication of UNM's own database.
@@ -127,27 +128,27 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
         {error && <p className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</p>}
         <label className="block">
           <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Name</span>
-          <input className="w-full rounded-md border border-border bg-background px-2 py-1.5" value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-unm" />
+          <input className={fieldCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="prod-unm" />
         </label>
         <label className="block">
           <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Peer base URL</span>
-          <input className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://unm.example.com" />
+          <input className={`${fieldCls} font-mono`} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://unm.example.com" />
         </label>
         <label className="block">
           <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Peer API token</span>
-          <input type="password" className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono" value={token} onChange={(e) => setToken(e.target.value)} placeholder="unm_…" />
+          <input type="password" className={`${fieldCls} font-mono`} value={token} onChange={(e) => setToken(e.target.value)} placeholder="unm_…" />
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="block">
             <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Direction</span>
-            <select className="w-full rounded-md border border-border bg-background px-2 py-1.5" value={direction} onChange={(e) => setDirection(e.target.value as 'push' | 'pull')}>
+            <select className={fieldCls} value={direction} onChange={(e) => setDirection(e.target.value as 'push' | 'pull')}>
               <option value="push">Push — send this instance's config to the peer</option>
               <option value="pull">Pull — fetch and merge the peer's config here</option>
             </select>
           </label>
           <label className="block" title="Leave empty for manual-only sync. 1–1440 minutes.">
             <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Interval (minutes)</span>
-            <input type="number" min={1} max={1440} className="w-full rounded-md border border-border bg-background px-2 py-1.5" value={intervalText} onChange={(e) => setIntervalText(e.target.value)} placeholder="manual only" />
+            <input type="number" min={1} max={1440} className={fieldCls} value={intervalText} onChange={(e) => setIntervalText(e.target.value)} placeholder="manual only" />
           </label>
         </div>
         <label className="flex items-center gap-2">
@@ -160,7 +161,7 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
               RADIUS failover slave preset
             </button>
           </div>
-          <input className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-xs" value={sectionsText} onChange={(e) => setSectionsText(e.target.value)} placeholder="empty = all portable · e.g. radius, settings" />
+          <input className={`${fieldCompactCls} w-full font-mono`} value={sectionsText} onChange={(e) => setSectionsText(e.target.value)} placeholder="empty = all portable · e.g. radius, settings" />
         </div>
         <label className="flex items-center gap-2" title="Ships the passphrase-encrypted secrets section (NAS shared secrets, device credentials). Push direction only — a RADIUS failover slave needs it to authenticate identically.">
           <input type="checkbox" checked={includeSecrets} onChange={(e) => setIncludeSecrets(e.target.checked)} />
@@ -169,11 +170,11 @@ function TargetDialog({ existing, onClose }: { existing: ReplicationTarget | nul
         {includeSecrets && (
           <label className="block">
             <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Secrets passphrase</span>
-            <input type="password" className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} placeholder="encrypts the envelope on push; sent to the peer for unwrapping" />
+            <input type="password" className={`${fieldCls} font-mono`} value={passphrase} onChange={(e) => setPassphrase(e.target.value)} placeholder="encrypts the envelope on push; sent to the peer for unwrapping" />
           </label>
         )}        <label className="block" title="Setting keys stripped before sending/applying — one per line. Defaults cover identity-bound settings (instance name, update feed, provider bindings…).">
           <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Excluded setting keys</span>
-          <textarea rows={4} className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-xs" value={excludeText} onChange={(e) => setExcludeText(e.target.value)} placeholder={'instanceName\nupdateFeedUrl'} />
+          <textarea rows={4} className={`${fieldCompactCls} w-full font-mono`} value={excludeText} onChange={(e) => setExcludeText(e.target.value)} placeholder={'instanceName\nupdateFeedUrl'} />
         </label>
       </div>
     </DialogShell>
@@ -320,21 +321,21 @@ export default function Backups() {
               <div className="flex flex-wrap items-end gap-3 border-t border-border pt-3">
                 <label className="block text-sm" title="Local volume (unm-backups) or a registered file-repo instance — the backup's bytes are bound to exactly one destination.">
                   <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Destination</span>
-                  <select className="rounded-md border border-border bg-background px-2 py-1.5" value={destination} onChange={(e) => setDestination(e.target.value as 'local' | 'repo')}>
+                  <select className={fieldCompactCls} value={destination} onChange={(e) => setDestination(e.target.value as 'local' | 'repo')}>
                     <option value="local">Local volume (unm-backups)</option>
                     <option value="repo" disabled={providers.length === 0}>File repo {providers.length === 0 ? '(none registered)' : ''}</option>
                   </select>
                 </label>
                 <label className="block text-sm">
                   <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Name (optional)</span>
-                  <input className="w-56 rounded-md border border-border bg-background px-2 py-1.5" value={backupName} onChange={(e) => setBackupName(e.target.value)} placeholder={`backup-${preset}-…`} />
+                  <input className={`${fieldCompactCls} w-56`} value={backupName} onChange={(e) => setBackupName(e.target.value)} placeholder={`backup-${preset}-…`} />
                 </label>
                 {includesSecrets && (
                   <label className="block text-sm">
                     <span className="mb-1 block text-xs font-medium uppercase tracking-wide text-faint">Credentials passphrase *</span>
                     <input
                       type="password"
-                      className="w-56 rounded-md border border-border bg-background px-2 py-1.5"
+                      className={`${fieldCompactCls} w-56`}
                       value={secretsPassphrase}
                       onChange={(e) => setSecretsPassphrase(e.target.value)}
                       placeholder="Encrypts the credentials in this archive"

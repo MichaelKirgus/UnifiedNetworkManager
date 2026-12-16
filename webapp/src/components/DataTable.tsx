@@ -1252,7 +1252,7 @@ export function DataTable<T>({
                   value={serverPagination.pageSize}
                   onChange={(e) => serverPagination.onPageSizeChange?.(Number(e.target.value))}
                   aria-label="Rows per page"
-                  className="rounded-md border border-border bg-background px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                  className="rounded-md border border-border bg-transparent px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                 >
                   {(serverPagination.pageSizeOptions ?? [...tablePageSizeOptions, ALL_PAGES]).map((n) => (
                     <option key={n} value={n}>{n === 0 ? 'All' : n}</option>

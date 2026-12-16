@@ -11,6 +11,7 @@ import { formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, ShareRow, ShareSessionRow } from '../api/client';
+import { fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Badges + helpers (same visual language as the Storage page)
@@ -267,7 +268,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
               <select
                 value={form.type}
                 onChange={(e) => setType(e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                className={fieldCls}
               >
                 <option value="smb">SMB / CIFS</option>
                 <option value="nfs">NFS</option>
@@ -288,7 +289,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder={form.type === 'smb' ? 'public' : form.type === 'iscsi' ? 'iqn.2024-01.org.unm:tank' : 'nqn.2024-01.org.unm:tank'}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+                className={`${fieldCls} font-mono`}
               />
             </div>
           )}
@@ -303,7 +304,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
               value={form.path}
               onChange={(e) => setForm((f) => ({ ...f, path: e.target.value }))}
               placeholder="/mnt/tank/public"
-              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+              className={`${fieldCls} font-mono`}
             />
             {!isNfs && form.type !== 'smb' && (
               <p className="mt-1 text-[11px] text-faint">Optional — leave empty to create the target/subsystem without a LUN.</p>
@@ -319,7 +320,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
                 value={form.comment}
                 onChange={(e) => setForm((f) => ({ ...f, comment: e.target.value }))}
                 placeholder="Optional description"
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-faint"
+                className={fieldCls}
               />
             </div>
           )}
@@ -334,7 +335,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
                   value={form.hostsText}
                   onChange={(e) => setForm((f) => ({ ...f, hostsText: e.target.value }))}
                   placeholder="Leave empty for all hosts, or list IPs/CIDRs (comma-separated)"
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+                  className={`${fieldCls} font-mono`}
                 />
               </div>
               <label className="flex items-center gap-2 text-xs text-secondary">

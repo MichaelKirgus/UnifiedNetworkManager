@@ -4,6 +4,7 @@ import { CalendarClock } from 'lucide-react';
 import { api, ApiError, Plan } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 import { DialogShell } from './DialogShell';
+import { fieldCls } from './styles';
 
 /**
  * Reusable "schedule this plan" dialog — used by the Plans list (single + bulk)
@@ -197,7 +198,7 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
                   max={525600}
                   value={customMinutes}
                   onChange={(e) => setCustomMinutes(e.target.value)}
-                  className="w-24 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  className="w-24 rounded-md border border-border bg-transparent px-2 py-1 text-sm"
                 />
                 minutes from now
               </label>
@@ -207,7 +208,7 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
               type="datetime-local"
               value={absoluteValue}
               onChange={(e) => setAbsoluteValue(e.target.value)}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+              className={fieldCls}
             />
           )}
 

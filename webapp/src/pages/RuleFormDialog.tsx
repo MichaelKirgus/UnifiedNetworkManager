@@ -4,6 +4,7 @@ import { Loader2, Pencil, Plus } from 'lucide-react';
 import type { CatalogEntry, FirewallRuleRow, InputSchema } from '../api/client';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { DialogShell } from '../components/DialogShell';
+import { fieldCls } from '../components/styles';
 
 /**
  * RuleFormDialog — add/edit form for a firewall rule, rendered generically
@@ -212,7 +213,7 @@ export function RuleFormDialog({
               value={deviceId || devices[0]?.id || ''}
               onChange={(e) => handleDeviceChange(e.target.value)}
               disabled={busy}
-              className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm"
+              className={fieldCls}
             >
               {devices.map((d) => (
                 <option key={d.id} value={d.id}>

@@ -10,6 +10,7 @@ import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, DnsRow } from '../api/client';
+import { fieldCls, fieldErrorCls } from '../components/styles';
 
 /** Canonical intent ids the dns-capable plugins advertise (plugin-sdk). */
 const INTENT_DELETE = 'dns.delete';
@@ -204,7 +205,7 @@ function EditDnsIpsDialog({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') addDraft(); }}
           placeholder="Add address, e.g. 10.0.0.5 or fd00::5"
-          className={clsx('flex-1 rounded-md border bg-background px-2 py-1.5 font-mono text-sm', draftError ? 'border-danger-border' : 'border-border')}
+          className={clsx('flex-1 font-mono', draftError ? fieldErrorCls : fieldCls)}
         />
         <button type="button" onClick={addDraft} disabled={!draft.trim() || !!draftError || items.includes(draft.trim())} className={clsx('rounded-md border border-border p-1.5 text-faint hover:bg-muted', (!draft.trim() || !!draftError) && 'cursor-not-allowed opacity-40')}><Plus size={14} /></button>
       </div>
@@ -264,7 +265,7 @@ function RenameDnsDialog({
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && changed && !error) onRename(normalized); }}
         autoFocus
-        className={clsx('w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', error ? 'border-danger-border' : 'border-border')}
+        className={clsx('font-mono', error ? fieldErrorCls : fieldCls)}
       />
       {error && <p className="mt-1 text-xs text-danger-fg">{error}</p>}
     </DialogShell>

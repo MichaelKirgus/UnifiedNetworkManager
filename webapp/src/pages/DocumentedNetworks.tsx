@@ -13,6 +13,7 @@ import { useTimeFormat } from '../utils/time';
 import { isIpLiteral } from '../utils/address';
 import { ipFamily, ipv4FromInt, ipv6FromBigInt, splitCidr } from '../utils/ip';
 import { NETWORK_CSV_IMPORT_FIELDS, NetworkCsvImportField, parseCsv, splitCellValues, suggestNetworkHeaderMapping } from '../utils/csv';
+import { fieldCls, fieldCompactCls } from '../components/styles';
 
 /**
  * Documented networks — the user-maintained network documentation page. The
@@ -491,7 +492,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
               value={form.name}
               onChange={(e) => patch({ name: e.target.value })}
               placeholder={'VLAN 30, 198.51.100.0/16, Mgmt LAN…'}
-              className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+              className={fieldCls}
             />
             <datalist id="documented-network-name-options">
               {liveNameOptions.map((o) => (
@@ -505,7 +506,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
               value={form.friendlyName}
               onChange={(e) => patch({ friendlyName: e.target.value })}
               placeholder={'Optional human-friendly label'}
-              className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+              className={fieldCls}
             />
           </label>
         </div>
@@ -522,7 +523,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                       value={s}
                       onChange={(e) => setSubnet(i, e.target.value)}
                       placeholder={'198.51.100.0/16 or fd00::/64'}
-                      className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
+                      className={`${fieldCls} font-mono`}
                     />
                     {form.subnets.length > 1 && (
                       <button type="button" aria-label={`Remove subnet ${s || i + 1}`} onClick={() => removeSubnetRow(i)} className="rounded p-1 text-faint hover:bg-muted">
@@ -550,7 +551,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                   value={nextFreeFamily}
                   onChange={(e) => changeNextFreeFamily(e.target.value as 'v4' | 'v6')}
                   title="Address family of the network to look for."
-                  className="rounded-md border border-border bg-background px-1.5 py-0.5 text-xs"
+                  className="rounded-md border border-border bg-transparent px-1.5 py-0.5 text-xs"
                 >
                   <option value="v4">IPv4</option>
                   <option value="v6">IPv6</option>
@@ -563,14 +564,14 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                     max={nextFreeFamily === 'v4' ? 32 : 128}
                     value={nextFreePrefix}
                     onChange={(e) => setNextFreePrefix(e.target.value)}
-                    className="w-14 rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-xs"
+                    className="w-14 rounded-md border border-border bg-transparent px-1.5 py-0.5 font-mono text-xs"
                   />
                 </label>
                 <input
                   value={nextFreeBase}
                   onChange={(e) => setNextFreeBase(e.target.value)}
                   placeholder={'Optional base range, e.g. 198.51.100.0/16 or fd00::/48 (empty = whole space)'}
-                  className="min-w-[220px] flex-1 rounded-md border border-border bg-background px-2 py-0.5 font-mono text-xs"
+                  className="min-w-[220px] flex-1 rounded-md border border-border bg-transparent px-2 py-0.5 font-mono text-xs"
                 />
               </div>
             </div>
@@ -584,7 +585,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
               value={form.vlanId}
               onChange={(e) => patch({ vlanId: e.target.value })}
               placeholder={'30'}
-              className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
+              className={`${fieldCls} font-mono`}
             />
           </label>
         </div>
@@ -602,7 +603,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
                         value={v}
                         onChange={(e) => setIpRow(kind, i, e.target.value)}
                         placeholder={'198.51.100.1'}
-                        className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm"
+                        className={`${fieldCls} font-mono`}
                       />
                       <button type="button" aria-label={`Remove ${kind === 'gateways' ? 'gateway' : kind === 'dnsServers' ? 'DNS server' : 'NTP server'} ${v || i + 1}`} onClick={() => removeIpRow(kind, i)} className="rounded p-1 text-faint hover:bg-muted">
                         <X className="h-4 w-4" />
@@ -625,7 +626,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="text-sm">
             <span className="mb-1 block text-secondary">Site</span>
-            <select value={form.siteId} onChange={(e) => patch({ siteId: e.target.value })} className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+            <select value={form.siteId} onChange={(e) => patch({ siteId: e.target.value })} className={fieldCls}>
               <option value="">— unassigned —</option>
               {sites.map((s) => (
                 <option key={s.id} value={s.id}>{s.name}</option>
@@ -634,7 +635,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
           </label>
           <label className="text-sm">
             <span className="mb-1 block text-secondary">Layer</span>
-            <select value={form.layerId} onChange={(e) => patch({ layerId: e.target.value })} className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+            <select value={form.layerId} onChange={(e) => patch({ layerId: e.target.value })} className={fieldCls}>
               <option value="">— unassigned —</option>
               {layers.map((l) => (
                 <option key={l.id} value={l.id}>{l.name}</option>
@@ -652,7 +653,7 @@ function NetworkFormCard({ initial, sites, layers, liveNameOptions, onClose, onS
             onChange={(e) => patch({ description: e.target.value })}
             rows={2}
             placeholder={'Optional documentation text'}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+            className={fieldCls}
           />
         </label>
 
@@ -936,7 +937,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
                 <label key={field} className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm" title={hint}>
                   <span className="text-secondary">{label}</span>
                   <select
-                    className="max-w-[180px] rounded-md border border-border bg-background px-2 py-1 text-xs"
+                    className={`${fieldCompactCls} max-w-[180px]`}
                     value={mapping[field] ?? -1}
                     onChange={(e) => setMapping((m) => ({ ...m, [field]: Number(e.target.value) }))}
                   >
@@ -953,7 +954,7 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
             <div className="mb-4 flex flex-wrap items-center gap-5 text-sm">
               <label className="flex items-center gap-2">
                 Match existing networks by
-                <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={matchBy} onChange={(e) => setMatchBy(e.target.value as 'name' | 'subnet')}>
+                <select className={fieldCompactCls} value={matchBy} onChange={(e) => setMatchBy(e.target.value as 'name' | 'subnet')}>
                   <option value="name">name (then subnet overlap)</option>
                   <option value="subnet">subnet overlap</option>
                 </select>

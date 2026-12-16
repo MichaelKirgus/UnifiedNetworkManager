@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Loader2, RotateCw } from 'lucide-react';
 import { api, ContainerRow } from '../api/client';
+import { fieldCompactCls } from './styles';
 
 /** One container's log section as returned by `containers.logs.read`. Both the
  * TrueNAS plugin (SSH docker logs) and the Docker plugin (Engine API) emit this
@@ -55,7 +56,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
           id="logs-tail"
           value={tail}
           onChange={(e) => setTail(Number(e.target.value))}
-          className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-focus-ring focus:outline-none"
+          className={fieldCompactCls}
         >
           {[100, 300, 500, 1000].map((n) => <option key={n} value={n}>{n}</option>)}
         </select>

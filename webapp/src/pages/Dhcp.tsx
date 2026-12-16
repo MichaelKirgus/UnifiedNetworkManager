@@ -10,6 +10,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
 import { PageTabs } from '../components/PageTabs';
+import { fieldCls, fieldErrorCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Validation patterns (mirror the plugins' action input schemas)
@@ -293,7 +294,7 @@ function AddReservationDialog({
       {devices.length > 1 && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Device</label>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className={`${fieldCls} mb-3`}>
             {devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
             ))}
@@ -304,7 +305,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">MAC address</label>
           <input value={mac} onChange={(e) => setMac(e.target.value)} autoFocus placeholder="aa:bb:cc:dd:ee:ff" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', mac !== '' && !macOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', mac !== '' && !macOk ? fieldErrorCls : fieldCls)} />
           {mac !== '' && !macOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid MAC address</p>}
         </>
       )}
@@ -312,7 +313,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Fixed IP</label>
           <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.0.50" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', ip !== '' && !ipOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', ip !== '' && !ipOk ? fieldErrorCls : fieldCls)} />
           {ip !== '' && !ipOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -321,7 +322,7 @@ function AddReservationDialog({
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Network{deviceNetworks.length === 0 ? ' / interface' : ''}</label>
           {deviceNetworks.length > 0 ? (
             <>
-              <select value={networkKey} onChange={(e) => setNetworkKey(e.target.value)} disabled={busy} className="mb-2 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+              <select value={networkKey} onChange={(e) => setNetworkKey(e.target.value)} disabled={busy} className={`${fieldCls} mb-2`}>
                 <option value="">Other… (type the interface)</option>
                 {deviceNetworks.map((n) => (
                   <option key={`${n.name}|${n.rangeStart}`} value={`${n.name}|${n.rangeStart}`}>
@@ -331,12 +332,12 @@ function AddReservationDialog({
               </select>
               {networkKey === '' && (
                 <input value={freeIface} onChange={(e) => setFreeIface(e.target.value)} placeholder="lan" disabled={busy}
-                  className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+                  className={`${fieldCls} mb-3 font-mono`} />
               )}
             </>
           ) : (
             <input value={freeIface} onChange={(e) => setFreeIface(e.target.value)} placeholder="lan" disabled={busy}
-              className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+              className={`${fieldCls} mb-3 font-mono`} />
           )}
         </>
       )}
@@ -344,7 +345,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Hostname (optional)</label>
           <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="printer" disabled={busy}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm" />
+            className={fieldCls} />
         </>
       )}
     </DialogShell>
@@ -408,15 +409,15 @@ function EditReservationDialog({
       </p>
       <label className="mb-1 block text-xs font-medium text-muted-foreground">MAC address</label>
       <input value={mac} onChange={(e) => setMac(e.target.value)} autoFocus placeholder="aa:bb:cc:dd:ee:ff" disabled={busy}
-        className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', mac !== '' && !macOk ? 'border-danger-border' : 'border-border')} />
+        className={clsx('mb-3 font-mono', mac !== '' && !macOk ? fieldErrorCls : fieldCls)} />
       {mac !== '' && !macOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid MAC address</p>}
       <label className="mb-1 block text-xs font-medium text-muted-foreground">Fixed IP</label>
       <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.0.50" disabled={busy}
-        className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', ip !== '' && !ipOk ? 'border-danger-border' : 'border-border')} />
+        className={clsx('mb-3 font-mono', ip !== '' && !ipOk ? fieldErrorCls : fieldCls)} />
       {ip !== '' && !ipOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
       <label className="mb-1 block text-xs font-medium text-muted-foreground">Hostname (optional)</label>
       <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="printer" disabled={busy}
-        className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm" />
+        className={fieldCls} />
     </DialogShell>
   );
 }
@@ -501,7 +502,7 @@ function AddNetworkDialog({
       {devices.length > 1 && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Device</label>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className={`${fieldCls} mb-3`}>
             {devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
             ))}
@@ -512,14 +513,14 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Interface</label>
           <input value={iface} onChange={(e) => setIface(e.target.value)} placeholder="bridge1 / lan" disabled={busy}
-            className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} mb-3 font-mono`} />
         </>
       )}
       {fields.includes('cidr') && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Subnet CIDR (optional — the range is derived from it)</label>
           <input value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.0.0.0/24" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !cidrOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !cidrOk ? fieldErrorCls : fieldCls)} />
           {!cidrOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid CIDR</p>}
         </>
       )}
@@ -527,7 +528,7 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Range start{rangeRequired ? '' : ' (optional when a CIDR is set)'}</label>
           <input value={rangeStart} onChange={(e) => setRangeStart(e.target.value)} placeholder="10.0.0.2" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !startOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !startOk ? fieldErrorCls : fieldCls)} />
           {!startOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -535,7 +536,7 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Range end{rangeRequired ? '' : ' (optional when a CIDR is set)'}</label>
           <input value={rangeEnd} onChange={(e) => setRangeEnd(e.target.value)} placeholder="10.0.0.254" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !endOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !endOk ? fieldErrorCls : fieldCls)} />
           {!endOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -543,14 +544,14 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Lease time (optional)</label>
           <input value={leaseTime} onChange={(e) => setLeaseTime(e.target.value)} placeholder="30m / 2h" disabled={busy}
-            className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} mb-3 font-mono`} />
         </>
       )}
       {fields.includes('dnsServers') && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">DNS servers (optional, comma-separated)</label>
           <input value={dnsServers} onChange={(e) => setDnsServers(e.target.value)} placeholder="1.1.1.1, 9.9.9.9" disabled={busy}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} font-mono`} />
         </>
       )}
     </DialogShell>

@@ -322,7 +322,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
                 value={yaml}
                 onChange={(e) => setYaml(e.target.value)}
                 spellCheck={false}
-                className="h-[46vh] w-full resize-y rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+                className="h-[46vh] w-full resize-y rounded-md border border-border bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
               />
               <div className="mt-3 flex items-center justify-end gap-2">
                 <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40">
@@ -436,7 +436,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
               spellCheck={false}
               rows={4}
               placeholder={'nginx:alpine\nghcr.io/your-org/app:1.2.3'}
-              className="w-full resize-y rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+              className="w-full resize-y rounded-md border border-border bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
             />
           </>
         )}
@@ -632,11 +632,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
                       spellCheck={false}
                       disabled={isReadOnly}
                       aria-label={`New image for ${r.appName}/${r.service}`}
-                      className={clsx(
-                        'w-72 shrink-0 rounded-md border bg-background px-2 py-1 font-mono text-xs focus:outline-none',
-                        changed ? 'border-accent-sky-border focus:border-focus-ring' : 'border-border focus:border-focus-ring',
-                        isReadOnly && 'opacity-50',
-                      )}
+                      className={clsx( 'w-72 shrink-0 rounded-md border bg-transparent px-2 py-1 font-mono text-xs focus:outline-none', changed ? 'border-accent-sky-border focus:border-focus-ring' : 'border-border focus:border-focus-ring', isReadOnly && 'opacity-50', )}
                     />
                   </div>
                 );

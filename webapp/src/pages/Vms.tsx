@@ -15,6 +15,7 @@ import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } fro
 import { api, ApiError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 import type { CreateVmTarget } from './CreateVmPage';
+import { fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // State badge (case-tolerant — live probe states are lowercase libvirt strings)
@@ -728,7 +729,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       }
                       setValues(next); setFieldErrors({});
                     }}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    className={fieldCls}
                   >
                     <option value="">Select a device…</option>
                     {choiceData.list.map((c) => (
@@ -746,7 +747,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                   <div>
                     <label className="mb-1 block text-xs font-medium text-secondary">ISO source</label>
                     <select value={String(values['source'] ?? 'repo')} onChange={(e) => { setValues({ ...values, source: e.target.value }); setCdromIsoPath(''); setCdromManualPath(''); setFieldErrors({}); }}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                      className={fieldCls}>
                       <option value="repo">From UNM file repo (Files page)</option>
                       <option value="dataset">Existing ISO on the appliance</option>
                       <option value="path">Manual path (/mnt/…)</option>
@@ -758,7 +759,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">File from repo</label>
                         <select value={typeof values['repoFileId'] === 'string' ? (values['repoFileId'] as string) : ''} onChange={(e) => { setValues({ ...values, repoFileId: e.target.value || undefined }); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a file…</option>
                           {cdromRepoFiles.map((f) => (
                             <option key={f.id} value={f.id}>{f.name} ({formatBytes(f.sizeBytes)})</option>
@@ -772,7 +773,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Target dataset</label>
                         <select value={typeof values['dataset'] === 'string' ? (values['dataset'] as string) : ''} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -789,7 +790,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Dataset</label>
                         <select value={cdromDataset} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -799,7 +800,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">ISO</label>
                         <select value={cdromIsoPath} onChange={(e) => { setCdromIsoPath(e.target.value); setFieldErrors({}); }} disabled={!cdromDataset}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50">
+                          className={fieldCls}>
                           <option value="">Select an ISO…</option>
                           {cdromIsoFiles.map((f) => (
                             <option key={f.path} value={f.path}>{f.name}{f.sizeBytes != null ? ` (${formatBytes(f.sizeBytes)})` : ''}</option>
@@ -814,7 +815,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                     <div>
                       <label className="mb-1 block text-xs font-medium text-secondary">ISO path</label>
                       <input type="text" value={cdromManualPath} onChange={(e) => { setCdromManualPath(e.target.value); setFieldErrors({}); }} placeholder="/mnt/POOL/VM/debian.iso"
-                        className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                        className={`${fieldCls} font-mono`} />
                       {fieldErrors['path'] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors['path']}</p>}
                     </div>
                   )}
@@ -1129,7 +1130,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                   <select
                     value={typeof values['nicAttach'] === 'string' ? (values['nicAttach'] as string) : ''}
                     onChange={(e) => { setValues({ ...values, nicAttach: e.target.value || undefined }); setFieldErrors({}); }}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    className={fieldCls}
                   >
                     <option value="">Select an interface…</option>
                     {choiceData.list.map((c) => (
@@ -1145,7 +1146,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                   <div>
                     <label className="mb-1 block text-xs font-medium text-secondary">ISO source</label>
                     <select value={String(values['source'] ?? 'path')} onChange={(e) => { setValues({ ...values, source: e.target.value }); setCdromIsoPath(''); setFieldErrors({}); }}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                      className={fieldCls}>
                       <option value="path">Existing ISO on the appliance</option>
                       <option value="repo">From UNM file repo (Files page)</option>
                       <option value="dataset">Pick from a dataset</option>
@@ -1156,7 +1157,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                     <div>
                       <label className="mb-1 block text-xs font-medium text-secondary">ISO path</label>
                       <input type="text" value={typeof values['path'] === 'string' ? (values['path'] as string) : ''} onChange={(e) => { setValues({ ...values, path: e.target.value }); setFieldErrors({}); }} placeholder="/mnt/POOL/VM/debian.iso"
-                        className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                        className={`${fieldCls} font-mono`} />
                       {fieldErrors['path'] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors['path']}</p>}
                     </div>
                   )}
@@ -1166,7 +1167,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">File from repo</label>
                         <select value={typeof values['repoFileId'] === 'string' ? (values['repoFileId'] as string) : ''} onChange={(e) => { setValues({ ...values, repoFileId: e.target.value || undefined }); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a file…</option>
                           {cdromRepoFiles.map((f) => (
                             <option key={f.id} value={f.id}>{f.name} ({formatBytes(f.sizeBytes)})</option>
@@ -1177,7 +1178,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Target dataset</label>
                         <select value={typeof values['dataset'] === 'string' ? (values['dataset'] as string) : ''} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -1193,7 +1194,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Dataset</label>
                         <select value={cdromDataset} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -1203,7 +1204,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">ISO</label>
                         <select value={cdromIsoPath} onChange={(e) => { setCdromIsoPath(e.target.value); setFieldErrors({}); }} disabled={!cdromDataset}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50">
+                          className={fieldCls}>
                           <option value="">Select an ISO…</option>
                           {cdromIsoFiles.map((f) => (
                             <option key={f.path} value={f.path}>{f.name}{f.sizeBytes != null ? ` (${formatBytes(f.sizeBytes)})` : ''}</option>

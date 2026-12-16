@@ -75,7 +75,7 @@ function InterfaceField({ r, value, onCommit }: { r?: PreflightResultDto; value:
   return (
     <label className="block min-w-0 flex-1">
       <span className="mb-0.5 block truncate text-[11px] font-medium uppercase tracking-wide text-faint">interface</span>
-      <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+      <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-border bg-transparent px-2 py-1 text-sm">
         {all.map((o, i) => (
           <option key={`${o.name}-${i}`} value={o.name}>
             {o.kind ? `[${o.kind}] ` : ''}{o.name}{o.note ? ` — ${o.note}` : ''}
@@ -97,7 +97,7 @@ function PreflightField({ label, initial, onCommit }: { label: string; initial: 
         value={text}
         onChange={(e) => setText(e.target.value)}
         onBlur={() => onCommit(text.trim())}
-        className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+        className="w-full rounded border border-border bg-transparent px-2 py-1 text-sm"
       />
     </label>
   );

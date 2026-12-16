@@ -9,6 +9,7 @@ import { TimePreferencesCard } from '../components/TimePreferencesCard';
 import { useTimeFormat } from '../utils/time';
 import { api, BackupEntry, BackupManifest, SectionMergeReport, TotpEnrollment } from '../api/client';
 import { can } from '../auth/permissions';
+import { fieldCls } from '../components/styles';
 
 /**
  * First-run setup wizard for the initial admin account.
@@ -687,7 +688,7 @@ export default function OnboardingPage() {
                 <select
                   value={autoInterval}
                   onChange={(e) => setAutoInterval(Number(e.target.value))}
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className={fieldCls}
                 >
                   <option value={60}>Every hour</option>
                   <option value={360}>Every 6 hours</option>
@@ -730,7 +731,7 @@ export default function OnboardingPage() {
                     <select
                       value={autoProviderId}
                       onChange={(e) => setAutoProviderId(e.target.value)}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className={fieldCls}
                     >
                       <option value="">Choose an instance…</option>
                       {(providersQuery.data?.providers ?? []).filter((p) => p.online).map((p) => (

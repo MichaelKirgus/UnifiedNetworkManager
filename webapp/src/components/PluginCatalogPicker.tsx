@@ -92,7 +92,7 @@ export function PluginCatalogPicker({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search plugins by name or description…"
-          className="w-full rounded-md border border-border bg-background py-1.5 pl-7 pr-2 text-sm focus:border-focus-ring"
+          className="w-full rounded-md border border-border bg-transparent py-1.5 pl-7 pr-2 text-sm focus:border-focus-ring"
         />
       </div>
 

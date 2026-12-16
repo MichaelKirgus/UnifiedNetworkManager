@@ -7,6 +7,7 @@ import { DialogShell } from './DialogShell';
 import { api, NotificationChannel, NotificationChannelDescriptor, NotificationDelivery, Plugin, Secret } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { fieldCls } from './styles';
 
 /**
  * Channels tab of the Notifications page — configured delivery endpoints.
@@ -350,14 +351,14 @@ function ChannelDialog({ initial, onClose }: { initial?: NotificationChannel; on
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Ops team email, PagerDuty webhook, …"
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+            className={fieldCls}
           />
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1.5 block text-sm font-medium text-secondary">Sender plugin</label>
-            <select value={pluginId} onChange={(e) => pickPlugin(e.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm" disabled={senderPlugins.length === 0}>
+            <select value={pluginId} onChange={(e) => pickPlugin(e.target.value)} className={fieldCls} disabled={senderPlugins.length === 0}>
               {senderPlugins.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
@@ -365,7 +366,7 @@ function ChannelDialog({ initial, onClose }: { initial?: NotificationChannel; on
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium text-secondary">Channel type</label>
-            <select value={effectiveType} onChange={(e) => pickType(e.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm" disabled={!selectedPlugin}>
+            <select value={effectiveType} onChange={(e) => pickType(e.target.value)} className={fieldCls} disabled={!selectedPlugin}>
               {(selectedPlugin?.notificationChannels ?? []).map((c) => (
                 <option key={c.type} value={c.type}>{c.label}</option>
               ))}
@@ -383,7 +384,7 @@ function ChannelDialog({ initial, onClose }: { initial?: NotificationChannel; on
                   {f.required && <span className="ml-0.5 text-danger-fg">*</span>}
                 </label>
                 {f.input === 'select' ? (
-                  <select value={String(config[f.name] ?? '')} onChange={(e) => setField(f.name, e.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
+                  <select value={String(config[f.name] ?? '')} onChange={(e) => setField(f.name, e.target.value)} className={fieldCls}>
                     {(f.options ?? []).map((o) => (
                       <option key={o} value={o}>{o}</option>
                     ))}
@@ -399,7 +400,7 @@ function ChannelDialog({ initial, onClose }: { initial?: NotificationChannel; on
                     value={String(config[f.name] ?? '')}
                     onChange={(e) => setField(f.name, f.input === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)}
                     placeholder={f.placeholder}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+                    className={fieldCls}
                   />
                 )}
               </div>
@@ -412,7 +413,7 @@ function ChannelDialog({ initial, onClose }: { initial?: NotificationChannel; on
           <label className="mb-1.5 block text-sm font-medium text-secondary">Credentials (secret)</label>
           {acceptedTypes.length > 0 ? (
             <>
-              <select value={secretId} onChange={(e) => setSecretId(e.target.value)} className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
+              <select value={secretId} onChange={(e) => setSecretId(e.target.value)} className={fieldCls}>
                 <option value="">None</option>
                 {eligibleSecrets.map((s) => (
                   <option key={s.id} value={s.id}>{s.label} ({s.type})</option>

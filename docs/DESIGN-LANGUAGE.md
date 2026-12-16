@@ -135,14 +135,20 @@ is deliberately *not* bundled into the readability fix.
   `btnSecondaryCls`/`btnIconCls`). **13 local style constants removed in
   total**; zero unused imports introduced.
 
+- **P2 batch (31 files, audit §6.2):** all 154 remaining `bg-background`
+  field holes migrated — 111 onto `fieldCls`/`fieldCompactCls` (direct or
+  composed), 9 conditional-error fields onto the `fieldErrorCls`/`fieldCls`
+  swap (Dhcp, Dns), 43 conflicting-geometry shapes fixed in place (incl.
+  Settings' `disabled:bg-background` hole and NRT's `border-danger` fill).
+  Verification re-scan: zero control holes remain.
+
 **Pending batches (constants are ready; pages follow — full plan in
 `DESIGN-LANGUAGE-AUDIT.md` §6):**
 
-1. P2 — remaining ~30 files with `bg-background` field holes (152 controls).
-2. P3 — 12px floor: 229 sub-12px strings in 68 files.
-3. P4 — 87 old-style labels → `labelCls`/`labelStackedCls`.
-4. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
+1. P3 — 12px floor: 229 sub-12px strings in 68 files.
+2. P4 — 87 old-style labels → `labelCls`/`labelStackedCls`.
+3. P5 — chips/banners/buttons → `chip*Cls`/`banner*Cls`/`btn*Cls`
    (consumes the currently-unused button/banner exports).
-5. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
+4. P6 — polish: no-`className` controls, opacity colors, `dark:` variants,
    Radius' 4 residual chips.
-6. Border-token 3:1 decision (see deferred item above).
+5. Border-token 3:1 decision (see deferred item above).

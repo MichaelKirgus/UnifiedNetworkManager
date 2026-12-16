@@ -362,7 +362,7 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
               value={editing.content}
               onChange={(e) => setEditing({ ...editing, content: e.target.value })}
               spellCheck={false}
-              className="h-[50vh] w-full resize-none rounded-md border border-border bg-background p-3 font-mono text-xs text-foreground"
+              className="h-[50vh] w-full resize-none rounded-md border border-border bg-transparent p-3 font-mono text-xs text-foreground"
             />
           </DialogShell>
         )}

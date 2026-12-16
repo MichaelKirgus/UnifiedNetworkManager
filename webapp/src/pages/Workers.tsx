@@ -8,6 +8,7 @@ import { formatMs } from '../components/formatMetric';
 import { useTimeFormat } from '../utils/time';
 import { can } from '../auth/permissions';
 import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset, AlertTriangle, Clock, TrendingUp } from 'lucide-react';
+import { fieldCls } from '../components/styles';
 
 /** Window duration in compact form (ms → "15 min" / "2 h" / "90 s"). */
 function fmtWindow(ms?: number | null): string {
@@ -456,7 +457,7 @@ export default function Workers() {
                 disabled={!canWrite || saveMutation.isPending}
                 value={Math.round(effectiveInterval / 1000)}
                 onChange={(e) => setIntervalMs(Number(e.target.value) * 1000)}
-                className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+                className={`${fieldCls} mt-1`}
               />
               <span className="mt-1 block text-xs text-faint">
                 Every device is polled at least once within this window — deadlines are staggered, so polls spread out instead of bursting. Takes effect immediately — no restart.
@@ -472,7 +473,7 @@ export default function Workers() {
                 disabled={!canWrite || saveMutation.isPending}
                 value={Math.round(effectiveInventoryWindow / 1000)}
                 onChange={(e) => setInventoryWindowMs(Number(e.target.value) * 1000)}
-                className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+                className={`${fieldCls} mt-1`}
               />
               <span className="mt-1 block text-xs text-faint">
                 How often the slow/static collection (networks, routes, WiFi clients, storage…) runs. Metrics-only polls in between are cheap.
@@ -488,7 +489,7 @@ export default function Workers() {
                 disabled={!canWrite || saveMutation.isPending}
                 value={effectiveConcurrency}
                 onChange={(e) => setConcurrency(Number(e.target.value))}
-                className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+                className={`${fieldCls} mt-1`}
               />
               <span className="mt-1 block text-xs text-faint">
                 Global in-flight /monitoring budget across all devices. Keeps the burst flat regardless of fleet size; raise for fast fleets.
@@ -504,7 +505,7 @@ export default function Workers() {
                 disabled={!canWrite || saveMutation.isPending}
                 value={effectiveJitter}
                 onChange={(e) => setJitterPercent(Number(e.target.value))}
-                className="mt-1 w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+                className={`${fieldCls} mt-1`}
               />
               <span className="mt-1 block text-xs text-faint">
                 Random spread (±%) applied to each rescheduled deadline so devices don't re-align into synchronized bursts.

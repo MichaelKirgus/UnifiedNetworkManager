@@ -135,7 +135,7 @@ function SettingEditor({
           value={draft}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-72 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-72 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">Auto — built-in / first online instance</option>
           {providers.map((p) => (
@@ -184,7 +184,7 @@ function SettingEditor({
           value={draft}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-96 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-96 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">All sites</option>
           {sites.map((s) => (
@@ -234,7 +234,7 @@ function SettingEditor({
           value={draft}
           disabled={saving}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-96 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-96 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">None — files without an explicit policy are kept forever</option>
           {policies.map((p) => (
@@ -281,14 +281,14 @@ function SettingEditor({
           step={setting.unit === 'ms' ? 1000 : setting.unit === 's' ? 60 : 1}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-40 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-40 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         />
       ) : opts ? (
         <select
           value={draft}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-48 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-48 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           {opts.map((o) => (<option key={o} value={o}>{o}</option>))}
         </select>
@@ -297,7 +297,7 @@ function SettingEditor({
           value={draft}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-64 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-64 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         >
           <option value="">(none — leave unattributed)</option>
           {COUNTRIES.map((c) => (
@@ -312,7 +312,7 @@ function SettingEditor({
           value={draft}
           disabled={saving || invalid}
           onChange={(e) => setDraft(e.target.value)}
-          className="w-64 rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+          className="w-64 rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
         />
       )}
       {setting.unit && <span className="text-xs text-faint">{setting.unit}</span>}
@@ -601,7 +601,7 @@ export default function Settings() {
                 aria-label="Settings profile"
                 value={effectiveProfile}
                 onChange={(e) => setProfilePick(e.target.value)}
-                className="rounded-md border border-border bg-card px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:bg-background"
+                className="rounded-md border border-border bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none disabled:opacity-50"
               >
                 {(profilesQ.data?.profiles ?? []).map((p) => (
                   <option key={p.key} value={p.key}>

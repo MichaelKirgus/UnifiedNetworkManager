@@ -5,6 +5,7 @@ import { DatabaseZap, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, DocumentedNetworkInventoryImportResult } from '../api/client';
 import { WizardLayout } from '../components/Wizard';
+import { fieldCompactCls } from '../components/styles';
 
 /**
  * DocumentedNetworkImportPage — "Import from live inventory" as a full-page
@@ -90,35 +91,35 @@ export default function DocumentedNetworkImportPage() {
 
   // The reusable filter controls — rendered full in step 1 and compact in step 2.
   const familySelect = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={version} onChange={(e) => setVersion(e.target.value as 'all' | 'v4' | 'v6')}>
+    <select className={fieldCompactCls} value={version} onChange={(e) => setVersion(e.target.value as 'all' | 'v4' | 'v6')}>
       <option value="all">All (v4 + v6)</option>
       <option value="v4">IPv4 only</option>
       <option value="v6">IPv6 only</option>
     </select>
   );
   const publicV4Select = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={publicIpv4Policy} onChange={(e) => setPublicIpv4Policy(e.target.value as PublicIpPolicy)}>
+    <select className={fieldCompactCls} value={publicIpv4Policy} onChange={(e) => setPublicIpv4Policy(e.target.value as PublicIpPolicy)}>
       <option value="keep">Keep (import all)</option>
       <option value="strip">Strip public, keep internal</option>
       <option value="skip-network">Skip whole network</option>
     </select>
   );
   const publicV6Select = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={publicIpv6Policy} onChange={(e) => setPublicIpv6Policy(e.target.value as PublicIpPolicy)}>
+    <select className={fieldCompactCls} value={publicIpv6Policy} onChange={(e) => setPublicIpv6Policy(e.target.value as PublicIpPolicy)}>
       <option value="keep">Keep (import all)</option>
       <option value="strip">Strip public, keep internal</option>
       <option value="skip-network">Skip whole network</option>
     </select>
   );
   const rangeSelect = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={rangeMode} onChange={(e) => setRangeMode(e.target.value as RangeMode)}>
+    <select className={fieldCompactCls} value={rangeMode} onChange={(e) => setRangeMode(e.target.value as RangeMode)}>
       <option value="keep-all">All networks (no filter)</option>
       <option value="include-only">Only selected ranges</option>
       <option value="exclude">Exclude selected ranges</option>
     </select>
   );
   const ageSelect = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={maxAgeHours} onChange={(e) => setMaxAgeHours(Number(e.target.value))}>
+    <select className={fieldCompactCls} value={maxAgeHours} onChange={(e) => setMaxAgeHours(Number(e.target.value))}>
       <option value={0}>all time (no age limit)</option>
       <option value={6}>last 6 hours</option>
       <option value={24}>last 24 hours</option>
@@ -170,7 +171,7 @@ export default function DocumentedNetworkImportPage() {
               </div>
               {rangeMode !== 'keep-all' && (
                 <textarea
-                  className="mt-2 w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs"
+                  className={`${fieldCompactCls} w-full mt-2 font-mono`}
                   rows={3}
                   placeholder={'One CIDR or range per line, e.g.\n192.168.10.0/24\n10.0.5.10-10.0.5.50\nfd00:1::/64'}
                   value={rangesText}
@@ -248,7 +249,7 @@ export default function DocumentedNetworkImportPage() {
                 <label className="flex items-center gap-2 text-xs"><span className="text-faint">Ranges</span>{rangeSelect}</label>
                 {rangeMode !== 'keep-all' && (
                   <textarea
-                    className="w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs"
+                    className={`${fieldCompactCls} w-full font-mono`}
                     rows={2}
                     placeholder={'One CIDR or range per line'}
                     value={rangesText}
