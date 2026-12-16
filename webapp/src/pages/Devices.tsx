@@ -15,7 +15,7 @@ import { OptionForm } from '../components/OptionForm';
 import { useNavLock } from '../components/NavLock';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
-import { fieldCls, fieldErrorCls, labelCls, helpCls } from '../components/styles';
+import { fieldCls, fieldErrorCls, labelCls, helpCls, bannerDangerCls } from '../components/styles';
 
 // Derive the list of selectable vendors from the discovered plugins so that
 // adding/renaming a plugin is reflected in the GUI without code changes.
@@ -516,7 +516,7 @@ export default function Devices() {
         if (!l) return <span className="text-xs text-faint">Auto</span>;
         return (
           <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide"
             style={{ color: l.color, backgroundColor: `${l.color}1a` }}
           >
             {l.name}
@@ -536,7 +536,7 @@ export default function Devices() {
           <span className="font-mono text-xs">
             {row.managementAddress}
             {secondaryCount > 0 && (
-              <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-secondary">+{secondaryCount}</span>
+              <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">+{secondaryCount}</span>
             )}
           </span>
         );
@@ -576,7 +576,7 @@ export default function Devices() {
           // ONLY the disabled tag.
           <span
             title="Telemetry polling disabled — live status hidden, historical data and last metrics are preserved"
-            className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary"
+            className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-secondary"
           >
             disabled
           </span>
@@ -703,7 +703,7 @@ export default function Devices() {
     >
 
       {deleteDevice.error && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 ${bannerDangerCls}`}>
           {(deleteDevice.error as Error).message}
         </div>
       )}
@@ -716,7 +716,7 @@ export default function Devices() {
             {editingId ? `Edit device` : 'Register device'}
           </h2>
           {formError && (
-            <div className="col-span-full rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`col-span-full ${bannerDangerCls}`}>
               {formError}
             </div>
           )}
@@ -844,11 +844,7 @@ export default function Devices() {
             <label className={labelCls}>Primary IP / Address</label>
             <input
               required
-              className={`w-full rounded-md border px-3 py-2 text-sm ${
-                identity.managementAddress.trim() && !isValidAddress(identity.managementAddress)
-                  ? 'border-danger-border'
-                  : 'border-border'
-              }`}
+              className={identity.managementAddress.trim() && !isValidAddress(identity.managementAddress) ? fieldErrorCls : fieldCls}
               value={identity.managementAddress}
               onChange={(e) => setIdentity({ ...identity, managementAddress: e.target.value })}
               placeholder="10.0.0.1 or gw.local"
@@ -995,7 +991,7 @@ export default function Devices() {
               preserved and the central Save can still flush pending edits. */}
           {editingId && initialAssignments.length > 0 && (
             <div className="col-span-full space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-faint">Plugin settings (per-device overrides)</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-secondary">Plugin settings (per-device overrides)</h3>
               {initialAssignments.map((a) => {
                 const expanded = expandedOptions.has(a.pluginId);
                 return (
