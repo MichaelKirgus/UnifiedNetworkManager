@@ -49,6 +49,19 @@ export interface RejectNotificationParts {
   slaveName?: string | null; // set => slave variant
 }
 
+/** Aggregated "same client keeps failing" alert (reject-burst job, see radius/rejectBurst.ts). */
+export interface RejectBurstNotificationParts {
+  clientKey: string; // 'mac:...' | 'user:...' — the dedupe identity, not display text
+  rejects: number;
+  windowMinutes: number;
+  firstRejectAt: string; // caller-formatted ISO
+  lastRejectAt: string;
+  calledStationId: string | null;
+  callingStationId: string | null;
+  username: string | null;
+  enrichment: AuthMatch;
+}
+
 interface DocRec {
   id: string;
   friendlyName: string | null;
@@ -398,5 +411,29 @@ export function buildRejectNotification(p: RejectNotificationParts): { title: st
     ` at ${p.authdateText}` +
     (p.slaveName ? ` on failover slave "${p.slaveName}"` : '') +
     '. Repeated rejects for the same user are deduplicated.';
+  return { title, message };
+}
+
+/**
+ * Build the AGGREGATED burst-alert title/message: one client rejected
+ * `rejects` times inside `windowMinutes` (reject-burst job). Human identity:
+ * enriched name > client MAC > username ('unknown' carries no information —
+ * EAP-TLS failures often fail before the identity is extracted) > raw key.
+ */
+export function buildRejectBurstNotification(p: RejectBurstNotificationParts): { title: string; message: string } {
+  const summary = enrichmentSummary(p.enrichment);
+  const nasName = p.enrichment.nasName;
+  const ident =
+    p.enrichment.clientName ??
+    p.callingStationId ??
+    (p.username && p.username !== 'unknown' ? p.username : null) ??
+    p.clientKey;
+  const title = `Repeated RADIUS login failures: ${ident}`;
+  const client = p.callingStationId ? `${p.callingStationId}${summary ? ` → ${summary}` : ''}` : ident;
+  const message =
+    `Client ${client} was REJECTED ${p.rejects} times in the last ${p.windowMinutes} minutes ` +
+    `(first ${p.firstRejectAt}, last ${p.lastRejectAt})` +
+    (p.calledStationId ? ` from NAS ${p.calledStationId}${nasName ? ` "${nasName}"` : ''}` : '') +
+    '. Resolves when the client authenticates successfully or the burst falls out of the window.';
   return { title, message };
 }
