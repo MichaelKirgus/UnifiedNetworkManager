@@ -1883,6 +1883,41 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       "Extra CA root certificates (PEM, one or more) the RADIUS server trusts for EAP-TLS client validation — on top of UNM's own CA. A RADIUS failover slave receives this automatically from its replication source (the primary's root); you can also paste a PEM here manually. Public certificate data only — no keys.",
   },
+  {
+    key: 'radiusRejectBurstEnabled',
+    label: 'RADIUS reject-burst alert',
+    type: 'boolean',
+    category: 'RADIUS',
+    default: true,
+    envVar: 'UNM_RADIUS_REJECT_BURST_ENABLED',
+    help:
+      'Raise an aggregated notification when the SAME client is rejected repeatedly within a configurable window — the "keeps failing" view on top of the per-reject notification (which dedupes per username). A client with a recent successful auth is not alerted. The alert resolves when the client authenticates successfully or the burst falls out of the window. The radiusMonitor worker reads this setting live on every beat.',
+  },
+  {
+    key: 'radiusRejectBurstThreshold',
+    label: 'RADIUS reject-burst threshold',
+    type: 'integer',
+    category: 'RADIUS',
+    min: 2,
+    max: 1000,
+    default: 5,
+    envVar: 'UNM_RADIUS_REJECT_BURST_THRESHOLD',
+    help:
+      'How many rejected EAP-TLS attempts by the SAME client — same MAC address, else same username — within the burst window trigger the alert. Clients with a successful auth inside the window are not alerted (they recovered).',
+  },
+  {
+    key: 'radiusRejectBurstWindowMinutes',
+    label: 'RADIUS reject-burst window',
+    type: 'integer',
+    category: 'RADIUS',
+    unit: 'minutes',
+    min: 5,
+    max: 1440,
+    default: 60,
+    envVar: 'UNM_RADIUS_REJECT_BURST_WINDOW_MINUTES',
+    help:
+      'Rolling window (minutes) in which a client\'s rejects are counted for the burst alert. Larger windows catch slow burns; smaller windows react faster.',
+  },
 
   // Fleet rollout safety net (network.create plans).
   {

@@ -824,8 +824,12 @@ async function initDbSteps(): Promise<void> {
       name TEXT,
       ip TEXT NOT NULL UNIQUE,
       "secretId" TEXT,
+      bssid TEXT,
       "createdAt" TEXT NOT NULL
     )`);
+  // Optional radio BSSID for NAS-name resolution of BSSID:SSID Called-Station-Ids
+  // (additive; existing installs keep their rows). See schema.radiusNasClients.bssid.
+  await pool.query(`ALTER TABLE radius_nas_clients ADD COLUMN IF NOT EXISTS bssid TEXT`);
 
   // Per-user RADIUS reply profiles (VLAN, static IP, session limits) keyed by
   // client cert serial — see schema.radiusUserProfiles. The exec script reads

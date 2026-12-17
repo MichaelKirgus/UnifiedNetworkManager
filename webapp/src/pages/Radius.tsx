@@ -1173,23 +1173,102 @@ const CLIENT_KIND_LABEL: Record<string, string> = {
 /**
  * Shared "Client" column for the auth-log and slave-events tables — both are
  * RadiusAuthLogRow, so one definition serves both. Shows the inventory name
- * (from read-time enrichment) with a kind badge and a detail tooltip; an
- * unmatched row renders a faint dash. Badge classes mirror the Result column's
- * chip pattern (muted/secondary tone — identity, not accept/reject).
+ * (from read-time enrichment) with a kind badge and a detail tooltip; the raw
+ * Calling-Station-Id (client MAC) renders beneath as a faint mono line, since
+ * for unknown clients the MAC is the only handle. A row with neither name nor
+ * MAC renders a faint dash. Badge classes mirror the Result column's chip
+ * pattern (muted/secondary tone — identity, not accept/reject).
  */
 const clientColumn: DataTableColumn<RadiusAuthLogRow> = {
   key: 'clientName',
   header: 'Client',
   width: 220,
-  render: (r) => r.clientName ? (
+  render: (r) => (
     <span title={r.clientDetail ?? undefined}>
-      {r.clientName}{' '}
-      <span className={chipNeutralCls}>
-        {CLIENT_KIND_LABEL[r.clientKind ?? ''] ?? r.clientKind ?? ''}
-      </span>
+      {r.clientName && (
+        <>
+          {r.clientName}{' '}
+          <span className={chipNeutralCls}>
+            {CLIENT_KIND_LABEL[r.clientKind ?? ''] ?? r.clientKind ?? ''}
+          </span>
+        </>
+      )}
+      {r.callingStationId && <span className="block font-mono text-xs text-faint">{r.callingStationId}</span>}
+      {!r.clientName && !r.callingStationId && <span className="text-faint">—</span>}
     </span>
-  ) : <span className="text-faint">—</span>,
-  exportValue: (r) => r.clientName ?? '',
+  ),
+  exportValue: (r) => [r.clientName, r.callingStationId].filter(Boolean).join(' / '),
+};
+
+/**
+ * Split a Called-Station-Id into BSSID / SSID parts for the auth-log columns.
+ * AP firmware reports it in whatever shape it likes — "BSSID:SSID" (dash or
+ * colon), Cisco dot notation (00a0.57a8.1eb1), bare 12-hex, SSID-only, an IP
+ * or a hostname. Only a LEADING MAC is split (anchored — no bogus mid-string
+ * splits); everything else yields nulls and the NAS column falls back to the
+ * raw value, so nothing a NAS reported is ever hidden. The BSSID comes back
+ * in the reported shape (copy/paste-comparable against the AP config), never
+ * normalized.
+ */
+export function parseCalledStationId(value: string | null | undefined): { bssid: string | null; ssid: string | null } {
+  if (!value) return { bssid: null, ssid: null };
+  const m = value.match(
+    /^(?:([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|([0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}|[0-9a-fA-F]{12}(?=[:.\-\s]|$))/,
+  );
+  if (!m) return { bssid: null, ssid: null };
+  const bssid = m[0];
+  const ssid = value.slice(bssid.length).replace(/^[:-]/, '');
+  return { bssid, ssid: ssid || null };
+}
+
+// BSSID / SSID / NAS-name split of Called-Station-Id — shared by the auth-log
+// and slave-events tables. Unparseable shapes (SSID-only, hostname, IP) show
+// a faint dash in the BSSID/SSID columns; the NAS column then renders the raw
+// Called-Station-Id instead, so unresolved identifiers stay visible.
+const bssidColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'bssid',
+  header: 'BSSID',
+  width: 150,
+  exportValue: (row) => parseCalledStationId(row.calledStationId).bssid ?? '',
+  render: (row) => {
+    const { bssid } = parseCalledStationId(row.calledStationId);
+    return bssid
+      ? <span className="font-mono text-xs text-secondary">{bssid}</span>
+      : <span className="text-faint">—</span>;
+  },
+};
+
+const ssidColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'ssid',
+  header: 'SSID',
+  width: 130,
+  exportValue: (row) => parseCalledStationId(row.calledStationId).ssid ?? '',
+  render: (row) => {
+    const { ssid } = parseCalledStationId(row.calledStationId);
+    return ssid
+      ? <span className="text-secondary">{ssid}</span>
+      : <span className="text-faint">—</span>;
+  },
+};
+
+const nasColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'nasName',
+  header: 'NAS name',
+  width: 160,
+  exportValue: (row) => row.nasName ?? row.calledStationId ?? '',
+  render: (row) =>
+    row.nasName ? (
+      <span className="font-medium">{row.nasName}</span>
+    ) : row.calledStationId ? (
+      <span
+        className="font-mono text-xs text-faint"
+        title="Not mapped to a NAS client — add its BSSID (or name/IP) under RADIUS → NAS clients"
+      >
+        {row.calledStationId}
+      </span>
+    ) : (
+      <span className="text-faint">—</span>
+    ),
 };
 
 /**
@@ -1274,20 +1353,9 @@ function RadiusStatusSection() {
         ),
     },
     clientColumn,
-    {
-      header: 'NAS / client',
-      key: 'calledStationId',
-      width: 240,
-      exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => (
-        <span className="font-mono text-xs text-secondary">
-          {row.calledStationId}
-          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
-          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
-          {!row.calledStationId && !row.callingStationId ? '—' : null}
-        </span>
-      ),
-    },
+    bssidColumn,
+    ssidColumn,
+    nasColumn,
   ];
 
   // Probe chip — ok is the expected steady state (Access-Reject IS healthy).
@@ -1474,20 +1542,9 @@ function RadiusSlavesSection() {
         ),
     },
     clientColumn,
-    {
-      header: 'NAS / client',
-      key: 'calledStationId',
-      width: 240,
-      exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => (
-        <span className="font-mono text-xs text-secondary">
-          {row.calledStationId}
-          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
-          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
-          {!row.calledStationId && !row.callingStationId ? '—' : null}
-        </span>
-      ),
-    },
+    bssidColumn,
+    ssidColumn,
+    nasColumn,
   ];
 
   return (
@@ -1630,6 +1687,7 @@ function RadiusNasClientsSection() {
   const clientColumns: DataTableColumn<RadiusNasClient>[] = [
     { header: 'Name', key: 'name', width: 180, exportValue: (row) => row.name ?? '', render: (row) => <span className="font-medium">{row.name || <span className="text-faint">—</span>}</span> },
     { header: 'IP address', key: 'ip', width: 160, render: (row) => <span className="font-mono text-xs">{row.ip}</span> },
+    { header: 'BSSID', key: 'bssid', width: 150, exportValue: (row) => row.bssid ?? '', render: (row) => row.bssid ? <span className="font-mono text-xs">{row.bssid}</span> : <span className="text-faint">—</span> },
     {
       header: 'Shared secret',
       key: 'secretLabel',
@@ -1822,6 +1880,7 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
   const isReadOnly = mode === 'readonly';
   const [name, setName] = useState(initial?.name ?? '');
   const [ip, setIp] = useState(initial?.ip ?? '');
+  const [bssid, setBssid] = useState(initial?.bssid ?? '');
   const [secretId, setSecretId] = useState(initial?.secretId ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1833,8 +1892,8 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
     setBusy(true);
     setError(null);
     const input: Record<string, unknown> = initial
-      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), secretId: secretId || null }
-      : { name: name.trim() || null, ip: ip.trim(), secretId: secretId || null };
+      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null }
+      : { name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null };
     const attempt = async () => {
       const planId = await createAndExecuteSystemPlan(initial ? 'radius.nas-client.update' : 'radius.nas-client.create', input, mode);
       if (isPlanMode) {
@@ -1912,6 +1971,14 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         <label className={labelStackedCls}>
           Name (optional)
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-ap-01" className={fieldCls} />
+        </label>
+        <label className={labelStackedCls}>
+          BSSID / radio MAC (optional)
+          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="00-A0-57-A8-1E-B1" className={`${fieldCls} font-mono`} />
+          <span className={helpCls}>
+            The access point's wireless MAC. Shows the NAS name in the auth log and reject notifications when the AP identifies itself as
+            BSSID:SSID (e.g. "00-A0-57-A8-1E-B1:KirgusNET") instead of its IP address.
+          </span>
         </label>
         <label className={labelStackedCls}>
           Shared secret *

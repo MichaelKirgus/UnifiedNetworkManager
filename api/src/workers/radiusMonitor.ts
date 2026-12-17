@@ -4,8 +4,9 @@ import { reconcileRevokedSerials } from '../ca/revokeReconcile';
 import { pool } from '../db';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { emitNotification, resolveNotificationsByDedupeKeys } from '../notifications';
-import { buildRejectNotification, enrichAuthRows } from '../radius/authEnrich';
+import { buildRejectBurstNotification, buildRejectNotification, enrichAuthRows } from '../radius/authEnrich';
 import { PROBE_USERNAME, probeRadius } from '../radius/probe';
+import { parseRejectBurstSettings, staleBurstKeys } from '../radius/rejectBurst';
 import { RADIUS_CONFIG_PATH } from '../radius/radiusConfig';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
@@ -14,7 +15,7 @@ import { registerWorkerTrigger, unregisterWorkerTrigger, WorkerTriggerError } fr
 /**
  * RADIUS self-monitoring worker (leader-gated).
  *
- * Four jobs on one coarse beat:
+ * Five jobs on one coarse beat:
  *   1. PROBE — UNM checks its own FreeRADIUS sidecar the same way a device is
  *      checked: every cycle it sends ONE test Access-Request from the internal
  *      probe client (radius_probe_client, rendered into clients.conf by the API)
@@ -54,6 +55,17 @@ import { registerWorkerTrigger, unregisterWorkerTrigger, WorkerTriggerError } fr
  *      client authenticating forever. Every beat re-mirrors revoked serials
  *      from wifi_client_certs + ca_certificates (insert-only), so drift
  *      self-heals within one beat (~60s).
+ *   5. REJECT-BURST ALERT — job 2 dedupes per username with a 15-min re-fire
+ *      window, so "the same client keeps failing" is invisible there (and
+ *      EAP-TLS failures often carry no username at all — the rows key on the
+ *      client MAC). This job adds the AGGREGATED view: one SQL pass counts
+ *      rejects per client (MAC-keyed, username fallback) inside a rolling
+ *      window; a client at or above radiusRejectBurstThreshold gets an
+ *      enriched "Repeated RADIUS login failures" notification that refreshes
+ *      while the burst persists. A client with a recent ACCEPT in the window
+ *      is suppressed; the alert resolves when the client succeeds or falls
+ *      out of the window — reconciled against the DB every beat, so disabling
+ *      the alert or restarting the worker also cleans up open rows.
  *
  * The worker is a no-op while `radiusEnabled` is off — nothing to monitor.
  */
@@ -76,6 +88,8 @@ const RESTART_MARKER_MIN_INTERVAL_MS = 6 * 60_000;
 const AUTH_FAIL_REFIRE_MS = 15 * 60_000;
 /** Max radpostauth rows fetched per scan (a burst of failures must not stall the beat). */
 const SCAN_LIMIT = 200;
+/** Max clients alerted per burst beat (loudest bursts first — bounded work). */
+const REJECT_BURST_LIMIT = 50;
 /** Per-slave poll timeout — a hung peer must not stall the whole beat. */
 const SLAVE_POLL_TIMEOUT_MS = 15_000;
 /** Max mirrored events ingested per slave per beat (backlogs drain over beats). */
@@ -552,10 +566,140 @@ async function scanAuthLog(): Promise<void> {
   if (deletedTotal > 0) console.log(`[radius-monitor] pruned ${deletedTotal} radpostauth row(s) older than ${retentionDays}d`);
 }
 
+/**
+ * Job 5 — REJECT-BURST ALERT. Job 2's per-reject notification dedupes per
+ * username (15-min re-fire), so a client that keeps failing bells once — and
+ * EAP-TLS cert failures often carry no username at all (rows key on the
+ * client MAC). This job aggregates radpostauth instead: per client (MAC,
+ * else username) inside a rolling window, a client at/above the configured
+ * threshold gets ONE enriched notification (dedupeKey
+ * radius:reject-burst:<clientKey>) that emitNotification refreshes in place
+ * while the burst persists. Clients with a recent ACCEPT in the window are
+ * suppressed (they recovered); the alert resolves when the client succeeds or
+ * the burst falls out of the window — reconciled from the DB every beat, so
+ * disabling the alert or restarting the worker also cleans up open rows. All
+ * three settings are read live; the probe client's by-design rejects never
+ * count.
+ */
+async function scanRejectBursts(): Promise<void> {
+  const enabled = String(await getEffectiveSettingValue('radiusRejectBurstEnabled')) !== 'false';
+  // Full dedupeKeys currently bursting — the reconcile query below resolves
+  // every OTHER open radius:reject-burst:* row (window slid, client succeeded,
+  // alert disabled, worker restarted: the DB is the source of truth).
+  const currentKeys = new Set<string>();
+
+  if (enabled) {
+    const settings = parseRejectBurstSettings({
+      threshold: await getEffectiveSettingValue('radiusRejectBurstThreshold'),
+      windowMinutes: await getEffectiveSettingValue('radiusRejectBurstWindowMinutes'),
+    });
+    const cutoff = new Date(Date.now() - settings.windowMinutes * 60_000).toISOString();
+    // Client key mirrors burstClientKey() in radius/rejectBurst.ts EXACTLY
+    // (both sides pinned by tests). Probe rows are excluded here — their
+    // rejects are UNM's heartbeat by design. radpostauth columns are
+    // unquoted-lowercase (same note as the scanAuthLog query above).
+    const res = await pool.query(
+      `WITH recent AS (
+         SELECT reply, username, calledstationid, callingstationid, authdate,
+                CASE
+                  WHEN callingstationid IS NOT NULL AND trim(callingstationid) <> '' THEN 'mac:' || lower(trim(callingstationid))
+                  WHEN username IS NOT NULL AND trim(username) <> '' THEN 'user:' || lower(trim(username))
+                  ELSE NULL
+                END AS client_key
+         FROM radpostauth
+         WHERE authdate >= $1 AND reply LIKE 'Access-%' AND username IS DISTINCT FROM $2
+       )
+       SELECT r.client_key,
+              count(*)::int AS rejects,
+              min(r.authdate) AS first_reject,
+              max(r.authdate) AS last_reject,
+              max(r.calledstationid) AS called_station_id,
+              max(r.callingstationid) AS calling_station_id,
+              max(r.username) FILTER (WHERE r.username IS NOT NULL AND trim(r.username) <> '') AS username
+       FROM recent r
+       WHERE r.client_key IS NOT NULL
+         AND r.reply LIKE 'Access-Reject%'
+         AND NOT EXISTS (
+           SELECT 1 FROM recent a
+           WHERE a.client_key = r.client_key AND a.reply LIKE 'Access-Accept%'
+         )
+       GROUP BY r.client_key
+       HAVING count(*) >= $3
+       ORDER BY count(*) DESC
+       LIMIT $4`,
+      [cutoff, PROBE_USERNAME, settings.threshold, REJECT_BURST_LIMIT],
+    );
+
+    if (res.rows.length > 0) {
+      // One batched inventory pass for the whole burst set (same helper as job 2).
+      const enriched = await enrichAuthRows(
+        res.rows.map((r) => ({
+          username: r.username,
+          calledStationId: r.called_station_id,
+          callingStationId: r.calling_station_id,
+        })),
+      );
+      for (let i = 0; i < res.rows.length; i++) {
+        const row = res.rows[i];
+        const clientKey = String(row.client_key);
+        const dedupeKey = `radius:reject-burst:${clientKey}`;
+        currentKeys.add(dedupeKey);
+        const firstRejectAt = new Date(row.first_reject).toISOString();
+        const lastRejectAt = new Date(row.last_reject).toISOString();
+        const n = buildRejectBurstNotification({
+          clientKey,
+          rejects: Number(row.rejects),
+          windowMinutes: settings.windowMinutes,
+          firstRejectAt,
+          lastRejectAt,
+          calledStationId: row.called_station_id ?? null,
+          callingStationId: row.calling_station_id ?? null,
+          username: row.username ?? null,
+          enrichment: enriched[i],
+        });
+        await emitNotification({
+          severity: 'warning',
+          source: 'system',
+          title: n.title,
+          message: n.message,
+          dedupeKey,
+          context: {
+            clientKey,
+            rejects: Number(row.rejects),
+            windowMinutes: settings.windowMinutes,
+            firstRejectAt,
+            lastRejectAt,
+            calledStationId: row.called_station_id ?? null,
+            callingStationId: row.calling_station_id ?? null,
+            username: row.username ?? null,
+          },
+        });
+      }
+    }
+  }
+
+  // Reconcile: resolve open burst notifications whose client is no longer
+  // bursting (also the cleanup path when the alert is disabled or this worker
+  // restarted — an empty currentKeys resolves everything open).
+  const open = await pool.query(
+    `SELECT "dedupeKey" FROM notifications WHERE "dedupeKey" LIKE 'radius:reject-burst:%' AND status IN ('open', 'acknowledged')`,
+  );
+  const stale = staleBurstKeys(
+    currentKeys,
+    open.rows.map((r) => String(r.dedupeKey)),
+  );
+  if (stale.length > 0) {
+    const resolved = await resolveNotificationsByDedupeKeys(stale);
+    if (resolved > 0) {
+      console.log(`[radius-monitor] resolved ${resolved} stale RADIUS reject-burst notification(s)`);
+    }
+  }
+}
+
 export function startRadiusMonitorWorker(): () => void {
   initWorker('radiusMonitor', LEADER_KEYS.radiusMonitor);
   // eslint-disable-next-line no-console
-  console.log('[radius-monitor] worker started (probe + auth-fail audit + slave monitoring + revocation mirror every 60s, leader-gated)');
+  console.log('[radius-monitor] worker started (probe + auth-fail audit + reject-burst alert + slave monitoring + revocation mirror every 60s, leader-gated)');
 
   let stopped = false;
   // Re-entrancy guard: a beat CAN outlast BEAT_MS (N slaves × 15s poll timeout,
@@ -576,6 +720,12 @@ export function startRadiusMonitorWorker(): () => void {
     } catch (err) {
       // A DB hiccup in the audit job must not kill the probe cadence.
       console.error('[radius-monitor] auth-log scan failed:', err);
+    }
+    try {
+      await scanRejectBursts();
+    } catch (err) {
+      // Burst alerting is best-effort — it must never kill the probe cadence.
+      console.error('[radius-monitor] reject-burst scan failed:', err);
     }
     try {
       await pollSlaveTargets();

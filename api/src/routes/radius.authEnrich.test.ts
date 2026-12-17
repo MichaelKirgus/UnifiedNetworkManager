@@ -44,6 +44,8 @@ jest.mock('../radius/authEnrich', () => ({
   ),
 }));
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Request, Response } from 'express';
 import { db, pool } from '../db';
 import { enrichAuthRows } from '../radius/authEnrich';
@@ -155,6 +157,21 @@ describe('GET /radius/auth-log — enrichment wiring', () => {
     // Envelope keys unchanged.
     expect(body.page).toBe(1);
     expect(body.pageSize).toBe(50);
+  });
+
+  it('search SQL covers username AND both station ids (BSSID/SSID/client-MAC filtering)', () => {
+    // Structural pin (the repo has no HTTP-layer test rig): the quick-search
+    // box is the only filter surface on server-paginated tables, so its SQL
+    // must ILIKE all three columns — username plus the RAW Called-/Calling-
+    // Station-Id — for BSSID/SSID/client-MAC filtering to work regardless of
+    // which format each AP firmware reports.
+    const src = readFileSync(join(__dirname, 'radius.ts'), 'utf8');
+    const start = src.indexOf('if (search)');
+    expect(start).toBeGreaterThan(-1);
+    const block = src.slice(start, src.indexOf('const where =', start));
+    expect(block).toContain('ilike(schema.radpostauth.username');
+    expect(block).toContain('ilike(schema.radpostauth.calledStationId');
+    expect(block).toContain('ilike(schema.radpostauth.callingStationId');
   });
 });
 
