@@ -6572,10 +6572,13 @@ export const api = {
    *  from UNM's CA, replacing the container's self-signed server.crt, and write
    *  the restart marker so FreeRADIUS adopts it (full restart). ADDITIVE and
    *  fail-safe: on any CA error nothing is written and radius keeps its current
-   *  certificate — a broken CA can never take RADIUS auth down. */
-  caRadiusServerCertIssue: () =>
+   *  certificate — a broken CA can never take RADIUS auth down. Optional body
+   *  customizes the identity: cn (subject CN, default unm-radius) and sans
+   *  (extra dNSNames beyond CN + localhost). */
+  caRadiusServerCertIssue: (body?: { cn?: string; sans?: string[] }) =>
     apiFetch<RadiusServerCertSummary & { ok: boolean }>('/ca/radius-server-cert', {
       method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
     }),
   // --- RADIUS NAS clients (unm-radius sidecar) -------------------------------
   // NOTE: there are deliberately NO direct mutation methods for NAS clients or
