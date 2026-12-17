@@ -13,6 +13,7 @@ jest.mock('../db', () => ({ pool: { query: jest.fn() } }));
 import { pool } from '../db';
 import {
   normalizeClientMac,
+  parseNasBssid,
   enrichmentSummary,
   buildRejectNotification,
   enrichAuthRows,
@@ -85,6 +86,22 @@ it('normalizeClientMac: garbage/null rejected', () => {
   expect(normalizeClientMac(null)).toBeNull();
   expect(normalizeClientMac(undefined)).toBeNull();
   expect(normalizeClientMac('aa:bb:cc:dd:ee')).toBeNull();
+});
+
+it('normalizeClientMac: Cisco dot notation regrouped to colon pairs', () => {
+  expect(normalizeClientMac('00a0.57a8.1eb1')).toBe('00:a0:57:a8:1e:b1');
+  expect(normalizeClientMac('00A0.57A8.1EB1:KirgusNET')).toBe('00:a0:57:a8:1e:b1');
+});
+
+it('normalizeClientMac: bare 12-hex regrouped when bounded', () => {
+  expect(normalizeClientMac('aabbccddeeff')).toBe('aa:bb:cc:dd:ee:ff');
+  expect(normalizeClientMac('aabbccddeeff:SSID')).toBe('aa:bb:cc:dd:ee:ff');
+});
+
+it('normalizeClientMac: unbounded hex runs are not MACs', () => {
+  expect(normalizeClientMac('aabbccddeeff01')).toBeNull(); // 14-hex run
+  expect(normalizeClientMac('aabbccddeeffx')).toBeNull();  // hex-adjacent letter
+  expect(normalizeClientMac('00a0.57a8')).toBeNull();      // dot notation needs three groups
 });
 
 // 5-15, 19: enrichAuthRows
@@ -308,4 +325,84 @@ it('buildRejectNotification: slave variant', () => {
 it('enrichAuthRows: empty array', async () => {
   const rows = await enrichAuthRows([]);
   expect(rows).toEqual([]);
+});
+
+// --- NAS BSSID resolution ---------------------------------------------------
+// APs that report Called-Station-Id as BSSID:SSID (or a bare BSSID) instead of
+// their address — prod shape: "00-A0-57-A8-1E-B1:KirgusNET". Both sides run
+// through normalizeClientMac, so separator/case differences never matter.
+
+const NAS_BSSID_A = { name: 'AP_Wohnzimmer', ip: '10.25.1.2', bssid: '00-A0-57-A8-1E-B1' };
+const NAS_BSSID_B = { name: 'AP_Ralf', ip: '10.28.1.1', bssid: '06:a0:57:7f:92:9e' };
+
+it('parseNasBssid: accepts MAC-like forms, trims, clears empty to null', () => {
+  expect(parseNasBssid('00-A0-57-A8-1E-B1')).toBe('00-A0-57-A8-1E-B1');
+  expect(parseNasBssid('  00:a0:57:a8:1e:b1  ')).toBe('00:a0:57:a8:1e:b1');
+  expect(parseNasBssid(null)).toBeNull();
+  expect(parseNasBssid(undefined)).toBeNull();
+  expect(parseNasBssid('')).toBeNull();
+  expect(parseNasBssid('   ')).toBeNull();
+});
+
+it('parseNasBssid: rejects IPs, unbounded hex runs and non-strings', () => {
+  expect(() => parseNasBssid('10.25.1.2')).toThrow(/bssid/i);
+  expect(() => parseNasBssid('00-A0-57-A8-1E')).toThrow(/bssid/i); // five pairs only
+  expect(() => parseNasBssid('aabbccddeeff01')).toThrow(/bssid/i); // 14-hex run
+  expect(() => parseNasBssid('hello')).toThrow(/bssid/i);
+  expect(() => parseNasBssid(42)).toThrow(/bssid/i);
+});
+
+it('parseNasBssid: accepts every report shape — colon, dash, dot, bare (as entered)', () => {
+  expect(parseNasBssid('00:a0:57:a8:1e:b1')).toBe('00:a0:57:a8:1e:b1');
+  expect(parseNasBssid('00-A0-57-A8-1E-B1')).toBe('00-A0-57-A8-1E-B1');
+  expect(parseNasBssid('00a0.57a8.1eb1')).toBe('00a0.57a8.1eb1');
+  expect(parseNasBssid('00A057A81EB1')).toBe('00A057A81EB1');
+});
+
+it('parseNasBssid: error message lists every accepted shape', () => {
+  expect(() => parseNasBssid('hello')).toThrow(/0011\.2233\.4455/);
+  expect(() => parseNasBssid('hello')).toThrow(/001122334455/);
+});
+
+it('nasName resolves by BSSID:SSID and bare BSSID, separator/case-insensitive', async () => {
+  routeOver({ 'radius_nas_clients': [NAS_BSSID_A, NAS_BSSID_B] });
+  const rows = await enrichAuthRows([
+    { calledStationId: '00-A0-57-A8-1E-B1:KirgusNET' }, // prod shape: dash BSSID + SSID
+    { calledStationId: '06:A0:57:7F:92:9E:KirgusNET' }, // colon BSSID + SSID
+    { calledStationId: '00-a0-57-a8-1e-b1' }, // bare BSSID, lower case
+    { calledStationId: '10.25.1.2' }, // ip matching still wins for address-shaped ids
+    { calledStationId: 'FF:FF:FF:FF:FF:FF:Other' }, // unknown BSSID
+  ]);
+  expect(rows[0].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[1].nasName).toBe('AP_Ralf');
+  expect(rows[2].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[3].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[4].nasName).toBeNull();
+});
+
+it('nasName resolves cross-style: dot-notation and bare-hex ids vs dash/colon configured bssid', async () => {
+  routeOver({ 'radius_nas_clients': [NAS_BSSID_A, NAS_BSSID_B] });
+  const rows = await enrichAuthRows([
+    { calledStationId: '00A0.57A8.1EB1:KirgusNET' }, // dot notation -> dash-configured
+    { calledStationId: '00a057a81eb1' },             // bare hex, lower case -> dash-configured
+    { calledStationId: '06a0.577f.929e:KirgusNET' }, // dot notation -> colon-configured
+  ]);
+  expect(rows[0].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[1].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[2].nasName).toBe('AP_Ralf');
+});
+
+it('nasName: nameless NAS rows are skipped; bssid-less rows keep ip/name matching', async () => {
+  routeOver({
+    'radius_nas_clients': [
+      { name: null, ip: '10.25.1.9', bssid: '00-11-22-33-44-55' },
+      { name: 'Lobby-AP', ip: '10.99.0.1', bssid: null },
+    ],
+  });
+  const rows = await enrichAuthRows([
+    { calledStationId: '00:11:22:33:44:55:WiFi' }, // bssid set but name null -> nothing to show
+    { calledStationId: '10.99.0.1' }, // ip match on a bssid-less row
+  ]);
+  expect(rows[0].nasName).toBeNull();
+  expect(rows[1].nasName).toBe('Lobby-AP');
 });

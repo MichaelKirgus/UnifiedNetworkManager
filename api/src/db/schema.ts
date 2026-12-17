@@ -294,6 +294,12 @@ export const radiusNasClients = pgTable(
     // A NAS has one address — unique inline constraint (matches the raw DDL's
     // `ip TEXT NOT NULL UNIQUE`, so drizzle-kit push never sees a drift).
     ip: text('ip').notNull().unique(),
+    // Optional radio BSSID (e.g. "00-A0-57-A8-1E-B1"). APs that report
+    // Called-Station-Id as BSSID:SSID instead of their address can't be
+    // matched by ip/name — the auth-log/notification enrichment resolves the
+    // NAS name through this field (normalizeClientMac on both sides). Never
+    // feeds clients.conf (the allowlist stays IP-keyed).
+    bssid: text('bssid'),
     // Reference to secrets.id holding the shared secret. NULL = not configured
     // yet (the renderer skips such rows). Validated at write time (404 if the
     // referenced secret does not exist), like device_plugins.secretId.

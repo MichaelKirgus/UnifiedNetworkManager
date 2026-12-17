@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { and, asc, desc, eq, ilike, inArray, like, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, like, ne, or, sql } from 'drizzle-orm';
 import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { PROBE_USERNAME } from '../radius/probe';
@@ -37,6 +37,9 @@ export interface RadiusNasClientView {
   id: string;
   name: string | null;
   ip: string;
+  /** Optional radio BSSID — lets enrichment resolve the NAS name when the AP
+   *  reports Called-Station-Id as BSSID:SSID instead of its address. */
+  bssid: string | null;
   secretId: string | null;
   /** Display label of the referenced secret (metadata only — never the value). */
   secretLabel: string | null;
@@ -59,6 +62,7 @@ async function toViews(rows: Row[]): Promise<RadiusNasClientView[]> {
     id: r.id,
     name: r.name,
     ip: r.ip,
+    bssid: r.bssid,
     secretId: r.secretId,
     secretLabel: r.secretId && meta.has(r.secretId) ? (meta.get(r.secretId)?.label ?? null) : null,
     secretType: r.secretId && meta.has(r.secretId) ? (meta.get(r.secretId)?.type ?? null) : null,
@@ -246,7 +250,19 @@ export async function authLogHandler(req: Request, res: Response): Promise<void>
   const clauses: Array<ReturnType<typeof like>> = [ne(schema.radpostauth.username, PROBE_USERNAME)]; // heartbeat rows are not logins
   if (result === 'reject') clauses.push(like(schema.radpostauth.reply, 'Access-Reject%'));
   else if (result === 'accept') clauses.push(like(schema.radpostauth.reply, 'Access-Accept%'));
-  if (search) clauses.push(ilike(schema.radpostauth.username, `%${search}%`));
+  if (search) {
+    // The quick-search box is the filter surface for server-paginated tables:
+    // match the raw Called-/Calling-Station-Id too, so BSSID/SSID/client-MAC
+    // filtering works in ANY report format (BSSID:SSID, dot-notation,
+    // SSID-only, hostname) without parsing SQL-side.
+    clauses.push(
+      or(
+        ilike(schema.radpostauth.username, `%${search}%`),
+        ilike(schema.radpostauth.calledStationId, `%${search}%`),
+        ilike(schema.radpostauth.callingStationId, `%${search}%`),
+      )!,
+    );
+  }
   const where = clauses.length > 0 ? and(...clauses) : undefined;
 
   // Dual mode: page/pageSize present → { rows, total, page, pageSize } envelope;

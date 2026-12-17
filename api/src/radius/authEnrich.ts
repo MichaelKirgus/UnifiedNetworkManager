@@ -68,14 +68,49 @@ interface LiveHostRec {
 }
 
 /**
- * Normalize a client MAC to lowercase colon form. Tolerates dash separators
- * and trailing junk (e.g. an SSID suffix) by extracting the leading 6-pair
- * MAC. Returns null for anything that is not a MAC.
+ * Normalize a client MAC to lowercase colon form. Tolerates the shapes
+ * different NAS/AP firmware reports as station ids: 6 pairs separated by
+ * `:` or `-`, Cisco dot notation (00a0.57a8.1eb1), bare 12-hex (bounded by
+ * a separator or end-of-string), and trailing junk like an SSID suffix —
+ * the leading MAC wins. Returns null for anything that is not a MAC
+ * (unbounded hex runs, short runs, IPs, hostnames).
  */
 export function normalizeClientMac(value: string | null | undefined): string | null {
-  const m = value?.match(/([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}/)?.[0];
-  if (!m) return null;
-  return m.toLowerCase().replace(/-/g, ':');
+  if (!value) return null;
+  const pairs = value.match(/([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}/)?.[0];
+  if (pairs) return pairs.toLowerCase().replace(/-/g, ':');
+  const dotted = value.match(/([0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}/)?.[0];
+  if (dotted) return regroupHexPairs(dotted.replace(/\./g, ''));
+  const bare = value.match(/(?<![0-9a-fA-F])[0-9a-fA-F]{12}(?=[:.\-\s]|$)/)?.[0];
+  if (bare) return regroupHexPairs(bare);
+  return null;
+}
+
+/** 12 raw hex chars -> lowercase colon pairs ("00a057a81eb1" -> "00:a0:57:a8:1e:b1"). */
+function regroupHexPairs(hex12: string): string | null {
+  const pairs = hex12.match(/.{2}/g);
+  return pairs ? pairs.join(':').toLowerCase() : null;
+}
+
+/**
+ * Validate the optional NAS-client BSSID field (mutations.ts write path).
+ * Accepts the MAC shapes AP firmware reports as Called-Station-Id — 6 pairs
+ * separated by `:` or `-`, Cisco dot notation (00a0.57a8.1eb1), bare 12-hex —
+ * the same shapes normalizeClientMac parses (trailing junk like an SSID
+ * suffix is tolerated). Stored as entered; matched normalized, so separator
+ * and case differences between config and wire never matter.
+ * Empty/whitespace/null clear to null; anything else throws a field-named
+ * error (IPs, unbounded hex runs, wrong group counts, non-strings).
+ */
+export function parseNasBssid(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new Error('"bssid" must be a string or null');
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!normalizeClientMac(trimmed)) {
+    throw new Error('"bssid" must look like a MAC address (00:11:22:33:44:55, 00-11-22-33-44-55, 0011.2233.4455 or 001122334455)');
+  }
+  return trimmed.slice(0, 64);
 }
 
 /** Parse a JSON string-array column; bad/missing values degrade to []. */
@@ -236,13 +271,19 @@ export async function enrichAuthRows<T extends EnrichableRow>(rows: T[]): Promis
   // ---- 7. NAS clients (full load — few rows) ----
   const nasByIp = new Map<string, string>();
   const nasByName = new Map<string, string>();
+  const nasByBssid = new Map<string, string>();
   if (calledStationIds.size > 0) {
     try {
-      const { rows: nasRows } = await pool.query(`SELECT name, ip FROM radius_nas_clients`);
+      const { rows: nasRows } = await pool.query(`SELECT name, ip, bssid FROM radius_nas_clients`);
       for (const r of nasRows) {
         if (!r.name) continue; // null names skipped
         if (r.ip) nasByIp.set(String(r.ip).toLowerCase(), r.name);
         nasByName.set(String(r.name).toLowerCase(), r.name);
+        // APs that report Called-Station-Id as BSSID:SSID instead of their
+        // address: normalize the configured bssid exactly like the join
+        // normalizes calledStationId, so separators/case never matter.
+        const nb = normalizeClientMac(r.bssid);
+        if (nb) nasByBssid.set(nb, r.name);
       }
     } catch (err) {
       console.warn('authEnrich: radius_nas_clients lookup failed; treating as empty', err);
@@ -313,9 +354,15 @@ export async function enrichAuthRows<T extends EnrichableRow>(rows: T[]): Promis
       }
     }
 
-    // 4. NAS name — independent of the client match
+    // 4. NAS name — independent of the client match. Address-shaped ids hit
+    // the ip/name maps; BSSID-shaped ones (prod APs report "BSSID:SSID") hit
+    // the bssid map via the same normalization on both sides.
     const csKey = row.calledStationId?.toLowerCase();
-    const nasName = csKey ? (nasByIp.get(csKey) ?? nasByName.get(csKey) ?? null) : null;
+    let nasName = csKey ? (nasByIp.get(csKey) ?? nasByName.get(csKey) ?? null) : null;
+    if (!nasName && row.calledStationId) {
+      const bssidKey = normalizeClientMac(row.calledStationId);
+      if (bssidKey) nasName = nasByBssid.get(bssidKey) ?? null;
+    }
 
     return { ...row, clientName, clientKind, clientDetail, nasName, site, source, deviceName };
   });
