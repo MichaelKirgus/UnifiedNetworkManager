@@ -15,6 +15,7 @@ import {
   normalizeClientMac,
   enrichmentSummary,
   buildRejectNotification,
+  buildRejectBurstNotification,
   enrichAuthRows,
   type AuthMatch,
 } from './authEnrich';
@@ -308,4 +309,59 @@ it('buildRejectNotification: slave variant', () => {
 it('enrichAuthRows: empty array', async () => {
   const rows = await enrichAuthRows([]);
   expect(rows).toEqual([]);
+});
+
+// 20-22: buildRejectBurstNotification — the AGGREGATED "same client keeps
+// failing" alert (radiusRejectBurstThreshold/WindowMinutes settings). Text
+// contract: title names the client, message carries count + window + first/
+// last reject + NAS, and states the resolve condition.
+const BURST_BASE = {
+  rejects: 7,
+  windowMinutes: 60,
+  firstRejectAt: '2026-12-17T08:00:00.000Z',
+  lastRejectAt: '2026-12-17T09:30:00.000Z',
+  calledStationId: '10.99.0.1',
+  callingStationId: 'aa:bb:cc:dd:ee:01',
+  username: 'kiris-laptop',
+};
+
+it('buildRejectBurstNotification: enriched client (MAC-keyed burst)', () => {
+  const n = buildRejectBurstNotification({ ...BURST_BASE, clientKey: 'mac:aa:bb:cc:dd:ee:01', enrichment: DOC_MATCH });
+  expect(n.title).toBe('Repeated RADIUS login failures: kiris-laptop');
+  expect(n.message).toBe(
+    'Client aa:bb:cc:dd:ee:01 → "kiris-laptop" [documented host, Office] was REJECTED 7 times in the last 60 minutes ' +
+      '(first 2026-12-17T08:00:00.000Z, last 2026-12-17T09:30:00.000Z) from NAS 10.99.0.1 "Lobby-AP". ' +
+      'Resolves when the client authenticates successfully or the burst falls out of the window.'
+  );
+});
+
+it('buildRejectBurstNotification: unknown client (no inventory match, no NAS)', () => {
+  const n = buildRejectBurstNotification({
+    ...BURST_BASE,
+    clientKey: 'mac:aa:bb:cc:dd:ee:01',
+    calledStationId: null,
+    enrichment: NO_MATCH,
+  });
+  expect(n.title).toBe('Repeated RADIUS login failures: aa:bb:cc:dd:ee:01');
+  expect(n.message).toBe(
+    'Client aa:bb:cc:dd:ee:01 was REJECTED 7 times in the last 60 minutes ' +
+      '(first 2026-12-17T08:00:00.000Z, last 2026-12-17T09:30:00.000Z). ' +
+      'Resolves when the client authenticates successfully or the burst falls out of the window.'
+  );
+  expect(n.message).not.toContain('→');
+  expect(n.message).not.toContain('from NAS');
+});
+
+it('buildRejectBurstNotification: username-keyed burst (no MAC on the rows)', () => {
+  const n = buildRejectBurstNotification({
+    ...BURST_BASE,
+    clientKey: 'user:balthasar',
+    calledStationId: null,
+    callingStationId: null,
+    username: 'balthasar',
+    enrichment: NO_MATCH,
+  });
+  expect(n.title).toBe('Repeated RADIUS login failures: balthasar');
+  expect(n.message).toContain('Client balthasar was REJECTED 7 times in the last 60 minutes');
+  expect(n.message).not.toContain('from NAS');
 });
