@@ -31,7 +31,7 @@ describe('CA-restart settle wait wiring', () => {
     const doneIdx = src.indexOf("if (!status.startsWith('done'))");
     const waitIdx = src.indexOf('setTimeout(resolve, CA_RESTART_SETTLE_MS)');
     const reissueIdx = src.indexOf('reissueIssuedWifiCerts()');
-    const serverCertIdx = src.indexOf('issueRadiusServerCert({ restart: false })');
+    const serverCertIdx = src.indexOf('issueRadiusServerCert({ restart: false, ...currentServerCertIdentity() })');
     expect(doneIdx).toBeGreaterThan(-1);
     expect(waitIdx).toBeGreaterThan(doneIdx);
     expect(reissueIdx).toBeGreaterThan(waitIdx);

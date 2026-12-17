@@ -20,6 +20,7 @@ import { recordRevokedSerial } from '../ca/mutations';
 import { readCaIdentity } from '../ca/identity';
 import { reissueIssuedWifiCerts, type ReissueSummary } from '../ca/reissue';
 import { issueRadiusServerCert, getRadiusServerCertStatus } from '../ca/serverCert';
+import { parseServerCertIssueBody, currentServerCertIdentity } from '../ca/serverCertIdentity';
 import { getEffectiveValues, updateSetting } from '../systemSettings';
 import {
   buildImportTriggerPayload,
@@ -876,10 +877,12 @@ router.post(
     // restart marker written below makes FreeRADIUS adopt both the new trust
     // bundle and the new server cert in one fresh full load. Isolated: a failure
     // here leaves the previous server cert in place and is reported, never fatal.
+    // The deployed identity (CN/SANs) is preserved so a customized server name
+    // survives the CA swap instead of reverting to the unm-radius defaults.
     let serverCert: Awaited<ReturnType<typeof issueRadiusServerCert>> | null = null;
     let serverCertError = '';
     try {
-      serverCert = await issueRadiusServerCert({ restart: false });
+      serverCert = await issueRadiusServerCert({ restart: false, ...currentServerCertIdentity() });
     } catch (err) {
       serverCertError = (err as { message?: string }).message ?? 'server-cert re-issuance failed';
     }
@@ -1092,7 +1095,8 @@ router.post(
     let serverCert: Awaited<ReturnType<typeof issueRadiusServerCert>> | null = null;
     let serverCertError = '';
     try {
-      serverCert = await issueRadiusServerCert({ restart: false });
+      // Preserve the deployed identity (CN/SANs) across the chain swap.
+      serverCert = await issueRadiusServerCert({ restart: false, ...currentServerCertIdentity() });
     } catch (err) {
       serverCertError = (err as { message?: string }).message ?? 'server-cert re-issuance failed';
     }
@@ -1226,8 +1230,19 @@ router.post(
   requireAuth,
   requirePermission('ca:manage'),
   async (req, res: Response) => {
+    // Optional identity customization: cn (subject CN, default unm-radius) and
+    // extra sans beyond CN+localhost. Bad input is a 400 (client error), never
+    // a 502 — nothing is written in either case.
+    const parsed = parseServerCertIssueBody(req.body);
+    if (parsed.errors.length > 0) {
+      res.status(400).json({ error: parsed.errors.join('; ') });
+      return;
+    }
     try {
-      const summary = await issueRadiusServerCert();
+      const summary = await issueRadiusServerCert({
+        ...(parsed.cn !== null ? { cn: parsed.cn } : {}),
+        ...(parsed.sans.length > 0 ? { sans: parsed.sans } : {}),
+      });
       await recordCaAudit({
         actor: req.user?.sub ?? 'unknown',
         action: 'ca-radius-server-cert',
