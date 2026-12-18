@@ -22,7 +22,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FileRepoClient, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, webFetchViaApi } from '@unm/plugin-sdk';
 import { isWriteOk, LcosWebClient, parseLcosConfigText, REDACTED, redactConfig, tableCell, type ParsedLcosConfig } from './webapi';
 import { ianaToLxTimezoneEnum } from './lcosOids';
 import { deviceModelDigits, findRepoFirmwareTarget, liveVersionCore, parseLxFwFileName } from './firmwareFiles';
@@ -1532,8 +1532,13 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
   riskLevel: 'read' as const,
   deviceCount: 1 as const,
   timeoutMs: 60_000,
-  inputSchema: {},
-  execute: async (ctx: LxActionContext): Promise<ActionResult> => {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+  },
+  execute: async (ctx: LxActionContext, input: Record<string, unknown>): Promise<ActionResult> => {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
     const c = client(ctx);
     let text: string;
     try {
@@ -1546,11 +1551,19 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
     // archivable from the Files page — no base64 blobs buried in step results.
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'cfg' });
     let repoFileId: string | null = null;
+    let repoProviderId: string | null = null;
     try {
-      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup' }, 120_000);
+      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup', providerId }, 120_000);
       repoFileId = entry.id;
+      repoProviderId = entry.providerId ?? null;
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (GetConfig)` }).catch(() => undefined);
     } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
         success: true,
@@ -1573,6 +1586,8 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
         fileName,
         // Reference the stored backup by repo id — restore it with config.restore {repoFileId}.
         repoFileId,
+        // The ACTUAL file-repo instance hosting the bytes (null = system default).
+        repoProviderId,
       },
     };
   },

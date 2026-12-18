@@ -20,6 +20,7 @@ import https from 'https';
 import {
   configBackupFileName,
   createFileRepoClient,
+  FILE_REPO_PROVIDER_INPUT,
   FileRepoClient,
   ianaZoneToOffsetMinutes,
   createRegistry,
@@ -341,8 +342,13 @@ const configBackupDownload: ActionDescriptor = {
   riskLevel: 'read',
   deviceCount: 1,
   timeoutMs: 90_000,
-  inputSchema: {},
-  async execute(ctx) {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+  },
+  async execute(ctx, input) {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
     const creds = sshCreds(ctx);
     if (!creds) return { success: false, error: NO_SSH_SLOT_ERROR };
 
@@ -373,7 +379,7 @@ const configBackupDownload: ActionDescriptor = {
     // archivable from the Files page — no more base64 blobs buried in step results.
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'cfg' });
     try {
-      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup' }, 120_000);
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId }, 120_000);
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (SFTP /config)` }).catch(() => undefined);
       return {
         success: true,
@@ -382,9 +388,17 @@ const configBackupDownload: ActionDescriptor = {
           fileName,
           // Reference the stored backup by repo id.
           repoFileId: entry.id,
+          // The ACTUAL file-repo instance hosting the bytes (null = system default).
+          repoProviderId: entry.providerId ?? null,
         },
       };
     } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
         success: true,
