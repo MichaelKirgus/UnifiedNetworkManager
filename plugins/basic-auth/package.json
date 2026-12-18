@@ -11,7 +11,7 @@
     "start": "node dist/src/index.js"
   },
   "dependencies": {
-    "@simplewebauthn/server": "^14.1.0",
+    "@simplewebauthn/server": "^14.2.0",
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
     "axios": "^1.22.0",
     "bcryptjs": "^3.0.3",
