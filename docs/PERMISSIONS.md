@@ -67,6 +67,7 @@ permission.
 | `certificates:read` | View the Certificates page (TLS certs + SSH host keys across devices) |
 | `certificates:write` | Accept changed certificates / SSH host keys (re-pin endpoints) — security-relevant, gated separately from reading |
 | `wifi:read` | View the WiFi page (SSIDs, spectrum and neighbors) |
+| `wifi:write` | Import WLAN configuration from controllers (Managed WLAN tab) |
 | `storage:read` | View the Storage page (filesystems, pools/datasets and physical disks across devices) |
 | `shares:read` | View the Shares page (SMB/NFS/iSCSI/NVMe-oF shares and active client sessions across devices) — managed via the plan/config workflow |
 | `time:read` | View the Time page (device clocks, timezones and clock drift across devices) — managed via the plan/config workflow |

@@ -2625,6 +2625,167 @@ export interface WifiOverview {
   neighbors: WifiNeighborRef[];
 }
 
+// --- WLAN (canonical wlan_* mirror — Managed WLAN tab, phase 0) ------------
+// Rows of the canonical wlan_* tables, mirrored from device controllers by the
+// read-only import service (POST /wlan/import). Phase 0 is read-only against
+// devices — device-side changes go through the plan/config workflow.
+
+/** One logical WLAN network (SSID profile) row from GET /wlan/overview. */
+export interface WlanSsidRecord {
+  id: string;
+  deviceId: string;
+  /** Vendor-stable id: `wlan:<plugin>:<objectType>:<vendorName>` (spec §5). */
+  vendorSsidId: string;
+  name: string;
+  enabled: boolean;
+  hidden?: string | null;
+  /** Bands the SSID is enabled on (e.g. 2.4 / 5 / 6). */
+  bands?: string[];
+  vlanMode?: string | null;
+  vlanId?: number | null;
+  tunnelMode?: string | null;
+  security?: string | null;
+  wpaVersions?: string[];
+  /** RADIUS profile name; null = none. */
+  radiusProfile?: string | null;
+  clientIsolation?: boolean | null;
+  maxClients?: number | null;
+  /** RSSI threshold; null = not configured. */
+  minRssi?: number | null;
+  disassocRssi?: number | null;
+  timeframe?: string | null;
+  /** Name as it appears in the vendor config (pre-normalization). */
+  rawName?: string | null;
+  /** Unmapped vendor columns; passphrase-like values never land here. */
+  vendorExt?: Record<string, string>;
+  /** Epoch ms — when an import last wrote this row. */
+  importedAt?: number;
+  /** Epoch ms — last change to this row. */
+  updatedAt?: number;
+}
+
+/** One physical WLAN parameter set (radio profile) row from GET /wlan/overview. */
+export interface WlanRadioProfileRecord {
+  id: string;
+  deviceId: string;
+  name: string;
+  country?: string | null;
+  channelProfile?: string | null;
+  mgmtVlanId?: number | null;
+  clientSteering?: string | null;
+  txPower?: string | null;
+  bandsEnabled?: string[];
+  rawName?: string | null;
+  vendorExt?: Record<string, string>;
+  /** Epoch ms — when an import last wrote this row. */
+  importedAt?: number;
+}
+
+/** One AP (or site default) → WLAN profile binding row from GET /wlan/overview. */
+export interface WlanAssignmentRecord {
+  id: string;
+  deviceId: string;
+  /** 'ap' = one Accesspoints row; 'default' = site-wide default. */
+  targetType: 'ap' | 'default';
+  /** AP MAC address, or the assignment-group name for 'default' rows. */
+  targetRef: string;
+  targetLabel?: string | null;
+  profileName: string;
+  /** Ordered logical-network vendorSsidIds referenced by the WLAN profile. */
+  ssidRefs?: string[];
+  radioProfileName?: string | null;
+  apActive?: boolean | null;
+  importedAt?: number;
+}
+
+/** One append-only drift event row from GET /wlan/drift (newest first). */
+export interface WlanDriftEvent {
+  id: string;
+  /** Epoch ms — when the drift was detected. */
+  tsMs: number;
+  deviceId: string;
+  /** wlan_imports row the drift was computed against. */
+  importId: string;
+  kind: 'added' | 'removed' | 'changed';
+  /** 'ssid' | 'radioProfile' | 'assignment'. */
+  objectType: string;
+  objectName: string;
+  /** For kind 'changed': the field that differs and its before/after values. */
+  field?: string | null;
+  before?: string | null;
+  after?: string | null;
+}
+
+/** Per-family row counts of one import; null on failed imports. */
+export interface WlanImportCounts {
+  ssids: number;
+  radioProfiles: number;
+  assignments: number;
+}
+
+/** One wlan_imports row as surfaced by GET /wlan/imports + WlanOverview.lastImport. */
+export interface WlanImportRow {
+  id: string;
+  /** Epoch ms — when the import ran. */
+  importedAt: number;
+  importedBy?: string | null;
+  status: 'ok' | 'failed';
+  counts?: WlanImportCounts | null;
+  /** Drift total vs. the previous import; null when the row has no drift. */
+  driftTotal?: number | null;
+  /** Sanitized failure text (class/ids only); null on success. */
+  error?: string | null;
+}
+
+/** Drift counts between two consecutive snapshots (WlanOverview.driftSummary). */
+export interface WlanDriftCounts {
+  added: number;
+  removed: number;
+  changed: number;
+  total: number;
+}
+
+/**
+ * Drift between two consecutive snapshots — the ARRAY shape stored in
+ * wlan_imports.drift (added[]/removed[]/changed[] + total), NOT the
+ * count-shaped WlanDriftSummary of the schema's TS type (Task 5 ruling).
+ */
+export interface WlanDriftDiff {
+  added: Array<{ id: string; name: string }>;
+  removed: Array<{ id: string; name: string }>;
+  changed: Array<{
+    objectType: string;
+    objectName: string;
+    field: string;
+    before: string | null;
+    after: string | null;
+  }>;
+  total: number;
+}
+
+/** Response of POST /wlan/import — the import service's summary (ids/counts only). */
+export interface WlanImportSummary {
+  importId: string;
+  status: 'ok' | 'failed';
+  counts: WlanImportCounts | null;
+  /** Drift vs. the previous successful import (ARRAY shape); null on failed imports. */
+  drift: WlanDriftDiff | null;
+  capturedAt: string | null;
+  /** Sanitized failure text (class/ids only); null on success. */
+  error: string | null;
+}
+
+/** Response of GET /wlan/overview — canonical rows + last import + drift summary. */
+export interface WlanOverview {
+  ssids: WlanSsidRecord[];
+  radioProfiles: WlanRadioProfileRecord[];
+  assignments: WlanAssignmentRecord[];
+  /** Latest import row (any status); null when the device has no imports. */
+  lastImport?: WlanImportRow | null;
+  /** Drift counts vs. the previous import (latest successful import); null when none. */
+  driftSummary?: WlanDriftCounts | null;
+}
+
 // --- Storage (cross-device filesystems + physical disks) -------------------
 
 /** One filesystem/pool/dataset row from GET /storage. */
@@ -5679,6 +5840,29 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<WifiOverview>(`/wifi${suffix}`);
   },
+  /** Per-device WLAN configuration mirror (Managed WLAN tab; needs wifi:read). */
+  wlanOverview: (params: { deviceId: string }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    return apiFetch<WlanOverview>(`/wlan/overview?${qs.toString()}`);
+  },
+  /** WLAN import history for one device, newest first (needs wifi:read). */
+  wlanImports: (params: { deviceId: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    return apiFetch<WlanImportRow[]>(`/wlan/imports?${qs.toString()}`);
+  },
+  /** WLAN drift events for one device, newest first (needs wifi:read). */
+  wlanDrift: (params: { deviceId: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    return apiFetch<WlanDriftEvent[]>(`/wlan/drift?${qs.toString()}`);
+  },
+  /** Trigger a read-only WLAN config import from the device's controller (needs wifi:write). */
+  wlanImport: (body: { deviceId: string }) =>
+    apiFetch<WlanImportSummary>('/wlan/import', { method: 'POST', body: JSON.stringify(body) }),
   storage: (params?: { deviceId?: string; siteId?: string }) => {
     const qs = new URLSearchParams();
     if (params?.deviceId) qs.set('deviceId', params.deviceId);

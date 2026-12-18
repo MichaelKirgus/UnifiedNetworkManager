@@ -36,6 +36,7 @@ import { dnsIntentActions as DNS_INTENT_ACTIONS } from './dnsIntents';
 import { DHCP_INTENT_ACTIONS } from './dhcpIntents';
 import { L2_TOPOLOGY_ACTIONS } from './l2Topology';
 import { GAP_READ_ACTIONS } from './gapReads';
+import { WLC_WLAN_ACTIONS } from './wlanWlc';
 import { ActionContext, ActionDescriptor, ActionResult } from './types';
 
 // --- SSH/SFTP helpers -----------------------------------------------------------
@@ -1149,6 +1150,9 @@ const ALL_ACTIONS: ActionDescriptor[] = [
   ...L2_TOPOLOGY_ACTIONS,
   // Gap-fill reads (firewall rules, static routes, DHCP pools) — CLI `dir -a` tables.
   ...GAP_READ_ACTIONS,
+  // WLC WLAN configuration tables (SSID phase 0) — read-only `dir -a` over the
+  // interactive CLI; feeds the core SSID import mapper.
+  ...WLC_WLAN_ACTIONS,
 ];
 
 /** The shared registry factory (@unm/plugin-sdk) — one source for /discover, /plan and /config. */

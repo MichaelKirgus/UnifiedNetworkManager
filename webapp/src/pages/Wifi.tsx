@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ChevronDown, ChevronUp, Wifi as WifiIcon } from 'lucide-react';
+import { ChevronDown, ChevronUp, Radar, Wifi as WifiIcon } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { PageTabs } from '../components/PageTabs';
+import WifiManagedWlan from '../components/WifiManagedWlan';
 import { api, WifiBandView, WifiNeighborRef, WifiSsidGroup } from '../api/client';
 
 /** Color scale for airtime utilization (green → amber → red). */
@@ -205,6 +207,26 @@ export default function Wifi() {
     refetchInterval: 30_000,
   });
 
+  // --- Tabs ------------------------------------------------------------------
+  // Scanner (radio-level view) vs Managed WLAN (canonical controller mirror).
+  // The managed tab is per-device: the page owns the device selection so the
+  // tab badge can track the SSID count; the wlan queries themselves live in
+  // WifiManagedWlan (identical cache keys → deduplicated fetches).
+  const [tab, setTab] = useState<'scanner' | 'managed'>('scanner');
+  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: () => api.devices() });
+  const [managedDeviceId, setManagedDeviceId] = useState('');
+  const managedOverview = useQuery({
+    queryKey: ['wlan-overview', managedDeviceId],
+    queryFn: () => api.wlanOverview({ deviceId: managedDeviceId }),
+    enabled: !!managedDeviceId,
+  });
+
+  // Default the managed tab to the first registered device once the list lands.
+  useEffect(() => {
+    const first = devicesQuery.data?.[0];
+    if (!managedDeviceId && first) setManagedDeviceId(first.id);
+  }, [managedDeviceId, devicesQuery.data]);
+
   // Shared hover state: table rows and spectrum bars both set it; the non-matching
   // SSIDs dim in the diagram while something is hovered.
   const [hoveredSsid, setHoveredSsid] = useState<string | null>(null);
@@ -377,9 +399,25 @@ export default function Wifi() {
 
   return (
     <Layout title="WiFi">
+      <PageTabs
+        tabs={[
+          { id: 'scanner' as const, label: 'Scanner', icon: <Radar size={14} /> },
+          {
+            id: 'managed' as const,
+            label: 'Managed WLAN',
+            icon: <WifiIcon size={14} />,
+            count: managedOverview.data?.ssids.length ?? null,
+            loading: managedOverview.isLoading,
+          },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
       {/* Full-height column: table / spectrum split by a horizontal splitter —
           collapsing the spectrum gives its space back to the table instead of
           leaving it empty below. */}
+      {tab === 'scanner' && (
       <div className="flex h-full min-h-0 flex-col">
         {wifiQuery.isLoading && <p className="shrink-0 text-sm text-muted-foreground">Loading WiFi networks...</p>}
         {wifiQuery.isError && (
@@ -526,6 +564,15 @@ export default function Wifi() {
           </div>
         </div>
       </div>
+      )}
+
+      {tab === 'managed' && (
+        <WifiManagedWlan
+          deviceId={managedDeviceId}
+          devices={devicesQuery.data ?? []}
+          onDeviceChange={setManagedDeviceId}
+        />
+      )}
     </Layout>
   );
 }

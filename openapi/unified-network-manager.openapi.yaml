@@ -9281,6 +9281,154 @@ paths:
         '401':
           description: Authentication required
 
+  /wlan/overview:
+    get:
+      tags: [Inventory]
+      summary: Per-device WLAN configuration overview (Managed WLAN tab)
+      description: >-
+        Returns the canonical `wlan_*` mirror rows for one device — SSIDs
+        (`wlan_ssids`), radio profiles (`wlan_radio_profiles`) and AP-to-
+        profile assignments (`wlan_assignments`) — as mirrored by the
+        read-only import service, plus the latest import row (any status)
+        and a drift summary (added/removed/changed counts + total vs. the
+        previous import). Phase 0 is read-only against devices: this route
+        never touches the device. Requires permission `wifi:read` and device
+        access scope.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose WLAN configuration to show
+      responses:
+        '200':
+          description: WLAN overview (rows + last import + drift summary)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanOverview'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+
+  /wlan/imports:
+    get:
+      tags: [Inventory]
+      summary: WLAN import history for one device (newest first)
+      description: >-
+        Returns the `wlan_imports` rows for one device, newest first —
+        id/importedAt/importedBy/status/counts plus the drift total vs. the
+        previous import (the drift column stores the added/removed/changed
+        ARRAY shape; only its total is surfaced here). Requires permission
+        `wifi:read` and device access scope.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose import history to list
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 10 }
+          description: Maximum rows to return (default 10, capped at 200)
+      responses:
+        '200':
+          description: Import history (newest first)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanImportRow'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+
+  /wlan/drift:
+    get:
+      tags: [Inventory]
+      summary: WLAN drift events for one device (newest first)
+      description: >-
+        Returns the `wlan_drift_events` rows for one device, newest first —
+        one append-only row per detected change (added/removed object or
+        changed field) computed between consecutive imports. Requires
+        permission `wifi:read` and device access scope.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose drift timeline to list
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+          description: Maximum events to return (default 50, capped at 200)
+      responses:
+        '200':
+          description: Drift events (newest first)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanDriftEvent'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+
+  /wlan/import:
+    post:
+      tags: [Inventory]
+      summary: Trigger a read-only WLAN configuration import
+      description: >-
+        Runs the read-only import for one device: dispatches the device's
+        LANCOM LCOS plugin `wlan.wlc.read` action, maps the result into the
+        canonical `wlan_*` tables and computes drift vs. the previous
+        import. Phase 0 is read-only against the device — this route never
+        writes device config (device-side changes go through the plan/config
+        workflow). Requires permission `wifi:write` and device access scope;
+        no 2FA in phase 0 (no device mutation). Answers 409 while an import
+        for the device is already in flight (same-process in-flight guard).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId:
+                  type: string
+                  description: Device whose WLAN configuration to import
+      responses:
+        '200':
+          description: >-
+            Import summary — status 'ok' or 'failed'; a failed import
+            persists its row + sanitized error text (ids/counts only).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanImportSummary'
+        '400':
+          description: Invalid payload (missing/empty deviceId)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission, or device outside the caller's access scope
+        '409':
+          description: A WLAN import for this device is already in flight
+
   /storage:
     get:
       tags: [Inventory]
@@ -16676,6 +16824,213 @@ components:
         band: { type: string, description: "'2.4' | '5' | '6'; '' when unknown" }
         channel: { type: [number, 'null'] }
         signalDbm: { type: [number, 'null'], description: "Received signal strength (dBm) at the scanning device" }
+
+    # --- WLAN (canonical wlan_* mirror — Managed WLAN tab, phase 0) ---------
+
+    WlanSsidRecord:
+      type: object
+      required: [id, deviceId, vendorSsidId, name, enabled]
+      properties:
+        id: { type: string }
+        deviceId: { type: string }
+        vendorSsidId: { type: string, description: "Vendor-stable id: wlan:<plugin>:<objectType>:<vendorName>" }
+        name: { type: string }
+        enabled: { type: boolean }
+        hidden: { type: [string, 'null'] }
+        bands:
+          type: array
+          description: "Bands the SSID is enabled on (e.g. 2.4 / 5 / 6)"
+          items: { type: string }
+        vlanMode: { type: [string, 'null'] }
+        vlanId: { type: [number, 'null'] }
+        tunnelMode: { type: [string, 'null'] }
+        security: { type: [string, 'null'] }
+        wpaVersions:
+          type: array
+          items: { type: string }
+        radiusProfile: { type: [string, 'null'], description: "RADIUS profile name; null = none" }
+        clientIsolation: { type: [boolean, 'null'] }
+        maxClients: { type: [number, 'null'] }
+        minRssi: { type: [number, 'null'], description: "RSSI threshold; null = not configured" }
+        disassocRssi: { type: [number, 'null'], description: "RSSI threshold; null = not configured" }
+        timeframe: { type: [string, 'null'] }
+        rawName: { type: [string, 'null'], description: "Name as it appears in the vendor config (pre-normalization)" }
+        vendorExt:
+          type: object
+          description: "Unmapped vendor columns; passphrase-like values never land here"
+          additionalProperties: { type: string }
+        importedAt: { type: integer, description: "Epoch ms — when an import last wrote this row" }
+        updatedAt: { type: integer, description: "Epoch ms — last change to this row" }
+
+    WlanRadioProfileRecord:
+      type: object
+      required: [id, deviceId, name]
+      properties:
+        id: { type: string }
+        deviceId: { type: string }
+        name: { type: string }
+        country: { type: [string, 'null'] }
+        channelProfile: { type: [string, 'null'] }
+        mgmtVlanId: { type: [number, 'null'] }
+        clientSteering: { type: [string, 'null'] }
+        txPower: { type: [string, 'null'] }
+        bandsEnabled:
+          type: array
+          items: { type: string }
+        rawName: { type: [string, 'null'] }
+        vendorExt:
+          type: object
+          additionalProperties: { type: string }
+        importedAt: { type: integer, description: "Epoch ms — when an import last wrote this row" }
+
+    WlanAssignmentRecord:
+      type: object
+      required: [id, deviceId, targetType, targetRef, profileName]
+      properties:
+        id: { type: string }
+        deviceId: { type: string }
+        targetType: { type: string, enum: [ap, default], description: "'ap' = one Accesspoints row; 'default' = site-wide default" }
+        targetRef: { type: string, description: "AP MAC address, or the assignment-group name for 'default' rows" }
+        targetLabel: { type: [string, 'null'] }
+        profileName: { type: string }
+        ssidRefs:
+          type: array
+          description: "Ordered logical-network vendorSsidIds referenced by the WLAN profile"
+          items: { type: string }
+        radioProfileName: { type: [string, 'null'] }
+        apActive: { type: [boolean, 'null'] }
+        importedAt: { type: integer }
+
+    WlanDriftEvent:
+      type: object
+      required: [id, tsMs, deviceId, importId, kind, objectType, objectName]
+      properties:
+        id: { type: string }
+        tsMs: { type: integer, description: "Epoch ms — when the drift was detected" }
+        deviceId: { type: string }
+        importId: { type: string, description: "wlan_imports row the drift was computed against" }
+        kind: { type: string, enum: [added, removed, changed] }
+        objectType: { type: string, description: "'ssid' | 'radioProfile' | 'assignment'" }
+        objectName: { type: string }
+        field: { type: [string, 'null'], description: "For kind 'changed': the field that differs" }
+        before: { type: [string, 'null'] }
+        after: { type: [string, 'null'] }
+
+    WlanImportCounts:
+      type: object
+      required: [ssids, radioProfiles, assignments]
+      description: "Per-family row counts of one import; null on failed imports"
+      properties:
+        ssids: { type: integer }
+        radioProfiles: { type: integer }
+        assignments: { type: integer }
+
+    WlanImportRow:
+      type: object
+      required: [id, importedAt, status]
+      description: "One wlan_imports row as surfaced by GET /wlan/imports + WlanOverview.lastImport"
+      properties:
+        id: { type: string }
+        importedAt: { type: integer, description: "Epoch ms — when the import ran" }
+        importedBy: { type: [string, 'null'] }
+        status: { type: string, enum: [ok, failed] }
+        counts:
+          oneOf:
+            - $ref: '#/components/schemas/WlanImportCounts'
+            - type: 'null'
+        driftTotal: { type: [number, 'null'], description: "Drift total vs. the previous import; null when the row has no drift" }
+        error: { type: [string, 'null'], description: "Sanitized failure text (class/ids only); null on success" }
+
+    WlanDriftCounts:
+      type: object
+      required: [added, removed, changed, total]
+      description: "Drift counts between two consecutive snapshots (WlanOverview.driftSummary)"
+      properties:
+        added: { type: integer, description: "Objects added since the previous import" }
+        removed: { type: integer }
+        changed: { type: integer }
+        total: { type: integer }
+
+    WlanDriftDiff:
+      type: object
+      required: [added, removed, changed, total]
+      description: "Drift between two consecutive snapshots — the ARRAY shape stored in wlan_imports.drift"
+      properties:
+        added:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+        removed:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+        changed:
+          type: array
+          items:
+            type: object
+            required: [objectType, objectName, field]
+            properties:
+              objectType: { type: string }
+              objectName: { type: string }
+              field: { type: string }
+              before: { type: [string, 'null'] }
+              after: { type: [string, 'null'] }
+        total: { type: integer }
+
+    WlanImportSummary:
+      type: object
+      required: [importId, status]
+      description: "Response of POST /wlan/import — the import service's summary (ids/counts only, never payloads)"
+      properties:
+        importId: { type: string }
+        status: { type: string, enum: [ok, failed] }
+        counts:
+          oneOf:
+            - $ref: '#/components/schemas/WlanImportCounts'
+            - type: 'null'
+        drift:
+          oneOf:
+            - $ref: '#/components/schemas/WlanDriftDiff'
+            - type: 'null'
+          description: "Drift vs. the previous successful import (ARRAY shape); null on failed imports"
+        capturedAt: { type: [string, 'null'], description: "Timestamp the device config was captured at; null on failed imports" }
+        error: { type: [string, 'null'], description: "Sanitized failure text (class/ids only); null on success" }
+
+    WlanOverview:
+      type: object
+      required: [ssids, radioProfiles, assignments]
+      description: "Response of GET /wlan/overview"
+      properties:
+        ssids:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanSsidRecord'
+        radioProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanRadioProfileRecord'
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanAssignmentRecord'
+        lastImport:
+          oneOf:
+            - $ref: '#/components/schemas/WlanImportRow'
+            - type: 'null'
+          description: "Latest import row (any status); null when the device has no imports"
+        driftSummary:
+          oneOf:
+            - $ref: '#/components/schemas/WlanDriftCounts'
+            - type: 'null'
+          description: "Drift counts vs. the previous import (from the latest successful import); null when none"
 
     # One plugin's monitoring snapshot for a device (a device can have several).
     PluginTelemetrySnapshot:

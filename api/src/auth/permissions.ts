@@ -62,6 +62,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // security-relevant action, so it is gated separately from reading.
   'certificates:write': 'Accept changed certificates / SSH host keys (re-pin endpoints)',
   'wifi:read': 'View the WiFi page (SSIDs, spectrum and neighbors)',
+  'wifi:write': 'Import WLAN configuration from controllers into the UNM registry (phase 0: import + drift; device-side changes go through the plan/config workflow)',
   'storage:read': 'View the Storage page (filesystems, pools/datasets and physical disks across devices)',
   // File-share exports (SMB/CIFS, NFS, iSCSI, NVMe-oF) + live client sessions.
   // Shares are managed through the plan/config workflow (configs:apply), so this
