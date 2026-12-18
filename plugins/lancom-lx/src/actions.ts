@@ -1586,7 +1586,7 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
         fileName,
         // Reference the stored backup by repo id — restore it with config.restore {repoFileId}.
         repoFileId,
-        // The ACTUAL file-repo instance hosting the bytes (null = system default).
+        // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
         repoProviderId,
       },
     };

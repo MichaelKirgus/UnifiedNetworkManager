@@ -47,7 +47,7 @@ export interface FileRepoEntry {
   uploadedBy: string | null;
   /** ISO-8601 — when the file was uploaded. */
   createdAt: string;
-  /** File-repo plugin instance that stores this file (null = system default provider). */
+  /** File-repo plugin instance that stores this file (null = api-local volume). */
   providerId: string | null;
 }
 

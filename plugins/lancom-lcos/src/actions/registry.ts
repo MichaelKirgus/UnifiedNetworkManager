@@ -388,7 +388,7 @@ const configBackupDownload: ActionDescriptor = {
           fileName,
           // Reference the stored backup by repo id.
           repoFileId: entry.id,
-          // The ACTUAL file-repo instance hosting the bytes (null = system default).
+          // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
           repoProviderId: entry.providerId ?? null,
         },
       };

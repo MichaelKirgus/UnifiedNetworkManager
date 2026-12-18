@@ -170,7 +170,7 @@ const backupDownloadAction: ActionDescriptor = {
           fileName,
           // Reference the stored backup by repo id — restore it with swos.config.restore {repoFileId}.
           repoFileId: entry.id,
-          // The ACTUAL file-repo instance hosting the bytes (null = system default).
+          // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
           repoProviderId: entry.providerId ?? null,
         },
       };

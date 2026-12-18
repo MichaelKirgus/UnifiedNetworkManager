@@ -83,7 +83,7 @@ export const configBackupDownloadAction: ActionDescriptor = {
           sizeBytes: data.length,
           fileName,
           repoFileId: entry.id,
-          // The ACTUAL file-repo instance hosting the bytes (null = system default).
+          // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
           repoProviderId: entry.providerId ?? null,
         },
       };

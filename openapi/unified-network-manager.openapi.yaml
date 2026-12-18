@@ -18897,7 +18897,8 @@ components:
         kind: { type: string, enum: [backup, replicationSync, retentionSweep], description: "retentionSweep runs the file-repo retention sweep on demand (no additional fields)" }
         preset: { type: string, enum: [config, planned, all], description: "backup only (default config)" }
         sections: { type: array, items: { type: string }, description: "backup only — explicit section list overrides preset" }
-        destination: { type: string, enum: [local, repo], default: local, description: "backup only (v1 stores local)" }
+        destination: { type: string, enum: [local, repo], default: local, description: "backup only — 'local' (default) stores on the API-local volume; 'repo' stores on the selected file-repo instance (providerId required)" }
+        providerId: { type: string, maxLength: 128, description: "backup only, destination=repo — REQUIRED; registered file-repo plugin instance (strict binding, no fallback; a missing/blank id fails the run at fire time with an actionable error, predicted by dry-run)" }
         targetId: { type: string, description: "replicationSync only — replication_targets.id" }
 
     AutomationDraft:
