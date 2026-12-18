@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+/**
+ * Page-level test for the WiFi page (Task 7) — the Scanner / Managed WLAN
+ * tab bar, the managed SSID table rendered from the mocked wlan overview,
+ * the wifi:write gate on the import button, and the "nothing imported yet"
+ * empty state. App shell mocked away, same as Routes.test.tsx.
+ */
+import type { ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import Wifi from './Wifi';
+import type { Device, WlanImportRow, WlanOverview, WifiOverview } from '../api/client';
+
+// --- Mock the app shell (Sidebar/TopBar/...) — those are tested elsewhere ---
+vi.mock('../components/Layout', () => ({
+  Layout: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+// --- Partial mock of the api client (type imports are erased at compile) ---
+vi.mock('../api/client', async () => {
+  const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
+  const apiMock = {
+    wifi: vi.fn(),
+    devices: vi.fn(),
+    wlanOverview: vi.fn(),
+    wlanImports: vi.fn(),
+    wlanDrift: vi.fn(),
+    wlanImport: vi.fn(),
+  };
+  return {
+    ...actual,
+    api: apiMock,
+    ApiError: actual.ApiError,
+  };
+});
+
+// Controllable permission set — the import button is gated by wifi:write
+// (same pattern as RadiusWifiCertsPanel.test.tsx).
+const permState = vi.hoisted(() => ({ perms: new Set<string>() }));
+vi.mock('../auth/permissions', () => ({ can: (p: string) => permState.perms.has(p) }));
+
+import { api } from '../api/client';
+const apiMock = api as unknown as {
+  wifi: ReturnType<typeof vi.fn>;
+  devices: ReturnType<typeof vi.fn>;
+  wlanOverview: ReturnType<typeof vi.fn>;
+  wlanImports: ReturnType<typeof vi.fn>;
+  wlanDrift: ReturnType<typeof vi.fn>;
+  wlanImport: ReturnType<typeof vi.fn>;
+};
+
+// --- Test data --------------------------------------------------------------
+
+const DEVICE: Device = {
+  id: 'dev-lc1',
+  name: 'lc-core',
+  vendor: 'LANCOM',
+  deviceTypes: ['router'],
+  tags: [],
+  managementAddress: '10.0.0.1',
+  status: 'ok',
+};
+
+const SCANNER_OVERVIEW: WifiOverview = {
+  ssids: [
+    {
+      name: 'ScannerNet',
+      channels: [{ band: '2.4', channel: 1 }],
+      security: ['WPA2'],
+      vlanId: null,
+      clientCount: 3,
+      airtimeMeanPct: 5.2,
+      airtimeMaxPct: 12.5,
+      devices: [],
+    },
+  ],
+  bands: [
+    {
+      band: '2.4',
+      minChannel: 1,
+      maxChannel: 13,
+      noiseFloorDbm: -95,
+      channels: [{ channel: 1, utilizationPct: 10 }],
+      markers: [{ name: 'ScannerNet', channel: 1 }],
+    },
+  ],
+  neighbors: [],
+};
+
+const MANAGED_IMPORT: WlanImportRow = {
+  id: 'imp-1',
+  importedAt: Date.UTC(2026, 11, 17, 10, 0, 0),
+  importedBy: 'admin',
+  status: 'ok',
+  counts: { ssids: 1, radioProfiles: 1, assignments: 1 },
+  driftTotal: 2,
+  error: null,
+};
+
+const MANAGED_OVERVIEW: WlanOverview = {
+  ssids: [
+    {
+      id: 'ssid-1',
+      deviceId: 'dev-lc1',
+      vendorSsidId: 'wlan:lancom:ssid:Guest',
+      name: 'GuestNet',
+      enabled: true,
+      bands: ['2.4', '5'],
+      security: 'WPA2',
+      vlanId: 20,
+      radiusProfile: null,
+      maxClients: 64,
+      vendorExt: { 'WLAN-Guest-Note': 'mirrored from controller' },
+    },
+  ],
+  radioProfiles: [
+    { id: 'rp-1', deviceId: 'dev-lc1', name: 'default', country: 'DE', bandsEnabled: ['2.4', '5'] },
+  ],
+  assignments: [
+    {
+      id: 'as-1',
+      deviceId: 'dev-lc1',
+      targetType: 'ap',
+      targetRef: 'AA:BB:CC:DD:EE:FF',
+      targetLabel: 'LX-200',
+      profileName: 'default',
+      ssidRefs: ['wlan:lancom:ssid:Guest'],
+      radioProfileName: 'default',
+      apActive: true,
+    },
+  ],
+  lastImport: MANAGED_IMPORT,
+  driftSummary: { added: 1, removed: 0, changed: 1, total: 2 },
+};
+
+const EMPTY_OVERVIEW: WlanOverview = {
+  ssids: [],
+  radioProfiles: [],
+  assignments: [],
+  lastImport: null,
+  driftSummary: null,
+};
+
+function renderPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <Wifi />
+    </QueryClientProvider>,
+  );
+}
+
+describe('WiFi page — Managed WLAN tab', () => {
+  beforeAll(() => {
+    if (!('ResizeObserver' in window)) {
+      (window as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+    }
+    if (!('MutationObserver' in window)) {
+      (window as any).MutationObserver = class {
+        observe() {}
+        disconnect() {}
+        takeRecords() { return []; }
+      };
+    }
+  });
+
+  beforeEach(() => {
+    permState.perms.clear();
+    apiMock.wifi.mockResolvedValue(SCANNER_OVERVIEW);
+    apiMock.devices.mockResolvedValue([DEVICE]);
+    apiMock.wlanOverview.mockResolvedValue(MANAGED_OVERVIEW);
+    apiMock.wlanImports.mockResolvedValue([MANAGED_IMPORT]);
+    apiMock.wlanDrift.mockResolvedValue([]);
+    apiMock.wlanImport.mockResolvedValue({
+      importId: 'imp-2',
+      status: 'ok',
+      counts: { ssids: 1, radioProfiles: 1, assignments: 1 },
+      drift: { added: [], removed: [], changed: [], total: 0 },
+      capturedAt: null,
+      error: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  /** Wait for the scanner tab to come up, then switch via the tab bar. */
+  async function switchToManaged() {
+    await screen.findByPlaceholderText('Search SSIDs…');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Managed WLAN/ }));
+  }
+
+  it('renders the scanner table on the default tab', async () => {
+    renderPage();
+
+    // The scanner table + neighbor list are the default view...
+    expect(await screen.findByPlaceholderText('Search SSIDs…')).toBeInTheDocument();
+    expect(screen.getByText('Neighbor networks')).toBeInTheDocument();
+    // ...and the managed tab's content is NOT rendered while Scanner is active.
+    expect(screen.queryByText('Radio profiles')).toBeNull();
+  });
+
+  it('switching to Managed renders the SSID table from wlanOverview', async () => {
+    renderPage();
+    await switchToManaged();
+
+    expect(await screen.findByPlaceholderText('Search managed SSIDs…')).toBeInTheDocument();
+    // The managed SSID row (named in the table and the assignment SSID refs).
+    expect((await screen.findAllByText('GuestNet')).length).toBeGreaterThan(0);
+    // Managed SSID table columns...
+    expect(screen.getByText('RADIUS profile')).toBeInTheDocument();
+    // ...and the collapsible sections.
+    expect(screen.getByText('Radio profiles')).toBeInTheDocument();
+    expect(screen.getByText('AP assignments')).toBeInTheDocument();
+    expect(screen.getByText('Recent imports')).toBeInTheDocument();
+    // Drift badge in the header — from the last import's drift total.
+    expect(screen.getByText('2 changes since previous import')).toBeInTheDocument();
+  });
+
+  it('hides the import button without wifi:write', async () => {
+    permState.perms.clear(); // no permissions at all
+    renderPage();
+    await switchToManaged();
+
+    await screen.findByPlaceholderText('Search managed SSIDs…');
+    expect(screen.queryByRole('button', { name: /Import from controller/ })).toBeNull();
+  });
+
+  it('shows and runs the import button with wifi:write', async () => {
+    permState.perms.add('wifi:write');
+    renderPage();
+    await switchToManaged();
+
+    const button = await screen.findByRole('button', { name: /Import from controller/ });
+    const user = userEvent.setup();
+    await user.click(button);
+    await waitFor(() => expect(apiMock.wlanImport).toHaveBeenCalledWith({ deviceId: 'dev-lc1' }));
+  });
+
+  it('renders the empty state when nothing has been imported', async () => {
+    apiMock.wlanOverview.mockResolvedValue(EMPTY_OVERVIEW);
+    apiMock.wlanImports.mockResolvedValue([]);
+    renderPage();
+    await switchToManaged();
+
+    expect(await screen.findByText(/No WLAN config imported yet/)).toBeInTheDocument();
+  });
+});
