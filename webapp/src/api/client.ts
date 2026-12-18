@@ -4766,6 +4766,8 @@ export interface AutomationInternalAction {
   preset?: BackupPresetValue;
   sections?: string[];
   destination?: 'local' | 'repo';
+  /** backup + destination 'repo': file-repo instance id — REQUIRED by the API for repo backups. */
+  providerId?: string;
   targetId?: string;
 }
 
