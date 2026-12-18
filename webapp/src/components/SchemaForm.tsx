@@ -1,4 +1,5 @@
-import { InputSchema, InputSchemaProperty } from '../api/client';
+import { useQuery } from '@tanstack/react-query';
+import { api, InputSchema, InputSchemaProperty } from '../api/client';
 
 /**
  * Renders a plugin action's `inputSchema` (the JSON-Schema subset declared in
@@ -124,8 +125,10 @@ function Field({ name, prop, value, error, onValue }: FieldProps) {
       </label>
       {prop.description && <p className="mb-1 text-xs text-faint">{prop.description}</p>}
 
-      {/* enum → select (any type) */}
-      {prop.enum && prop.enum.length > 0 ? (
+      {/* dynamicOptions marker → live-fed picker (file-repo instances) */}
+      {prop.dynamicOptions === 'fileRepoProviders' ? (
+        <FileRepoProviderSelect id={id} value={value} onValue={onValue} prop={prop} />
+      ) : prop.enum && prop.enum.length > 0 ? (
         <select id={id} value={value === undefined || value === null ? '' : String(value)}
           onChange={(e) => onValue(e.target.value === '' ? undefined : coerce(prop, e.target.value))}
           className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
@@ -168,6 +171,57 @@ function Field({ name, prop, value, error, onValue }: FieldProps) {
       )}
       {error && <p className="mt-1 text-xs text-danger-fg">{error}</p>}
     </div>
+  );
+}
+
+/** Hint shown when no file-repo instances are registered (or the provider
+ * list can't be fetched): uploads fall back to the system default. */
+const FILE_REPO_EMPTY_HINT = 'No file-repo instances registered — the system default is used.';
+
+/** Same chassis as the enum select / text input below (SchemaForm keeps its
+ * class strings inline; this constant is shared by the dynamic picker). */
+const selectCls = 'w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring';
+
+/**
+ * Dynamic picker for `dynamicOptions: 'fileRepoProviders'` schema properties:
+ * lists the registered file-repo instances from GET /files/providers (shared
+ * react-query cache key `['repoFileProviders']` with Files.tsx/Backups.tsx).
+ * Offline providers render disabled (unless currently saved); an unlisted
+ * saved id renders as a stale extra option; `''` (system default) normalizes
+ * to `undefined` at the onChange boundary so validateSchema stays untouched.
+ */
+function FileRepoProviderSelect({ id, value, onValue, prop }: { id: string; value: unknown; onValue: (v: unknown) => void; prop: InputSchemaProperty }) {
+  const { data, isLoading, isError } = useQuery({ queryKey: ['repoFileProviders'], queryFn: api.repoFileProviders });
+  const providers = data?.providers ?? [];
+  const defaultProviderId = data?.defaultProviderId ?? null;
+  const current = value === undefined || value === null ? '' : String(value);
+
+  if (isLoading) {
+    return (
+      <select id={id} disabled className={selectCls}>
+        <option>Loading…</option>
+      </select>
+    );
+  }
+  if (isError || providers.length === 0) {
+    return <p className="text-xs text-faint">{FILE_REPO_EMPTY_HINT}</p>;
+  }
+
+  const listed = new Set(providers.map((p) => p.id));
+  const stale = current !== '' && !listed.has(current) ? current : null;
+
+  return (
+    <select id={id} value={current}
+      onChange={(e) => onValue(e.target.value === '' ? undefined : e.target.value)}
+      className={selectCls}>
+      <option value="">System default{defaultProviderId ? ' — default' : ''}</option>
+      {providers.map((p) => (
+        <option key={p.id} value={p.id} disabled={!p.online && current !== p.id}>
+          {p.name}{!p.online ? ' (offline)' : ''}
+        </option>
+      ))}
+      {stale && <option value={stale}>{stale} (not registered)</option>}
+    </select>
   );
 }
 
