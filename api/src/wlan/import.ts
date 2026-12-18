@@ -23,9 +23,9 @@
  * Logs carry counts/ids only — never payloads (repo rule: never log secrets).
  *
  * Storage note: wlanImports.drift stores the WlanDriftDiff shape from
- * wlan/types.ts per the Task 5 brief ruling (the schema's local
- * WlanDriftSummary alias stays untouched; the jsonb column accepts the
- * value via a localized cast — recorded as a deviation in the report).
+ * wlan/types.ts per the Task 5 brief ruling; the schema column is typed
+ * with that shape directly (the former count-shaped alias was a
+ * mislabel — corrected in the final review), so no bridging cast is needed.
  */
 
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm';
@@ -484,7 +484,7 @@ async function persistSuccess(
         assignments: snapshot.assignments.length,
       },
       snapshot: snapshot as unknown as WlanImportsInsert['snapshot'],
-      drift: drift as unknown as WlanImportsInsert['drift'],
+      drift,
       error: null,
     });
 

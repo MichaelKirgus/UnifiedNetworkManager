@@ -1,5 +1,6 @@
 import { pgTable, text, boolean, integer, bigint, doublePrecision, jsonb, timestamp, inet, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import type { WlanDriftDiff } from '../wlan/types';
 
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
@@ -3751,9 +3752,10 @@ export const wlanAssignments = pgTable(
   }
 );
 
-// Drift summary stored in wlan_imports.drift — per-kind object counts between
-// two consecutive snapshots, plus the total.
-type WlanDriftSummary = { added: number; removed: number; changed: number; total: number };
+// wlan_imports.drift stores the WlanDriftDiff shape (added[]/removed[]/
+// changed[] object arrays + total) from ../wlan/types — the drift engine's
+// output, stored as-is. (Task 5 brief ruling; the former count-shaped
+// WlanDriftSummary alias was a mislabel — corrected in the final review.)
 
 export const wlanImports = pgTable(
   'wlan_imports',
@@ -3770,8 +3772,10 @@ export const wlanImports = pgTable(
     // Full canonical payload of this import — the drift baseline that
     // consecutive snapshots are compared against.
     snapshot: jsonb('snapshot').$type<Record<string, unknown>>(),
-    // Drift vs. the previous snapshot: { added, removed, changed, total }.
-    drift: jsonb('drift').$type<WlanDriftSummary>(),
+    // Drift vs. the previous snapshot: WlanDriftDiff — added[]/removed[]
+    // (object identities), changed[] (field-level), total. First import
+    // (no baseline) lists everything under added.
+    drift: jsonb('drift').$type<WlanDriftDiff>(),
     // Error message for status 'failed'; NULL otherwise.
     error: text('error'),
   },
