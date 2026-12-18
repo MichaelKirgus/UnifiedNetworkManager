@@ -214,10 +214,10 @@ function FileRepoProviderSelect({ id, value, onValue, prop }: { id: string; valu
     <select id={id} value={current}
       onChange={(e) => onValue(e.target.value === '' ? undefined : e.target.value)}
       className={selectCls}>
-      <option value="">System default{defaultProviderId ? ' — default' : ''}</option>
+      <option value="">System default</option>
       {providers.map((p) => (
         <option key={p.id} value={p.id} disabled={!p.online && current !== p.id}>
-          {p.name}{!p.online ? ' (offline)' : ''}
+          {p.name}{!p.online ? ' (offline)' : ''}{p.id === defaultProviderId ? ' — default' : ''}
         </option>
       ))}
       {stale && <option value={stale}>{stale} (not registered)</option>}

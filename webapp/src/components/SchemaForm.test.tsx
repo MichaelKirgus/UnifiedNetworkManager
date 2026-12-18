@@ -56,17 +56,17 @@ describe('SchemaForm — dynamicOptions: fileRepoProviders', () => {
   it('renders a provider select with the system-default entry, offline providers disabled', async () => {
     apiMock.repoFileProviders.mockResolvedValue(providersFixture);
     renderForm(providerSchema);
-    await waitFor(() => expect(screen.getByText('Site A')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Site A — default')).toBeInTheDocument());
 
     const select = screen.getByRole('combobox') as HTMLSelectElement;
     const byId = (id: string) => Array.from(select.options).find((o) => o.value === id);
-    // first option is the system-default entry, labeled with "default"
+    // the '' option is the plain system-default entry (no conditional suffix)
     expect(select.options[0].value).toBe('');
-    expect(select.options[0].textContent).toBe('System default — default');
-    // the default provider itself renders enabled
-    expect(byId('p1')?.textContent).toBe('Site A');
+    expect(select.options[0].textContent).toBe('System default');
+    // the default provider's OWN option carries the "— default" marker
+    expect(byId('p1')?.textContent).toBe('Site A — default');
     expect(byId('p1')?.disabled).toBe(false);
-    // offline provider is rendered but DISABLED
+    // offline provider is rendered but DISABLED (no default marker — not the default)
     const p2 = byId('p2');
     expect(p2?.textContent).toBe('Site B (offline)');
     expect(p2?.disabled).toBe(true);
@@ -77,7 +77,7 @@ describe('SchemaForm — dynamicOptions: fileRepoProviders', () => {
     const { onChange } = renderForm(providerSchema, { providerId: 'p1' });
     // wait on data-dependent content first — the Loading… select is also a
     // combobox and would resolve the waitFor before the query lands
-    await waitFor(() => expect(screen.getByText('Site A')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Site A — default')).toBeInTheDocument());
     const select = screen.getByRole('combobox') as HTMLSelectElement;
     expect(select.value).toBe('p1');
 
@@ -88,7 +88,7 @@ describe('SchemaForm — dynamicOptions: fileRepoProviders', () => {
   it('pre-selects a stale (unregistered) value and shows it as an extra option', async () => {
     apiMock.repoFileProviders.mockResolvedValue(providersFixture);
     renderForm(providerSchema, { providerId: 'gone-99' });
-    await waitFor(() => expect(screen.getByText('Site A')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Site A — default')).toBeInTheDocument());
     const select = screen.getByRole('combobox') as HTMLSelectElement;
     expect(select.value).toBe('gone-99');
     const stale = Array.from(select.options).find((o) => o.value === 'gone-99');
