@@ -256,7 +256,7 @@ Pin these columns exactly (house style = `diagnosticRuns`: text ids, no FKs, jso
 **Consumes:** everything above. **Produces:** verification report; deploy ONLY with explicit owner authorization.
 
 - [ ] Full gates from the worktree: `cd api && npx jest && npx tsc --noEmit`; `cd webapp && npx vitest run && npx tsc --noEmit`; `cd plugins/lancom-lcos && npx jest && npx tsc --noEmit`; root `npm run validate:openapi` (exact script name); secret sweep: `grep -rniE 'passphrase|REDACTED-PSK' ` over all new/changed files returns only the intentional sanitizer assertions.
-- [ ] Live smoke (READ-ONLY against WLC01; requires owner authorization to deploy): prefer the dev stack (`unm-dev-stack` skill, agent-vm01) IF it can reach 10.25.0.20 — otherwise stage per `unm-release-prod` skill with owner sign-off. Run one import of WLC01; verify: row counts match `CAPTURE-NOTES.md`, first import reports drift `total: 0`… (first import = everything "added" vs no baseline — verify the summary renders sensibly), second import reports `total: 0` drift, UI tabs render, no passphrase material anywhere in DB rows or logs.
+- [ ] Live smoke (READ-ONLY against WLC01; requires owner authorization to deploy): prefer the dev stack (`unm-dev-stack` skill, agent-vm01) IF it can reach 10.25.0.20 — otherwise stage per `unm-release-prod` skill with owner sign-off. Run one import of WLC01; verify: row counts match `CAPTURE-NOTES.md`, first import = everything "added" vs no baseline (verify the summary renders sensibly — its total reflects the added-object count, not 0), second import reports `total: 0` drift, UI tabs render, no passphrase material anywhere in DB rows or logs.
 - [ ] Report results to the owner; commit/push only on explicit instruction (separate authorizations).
 
 ---
