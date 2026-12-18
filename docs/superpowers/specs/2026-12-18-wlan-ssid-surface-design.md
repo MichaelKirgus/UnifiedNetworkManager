@@ -221,6 +221,8 @@ question #1). Enterprise SSIDs bound to UNM RADIUS: enrollment flow = invite →
 - **Phase 2:** further vendor adapters (Q4) — candidates with existing plugins:
   Mikrotik CAPsMAN, OpenWrt/hostapd; later UniFi/Omada
 - **Phase 3:** mobileconfig generator on top of the registry (its own plan)
+- **Later scope (owner direction 2026-12-18):** UNM as "virtual WLC" — direct AP
+  reads/writes where no WLC runs (§14)
 
 ## 11. Decisions — ratified by owner 2026-12-18 (*"Start with the plan, looks good to me."*)
 
@@ -262,3 +264,25 @@ question #1). Enterprise SSIDs bound to UNM RADIUS: enrollment flow = invite →
   paths** for the WLC tables (WLAN-Management: logical networks, physical parameters,
   channel profiles, AP table, RADIUS profiles) are still captured read-only from the
   device during phase 0 — captures become test fixtures (§12).
+
+## 14. Future scope: UNM as "virtual WLC" (later scope — owner direction 2026-12-18)
+
+Today the WLC owns the WLAN config and UNM imports/reads/drifts it (§6 phase 0).
+**Later — or in environments where no WLC runs — UNM itself should be able to act as
+a "virtual WLC": read and write the WiFi networks (SSIDs) directly to the access
+points, with no controller in the loop.** (Owner, 2026-12-18: "this is for a later
+scope, not yet needed.")
+
+This is the explicit extension of adapter class #2 (§5) — **direct AP management**:
+standalone LANCOM LX Web-API actions already exist; OpenWrt/hostapd and Mikrotik
+CAPsMAN via existing plugins. The v1 non-goal "UNM terminating AP management
+protocols directly" (§1) stands for the controller-managed fleet; virtual-WLC mode
+is the intended exception for deployments without a controller.
+
+Implications when this scope is picked up (no phase-0 change):
+- SSID ownership must be able to move from the controller `deviceId` to APs / a
+  UNM-managed virtual-controller entity — the domain model (§4) must not assume a
+  controller exists.
+- The write path reuses the same adapter interface + permission/audit rails
+  (`wifi:write`, plan gating, 2FA where specified); verify-by-re-read applies.
+- Phase 0 (import + read-only + drift vs WLC01) is unchanged by this direction.
