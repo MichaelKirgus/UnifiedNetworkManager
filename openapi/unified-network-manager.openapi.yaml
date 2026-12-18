@@ -4544,7 +4544,7 @@ paths:
         - name: x-file-provider
           in: header
           required: false
-          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default.
+          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default; an unknown instance id is rejected with 400 (no silent fallback).
           schema: { type: string }
         - name: x-file-tags
           in: header
@@ -4583,9 +4583,14 @@ paths:
         state, plus `defaultProviderId` — the effective default repository for new
         uploads (system setting `fileRepoDefaultProviderId`, else env baseline,
         else auto-resolved; null = no provider available). Files are stored by a
-        plugin; the API keeps all metadata in Postgres. Requires permission
-        `files:read`. Feeds a multi-repo picker — uploads can target a specific
-        backend via the optional `x-file-provider` header on POST /files.
+        plugin; the API keeps all metadata in Postgres. Reachable by any
+        authenticated session (no files:read required): the webapp action-form
+        and rule-builder pickers render for plugins:read-level users, and the
+        payload is plugin-registration metadata only (id, name, endpoint, online
+        state, default — no file names, sizes or paths), the same visibility
+        class GET /plugins returns under plugins:read. Feeds a multi-repo picker
+        — uploads can target a specific backend via the optional
+        `x-file-provider` header on POST /files.
       responses:
         '200':
           description: File-repo backends (online first)
@@ -4609,7 +4614,7 @@ paths:
                     nullable: true
                     description: Effective default repository for new uploads (null = no provider available)
         '401':
-          description: Authentication required (requires files:read)
+          description: Authentication required
 
   /files/retention-policies:
     get:
