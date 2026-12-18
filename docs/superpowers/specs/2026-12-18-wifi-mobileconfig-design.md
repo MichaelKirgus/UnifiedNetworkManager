@@ -34,7 +34,13 @@ INTRANET_24GHZ + INTRANET_5GHZ_WPA2) collapse into **one** Wi-Fi payload.
 
 Per SSID group:
 
-- **`radiusProfile != null`** → 802.1X / EAP network.
+- **`security` indicates PSK** (Encryption-Profile mode `802.11i-WPA-PSK`) → **PSK** network →
+  `EncryptionType` + `Password` (from the SSID's bound plugin secret). **PSK security wins over a
+  non-null `radiusProfile`** — the WLC01 capture shows the fleet's WPA2-PSK networks
+  (KirgusNET_Printing/IoT/Streaming) carry an inert `RADIUS-Profile` entry, and LCOS consults
+  RADIUS only for 802.1X networks, so keying on `radiusProfile != null` would enroll them as
+  broken PEAP profiles (pinned by Task 2's fixture-derived tests).
+- **else `radiusProfile != null`** → 802.1X / EAP network.
   - radiusProfile is **UNM's own RADIUS** → **EAP-TLS** (identity + anchors + trusted names).
     UNM knows its own RADIUS config (EAP-TLS via `renderEapConf()`); the radiusProfile-name →
     UNM-RADIUS mapping is the `isUnmRadiusProfile()` helper (plan Task 2): UNM's own RADIUS (e.g.
@@ -42,10 +48,7 @@ Per SSID group:
   - radiusProfile is **external** → **EAP-PEAP** (the KIRGUSNET default) or an
     operator-chosen method; credentials come from the bound plugin secret (embedded when bound,
     else prompt-at-join).
-- **`radiusProfile == null`**:
-  - `security` / Encryption-Profile mode indicates PSK (e.g. `802.11i-WPA-PSK`) → **PSK**
-    network → `EncryptionType` + `Password` (from the SSID's bound plugin secret).
-  - otherwise → **open** → `EncryptionType None`.
+- **else** (no PSK security, no radiusProfile) → **open** → `EncryptionType None`.
 - **EncryptionType** (WPA2/WPA3/Any) from `wpaVersions`/`security`; iOS 16+ semantics
   (`WPA2` joins WPA2-or-WPA3; `WPA3` = WPA3-only). The exact `security`/`wpaVersions`
   vocabulary is pinned from the committed fixtures at implementation time.
