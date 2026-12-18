@@ -175,17 +175,17 @@ git commit -m "feat(api): plugin file uploads can target a file-repo instance; e
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `cd webapp && npx jest src/components/SchemaForm.test.tsx`
+Run: `cd webapp && npx vitest run src/components/SchemaForm.test.tsx`
 Expected: FAIL (marker ignored — renders a text input).
 
 - [ ] **Step 3: Implement**
   - `client.ts`: add `dynamicOptions?: 'fileRepoProviders';` to `InputSchemaProperty`.
-  - `SchemaForm.tsx`: in `Field`, before the `prop.enum` branch: when `prop.dynamicOptions === 'fileRepoProviders'`, render a `<FileRepoProviderSelect value={value} onValue={onValue} prop={prop} />` — a small component in the same file: `useQuery({ queryKey: ['repoFileProviders'], queryFn: api.repoFileProviders })`; loading → disabled select "Loading…"; error or empty list → the disabled hint text; otherwise options: `''` → `System default${defaultProviderId ? ' — default' : ''}` (selected when value is undefined/null/''; onChange `''` → `undefined`), then each provider `{p.name}{!p.online ? ' (offline)' : ''}` with `disabled={!p.online && value !== p.id}` (keep a currently-saved offline value visible but marked), then any value not in the list (stale id) as an extra option labeled `<id> (not registered)`. Reuse the existing select/input className constants from SchemaForm.
+  - `SchemaForm.tsx`: in `Field`, before the `prop.enum` branch: when `prop.dynamicOptions === 'fileRepoProviders'`, render a `<FileRepoProviderSelect value={value} onValue={onValue} prop={prop} />` — a small component in the same file: `useQuery({ queryKey: ['repoFileProviders'], queryFn: api.repoFileProviders })`; loading → disabled select "Loading…"; error or empty list → the disabled hint text; otherwise options: `''` → `System default` (selected when value is undefined/null/''; onChange `''` → `undefined`), then each provider `{p.name}{!p.online ? ' (offline)' : ''}{p.id === defaultProviderId ? ' — default' : ''}` (the "— default" marker sits on the DEFAULT PROVIDER'S OWN option, same format as the Files.tsx upload picker) with `disabled={!p.online && value !== p.id}` (keep a currently-saved offline value visible but marked), then any value not in the list (stale id) as an extra option labeled `<id> (not registered)`. Reuse the existing select/input className constants from SchemaForm.
   - Do NOT touch `validateSchema` — `providerId` is a plain optional string; `''` is normalized to `undefined` at the onChange boundary.
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `cd webapp && npx jest src/components/SchemaForm.test.tsx && npm run build`
+Run: `cd webapp && npx vitest run src/components/SchemaForm.test.tsx && npm run build`
 Expected: PASS; webapp typechecks.
 
 - [ ] **Step 5: Commit**
@@ -309,7 +309,7 @@ git commit -m "feat(lancom-lx): firmware fleet-cache + rollback backup can targe
 
 - [ ] **Step 2: Run to verify fail**
 
-Run: `cd api && npx jest src/automations` (or the new test file) ; `cd webapp && npx jest RuleBuilderDialog`
+Run: `cd api && npx jest src/automations` (or the new test file) ; `cd webapp && npx vitest run RuleBuilderDialog`
 Expected: new cases FAIL.
 
 - [ ] **Step 3: Implement**
@@ -321,7 +321,7 @@ Expected: new cases FAIL.
 
 - [ ] **Step 4: Run tests to verify pass**
 
-Run: `cd api && npx jest src/automations && npx jest` ; `cd webapp && npx jest`
+Run: `cd api && npx jest src/automations && npx jest` ; `cd webapp && npx vitest run`
 Expected: PASS; full suites green.
 
 - [ ] **Step 5: Commit**
@@ -360,7 +360,7 @@ git commit -m "docs: file-repo instance selection contract for actions and autom
 
 - [ ] `cd packages/plugin-sdk && npm test && npm run build`
 - [ ] `cd api && npx jest` (full suite)
-- [ ] `cd webapp && npx jest && npm run build`
+- [ ] `cd webapp && npx vitest run && npm run build`
 - [ ] Each touched plugin: `npx jest && npm run build`
 - [ ] Repo-wide `make test` (ip-math + contract kit + api + webapp — note: does NOT run per-plugin jest; that's covered above)
 - [ ] Dev-stack deploy check (skill `unm-dev-stack`): register two file-repo instances (`PLUGIN_INSTANCE_ID` site-a/site-b), run one `config.backup.download` per instance via the action dialog, confirm `repo_files.providerId` differs per run and the Files page shows both; run the `daily-config-backup` automation once with an instance picked in the rule builder; confirm an automation internal backup with `destination=repo` lands with `source='repo'`.

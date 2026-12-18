@@ -245,12 +245,101 @@ only the copies picked above do.
 | `TtlCache<V>` (`{isFresh?, maxSize?}`) | TTL cache with a quality gate + oldest-first eviction. Pair it with a plain `Map` "lastKnown" fallback to serve stale data on blips instead of flapping health. |
 | `createApiClient()` / `isNotFound(err)` | Axios bootstrap for plugins that call BACK into the API's internal `/plugin/*` routes (basic-auth, secrets-provider). Reads `UNM_API_URL` + `PLUGIN_API_KEY`. |
 | `createFileRepoClient()` → `{list,getMeta,get,getStream,upload,remove,recordUse}` | The ONE client for UNM's central file repository (`/plugin/files/*`). Use it to store files you download on a device's behalf (config backups, firmware) or fetch repo files to push onto a device via your native transport. Never touch the repo volume directly — the API brokers everything. |
+| `FILE_REPO_PROVIDER_INPUT` | The shared input-schema fragment for repo-WRITING actions: embed it as the action's `providerId` property (`providerId: { ...FILE_REPO_PROVIDER_INPUT }` — SPREAD the fragment, never mutate/share the reference). Its `dynamicOptions: 'fileRepoProviders'` marker makes the webapp render a live picker of registered file-repo instances (`GET /files/providers`) instead of a text box; `''`/absent = the system default. See §3a. |
 | `configBackupFileName({device?, host?, ext?})` | The shared naming convention for config backups stored in the file repo: `<device>__config-backup-<YYYYMMDD-HHMMSS>.<ext>` (UTC). Use it so every vendor's backups follow one pattern on the Files page. Pair with `createFileRepoClient().upload(data, {name, category:'config-backup'})` and return `details.repoFileId`; restore actions should accept a `repoFileId` input (fetch via `get()`) in addition to legacy base64. |
 | `createPluginLogger(identity)` | Structured log shipping to the API (`POST /plugin/logs`). Fire-and-forget batching with drop-on-failure — see §9 Logging. Its queue depth is automatically exposed in `GET /metrics`. |
 | `createNotifier(identity)` | Notification-center pushes to the API (`POST /plugin/notifications`) — appliance-level events like vendor alerts. See §10 Notifications. |
 | `createSelfMetrics(opts?)` → `{trackMiddleware, handler, collect}` | The self-metrics collector behind the auto-mounted `GET /metrics` (CPU%, memory, event-loop lag, poll stats). Only needed if you build a server by hand instead of using `createPluginServer` — see §11. |
 | `requirePluginKey` | Middleware authenticating the calling API via `x-plugin-api-key` (skipped when unset = dev mode). |
 | Contract types | `Health`, `MetricDescriptor`, `PluginOptionDescriptor`, `DeviceModelEntry`, `CredentialSlotDescriptor`, `SecretField/SecretType`, `RiskLevel`, `InputSchema(Property)`, `CatalogEntry`, `ProvisionRequest`, `PlanStep`, `Plan`, `PlanDevice<C>`, `PlanRequest<C>`, `StepCredentials`, `MonitoringRequestBody/ResponseBody`, `ConfigRequestBody/ResponseBody`. |
+
+### 3a. File-repo instance selection (the `providerId` contract)
+
+The central file repository can be backed by MULTIPLE file-repo plugin
+instances — every plugin advertising the `fileRepo` capability is one instance
+with its own volume. Every action that WRITES to the repo therefore exposes an
+optional `providerId` input so the operator can pick which instance holds the
+bytes. The contract has three parts:
+
+**1. Declare the input.** Repo-writing actions embed the shared SDK fragment
+as their `providerId` property:
+
+```ts
+providerId: { ...FILE_REPO_PROVIDER_INPUT },
+```
+
+SPREAD it — the fragment is a shared object; mutating it leaks into every
+other action. Its `dynamicOptions: 'fileRepoProviders'` marker makes the
+webapp render a live picker of registered instances (names + online state from
+`GET /files/providers`) instead of a plain text box. Empty/absent = the system
+default.
+
+**2. Pass it through.** Normalize it the house way (trim; blank → absent) and
+hand it to the repo client's upload meta:
+
+```ts
+const entry = await fileRepo().upload(data, { name, category: 'config-backup', providerId });
+```
+
+The SDK sends `providerId` as the `x-file-provider` header ONLY when non-empty
+— no selection means no header at all, and the API falls back to today's
+default resolution chain (`resolveFileRepoProvider` in
+`api/src/fileRepoBroker.ts`: the `fileRepoDefaultProviderId` system setting
+(⊕ `FILE_REPO_PLUGIN_ID` env baseline) → the reserved built-in provider → any
+registered instance — each stage only when ONLINE → nothing available = the
+api-local volume).
+
+**3. Honor the failure semantics (locked).** The API's `addRepoFile`
+(`api/src/fileRepo.ts`) treats an explicit selection strictly:
+
+- **Explicit id that is not a registered file-repo plugin** → hard **400**
+  (`File repo instance "<id>" is not registered as a file-repo plugin`) —
+  never a silent fallback to the default/local repo. The caller asked for a
+  specific repo; quietly storing the bytes elsewhere would misplace them.
+- **Explicit id that IS registered but offline** → not a 400: the upload
+  proceeds down the provider path and fails there with the provider's own
+  error. Surface it as a clear upload failure.
+- **Identical content already stored (in ANY repo)** → the global sha256
+  dedupe wins: the existing row is returned (`deduplicated: true`) carrying
+  the `providerId` of the instance that ACTUALLY hosts the bytes. Selection
+  applies to NEW content — always report the real hosting instance
+  (`details.repoProviderId = entry.providerId ?? null`; `FileRepoEntry.providerId`
+  is `string | null`, null = api-local volume).
+
+**An explicit selection must never degrade to success-with-warning.** The
+seven vendor plugins' config-backup actions encode this — five are
+`config.backup.download` (opnsense, e.g.
+`plugins/opnsense/src/actions/configBackup.ts`; ix-truenas, lancom-lcos,
+lancom-lx, mikrotik-routeros) and two carry vendor-specific ids:
+`shelly.config.backup` (`plugins/shelly/src/actions.ts`) and
+`swos.backup.download` (`plugins/mikrotik-swos/src/actions/registry.ts`).
+When the upload fails WITH an explicit `providerId`, return
+`{ success: false, error: 'Could not store the backup in file-repo instance "<id>": …' }`.
+With no selection the repo is a convenience — six of the seven keep today's
+behavior on a failed store (success + a `warning` in `details` + the
+`backupBase64` fallback so the bytes are still available). **Exception:**
+shelly returns `success: false` with a detailed error and NO base64 fallback,
+because its config holds WiFi/MQTT credentials that must not land in the step
+result (`plugins/shelly/src/actions.ts:251-266`) — never base64 a
+credential-bearing config into results just to preserve the warning pattern.
+
+**Reads need no selector.** Bytes are read back by routing through the stored
+`repo_files.providerId` (`openRepoFile` in `api/src/fileRepo.ts`): rows with a
+`providerId` stream from that instance, `null` rows read from the legacy
+api-local volume. Restore/ISO/firmware-CONSUMPTION actions take a `repoFileId`
+and auto-route — never add a provider picker to a read-side action.
+
+**The best-effort-cache exception (`firmware.update` pattern).** When the repo
+write is a CACHE beside a primary operation (lancom-lx's firmware fleet cache,
+`plugins/lancom-lx/src/actions.ts`), the cache store must never fail the
+primary operation. Report the cache outcome separately instead:
+`details.repoProviderId` = the instance actually hosting the cached row
+(null = the default path stored it on the api-local volume), and
+`details.repoStoreWarning` = a rejection notice (only set when an explicit
+`providerId` was given). Plans that auto-prepend a `config.backup.download`
+rollback step inherit the action's `providerId` into the rollback step's input
+(`plugins/lancom-lx/src/plan.ts`), so the rollback lands in the same instance
+the user picked — the builder adds no fallback.
 
 ---
 

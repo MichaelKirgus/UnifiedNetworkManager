@@ -4570,7 +4570,7 @@ paths:
                     $ref: '#/components/schemas/RepoFileEntry'
                   deduplicated: { type: boolean }
         '400':
-          description: Missing x-file-name header or JSON body sent instead of octet-stream
+          description: Missing x-file-name header, JSON body sent instead of octet-stream, or an `x-file-provider` naming an id that is not a registered file-repo plugin (hard 400 — no silent fallback)
         '401':
           description: Authentication required (requires files:write)
 
