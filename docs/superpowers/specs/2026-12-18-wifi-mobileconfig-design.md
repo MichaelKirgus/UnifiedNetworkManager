@@ -14,10 +14,11 @@ Wi-Fi settings for **all common network types**, sourced from the SSID registry:
 1. **EAP-TLS** — client identity (PKCS#12 from the CA enrollment pipeline) + trust anchor +
    trusted server names. Fully automated (UNM issues the client cert). Target: the KirgusNET
    family (RADIUS_UNM_HQ, UNM's own RADIUS).
-2. **EAP-PEAP** — enterprise PEAP/MSCHAPv2. Credentials: prompt-at-join (default) or
-   embedded. Target: KIRGUSNET (external RADIUS).
-3. **PSK (WPA2/WPA3-Personal)** — pre-shared key. UNM does **not** store the PSK (the device
-   masks it), so the **operator supplies the key at generation time**.
+2. **EAP-PEAP** — enterprise PEAP/MSCHAPv2. Credentials stored via the plugin secrets system
+   (embedded in the profile when bound, otherwise prompt-at-join). Target: KIRGUSNET (external RADIUS).
+3. **PSK (WPA2/WPA3-Personal)** — pre-shared key. The WLC masks the PSK (devices never expose
+   it), so UNM stores it as an **operator-created secret via the plugin secrets system**, bound to
+   the SSID and resolved server-side at generation.
 4. **Open** — no encryption (rare).
 
 The device connects automatically after install — no manual certificate import, no per-network
@@ -36,12 +37,14 @@ Per SSID group:
 - **`radiusProfile != null`** → 802.1X / EAP network.
   - radiusProfile is **UNM's own RADIUS** → **EAP-TLS** (identity + anchors + trusted names).
     UNM knows its own RADIUS config (EAP-TLS via `renderEapConf()`); the radiusProfile-name →
-    UNM-RADIUS mapping is configurable (or assume the single UNM RADIUS).
+    UNM-RADIUS mapping is the `isUnmRadiusProfile()` helper (plan Task 2): UNM's own RADIUS (e.g.
+    `RADIUS_UNM_HQ`) → EAP-TLS; external/unknown → EAP-PEAP (safe default).
   - radiusProfile is **external** → **EAP-PEAP** (the KIRGUSNET default) or an
-    operator-chosen method; credentials prompt-at-join (default) or embedded.
+    operator-chosen method; credentials come from the bound plugin secret (embedded when bound,
+    else prompt-at-join).
 - **`radiusProfile == null`**:
   - `security` / Encryption-Profile mode indicates PSK (e.g. `802.11i-WPA-PSK`) → **PSK**
-    network → `EncryptionType` + `Password` (operator-supplied).
+    network → `EncryptionType` + `Password` (from the SSID's bound plugin secret).
   - otherwise → **open** → `EncryptionType None`.
 - **EncryptionType** (WPA2/WPA3/Any) from `wpaVersions`/`security`; iOS 16+ semantics
   (`WPA2` joins WPA2-or-WPA3; `WPA3` = WPA3-only). The exact `security`/`wpaVersions`
@@ -77,7 +80,7 @@ One `Configuration` payload whose `PayloadContent` is an array of:
    `multiple: true`):
    - `SSID_STR` (= registry `rawName`), `HIDDEN_NETWORK` (bool), `AutoJoin` (bool)
    - `EncryptionType`: `None` / `WPA2` / `WPA3` / `Any` (iOS 16+ semantics)
-   - For **PSK**: `Password` (operator-supplied PSK — in the clear inside the profile)
+   - For **PSK**: `Password` (the SSID's bound plugin secret — in the clear inside the profile)
    - For **EAP**: `EAPClientConfiguration` dict (+ `PayloadCertificateUUID` for TLS):
      - `AcceptEAPTypes`: `[13]` (EAP-TLS) or `[25]` (PEAPv0/v1)
      - `TLSTrustedServerNames: [<radius server CNs>]` (wildcards OK) — from UNM's RADIUS
@@ -98,15 +101,13 @@ One `Configuration` payload whose `PayloadContent` is an array of:
 UUIDs must be stable per (cert serial, SSID) so re-issuing a profile for the same device
 *updates* the existing payloads instead of stacking duplicates.
 
-## PSK secret handling (new — key constraint)
+## PSK / PEAP secret handling (owner decision 2026-12-18: plugin secrets system)
 
-- UNM **never stores the PSK**: the device masks `Key` as `*` (CAPTURE-NOTES:161-167) and the
-  mapper strips every `pass/psk/secret/key` vendor field (`SECRET_WORDS`, `lancomMapper.ts:95`).
-- Therefore a PSK profile requires the **operator to supply the PSK at generation time** (UI
-  form field). v1: one-shot (not stored — least secret surface); optional: stored encrypted in
-  `keyVault` (AES-256-GCM) for regeneration.
-- The PSK is embedded in the profile in the clear (same as the P12 password) → same security
-  rails.
+- UNM **never ingests the PSK from the WLC**: the device masks `Key` as `*` (CAPTURE-NOTES:161-167) and the mapper strips every `pass/psk/secret/key` vendor field (`SECRET_WORDS`, `lancomMapper.ts:95`).
+- PSK (and PEAP username/password) are stored as **secrets via the existing plugin secrets system** (`POST /secrets`; the secrets-provider plugin owns the crypto). The operator creates them; they are **never auto-filled** and never sent in a GET query string. Existing secret types are reused (`usernamePassword` for PEAP; a single-field/password type for PSK) — the provider plugin is **not** modified.
+- The SSID→secret binding is a new `wlanSsidCredentials` table (`ssidKey` → `secretId` + `credentialType`), following the RADIUS-NAS `secretId` pattern (validated at write → 404 if the secret is absent; unbound = unconfigured; decrypted only at use time).
+- The generator resolves bound secrets **server-side** via `getSecretFresh(id)`. Secrets **never ride in request bodies, URLs, or logs** — generation is a POST carrying only the selected SSID `rawName`s.
+- The PSK / PEAP secret is embedded in the profile in the clear (same as the P12 password) → same security rails (permission gate, audit, attachment disposition, no content logging).
 
 ## Security properties (must hold)
 
@@ -118,8 +119,9 @@ UUIDs must be stable per (cert serial, SSID) so re-issuing a profile for the sam
   OS rejects modern P12 ciphers.
 - EAP-TLS server-side: P-384 client certs require the FreeRADIUS `ecdh_curve = ""` policy
   (already pinned in `renderEapConf()`); profile TLS bounds must not undercut it.
-- PSK / PEAP credentials: never logged; PSK not persisted unless explicitly vault-stored;
-  PEAP credentials default to prompt (not embedded).
+- PSK / PEAP credentials: never logged; stored ONLY in the plugin secrets system (encrypted
+  there, never plaintext in a UNM table); PEAP embedded only when a secret is bound (else
+  prompt-at-join).
 - Re-issue/rotation: new cert → new profile; old profile's identity becomes invalid at
   revocation (CRL/OCSP path unchanged).
 
@@ -132,13 +134,17 @@ UUIDs must be stable per (cert serial, SSID) so re-issuing a profile for the sam
    - Output: plist XML (hand-rolled or minimal dep — decide at implementation;
      `python -c "import plistlib"`-equivalent validation in tests).
    - Optional SMIME signing of the profile — **v2**, not v1.
-2. **Route**: `GET /ca/wifi-certs/:serial/mobileconfig` (+ invite-portal variant). Permission:
-   reuse/extend the wifi-certs download permission set; dedicated audit event.
-   `Content-Disposition: attachment`, no caching. PSK/PEAP secrets arrive in the request body
-   (never in the URL or logs).
+2. **Routes**: `POST /ca/wifi-certs/:serial/mobileconfig` (generation; the body carries only the
+   selected SSID `rawName`s — **no secrets**) + `GET /wlan/mobileconfig-options` (discovery: each
+   discovered SSID with its detected type + whether a credential is bound). Permissions:
+   `ca:manage` for generation (same gate as the P12 download) + `wifi:read` for options;
+   dedicated audit event. `Content-Disposition: attachment`, no caching. PSK/PEAP secrets are
+   resolved **server-side** from `wlanSsidCredentials` bindings — never in a request body, URL, or log.
 3. **Webapp**: "Enrollment profile (.mobileconfig)" button next to the existing P12 download;
-   a dialog lists discovered SSIDs (from the registry) with their detected type; the operator
-   confirms the selection and enters any PSK/PEAP secrets.
+   a dialog lists discovered SSIDs (from the registry) with their detected type **and whether a
+   credential is bound**; the operator confirms the selection. PSK/PEAP secrets are created
+   beforehand in the Secrets UI (the dialog shows the bound-credential state + a link to create
+   one) — they are **not typed into this dialog**.
 4. **Distribution reality** (set expectations in UI/docs): iOS/iPadOS installs a
    `.mobileconfig` via email/AirDrop/FileSharing/Settings download → user taps Install, or via
    MDM/Apple Configurator for true zero-touch. v1 = assisted enrollment per device.
@@ -150,12 +156,14 @@ UUIDs must be stable per (cert serial, SSID) so re-issuing a profile for the sam
 2. ~~Multiple SSIDs per profile~~ → **Yes** (array of Wi-Fi payloads; `multiple: true`).
 3. Profile signing (SMIME) — v2.
 4. Android equivalent (EAP-SIM/enterprise Wi-Fi config) — explicitly out of scope for v1.
-5. **PSK storage**: v1 one-shot (operator types it each time) vs vault-stored encrypted?
-   Recommend one-shot for v1.
-6. **PEAP credentials**: prompt-at-join (default, recommended) vs embedded per-user?
-7. **radiusProfile → UNM-RADIUS mapping**: how does the generator know which RADIUS profiles
-   are UNM's own (→ EAP-TLS auto) vs external (→ PEAP)? A configurable list, or
-   operator-confirmed at generation time?
+5. ~~PSK storage~~ → **Resolved: plugin secrets system** (owner decision 2026-12-18): the PSK is
+   stored via `POST /secrets`, bound through `wlanSsidCredentials`, resolved server-side at
+   generation. Not one-shot, not keyVault.
+6. ~~PEAP credentials~~ → **Resolved**: stored via the plugin secrets system (`usernamePassword`
+   type); embedded in the profile when a secret is bound, prompt-at-join when not.
+7. ~~radiusProfile → UNM-RADIUS mapping~~ → **Resolved (plan Task 2)**: an `isUnmRadiusProfile()`
+   helper — UNM's own RADIUS (e.g. `RADIUS_UNM_HQ`) → EAP-TLS; external/unknown → EAP-PEAP (safe
+   default); the mapping decision is documented in code and pinned with a test.
 
 ## Test pins (for when this is implemented)
 
@@ -163,8 +171,8 @@ UUIDs must be stable per (cert serial, SSID) so re-issuing a profile for the sam
   (`PayloadCertificateUUID` ↔ identity payload; `PayloadCertificateAnchorUUID` ↔ CA payloads).
 - Network-type detection: each type (TLS / PEAP / PSK / open) produces the correct payload
   shape from fixture SSID rows.
-- PSK: the generated profile carries the operator-supplied `Password`; the UNM DB and logs
-  never contain the PSK.
+- PSK: the generated profile carries the bound secret's resolved `Password`; the plaintext PSK
+  never appears in UNM wlan tables or logs (it lives only encrypted in the secrets store).
 - Round-trip: generated P12 (from vault) imports into a test keystore/OpenSSL and the embedded
   cert matches the DB row.
 - Route authz: missing permission → 401/403; successful download writes an audit row; secrets
