@@ -244,6 +244,29 @@ describe('WiFi page — Managed WLAN tab', () => {
     await waitFor(() => expect(apiMock.wlanImport).toHaveBeenCalledWith({ deviceId: 'dev-lc1' }));
   });
 
+  it('renders the import mutation error (route 409 text) when wlanImport rejects', async () => {
+    permState.perms.add('wifi:write');
+    // The exact rejection the POST /wlan/import route produces for a concurrent
+    // import (api/src/routes/wlan.ts 409); apiFetch rejects with an ApiError
+    // whose .message carries the route's sanitized body.error text.
+    apiMock.wlanImport.mockRejectedValue(
+      new Error('A WLAN import for this device is already in flight'),
+    );
+    renderPage();
+    await switchToManaged();
+
+    const button = await screen.findByRole('button', { name: /Import from controller/ });
+    const user = userEvent.setup();
+    await user.click(button);
+
+    // The error banner renders the ApiError message...
+    expect(
+      await screen.findByText('Import failed — A WLAN import for this device is already in flight'),
+    ).toBeInTheDocument();
+    // ...and the button re-enables (mutation no longer pending) so the user can retry.
+    await waitFor(() => expect(button).toBeEnabled());
+  });
+
   it('renders the empty state when nothing has been imported', async () => {
     apiMock.wlanOverview.mockResolvedValue(EMPTY_OVERVIEW);
     apiMock.wlanImports.mockResolvedValue([]);

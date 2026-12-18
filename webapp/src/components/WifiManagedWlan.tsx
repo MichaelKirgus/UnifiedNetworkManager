@@ -298,6 +298,16 @@ export default function WifiManagedWlan({ deviceId, devices, onDeviceChange }: W
         </div>
       ))}
 
+      {/* Import HTTP-error notice — the route's 409 (concurrent import) or a
+          network failure rejects the mutation; react-query v5 clears `data`
+          on error, so this and the resolved-summary banner above never show
+          together. The ApiError message carries the route's sanitized text. */}
+      {importMutation.isError && (
+        <div className={bannerDangerCls}>
+          <span>Import failed — {(importMutation.error as Error).message}</span>
+        </div>
+      )}
+
       {overviewQuery.isError && (
         <p className="text-sm text-danger-fg">Failed to load WLAN overview: {(overviewQuery.error as Error).message}</p>
       )}
