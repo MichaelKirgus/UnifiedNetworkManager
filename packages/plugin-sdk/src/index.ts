@@ -52,7 +52,7 @@ export { createApiClient, isNotFound, webFetchViaApi } from './apiClient';
 export type { ApiClientOptions, WebFetchViaApiOptions, WebFetchViaApiResult } from './apiClient';
 // Central file repository client (capability 'fileRepo'): the ONE implementation of
 // the API's /plugin/files/* contract — list/get/upload/remove/recordUse. See fileRepo.ts.
-export { createFileRepoClient } from './fileRepo';
+export { createFileRepoClient, FILE_REPO_PROVIDER_INPUT } from './fileRepo';
 export type { FileRepoEntry, FileRepoClient, FileRepoClientOptions } from './fileRepo';
 // Shared config-backup naming convention (all vendors store backups in the same
 // <device>__config-backup-<UTC-timestamp>.<ext> pattern). See configBackup.ts.
