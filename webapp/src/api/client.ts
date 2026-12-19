@@ -113,6 +113,9 @@ export interface AuthFlow {
   flow: string;
   /** True when the active provider supports passkey (WebAuthn) step-2. */
   supportsPasskey?: boolean;
+  /** True when the `passkeyLoginEnabled` setting makes passkey the PRIMARY
+   *  sign-in method: usernameless assertion first, password form as fallback. */
+  passkeyLogin?: boolean;
   /** Instance display name (global `instanceName` setting) for the window title. */
   instanceName?: string;
 }
@@ -5336,6 +5339,15 @@ export const api = {
     apiFetch<WebauthnAssertionOptions>(`/auth/webauthn/assertion-options?challengeToken=${encodeURIComponent(challengeToken)}`),
   verifyWebauthn: (body: { challengeToken: string; response: unknown; nonce: string }) =>
     apiFetch<VerifyResponse>('/auth/webauthn/verify', { method: 'POST', body: JSON.stringify(body) }),
+  // Usernameless passkey PRIMARY login (passkeyLoginEnabled setting): fetch
+  // discovery options, then verify the assertion. Verify resolves the session
+  // shape OR the 2FA arm ({ challengeToken, twoFactorRequired }) when the
+  // user's credential policy requires TOTP — discriminate with
+  // `'twoFactorRequired' in res`.
+  passkeyLoginOptions: () =>
+    apiFetch<{ options: Record<string, unknown>; nonce: string }>('/auth/passkey/login/options', { method: 'POST' }),
+  passkeyLoginVerify: (body: { response: Record<string, unknown>; nonce: string }) =>
+    apiFetch<VerifyResponse | LoginResponse>('/auth/passkey/login/verify', { method: 'POST', body: JSON.stringify(body) }),
   /** The caller's own profile (no users:read needed). */
   me: () => apiFetch<User & { effectivePermissions: string[]; deviceAccessUnrestricted?: boolean; instanceName?: string; /** Rows-per-page choices for server-paginated tables (global `tablePageSizeOptions` setting). */ tablePageSizeOptions?: number[] }>('/auth/me'),
   /** Server-computed session expiry + warning lead time (top-bar countdown chip). */
