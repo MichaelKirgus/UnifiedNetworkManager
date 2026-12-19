@@ -43,6 +43,14 @@ export async function verifyAssertion(params: {
   response: unknown; // PublicKeyCredentialAuthenticationResponse from the browser
   expectedChallenge: string; // the nonce bound to the challenge entry
   credential: WebauthnCredentialRecord;
+  /**
+   * Hard-require the UV flag on the assertion. Default false — the 2FA
+   * flows (step-2/revalidate/extend) stack the passkey on top of another
+   * proven factor, so UV is discouraged there. The usernameless passkey-login
+   * flow sets this true: the passkey assertion IS the credential, so its
+   * user-verification result must be trustworthy on its own.
+   */
+  requireUserVerification?: boolean;
 }): Promise<VerifiedAssertion> {
   const cfg = getConfig();
 
@@ -56,9 +64,10 @@ export async function verifyAssertion(params: {
       publicKey: Buffer.from(params.credential.publicKey, 'base64'),
       counter: params.credential.counter,
     },
-    // UV is discouraged in the options (2FA step on top of the password) —
-    // don't hard-require it; user presence is still enforced by WebAuthn.
-    requireUserVerification: false,
+    // Default: UV is discouraged in the options (2FA step on top of the
+    // password) — don't hard-require it; user presence is still enforced by
+    // WebAuthn. The usernameless login flow opts in via the parameter.
+    requireUserVerification: params.requireUserVerification ?? false,
   });
 
   if (!verified.authenticationInfo || !verified.authenticationInfo.newCounter) {
