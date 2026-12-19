@@ -82,6 +82,18 @@ export const INTENT_FIREWALL_RULE_DELETE = 'firewall.rule.delete' as const;
 /** Apply staged firewall changes (OPNsense); immediate vendors treat it as a no-op (or don't advertise it). */
 export const INTENT_FIREWALL_APPLY = 'firewall.apply' as const;
 
+// ---------------------------------------------------------------------------
+// LLM gateways — LiteLLM (phase 1: deployment toggle + connection test)
+// ---------------------------------------------------------------------------
+/**
+ * Canonical id for enabling/disabling an existing LLM deployment (block/unblock).
+ * LiteLLM maps this to POST /model/block | /model/unblock — the deployment is
+ * removed from router selection; it does NOT mark the backend unreachable.
+ */
+export const INTENT_LLM_DEPLOYMENT_TOGGLE = 'llm.deployment.toggle' as const;
+/** Canonical id for a proxy-originated backend connectivity test (POST /health/test_connection). */
+export const INTENT_LLM_TEST_CONNECTION = 'llm.test_connection' as const;
+
 /** All canonical intent ids, in rollout order. */
 export const CANONICAL_INTENTS: readonly string[] = [
   INTENT_NETWORK_CREATE,
@@ -95,6 +107,8 @@ export const CANONICAL_INTENTS: readonly string[] = [
   INTENT_FIREWALL_RULE_TOGGLE,
   INTENT_FIREWALL_RULE_DELETE,
   INTENT_FIREWALL_APPLY,
+  INTENT_LLM_DEPLOYMENT_TOGGLE,
+  INTENT_LLM_TEST_CONNECTION,
 ];
 
 // ---------------------------------------------------------------------------
@@ -486,6 +500,21 @@ export const FIREWALL_RULE_DELETE_SCHEMA: InputSchema = {
 /** Canonical input schema for `firewall.apply` (activate staged changes; immediate vendors ignore it). */
 export const FIREWALL_APPLY_SCHEMA: InputSchema = {};
 
+// ---------------------------------------------------------------------------
+// LLM gateways — LiteLLM (phase 1: deployment toggle + connection test)
+// (intent ids are declared with the other canonical ids above)
+// ---------------------------------------------------------------------------
+/** Canonical input schema for `llm.deployment.toggle`. */
+export const LLM_DEPLOYMENT_TOGGLE_SCHEMA: InputSchema = {
+  vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'Deployment identity from the read model (LiteLLM model_info.id)' },
+  enabled: { type: 'boolean', required: true, description: 'New enabled state (false = block, true = unblock)' },
+};
+
+/** Canonical input schema for `llm.test_connection`. */
+export const LLM_TEST_CONNECTION_SCHEMA: InputSchema = {
+  model: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'LiteLLM model/deployment name to probe from the proxy' },
+};
+
 /** Canonical intent → input schema lookup (the superset contract). */
 export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_NETWORK_CREATE]: NETWORK_CREATE_SCHEMA,
@@ -499,6 +528,8 @@ export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_FIREWALL_RULE_TOGGLE]: FIREWALL_RULE_TOGGLE_SCHEMA,
   [INTENT_FIREWALL_RULE_DELETE]: FIREWALL_RULE_DELETE_SCHEMA,
   [INTENT_FIREWALL_APPLY]: FIREWALL_APPLY_SCHEMA,
+  [INTENT_LLM_DEPLOYMENT_TOGGLE]: LLM_DEPLOYMENT_TOGGLE_SCHEMA,
+  [INTENT_LLM_TEST_CONNECTION]: LLM_TEST_CONNECTION_SCHEMA,
 };
 
 // ---------------------------------------------------------------------------
