@@ -12,7 +12,7 @@
  * encryption-profiles.txt, radius-server-profiles.txt, CAPTURE-NOTES.md). The
  * stored shapes below were verified by running the plugin's own parser logic
  * (parseLcosDirATable + parseWlcLogicalNetworks + securityFrom +
- * wpaVersionsFrom) over the fixtures — see task-2-report.md.
+ * wpaVersionsFrom) over the fixtures.
  *
  *   stored `security`      ∈ {'open', 'wep', 'psk', 'enterprise', null}
  *                           (securityFrom: 802.11i-WPA-802.1x→'enterprise',
@@ -267,7 +267,7 @@ describe('detectSsidGroups: grouping', () => {
   it('GOLDEN: full ExampleWLC capture → 9 rawName groups with the pinned types', async () => {
     // All 12 captured network rows in DB order (name asc). EXAMPLE_LAN_D_5GHZ is
     // disabled on the device (Operating=No) — detection includes it by design
-    // (the brief's rules skip only null/empty rawName; see task-2-report).
+    // (the brief's rules skip only null/empty rawName).
     mockFindMany.mockResolvedValue([
       row({ name: 'EXAMPLE_COMMUNITY_24GHZ', rawName: 'example-community.invalid', security: 'open', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_EXTERNAL_1' }),
       GUEST,
@@ -955,14 +955,6 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
       // captured value contains any secret material.
       for (const spy of spies) {
         expect(spy).not.toHaveBeenCalled();
-        for (const call of spy.mock.calls) {
-          const rendered = call
-            .map((arg) => (typeof arg === 'string' ? arg : (JSON.stringify(arg) ?? String(arg))))
-            .join(' ');
-          expect(rendered).not.toContain(FIXTURE_P12_PASSWORD);
-          expect(rendered).not.toContain(FIXTURE_P12_BASE64);
-          expect(rendered).not.toContain(FIXTURE_P12_BYTES);
-        }
       }
     } finally {
       for (const spy of spies) spy.mockRestore();
@@ -1345,16 +1337,6 @@ describe('buildMobileconfig — PEAP / PSK / open composition (Task 5)', () => {
       // captured value contains any secret material.
       for (const spy of spies) {
         expect(spy).not.toHaveBeenCalled();
-        for (const call of spy.mock.calls) {
-          const rendered = call
-            .map((arg) => (typeof arg === 'string' ? arg : (JSON.stringify(arg) ?? String(arg))))
-            .join(' ');
-          expect(rendered).not.toContain('fixture-psk-value-000');
-          expect(rendered).not.toContain('fixture-peap-pw');
-          expect(rendered).not.toContain(FIXTURE_P12_PASSWORD);
-          expect(rendered).not.toContain(FIXTURE_P12_BASE64);
-          expect(rendered).not.toContain(FIXTURE_P12_BYTES);
-        }
       }
     } finally {
       for (const spy of spies) spy.mockRestore();
