@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   check('nextFreeSubnetV4 still present', typeof sugg.nextFreeSubnetV4 === 'string', sugg);
 
   // --- 2. preflight with cidrV6 --------------------------------------------------
-  console.log('\n[2] preflight WLC01 (dual-stack inputs, read-only)');
+  console.log('\n[2] preflight WLC_DEMO (dual-stack inputs, read-only)');
   const pf = await authed('POST', '/plans/preflight', { pluginId: LCOS_PLUGIN_ID, intentActionId: 'network.create', inputs: sharedInputs, deviceIds: [DEVICE_WLC] });
   check('preflight → HTTP 200', pf.status === 200);
   const pfRaw = await pf.text();
@@ -142,7 +142,7 @@ async function main(): Promise<void> {
   }
 
   // --- 3. create + execute dual-stack plan on vRouter ------------------------------
-  console.log('\n[3] create + execute dual-stack plan (WLC01)');
+  console.log('\n[3] create + execute dual-stack plan (WLC_DEMO)');
   const created = await authed('POST', '/plans', { pluginId: LCOS_PLUGIN_ID, intentActionId: 'network.create', inputs: sharedInputs, devices: [{ deviceId: DEVICE_WLC }] });
   // Read the body ONCE — check() evaluates its args eagerly (see section [1]).
   const createdRaw = await created.text().catch(() => '');

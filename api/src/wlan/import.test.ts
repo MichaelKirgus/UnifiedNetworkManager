@@ -92,7 +92,7 @@ const mockDispatch = dispatchPluginAction as jest.MockedFunction<typeof dispatch
 
 // --- Fixtures (sanitized LANCOM read vocabulary, per lancomMapper.test.ts) ---
 
-const DEVICE_ID = 'dev-wlc01';
+const DEVICE_ID = 'dev-wlc-demo';
 const PLUGIN_ID = '00000000-0000-4000-8000-000000000006';
 const PLUGIN_NAME = 'LANCOM LCOS Plugin';
 const CAPTURED_AT = '2026-12-18T13:42:00.000Z';
@@ -101,7 +101,7 @@ const PLUGIN_SLUG = 'lancom-lcos';
 
 function logicalNetwork(over: Partial<WlcLogicalNetwork> = {}): WlcLogicalNetwork {
   return {
-    name: 'INTRANET_24GHZ',
+    name: 'CORPNETS_24GHZ',
     enabled: true,
     hidden: 'no',
     bands: ['2.4'],
@@ -110,13 +110,13 @@ function logicalNetwork(over: Partial<WlcLogicalNetwork> = {}): WlcLogicalNetwor
     tunnelMode: 'local',
     security: 'enterprise',
     wpaVersions: ['wpa3'],
-    radiusProfile: 'RADIUS_UNM_HQ',
+    radiusProfile: 'RADIUS_CAMPUS',
     clientIsolation: false,
     maxClients: 0,
     minRssi: 0,
     disassocRssi: 0,
     timeframe: null,
-    rawName: 'KirgusNET',
+    rawName: 'SampleNET',
     vendorExt: { 'Continuation-Time': '9999' },
     ...over,
   };
@@ -140,10 +140,10 @@ function radioProfile(over: Partial<WlcRadioProfile> = {}): WlcRadioProfile {
 function assignment(over: Partial<WlcAssignment> = {}): WlcAssignment {
   return {
     targetType: 'ap',
-    targetRef: '00a0577f7e51',
+    targetRef: '001122334455',
     targetLabel: 'AP_Wohnzimmer',
-    profileName: 'KIRGUS_WLAN_24_5_6GHZ',
-    ssidRefs: ['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2', 'INTRANET_5GHZ_WPA3'],
+    profileName: 'SAMPLE_WLAN_24_5_6GHZ',
+    ssidRefs: ['CORPNETS_24GHZ', 'CORPNETS_5GHZ_WPA2', 'CORPNETS_5GHZ_WPA3'],
     radioProfileName: 'PHY_WIFI6',
     apActive: true,
     ...over,
@@ -155,12 +155,12 @@ function details(over: Partial<WlcWlanReadDetails> = {}): WlcWlanReadDetails {
     capturedAt: CAPTURED_AT,
     logicalNetworks: [
       logicalNetwork(),
-      logicalNetwork({ name: 'INTRANET_5GHZ_WPA2', bands: ['5'], wpaVersions: ['wpa2', 'wpa3'] }),
+      logicalNetwork({ name: 'CORPNETS_5GHZ_WPA2', bands: ['5'], wpaVersions: ['wpa2', 'wpa3'] }),
       logicalNetwork({
-        name: 'INTRANET_5GHZ_WPA3',
+        name: 'CORPNETS_5GHZ_WPA3',
         bands: ['5'],
-        radiusProfile: 'RADIUS_HQ',
-        rawName: 'KIRGUSNET',
+        radiusProfile: 'RADIUS_DC',
+        rawName: 'SAMPLENET',
       }),
     ],
     radioProfiles: [radioProfile()],
@@ -177,9 +177,9 @@ function details(over: Partial<WlcWlanReadDetails> = {}): WlcWlanReadDetails {
 }
 
 const EXPECTED_SSID_IDS = [
-  wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'INTRANET_24GHZ'),
-  wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'INTRANET_5GHZ_WPA2'),
-  wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'INTRANET_5GHZ_WPA3'),
+  wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'CORPNETS_24GHZ'),
+  wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'CORPNETS_5GHZ_WPA2'),
+  wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'CORPNETS_5GHZ_WPA3'),
 ];
 
 // --- Seed helpers -------------------------------------------------------------
@@ -286,7 +286,7 @@ describe('runWlanImport — first import (success)', () => {
     expect(summary.drift?.changed).toHaveLength(0);
     expect(summary.drift?.total).toBe(6);
     expect(new Set(summary.drift?.added.map((item) => item.id))).toEqual(
-      new Set([...EXPECTED_SSID_IDS, 'PHY_WIFI6', 'ap|00a0577f7e51', 'default|DEFAULT']),
+      new Set([...EXPECTED_SSID_IDS, 'PHY_WIFI6', 'ap|001122334455', 'default|DEFAULT']),
     );
 
     // --- canonical upserts ---
@@ -331,7 +331,7 @@ describe('runWlanImport — first import (success)', () => {
     expect(assignmentDelete).toBeDefined();
     const assignmentRendered = dialect.sqlToQuery(assignmentDelete?.where as SQL);
     expect(assignmentRendered.params).toContain(DEVICE_ID);
-    expect(assignmentRendered.params).toContain('ap|00a0577f7e51');
+    expect(assignmentRendered.params).toContain('ap|001122334455');
     expect(assignmentRendered.params).toContain('default|DEFAULT');
 
     // --- wlanImports row (the drift baseline) ---
@@ -391,13 +391,13 @@ describe('runWlanImport — second import (drift)', () => {
     expect(summary.drift?.added).toHaveLength(0);
     expect(summary.drift?.removed).toHaveLength(1);
     expect(summary.drift?.removed[0]).toMatchObject({
-      id: wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'INTRANET_5GHZ_WPA3'),
-      name: 'INTRANET_5GHZ_WPA3',
+      id: wlanVendorSsidId(PLUGIN_SLUG, 'logical-network', 'CORPNETS_5GHZ_WPA3'),
+      name: 'CORPNETS_5GHZ_WPA3',
     });
     expect(summary.drift?.changed).toHaveLength(1);
     expect(summary.drift?.changed[0]).toMatchObject({
       objectType: 'ssid',
-      objectName: 'INTRANET_24GHZ',
+      objectName: 'CORPNETS_24GHZ',
       field: 'vlanId',
       before: '20',
       after: '30',
@@ -409,7 +409,7 @@ describe('runWlanImport — second import (drift)', () => {
     const changedEvent = eventRows.find((row) => row.kind === 'changed');
     expect(changedEvent).toMatchObject({
       objectType: 'ssid',
-      objectName: 'INTRANET_24GHZ',
+      objectName: 'CORPNETS_24GHZ',
       field: 'vlanId',
       before: '20',
       after: '30',
@@ -417,7 +417,7 @@ describe('runWlanImport — second import (drift)', () => {
     const removedEvent = eventRows.find((row) => row.kind === 'removed');
     expect(removedEvent).toMatchObject({
       objectType: 'ssid',
-      objectName: 'INTRANET_5GHZ_WPA3',
+      objectName: 'CORPNETS_5GHZ_WPA3',
       field: null,
     });
     // Drift events reference the new import row.

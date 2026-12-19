@@ -42,7 +42,7 @@ describe('buildRspamdRow', () => {
 
 describe('isPrivateIp', () => {
   it('treats RFC1918/loopback/link-local as private', () => {
-    expect(isPrivateIp('10.110.0.20')).toBe(true);
+    expect(isPrivateIp('10.99.110.20')).toBe(true);
     expect(isPrivateIp('172.16.0.1')).toBe(true);
     expect(isPrivateIp('172.31.255.254')).toBe(true);
     expect(isPrivateIp('192.168.1.5')).toBe(true);
@@ -51,7 +51,7 @@ describe('isPrivateIp', () => {
   });
 
   it('treats public IPv4 as external', () => {
-    expect(isPrivateIp('79.193.103.177')).toBe(false);
+    expect(isPrivateIp('203.0.113.177')).toBe(false);
     expect(isPrivateIp('172.32.0.1')).toBe(false); // outside 172.16/12
     expect(isPrivateIp('11.0.0.1')).toBe(false);
   });
@@ -63,7 +63,7 @@ describe('isPrivateIp', () => {
     expect(isPrivateIp('fc00::1')).toBe(true);
     expect(isPrivateIp('2001:db8::1')).toBe(false);
     expect(isPrivateIp('::ffff:192.168.1.5')).toBe(true);
-    expect(isPrivateIp('::ffff:79.193.103.177')).toBe(false);
+    expect(isPrivateIp('::ffff:203.0.113.177')).toBe(false);
   });
 });
 
@@ -73,15 +73,15 @@ describe('saslAuthRows', () => {
   it('returns [] with no data or only internal activity', () => {
     expect(saslAuthRows([])).toEqual([]);
     expect(
-      saslAuthRows([login('192.168.178.131', 'michael@kirgus.net'), login('10.110.0.20', 'ralf@kirgus.net')]),
+      saslAuthRows([login('10.99.0.131', 'alice@example.net'), login('10.99.110.20', 'bob@example.net')]),
     ).toEqual([]);
   });
 
   it('emits an info row for normal external login activity', () => {
     const rows = saslAuthRows([
-      login('79.193.103.177', 'michael@kirgus.net'),
-      login('79.193.103.177', 'michael@kirgus.net'),
-      login('203.0.113.5', 'ralf@kirgus.net'),
+      login('203.0.113.177', 'alice@example.net'),
+      login('203.0.113.177', 'alice@example.net'),
+      login('203.0.113.5', 'bob@example.net'),
     ]);
     expect(rows).toHaveLength(1);
     expect(rows[0].name).toBe('sasl-auth');
@@ -92,9 +92,9 @@ describe('saslAuthRows', () => {
 
   it('emits a warning when one external IP authenticates as >= threshold users', () => {
     const rows = saslAuthRows([
-      login('203.0.113.99', 'a@kirgus.net'),
-      login('203.0.113.99', 'b@kirgus.net'),
-      login('203.0.113.99', 'c@kirgus.net'), // 3 distinct users = threshold
+      login('203.0.113.99', 'a@example.net'),
+      login('203.0.113.99', 'b@example.net'),
+      login('203.0.113.99', 'c@example.net'), // 3 distinct users = threshold
     ]);
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('warning');
@@ -105,13 +105,13 @@ describe('saslAuthRows', () => {
   });
 
   it('stays info below the threshold (2 distinct users)', () => {
-    const rows = saslAuthRows([login('203.0.113.99', 'a@kirgus.net'), login('203.0.113.99', 'b@kirgus.net')]);
+    const rows = saslAuthRows([login('203.0.113.99', 'a@example.net'), login('203.0.113.99', 'b@example.net')]);
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('info');
   });
 
   it('counts usernames case-insensitively', () => {
-    const rows = saslAuthRows([login('203.0.113.99', 'A@kirgus.net'), login('203.0.113.99', 'a@kirgus.net')]);
+    const rows = saslAuthRows([login('203.0.113.99', 'A@example.net'), login('203.0.113.99', 'a@example.net')]);
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('info'); // the same user twice, not two users
   });

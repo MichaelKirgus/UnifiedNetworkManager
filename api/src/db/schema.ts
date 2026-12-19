@@ -295,7 +295,7 @@ export const radiusNasClients = pgTable(
     // A NAS has one address — unique inline constraint (matches the raw DDL's
     // `ip TEXT NOT NULL UNIQUE`, so drizzle-kit push never sees a drift).
     ip: text('ip').notNull().unique(),
-    // Optional radio BSSID (e.g. "00-11-22-33-44-55"). APs that report
+    // Optional radio BSSID (e.g. "02-12-34-56-78-9A"). APs that report
     // Called-Station-Id as BSSID:SSID instead of their address can't be
     // matched by ip/name — the auth-log/notification enrichment resolves the
     // NAS name through this field (normalizeClientMac on both sides). Never
@@ -2843,7 +2843,7 @@ export const webauthnCredentials = pgTable(
     publicKey: text('publicKey').notNull(),
     // Signature counter (clamped to 64-bit by WebAuthn); replay protection.
     counter: bigint('counter', { mode: 'number' }).notNull().default(0),
-    // User-assigned label, e.g. "Michael's MacBook" — display only.
+    // User-assigned label, e.g. "Martin's MacBook" — display only.
     label: text('label'),
     // JSON string array of transports (e.g. ["platform","hybrid"]).
     transports: text('transports'),

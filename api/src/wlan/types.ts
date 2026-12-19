@@ -95,8 +95,8 @@ export interface WlanDriftDiff {
 /**
  * Identity convention (spec §5): `wlan:<plugin>:<objectType>:<vendorName>`.
  * Read-emitted id == the id a future write path would parse. Case-sensitive —
- * vendor names are never normalized (WLC01 carries both `KirgusNET` and
- * `KIRGUSNET` as distinct SSIDs with different RADIUS backends).
+ * vendor names are never normalized (WLC_DEMO carries both `SampleNET` and
+ * `SAMPLENET` as distinct SSIDs with different RADIUS backends).
  */
 export function wlanVendorSsidId(plugin: string, objectType: string, vendorName: string): string {
   return `wlan:${plugin}:${objectType}:${vendorName}`;

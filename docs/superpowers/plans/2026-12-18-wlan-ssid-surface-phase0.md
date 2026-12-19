@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to work through this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** UNM imports and mirrors WLC01's WLAN configuration (logical WLAN networks, physical/radio parameters, channel profiles, WLAN profiles, AP table, RADIUS profiles) into a vendor-neutral canonical store, surfaces it read-only in a new **Managed WLAN** tab on the existing WiFi page, and reports config drift between imports. **No device writes in this phase** — every new plugin action is `riskLevel: 'read'`.
+**Goal:** UNM imports and mirrors WLC_DEMO's WLAN configuration (logical WLAN networks, physical/radio parameters, channel profiles, WLAN profiles, AP table, RADIUS profiles) into a vendor-neutral canonical store, surfaces it read-only in a new **Managed WLAN** tab on the existing WiFi page, and reports config drift between imports. **No device writes in this phase** — every new plugin action is `riskLevel: 'read'`.
 
 **Architecture:** `lancom-lcos` grows one read-only action `wlan.wlc.read` (LCOS CLI `dir -a` over the WLC menu tree, gapReads pattern) → core dispatches it via `dispatchPluginAction()`, normalizes rows with a core-owned mapper into new `wlan_*` tables, stores a baseline snapshot per import, and diffs successive imports into a dedicated `wlan_drift_events` table → webapp extends `Wifi.tsx` with the shared `PageTabs` component (`Scanner` | `Managed WLAN`).
 
@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-18-wlan-ssid-surface-design.md` (ratified by owner 2026-12-18; §11 decisions Q1–Q5 are binding; Q5 = extend the existing WiFi page).
 
-**Device under test:** WLC01 — LANCOM, LCOS 10.94.0376RU5, 10.25.0.20, site HQ Kirgusbande, managed by the `lancom-lcos` plugin (registry UUID `00000000-0000-4000-8000-000000000006`). Resolve the device UUID at runtime (`get_devices`, filter `name == 'WLC01'`); never hardcode it.
+**Device under test:** WLC_DEMO — LANCOM, LCOS 10.99.0000DEMO, 10.99.0.20, site HQ SampleCorp, managed by the `lancom-lcos` plugin (registry UUID `00000000-0000-4000-8000-000000000006`). Resolve the device UUID at runtime (`get_devices`, filter `name == 'WLC_DEMO'`); never hardcode it.
 
 ---
 
@@ -81,15 +81,15 @@
 
 ---
 
-## Task 1: Capture WLC01 WLAN tables as fixtures
+## Task 1: Capture WLC_DEMO WLAN tables as fixtures
 
-**Consumes:** live WLC01 (read-only CLI), LCOS 10.94 manual extracts at `/opt/data/profiles/unm-dev/cache/scratch/wlc-docs/` (`aa1311527.txt` = per-SSID parameter surface, `aa1409802.txt` = "Command line: Setup > WLAN", `wlan_stations_radius.txt` = `/Setup/WLAN/RADIUS-Accounting/…`).
+**Consumes:** live WLC_DEMO (read-only CLI), LCOS 10.94 manual extracts at `/opt/data/profiles/unm-dev/cache/scratch/wlc-docs/` (`aa1311527.txt` = per-SSID parameter surface, `aa1409802.txt` = "Command line: Setup > WLAN", `wlan_stations_radius.txt` = `/Setup/WLAN/RADIUS-Accounting/…`).
 **Produces:** `plugins/lancom-lcos/test/fixtures/wlc/*.txt` + `CAPTURE-NOTES.md` (authoritative table paths + column layout for Task 2).
 
 Primary route is agent-executable (console ticket minting verified 2026-12-18); fallback below if the WS session fails.
 
-- [ ] Resolve WLC01 device id at runtime via `bin/mcp_client.py` (`get_devices`, filter name `WLC01`). Never hardcode the UUID.
-- [ ] Mint a console ticket: MCP tool `post_devices_id_console` with `{"id": <wlc01>, "context": {"kind": "host"}}`. Ticket is single-use, 60 s — mint a fresh one per WS session. **Never print/log the ticket value.**
+- [ ] Resolve WLC_DEMO device id at runtime via `bin/mcp_client.py` (`get_devices`, filter name `WLC_DEMO`). Never hardcode the UUID.
+- [ ] Mint a console ticket: MCP tool `post_devices_id_console` with `{"id": <wlc-demo>, "context": {"kind": "host"}}`. Ticket is single-use, 60 s — mint a fresh one per WS session. **Never print/log the ticket value.**
 - [ ] Drive the console WS `ws(s)://<prod-api-base>/v1/devices/<id>/console/ws?ticket=…` (prod API base from `/opt/data/profiles/unm-dev/.env` or webapp config). Protocol: binary frames = raw terminal I/O; text frames = JSON control (`ready`, `resize`, `exit`, `error`); first proxy frame is a hello. Write a small Node script using the `ws` package already present in `plugins/lancom-lcos/node_modules` (script lives in the cache/scratch dir, NOT in the repo). Send commands, wait for prompt echo, capture output. Remember: ticket TTL is 60 s — if the session drops, mint a new ticket and reconnect.
 - [ ] Run the discovery sequence (READ-ONLY — `cd`/`dir` only, never `set`):
   ```
@@ -105,8 +105,8 @@ Primary route is agent-executable (console ticket minting verified 2026-12-18); 
 - [ ] Save each raw capture to `plugins/lancom-lcos/test/fixtures/wlc/<table-slug>.txt` (keep the `[N] <column name>` header lines — parsers derive columns from them).
 - [ ] **Sanitize before saving:** redact passphrase/Key columns and any PSK-looking values → `REDACTED-PSK`. Sweep every fixture: `grep -rniE 'passphrase|psk|key *=|secret' plugins/lancom-lcos/test/fixtures/wlc/` and eyeball each hit. Fixtures with live secrets MUST NOT be committed.
 - [ ] Write `plugins/lancom-lcos/test/fixtures/wlc/CAPTURE-NOTES.md`: exact menu-tree paths (the strings `cliTableRows` will use, relative form like `WLAN/Logical-Networks` — match the `IP-Router/Firewall/Rules` convention from `gapReads.ts`), per-table column order, row counts, firmware version, capture date, and any pager/quirk notes.
-- [ ] **Fallback (if the WS route fails twice):** ask the owner to run the same command list in the webapp console (Devices → WLC01 → Shell) and paste output; sanitize identically. Report the blocker honestly — do not hand-write fixtures from the manual (repo rule: fixtures come from the real device).
-- [ ] **Commit (gated):** `git add plugins/lancom-lcos/test/fixtures/wlc/` + commit `test(lancom-lcos): WLC01 WLAN config captures as fixtures` — only with explicit owner authorization.
+- [ ] **Fallback (if the WS route fails twice):** ask the owner to run the same command list in the webapp console (Devices → WLC_DEMO → Shell) and paste output; sanitize identically. Report the blocker honestly — do not hand-write fixtures from the manual (repo rule: fixtures come from the real device).
+- [ ] **Commit (gated):** `git add plugins/lancom-lcos/test/fixtures/wlc/` + commit `test(lancom-lcos): WLC_DEMO WLAN config captures as fixtures` — only with explicit owner authorization.
 
 ---
 
@@ -256,7 +256,7 @@ Pin these columns exactly (house style = `diagnosticRuns`: text ids, no FKs, jso
 **Consumes:** everything above. **Produces:** verification report; deploy ONLY with explicit owner authorization.
 
 - [ ] Full gates from the worktree: `cd api && npx jest && npx tsc --noEmit`; `cd webapp && npx vitest run && npx tsc --noEmit`; `cd plugins/lancom-lcos && npx jest && npx tsc --noEmit`; root `npm run validate:openapi` (exact script name); secret sweep: `grep -rniE 'passphrase|REDACTED-PSK' ` over all new/changed files returns only the intentional sanitizer assertions.
-- [ ] Live smoke (READ-ONLY against WLC01; requires owner authorization to deploy): prefer the dev stack (`unm-dev-stack` skill, agent-vm01) IF it can reach 10.25.0.20 — otherwise stage per `unm-release-prod` skill with owner sign-off. Run one import of WLC01; verify: row counts match `CAPTURE-NOTES.md`, first import = everything "added" vs no baseline (verify the summary renders sensibly — its total reflects the added-object count, not 0), second import reports `total: 0` drift, UI tabs render, no passphrase material anywhere in DB rows or logs.
+- [ ] Live smoke (READ-ONLY against WLC_DEMO; requires owner authorization to deploy): prefer the dev stack (`unm-dev-stack` skill, agent-vm01) IF it can reach 10.99.0.20 — otherwise stage per `unm-release-prod` skill with owner sign-off. Run one import of WLC_DEMO; verify: row counts match `CAPTURE-NOTES.md`, first import = everything "added" vs no baseline (verify the summary renders sensibly — its total reflects the added-object count, not 0), second import reports `total: 0` drift, UI tabs render, no passphrase material anywhere in DB rows or logs.
 - [ ] Report results to the owner; commit/push only on explicit instruction (separate authorizations).
 
 ---

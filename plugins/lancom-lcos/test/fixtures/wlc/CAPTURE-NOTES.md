@@ -1,4 +1,4 @@
-# WLC01 WLAN config captures — fixture notes
+# WLC_DEMO WLAN config captures — fixture notes
 
 Authoritative table-path and column reference for Task 2 parsers
 (`wlan.wlc.read` action + fixtures). Fixtures in this directory are
@@ -10,8 +10,8 @@ from the OID banner `[1.3.6.1.4.1.2356.11][…]` onward is verbatim.
 
 | field | value |
 |---|---|
-| device | WLC01 (10.25.0.20, FQDN `WLC01.management.kirgus.intra`, serial 4029535830616951) |
-| firmware | 10.94.0376RU5 (19.09.2026), LCOS 10.94 |
+| device | WLC_DEMO (10.99.0.20, FQDN `wlc-demo.management.example.internal`, serial 1234567890123456) |
+| firmware | 10.99.0000DEMO (19.09.2026), LCOS 10.94 |
 | captured | 2026-12-18 |
 | method | owner-assisted read-only console paste (`cd`/`dir -a`/`ls` only — no `set` commands) |
 | route | original console-WS route unreachable from agent container; owner ran the read-only command list on the webapp console and pasted output (see task-1-delta.md) |
@@ -170,10 +170,10 @@ IPv4-Reference-Pool-Start, IPv4-Reference-Pool-End
   long lines — do not reflow.
 - Config-Assignment-Groups was captured twice (identical, empty) — kept as
   one fixture.
-- **SSID names are case-sensitive in prod**: both `KirgusNET` and `KIRGUSNET`
+- **SSID names are case-sensitive in prod**: both `SampleNET` and `SAMPLENET`
   exist (differ only in case; different RADIUS backends — see
-  network-profiles.txt rows INTRANET_24GHZ/INTRANET_5GHZ_WPA2 vs
-  INTRANET_5GHZ_WPA3/INTRANET_6GHZ).
+  network-profiles.txt rows CORPNETS_24GHZ/CORPNETS_5GHZ_WPA2 vs
+  CORPNETS_5GHZ_WPA3/CORPNETS_6GHZ).
 - Accesspoints `Location` carries the owner's home addresses — owner aware,
   pasted raw, fixtures keep as-is.
 - Empty table (0 rows) still prints header + `[N]` index + separator lines —

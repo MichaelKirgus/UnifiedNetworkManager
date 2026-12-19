@@ -23,14 +23,14 @@ import { createRequire } from 'node:module';
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
 const LCOS_PLUGIN_ID = '00000000-0000-4000-8000-000000000006';
 const DEVICE_WLC = process.env.WLC_DEVICE_ID ?? '38cf30d7-e53e-47ae-9545-c79af2270751'; // vRouter
-const HOST_WLC = '10.25.0.20';
+const HOST_WLC = '10.99.0.20';
 const SSH_SECRET_ID = process.env.LCOS_SSH_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 const SNMP_SECRET_ID = process.env.LCOS_SNMPV3_SECRET_ID ?? 'adeb8556-7245-43c4-b67e-20941bc8a10b';
 
 const TEST_MAC = '00:de:ad:be:ef:01';
 const BARE_MAC = TEST_MAC.replace(/:/g, '');
-const IP_A = process.env.RESV_IP ?? '10.25.0.95'; // inside the temp pool
-const IP_B = '10.25.0.96'; // second in-pool address for the edit step
+const IP_A = process.env.RESV_IP ?? '10.99.0.95'; // inside the temp pool
+const IP_B = '10.99.0.96'; // second in-pool address for the edit step
 const POOL = 'NET_MANAGEMENT';
 
 let failures = 0;
@@ -217,10 +217,10 @@ async function main(): Promise<void> {
   console.log('\n[2] baseline — GET /dhcp');
   const base = await dhcpOverview();
   const wlcResvBefore = (base.reservations ?? []).filter((r) => String(r['deviceId']) === DEVICE_WLC);
-  check('WLC01 has no reservation for the test MAC', !wlcResvBefore.some((r) => String(r['mac']).toLowerCase() === BARE_MAC), wlcResvBefore);
+  check('WLC_DEMO has no reservation for the test MAC', !wlcResvBefore.some((r) => String(r['mac']).toLowerCase() === BARE_MAC), wlcResvBefore);
 
   // --- 3. SSH setup: temp pool on vRouter (only if not pre-existing) -------------------
-  console.log('\n[3] SSH setup — temporary DHCP pool on WLC01');
+  console.log('\n[3] SSH setup — temporary DHCP pool on WLC_DEMO');
   const ssh = await getSecretFields(SSH_SECRET_ID);
   if (!ssh.username || !ssh.password) throw new Error('unexpected SSH secret shape');
   const creds = { username: ssh.username, password: ssh.password };
@@ -230,11 +230,11 @@ async function main(): Promise<void> {
   if (!poolExistedBefore) {
     await runCommand(creds, HOST_WLC, [
       'cd Setup/DHCP/Network-list',
-      `add ${POOL} 10.25.0.90 10.25.0.99 255.255.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 Yes No 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 "" No No No 0 0 No`,
+      `add ${POOL} 10.99.0.90 10.99.0.99 255.255.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 Yes No 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 "" No No No 0 0 No`,
     ]);
     poolCreated = true;
   }
-  check(`pool ${POOL} available on WLC01 (created: ${poolCreated})`, true);
+  check(`pool ${POOL} available on WLC_DEMO (created: ${poolCreated})`, true);
 
   // --- 4. add — interface omitted, resolved from the IP ------------------------------
   console.log('\n[4] dhcp.staticMapping.add {mac, ip} (scope auto-resolved)');
@@ -269,21 +269,21 @@ async function main(): Promise<void> {
   console.log('\n[9] verification + cleanup');
   const after = await dhcpOverview();
   const wlcResvAfter = (after.reservations ?? []).filter((r) => String(r['deviceId']) === DEVICE_WLC);
-  check('WLC01 reservation gone from GET /dhcp', !wlcResvAfter.some((r) => String(r['mac']).toLowerCase() === BARE_MAC), wlcResvAfter);
+  check('WLC_DEMO reservation gone from GET /dhcp', !wlcResvAfter.some((r) => String(r['mac']).toLowerCase() === BARE_MAC), wlcResvAfter);
 
   const macs = await snmpHostMacs(HOST_WLC).catch(() => null);
-  check('WLC01 Hosts table empty via SNMP', macs !== null && !macs.includes(BARE_MAC), macs);
+  check('WLC_DEMO Hosts table empty via SNMP', macs !== null && !macs.includes(BARE_MAC), macs);
 
   if (poolCreated) {
     await runCommand(creds, HOST_WLC, ['cd /', `del Setup/DHCP/Network-list/${POOL}`]);
-    check('temp pool removed from WLC01', true);
+    check('temp pool removed from WLC_DEMO', true);
   } else {
-    console.log(`  (pool ${POOL} pre-existed on WLC01 — left in place)`);
+    console.log(`  (pool ${POOL} pre-existed on WLC_DEMO — left in place)`);
   }
 
   // prod box sanity: its real reservations are visible through the same endpoint.
   const gwResv = (after.reservations ?? []).filter((r) => String(r['hostname']) === 'Switch01');
-  check('GW_Ralf reservation visible via GET /dhcp (read-only sanity)', gwResv.length >= 1, gwResv);
+  check('GW_Alex reservation visible via GET /dhcp (read-only sanity)', gwResv.length >= 1, gwResv);
 
   console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
   process.exitCode = failures === 0 ? 0 : 1;

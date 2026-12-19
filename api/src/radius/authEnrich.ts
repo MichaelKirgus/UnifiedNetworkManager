@@ -83,7 +83,7 @@ interface LiveHostRec {
 /**
  * Normalize a client MAC to lowercase colon form. Tolerates the shapes
  * different NAS/AP firmware reports as station ids: 6 pairs separated by
- * `:` or `-`, Cisco dot notation (00a0.57a8.1eb1), bare 12-hex (bounded by
+ * `:` or `-`, Cisco dot notation (0212.3456.789a), bare 12-hex (bounded by
  * a separator or end-of-string), and trailing junk like an SSID suffix —
  * the leading MAC wins. Returns null for anything that is not a MAC
  * (unbounded hex runs, short runs, IPs, hostnames).
@@ -99,7 +99,7 @@ export function normalizeClientMac(value: string | null | undefined): string | n
   return null;
 }
 
-/** 12 raw hex chars -> lowercase colon pairs ("00a057a81eb1" -> "00:a0:57:a8:1e:b1"). */
+/** 12 raw hex chars -> lowercase colon pairs ("02123456789a" -> "02:12:34:56:78:9a"). */
 function regroupHexPairs(hex12: string): string | null {
   const pairs = hex12.match(/.{2}/g);
   return pairs ? pairs.join(':').toLowerCase() : null;
@@ -108,7 +108,7 @@ function regroupHexPairs(hex12: string): string | null {
 /**
  * Validate the optional NAS-client BSSID field (mutations.ts write path).
  * Accepts the MAC shapes AP firmware reports as Called-Station-Id — 6 pairs
- * separated by `:` or `-`, Cisco dot notation (00a0.57a8.1eb1), bare 12-hex —
+ * separated by `:` or `-`, Cisco dot notation (0212.3456.789a), bare 12-hex —
  * the same shapes normalizeClientMac parses (trailing junk like an SSID
  * suffix is tolerated). Stored as entered; matched normalized, so separator
  * and case differences between config and wire never matter.

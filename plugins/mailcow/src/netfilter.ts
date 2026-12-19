@@ -35,7 +35,7 @@ export interface ParsedNetfilterEvent {
 
 // --- Message classification ----------------------------------------------------
 // Patterns verified against a live 2026-11b instance (MAIL04):
-//   "9 more attempts in the next 600 seconds until 139.59.10.109/32 is banned"
+//   "9 more attempts in the next 600 seconds until 203.0.113.109/32 is banned"
 //   "a.b.c.d matched rule id N (MAILCOWAUTH: Login failed for user u@x with service imap from IP a.b.c.d)"
 //   "a.b.c.d matched rule id N (warning: unknown[a.b.c.d]: SASL PLAIN authentication failed: …)"
 //   "a.b.c.d matched rule id N (warning: non-SMTP command from unknown[a.b.c.d]: GET _ HTTP/1.1)"

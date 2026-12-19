@@ -1,7 +1,7 @@
 /**
  * LANCOM WLC mapper tests (SSID phase 0, Task 4).
  *
- * Row samples are inline minimal literals DERIVED FROM the WLC01 captures
+ * Row samples are inline minimal literals DERIVED FROM the WLC_DEMO captures
  * 2026-12-18; canonical fixtures live at
  * plugins/lancom-lcos/test/fixtures/wlc/ (kept out of the api package to
  * avoid cross-package coupling). Values reflect what the Task 2 parser
@@ -17,48 +17,48 @@ import {
 } from './lancomMapper';
 import { wlanVendorSsidId, type WlanConfigSnapshot } from './types';
 
-const DEVICE_ID = 'dev-wlc01';
-const CAPTURED_AT = '2026-12-18T13:42:00.000Z'; // WLC01 capture session, 2026-12-18
+const DEVICE_ID = 'dev-wlc-demo';
+const CAPTURED_AT = '2026-12-18T13:42:00.000Z'; // WLC_DEMO capture session, 2026-12-18
 
-// --- Samples derived from the WLC01 captures -------------------------------
-// Network-Profiles rows INTRANET_24GHZ / INTRANET_5GHZ_WPA2 / INTRANET_5GHZ_WPA3,
+// --- Samples derived from the WLC_DEMO captures -------------------------------
+// Network-Profiles rows CORPNETS_24GHZ / CORPNETS_5GHZ_WPA2 / CORPNETS_5GHZ_WPA3,
 // joined against Encryption-Profiles (802.11i-WPA-802.1x; WPA3 / WPA2/3 labels).
 
 const NET_24: WlcLogicalNetwork = {
-  name: 'INTRANET_24GHZ',
+  name: 'CORPNETS_24GHZ',
   enabled: true, // Operating 'Yes'
   hidden: 'no', // SSID-Broadcast 'Yes'
   bands: ['2.4'], // Radio-Band '2.4GHz'
   vlanMode: 'tagged',
   vlanId: 20,
   tunnelMode: 'local', // Connect-SSID-to 'LAN'
-  security: 'enterprise', // Encryption-Profile INTRANET_24GHZ → 802.11i-WPA-802.1x
+  security: 'enterprise', // Encryption-Profile CORPNETS_24GHZ → 802.11i-WPA-802.1x
   wpaVersions: ['wpa3'], // WPA-Version 'WPA3'
-  radiusProfile: 'RADIUS_UNM_HQ',
+  radiusProfile: 'RADIUS_CAMPUS',
   clientIsolation: false, // Inter-Station-Traffic 'Yes'
   maxClients: 0, // Max-Stations '0'
   minRssi: 0, // Min-Client-Strength '0'
   disassocRssi: 0, // Min-Client-Disassoc-Strength '0'
   timeframe: null, // Timeframe empty in capture
-  rawName: 'KirgusNET', // SSID column — broadcast name, NOT unique
+  rawName: 'SampleNET', // SSID column — broadcast name, NOT unique
   // Subset of the unmapped vendor columns of the capture row.
   vendorExt: { 'Continuation-Time': '9999', 'Min-Tx-Rate': 'Auto' },
 };
 
 const NET_WPA2: WlcLogicalNetwork = {
   ...NET_24,
-  name: 'INTRANET_5GHZ_WPA2',
+  name: 'CORPNETS_5GHZ_WPA2',
   bands: ['5'],
   wpaVersions: ['wpa2', 'wpa3'], // device label 'WPA2/3' (slash form)
-  // radiusProfile stays 'RADIUS_UNM_HQ' — same backend as NET_24.
+  // radiusProfile stays 'RADIUS_CAMPUS' — same backend as NET_24.
 };
 
 const NET_WPA3: WlcLogicalNetwork = {
   ...NET_24,
-  name: 'INTRANET_5GHZ_WPA3',
+  name: 'CORPNETS_5GHZ_WPA3',
   bands: ['5'],
-  radiusProfile: 'RADIUS_HQ', // different RADIUS backend — case-distinct anchor
-  rawName: 'KIRGUSNET', // case-distinct broadcast spelling
+  radiusProfile: 'RADIUS_DC', // different RADIUS backend — case-distinct anchor
+  rawName: 'SAMPLENET', // case-distinct broadcast spelling
 };
 
 const RADIO: WlcRadioProfile = {
@@ -74,30 +74,30 @@ const RADIO: WlcRadioProfile = {
   vendorExt: { Subbands: 'Band-1+2', QoS: 'Yes', 'Mgmt-VLAN-Mode': 'untagged' },
 };
 
-// Commonprofiles KIRGUS_WLAN_24_5_6GHZ — Networks lists 11 logical-network
+// Commonprofiles SAMPLE_WLAN_24_5_6GHZ — Networks lists 11 logical-network
 // NAMES in the capture; truncated here to the first three. AP-Parameters →
 // radioProfileName.
-const KIRGUS_SSID_REFS = ['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2', 'INTRANET_5GHZ_WPA3'];
+const SAMPLE_SSID_REFS = ['CORPNETS_24GHZ', 'CORPNETS_5GHZ_WPA2', 'CORPNETS_5GHZ_WPA3'];
 
 const ASSIGN_AP: WlcAssignment = {
   targetType: 'ap',
-  targetRef: '00a0577f7e51', // Accesspoints MAC-Address
+  targetRef: '001122334455', // Accesspoints MAC-Address
   targetLabel: 'AP_Wohnzimmer', // Accesspoints Name
-  profileName: 'KIRGUS_WLAN_24_5_6GHZ', // Accesspoints Profile
-  ssidRefs: [...KIRGUS_SSID_REFS],
+  profileName: 'SAMPLE_WLAN_24_5_6GHZ', // Accesspoints Profile
+  ssidRefs: [...SAMPLE_SSID_REFS],
   radioProfileName: 'PHY_WIFI6',
   apActive: true, // Operating 'Yes'
 };
 
-// Config-Assignment-Groups is EMPTY in the WLC01 capture (valid empty table);
+// Config-Assignment-Groups is EMPTY in the WLC_DEMO capture (valid empty table);
 // this row exercises the parser's documented 'default' shape (one entry per
 // group row, apActive pinned true).
 const ASSIGN_DEFAULT: WlcAssignment = {
   targetType: 'default',
   targetRef: 'DEFAULT',
   targetLabel: null,
-  profileName: 'KIRGUS_WLAN_24_5_6GHZ',
-  ssidRefs: [...KIRGUS_SSID_REFS],
+  profileName: 'SAMPLE_WLAN_24_5_6GHZ',
+  ssidRefs: [...SAMPLE_SSID_REFS],
   radioProfileName: 'PHY_WIFI6',
   apActive: true,
 };
@@ -132,8 +132,8 @@ describe('mapWlcReadDetails', () => {
     // Field-for-field record equality — WlanSsidRecord mirrors the Task 3
     // wlan_ssids columns (minus id/deviceId/timestamps).
     expect(snap.ssids[0]).toEqual({
-      vendorSsidId: 'wlan:lancom-lcos:logical-network:INTRANET_24GHZ',
-      name: 'INTRANET_24GHZ',
+      vendorSsidId: 'wlan:lancom-lcos:logical-network:CORPNETS_24GHZ',
+      name: 'CORPNETS_24GHZ',
       enabled: true,
       hidden: 'no',
       bands: ['2.4'],
@@ -142,20 +142,20 @@ describe('mapWlcReadDetails', () => {
       tunnelMode: 'local',
       security: 'enterprise',
       wpaVersions: ['wpa3'],
-      radiusProfile: 'RADIUS_UNM_HQ',
+      radiusProfile: 'RADIUS_CAMPUS',
       clientIsolation: false,
       maxClients: 0,
       minRssi: 0,
       disassocRssi: 0,
       timeframe: null,
-      rawName: 'KirgusNET',
+      rawName: 'SampleNET',
       vendorExt: { 'Continuation-Time': '9999', 'Min-Tx-Rate': 'Auto' },
     });
 
     expect(snap.ssids.map((s) => s.vendorSsidId)).toEqual([
-      'wlan:lancom-lcos:logical-network:INTRANET_24GHZ',
-      'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA2',
-      'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA3',
+      'wlan:lancom-lcos:logical-network:CORPNETS_24GHZ',
+      'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA2',
+      'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA3',
     ]);
 
     expect(snap.radioProfiles).toHaveLength(1);
@@ -175,13 +175,13 @@ describe('mapWlcReadDetails', () => {
     // ordered vendorSsidIds (spec §5 identity convention).
     expect(snap.assignments[0]).toEqual({
       targetType: 'ap',
-      targetRef: '00a0577f7e51',
+      targetRef: '001122334455',
       targetLabel: 'AP_Wohnzimmer',
-      profileName: 'KIRGUS_WLAN_24_5_6GHZ',
+      profileName: 'SAMPLE_WLAN_24_5_6GHZ',
       ssidRefs: [
-        'wlan:lancom-lcos:logical-network:INTRANET_24GHZ',
-        'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA2',
-        'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA3',
+        'wlan:lancom-lcos:logical-network:CORPNETS_24GHZ',
+        'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA2',
+        'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA3',
       ],
       radioProfileName: 'PHY_WIFI6',
       apActive: true,
@@ -192,11 +192,11 @@ describe('mapWlcReadDetails', () => {
       targetType: 'default',
       targetRef: 'DEFAULT',
       targetLabel: null,
-      profileName: 'KIRGUS_WLAN_24_5_6GHZ',
+      profileName: 'SAMPLE_WLAN_24_5_6GHZ',
       ssidRefs: [
-        'wlan:lancom-lcos:logical-network:INTRANET_24GHZ',
-        'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA2',
-        'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA3',
+        'wlan:lancom-lcos:logical-network:CORPNETS_24GHZ',
+        'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA2',
+        'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA3',
       ],
       radioProfileName: 'PHY_WIFI6',
       apActive: true,
@@ -215,44 +215,44 @@ describe('mapWlcReadDetails', () => {
     // in-place "update" of the old identity.
     const renamed = mapWlcReadDetails(
       DEVICE_ID,
-      details({ logicalNetworks: [{ ...NET_WPA2, name: 'INTRANET_5GHZ_WPA2_V2' }] }),
+      details({ logicalNetworks: [{ ...NET_WPA2, name: 'CORPNETS_5GHZ_WPA2_V2' }] }),
     );
     expect(renamed.ssids[0].vendorSsidId).toBe(
-      'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA2_V2',
+      'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA2_V2',
     );
     expect(renamed.ssids[0].vendorSsidId).not.toBe(
-      'wlan:lancom-lcos:logical-network:INTRANET_5GHZ_WPA2',
+      'wlan:lancom-lcos:logical-network:CORPNETS_5GHZ_WPA2',
     );
   });
 
-  it('GOLDEN: KirgusNET and KIRGUSNET stay case-distinct records with distinct vendorSsidIds', () => {
-    // Real WLC01 data carries BOTH spellings on different profiles with
+  it('GOLDEN: SampleNET and SAMPLENET stay case-distinct records with distinct vendorSsidIds', () => {
+    // Real WLC_DEMO data carries BOTH spellings on different profiles with
     // different RADIUS backends (CAPTURE-NOTES.md: SSID names are
     // case-sensitive in production). Identity must never case-fold.
     const snap = mapWlcReadDetails(DEVICE_ID, details());
 
-    const wpa2 = snap.ssids.find((s) => s.name === 'INTRANET_5GHZ_WPA2');
-    const wpa3 = snap.ssids.find((s) => s.name === 'INTRANET_5GHZ_WPA3');
+    const wpa2 = snap.ssids.find((s) => s.name === 'CORPNETS_5GHZ_WPA2');
+    const wpa3 = snap.ssids.find((s) => s.name === 'CORPNETS_5GHZ_WPA3');
     expect(wpa2).toBeDefined();
     expect(wpa3).toBeDefined();
-    expect(wpa2!.rawName).toBe('KirgusNET');
-    expect(wpa3!.rawName).toBe('KIRGUSNET');
+    expect(wpa2!.rawName).toBe('SampleNET');
+    expect(wpa3!.rawName).toBe('SAMPLENET');
     expect(wpa2!.vendorSsidId).not.toBe(wpa3!.vendorSsidId);
-    expect(wpa2!.radiusProfile).toBe('RADIUS_UNM_HQ');
-    expect(wpa3!.radiusProfile).toBe('RADIUS_HQ');
+    expect(wpa2!.radiusProfile).toBe('RADIUS_CAMPUS');
+    expect(wpa3!.radiusProfile).toBe('RADIUS_DC');
 
-    // Broadcast name is NOT the key: INTRANET_24GHZ shares rawName
-    // 'KirgusNET' with INTRANET_5GHZ_WPA2 yet remains a distinct record.
-    const net24 = snap.ssids.find((s) => s.name === 'INTRANET_24GHZ');
-    expect(net24!.rawName).toBe('KirgusNET');
+    // Broadcast name is NOT the key: CORPNETS_24GHZ shares rawName
+    // 'SampleNET' with CORPNETS_5GHZ_WPA2 yet remains a distinct record.
+    const net24 = snap.ssids.find((s) => s.name === 'CORPNETS_24GHZ');
+    expect(net24!.rawName).toBe('SampleNET');
     expect(net24!.vendorSsidId).not.toBe(wpa2!.vendorSsidId);
 
     // Direct derivation check — no case folding at the id layer either.
-    expect(wlanVendorSsidId('lancom-lcos', 'logical-network', 'KirgusNET')).toBe(
-      'wlan:lancom-lcos:logical-network:KirgusNET',
+    expect(wlanVendorSsidId('lancom-lcos', 'logical-network', 'SampleNET')).toBe(
+      'wlan:lancom-lcos:logical-network:SampleNET',
     );
-    expect(wlanVendorSsidId('lancom-lcos', 'logical-network', 'KirgusNET')).not.toBe(
-      wlanVendorSsidId('lancom-lcos', 'logical-network', 'KIRGUSNET'),
+    expect(wlanVendorSsidId('lancom-lcos', 'logical-network', 'SampleNET')).not.toBe(
+      wlanVendorSsidId('lancom-lcos', 'logical-network', 'SAMPLENET'),
     );
   });
 
@@ -286,7 +286,7 @@ describe('mapWlcReadDetails', () => {
         null,
         'garbage',
         { name: '' }, // no identity → skip
-        { name: 'IOT_24GHZ', bands: 'not-an-array' }, // short but identified → defaults
+        { name: 'DEV_24GHZ', bands: 'not-an-array' }, // short but identified → defaults
         NET_WPA2,
       ],
       radioProfiles: [null, RADIO],
@@ -295,8 +295,8 @@ describe('mapWlcReadDetails', () => {
         { targetType: 'ap', targetRef: '', profileName: 'X' }, // no targetRef → skip
         {
           targetType: 'ap',
-          targetRef: '00a0577f7e51',
-          profileName: 'KIRGUS_WLAN_24_5_6GHZ',
+          targetRef: '001122334455',
+          profileName: 'SAMPLE_WLAN_24_5_6GHZ',
           ssidRefs: ['GHOST_NET', '', 42], // dangling name converts; junk refs drop
         },
       ],
@@ -311,11 +311,11 @@ describe('mapWlcReadDetails', () => {
       snap = mapWlcReadDetails(DEVICE_ID, junk);
     }).not.toThrow();
 
-    expect(snap!.ssids.map((s) => s.name)).toEqual(['IOT_24GHZ', 'INTRANET_5GHZ_WPA2']);
+    expect(snap!.ssids.map((s) => s.name)).toEqual(['DEV_24GHZ', 'CORPNETS_5GHZ_WPA2']);
     // Short row: identity present, fields missing → fail-closed defaults.
     expect(snap!.ssids[0]).toMatchObject({
-      name: 'IOT_24GHZ',
-      vendorSsidId: 'wlan:lancom-lcos:logical-network:IOT_24GHZ',
+      name: 'DEV_24GHZ',
+      vendorSsidId: 'wlan:lancom-lcos:logical-network:DEV_24GHZ',
       enabled: false,
       bands: [],
       rawName: '',
