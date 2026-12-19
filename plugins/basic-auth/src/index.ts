@@ -603,6 +603,11 @@ app.post('/auth/passkey/login/verify', requirePluginKey, async (req, res) => {
  * Complete a usernameless passkey login. Mirrors /auth/login/complete MINUS
  * the second-factor re-check: the WebAuthn assertion was already proven by
  * /auth/passkey/login/verify, which is what minted this challenge token.
+ * Flow binding: the challengeToken MUST have been minted by
+ * /auth/passkey/login/verify (challenge entry carries webauthnProven: true).
+ * Tokens minted by other flows (/auth/login password-only, /auth/revalidate)
+ * are rejected with the same 401 as missing/expired tokens — this route must
+ * never issue an amr: ['webauthn'] identity without a proven assertion.
  * The response amr is ['webauthn'] — never 'pwd' (Review Focus #7): no
  * password was presented on this path.
  */
@@ -612,7 +617,10 @@ app.post('/auth/passkey/login/complete', requirePluginKey, async (req, res) => {
 
   purgeExpiredChallenges();
   const entry = challenges.get(challengeToken);
-  if (!entry || entry.expiresAt <= Date.now()) {
+  // Reject entries NOT minted by /auth/passkey/login/verify: same 401 shape
+  // as missing/expired, so foreign tokens (password-only, revalidate) leak
+  // nothing and cannot forge an amr: ['webauthn'] identity.
+  if (!entry || entry.expiresAt <= Date.now() || !entry.webauthnProven) {
     logger.warn('Passkey login completion with an invalid or expired challenge token');
     res.status(401).json({ error: 'Invalid or expired 2FA challenge/token' });
     return;
