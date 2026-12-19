@@ -81,7 +81,7 @@ const SAMPLE_SSID_REFS = ['CORPNETS_24GHZ', 'CORPNETS_5GHZ_WPA2', 'CORPNETS_5GHZ
 
 const ASSIGN_AP: WlcAssignment = {
   targetType: 'ap',
-  targetRef: '00a0577f7e51', // Accesspoints MAC-Address
+  targetRef: '001122334455', // Accesspoints MAC-Address
   targetLabel: 'AP_Wohnzimmer', // Accesspoints Name
   profileName: 'SAMPLE_WLAN_24_5_6GHZ', // Accesspoints Profile
   ssidRefs: [...SAMPLE_SSID_REFS],
@@ -175,7 +175,7 @@ describe('mapWlcReadDetails', () => {
     // ordered vendorSsidIds (spec §5 identity convention).
     expect(snap.assignments[0]).toEqual({
       targetType: 'ap',
-      targetRef: '00a0577f7e51',
+      targetRef: '001122334455',
       targetLabel: 'AP_Wohnzimmer',
       profileName: 'SAMPLE_WLAN_24_5_6GHZ',
       ssidRefs: [
@@ -295,7 +295,7 @@ describe('mapWlcReadDetails', () => {
         { targetType: 'ap', targetRef: '', profileName: 'X' }, // no targetRef → skip
         {
           targetType: 'ap',
-          targetRef: '00a0577f7e51',
+          targetRef: '001122334455',
           profileName: 'SAMPLE_WLAN_24_5_6GHZ',
           ssidRefs: ['GHOST_NET', '', 42], // dangling name converts; junk refs drop
         },

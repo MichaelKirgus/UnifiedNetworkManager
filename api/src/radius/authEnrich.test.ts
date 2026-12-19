@@ -102,7 +102,7 @@ it('normalizeClientMac: bare 12-hex regrouped when bounded', () => {
 it('normalizeClientMac: unbounded hex runs are not MACs', () => {
   expect(normalizeClientMac('aabbccddeeff01')).toBeNull(); // 14-hex run
   expect(normalizeClientMac('aabbccddeeffx')).toBeNull();  // hex-adjacent letter
-  expect(normalizeClientMac('00a0.57a8')).toBeNull();      // dot notation needs three groups
+  expect(normalizeClientMac('0011.2233')).toBeNull();      // dot notation needs three groups
 });
 
 // 5-15, 19: enrichAuthRows
@@ -347,7 +347,7 @@ it('parseNasBssid: accepts MAC-like forms, trims, clears empty to null', () => {
 
 it('parseNasBssid: rejects IPs, unbounded hex runs and non-strings', () => {
   expect(() => parseNasBssid('10.99.1.2')).toThrow(/bssid/i);
-  expect(() => parseNasBssid('00-A0-57-A8-1E')).toThrow(/bssid/i); // five pairs only
+  expect(() => parseNasBssid('00-11-22-33-44')).toThrow(/bssid/i); // five pairs only
   expect(() => parseNasBssid('aabbccddeeff01')).toThrow(/bssid/i); // 14-hex run
   expect(() => parseNasBssid('hello')).toThrow(/bssid/i);
   expect(() => parseNasBssid(42)).toThrow(/bssid/i);

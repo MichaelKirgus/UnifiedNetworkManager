@@ -267,7 +267,7 @@ describe('parseWlcAssignments', () => {
 
   it('golden: AP_Wohnzimmer joins through SAMPLE_WLAN_24_5_6GHZ (11 SSID refs)', () => {
     const a = assignments.find((x) => x.targetLabel === 'AP_Wohnzimmer')!;
-    expect(a.targetRef).toBe('00a0577f7e51');
+    expect(a.targetRef).toBe('001122334455');
     expect(a.profileName).toBe('SAMPLE_WLAN_24_5_6GHZ');
     expect(a.radioProfileName).toBe('PHY_WIFI6');
     expect(a.apActive).toBe(true);

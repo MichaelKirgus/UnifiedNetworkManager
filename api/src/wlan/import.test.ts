@@ -140,7 +140,7 @@ function radioProfile(over: Partial<WlcRadioProfile> = {}): WlcRadioProfile {
 function assignment(over: Partial<WlcAssignment> = {}): WlcAssignment {
   return {
     targetType: 'ap',
-    targetRef: '00a0577f7e51',
+    targetRef: '001122334455',
     targetLabel: 'AP_Wohnzimmer',
     profileName: 'SAMPLE_WLAN_24_5_6GHZ',
     ssidRefs: ['CORPNETS_24GHZ', 'CORPNETS_5GHZ_WPA2', 'CORPNETS_5GHZ_WPA3'],
@@ -286,7 +286,7 @@ describe('runWlanImport — first import (success)', () => {
     expect(summary.drift?.changed).toHaveLength(0);
     expect(summary.drift?.total).toBe(6);
     expect(new Set(summary.drift?.added.map((item) => item.id))).toEqual(
-      new Set([...EXPECTED_SSID_IDS, 'PHY_WIFI6', 'ap|00a0577f7e51', 'default|DEFAULT']),
+      new Set([...EXPECTED_SSID_IDS, 'PHY_WIFI6', 'ap|001122334455', 'default|DEFAULT']),
     );
 
     // --- canonical upserts ---
@@ -331,7 +331,7 @@ describe('runWlanImport — first import (success)', () => {
     expect(assignmentDelete).toBeDefined();
     const assignmentRendered = dialect.sqlToQuery(assignmentDelete?.where as SQL);
     expect(assignmentRendered.params).toContain(DEVICE_ID);
-    expect(assignmentRendered.params).toContain('ap|00a0577f7e51');
+    expect(assignmentRendered.params).toContain('ap|001122334455');
     expect(assignmentRendered.params).toContain('default|DEFAULT');
 
     // --- wlanImports row (the drift baseline) ---
