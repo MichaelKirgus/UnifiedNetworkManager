@@ -1441,6 +1441,14 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'How long a single-use SSH console ticket stays valid before it is swept and rejected. Tickets are minted when the console opens; keep this short so an abandoned ticket cannot be replayed.',
   },
+  {
+    key: 'passkeyLoginEnabled',
+    label: 'Passkey login',
+    type: 'boolean',
+    category: 'Security',
+    default: false,
+    help: 'When enabled, the login page offers "Sign in with passkey" as the primary sign-in method. The second factor is still decided by each user\'s credential policy. Password login remains available as a fallback.',
+  },
 
   // Execution budgets (also exposed to plugins).
   {
