@@ -70,7 +70,12 @@ export async function verifyAssertion(params: {
     requireUserVerification: params.requireUserVerification ?? false,
   });
 
-  if (!verified.authenticationInfo || !verified.authenticationInfo.newCounter) {
+  // typeof — NOT truthiness: newCounter is legitimately 0 for fresh
+  // credentials and non-counting authenticators (SimpleWebAuthn always
+  // returns it, equal to the response counter). A `!newCounter` guard
+  // rejected that 0 and failed every first-use assertion with a generic
+  // 401 — caught by the Task 13 E2E harness.
+  if (!verified.authenticationInfo || typeof verified.authenticationInfo.newCounter !== 'number') {
     throw new Error('Assertion verification did not produce a counter');
   }
 
