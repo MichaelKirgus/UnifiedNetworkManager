@@ -9429,6 +9429,103 @@ paths:
         '409':
           description: A WLAN import for this device is already in flight
 
+  /wlan/ssid-credentials:
+    get:
+      tags: [Inventory]
+      summary: List SSID-to-secret credential bindings (metadata only)
+      description: >-
+        Returns every SSID-to-secret binding as metadata: ssidKey,
+        credentialType, secretId and the bound secret's label, never decrypted
+        values. The binding table is not per-device; deviceId is an access gate
+        (the caller must have access to that device). Requires permission
+        `wifi:read` and device access scope; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose access gates this listing
+      responses:
+        '200':
+          description: All SSID-to-secret bindings (metadata only)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+    put:
+      tags: [Inventory]
+      summary: Create or update the credential binding for one SSID
+      description: >-
+        Upserts the SSID-to-secret binding (the unique index on ssidKey makes
+        PUT an upsert). The secretId must reference an existing secret in the
+        secrets-provider plugin (404 otherwise); the secret itself is never
+        stored, logged or returned here, only the binding is. Requires
+        permission `wifi:write`; no 2FA in this phase.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssidKey, secretId, credentialType]
+              properties:
+                ssidKey:
+                  type: string
+                  description: The SSID (rawName) to bind
+                secretId:
+                  type: string
+                  description: Existing secret to bind (404 if it does not exist)
+                credentialType:
+                  type: string
+                  enum: [psk, peap]
+      responses:
+        '200':
+          description: The stored binding (metadata only, including the secret label)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Invalid payload (missing/empty ssidKey or secretId, or credentialType not psk|peap)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: The referenced secretId does not exist
+    delete:
+      tags: [Inventory]
+      summary: Remove the credential binding for one SSID
+      description: >-
+        Deletes the SSID-to-secret binding (the secret itself is left
+        untouched in the secrets-provider plugin). Requires permission
+        `wifi:write`; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: ssidKey
+          required: true
+          schema: { type: string }
+          description: The SSID whose binding to remove
+      responses:
+        '204':
+          description: SSID credential binding deleted
+        '400':
+          description: Missing ssidKey
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: No binding exists for this ssidKey
+
   /storage:
     get:
       tags: [Inventory]
@@ -17031,6 +17128,29 @@ components:
             - $ref: '#/components/schemas/WlanDriftCounts'
             - type: 'null'
           description: "Drift counts vs. the previous import (from the latest successful import); null when none"
+
+    WlanSsidCredential:
+      type: object
+      required: [ssidKey, credentialType, secretId, secretLabel]
+      description: >-
+        One SSID-to-secret credential binding as metadata (Task 4). The actual
+        PSK/PEAP secret lives only in the secrets-provider plugin and is
+        referenced by secretId; this record never carries decrypted values.
+        secretLabel is the bound secret's label (metadata), null when unset.
+      properties:
+        ssidKey:
+          type: string
+          description: The SSID (rawName) this binding applies to
+        credentialType:
+          type: string
+          enum: [psk, peap]
+          description: Credential kind; psk resolves to the apiKeyNoSecret secret type and peap to usernamePassword (consumed at assembly time, Task 5)
+        secretId:
+          type: string
+          description: Reference to secrets.id (the secret itself lives in the secrets-provider plugin)
+        secretLabel:
+          type: [string, 'null']
+          description: Label of the bound secret (metadata only); null when unset
 
     # One plugin's monitoring snapshot for a device (a device can have several).
     PluginTelemetrySnapshot:

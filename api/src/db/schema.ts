@@ -3697,6 +3697,34 @@ export const wlanSsids = pgTable(
   }
 );
 
+// SSID→secret credential binding (plan 2026-12-18-wifi-mobileconfig, Task 4):
+// which secrets-provider secret backs each SSID. The secret itself lives ONLY
+// in the plugin secrets system (POST /secrets) — this table stores the binding
+// and nothing decryptable. Mirrors radius_nas_clients.secretId: validated at
+// write time (404 if the referenced secret does not exist), decrypted only at
+// use time. ssidKey references wlanSsids.rawName (the broadcast SSID,
+// case-sensitive). Plain text ids, no FKs (house style).
+export const wlanSsidCredentials = pgTable(
+  'wlan_ssid_credentials',
+  {
+    id: text('id').primaryKey(),
+    // The SSID rawName this binding applies to (wlanSsids.rawName).
+    ssidKey: text('ssidKey').notNull(),
+    // Reference to secrets.id (validated at write time; decrypted only at use).
+    secretId: text('secretId').notNull(),
+    // 'psk' | 'peap' — resolved to a secret type at assembly time (Task 5).
+    credentialType: text('credentialType').notNull(),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // One binding per SSID — the PUT upsert's conflict target.
+      uqWlanSsidCredentialsSsid: uniqueIndex('uq_wlan_ssid_credentials_ssid').on(table.ssidKey),
+    };
+  }
+);
+
 export const wlanRadioProfiles = pgTable(
   'wlan_radio_profiles',
   {
