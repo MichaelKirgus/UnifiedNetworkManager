@@ -768,3 +768,30 @@ Load the `unm-dev-stack` skill first for the exact stack commands (agent-vm01, `
 **Note on commits (user rule):** every task ends with a commit step gated on YOUR explicit authorization. Choose one: (a) pre-approve commits for all tasks as you go task-by-task ("commit approved" per task or per phase), or (b) I pause before each commit and ask. Push remains a separate explicit instruction either way.
 
 **Which approach?**
+
+## E2E Results (Task 13 — executed 2026-12-20, dev-stack on devvm)
+
+**Final run: 36/36 PASS (197 s)** against the deployed branch build (api + webapp from `69d4a5c`, basic-auth plugin from `254d6ee`), driven by the zero-dependency Node harness over HTTP (`e2e-passkey-login.mjs`, SDD workspace — not committed, per pre-authorized deviation iii). Scripted WebAuthn ceremonies (ES256 P-256, hand-rolled CBOR `fmt:'none'` attestation/assertion) because headless Chrome has no platform authenticator; the UI layer is covered by Task 11's component tests (210/210 vitest) plus the wire-level flow contract (E2E-1.0/2.1/7.1).
+
+| Scenario | Result | Key evidence |
+|---|---|---|
+| E2E-1 F1/enrollment | PASS (7) | flow `passkeyLogin:false` pre-enable; password login; attestation 201; DB row; public list display shape only (`id, credentialId, label, transports, createdAt`) |
+| E2E-2 happy path | PASS (6) | session minted; `amr=["webauthn"]` exactly — never `pwd`; options pin `challenge===nonce`, `userVerification:"required"`, `allowCredentials:[]` |
+| E2E-3 TOTP second factor | PASS (3) | passkey verify → TOTP arm; `totpCode` accepted; `amr=["webauthn","totp"]` |
+| E2E-4 step-2 bypass (Task 10) | PASS (3) | password → 2FA arm → passkey at step 2 → 403 `second_factor_policy_violation` |
+| E2E-5 nonce replay | PASS (2) | first verify 200; identical replay → 401 "challenge expired" (burn-on-attempt) |
+| E2E-6 stale payload | PASS (1) | `{"response":{}}` → clean 401, not 500 |
+| E2E-7 setting off | PASS (4) | flow false; options + verify → 403 `passkey_login_disabled`; re-enable works |
+| E2E-8 disabled account | PASS (1) | 403 `user_disabled` (same code as password path) |
+| E2E-9 expired password (D7) | PASS (2) | password login reports `passwordExpired:true`; passkey login proceeds to session despite it |
+| E2E-10 gateAmrs | PASS (3) | bare-`["webauthn"]` session refused by require2FA gate (401 "2FA-completed session required"); admin adds webauthn to gateAmrs → gate passes |
+| PIN R12 | PASS (2) | password-only challengeToken → passkey complete → 401 (cross-flow tokens rejected) |
+| Cleanup | PASS | setting reset; test user + credentials + policy rows deleted (leftover rows: 0) |
+
+**Product bug found by E2E and fixed forward (ledger R17, commit `254d6ee`):** `plugins/basic-auth/src/webauthn.ts` rejected a legitimate `newCounter === 0` via a truthiness guard — SimpleWebAuthn always returns `newCounter` equal to the response counter, which is 0 for freshly enrolled credentials and non-counting authenticators, so EVERY first-use assertion failed with the generic 401 "Passkey verification failed". Guard is now a `typeof` check; 4 regression tests added (plugin suite 10/10, tsc clean). This also un-blocks the pre-existing step-2/revalidate passkey paths, which share the same wrapper.
+
+**Harness bugs fixed during the run (harness-side, not product):** unquoted camelCase SQL columns + missing `ON_ERROR_STOP` (silent rollback); `cborMap` pushing raw numbers instead of CBOR integers; unguarded `JSON.parse` on a non-JWT match in `jwtAmr` (now defensive); TOTP body field `code` → `totpCode` (public contract per OpenAPI + webapp; the broker translates to the plugin's internal `code` field).
+
+**Notable behavior recorded (not a bug):** the plugin's `/auth/login` `twoFactorRequired` reflects ACTUAL enrollment (`hasAnySecondFactor`, including passkeys) — a user with an enrolled passkey gets the 2FA arm on password login even under an empty `requiredMethods` policy.
+
+**devvm teardown:** override compose file + three transfer trees (`~/api-deploy`, `~/basic-auth-deploy`, `~/webapp-deploy`) deleted; the three services rebuilt from devvm's own checkout (`feat/configurable-ca` @ `1c94031`) to restore the pre-E2E container state. The devvm tree was never modified by this task (only untracked artifacts added).
