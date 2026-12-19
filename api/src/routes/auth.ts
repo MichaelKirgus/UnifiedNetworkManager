@@ -23,7 +23,7 @@ import {
   completePasskeyLogin,
   assertCanInteractiveLogin,
 } from '../auth/identityProvider';
-import { decidePasskeyLoginOutcome } from '../auth/passkeyLoginPolicy';
+import { decidePasskeyLoginOutcome, webauthnSatisfiesPolicy } from '../auth/passkeyLoginPolicy';
 import { expandRolePermissions } from './roles';
 import { serializeUser } from './users';
 import { getEffectiveSettingValue } from '../systemSettings';
@@ -646,6 +646,19 @@ router.post('/auth/webauthn/verify', async (req, res) => {
       response,
       typeof nonce === 'string' ? nonce : ''
     );
+    // Task 10 (pre-existing bypass fix): enforce the credential policy BEFORE
+    // minting — a TOTP-only policy must not be satisfiable via the passkey
+    // step-2 path. The plugin already consumed the challenge by the time the
+    // identity is back, so a 403'd attempt simply requires a new login
+    // (accepted burn semantics — no challenge restoration).
+    const policy = await resolveCredentialPolicy(identity.userId);
+    if (!webauthnSatisfiesPolicy(policy.requiredMethods)) {
+      res.status(403).json({
+        error: 'Your credential policy requires a different second factor',
+        code: 'second_factor_policy_violation',
+      });
+      return;
+    }
     res.status(200).json(await mintSession(identity));
   } catch (err) {
     const e = err as { status?: number; message?: string };

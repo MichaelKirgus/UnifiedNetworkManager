@@ -36,3 +36,20 @@ export function decidePasskeyLoginOutcome(params: {
   if (totpEnrolled) return 'totp-step';
   return 'no_2fa_enrolled';
 }
+
+/**
+ * True when completing login step 2 with a passkey satisfies the account's
+ * credential policy (Task 10 — closes the pre-existing step-2 bypass where
+ * /auth/webauthn/verify minted a session without any policy check):
+ *
+ * - requiredMethods empty             → true (no 2FA required)
+ * - requiredMethods includes          → true (any-of policy: an enrolled
+ *   'webauthn'                          passkey satisfies it)
+ * - else                              → false (policy demands another factor,
+ *                                       e.g. TOTP-only — the caller must
+ *                                       complete a different second factor)
+ */
+export function webauthnSatisfiesPolicy(requiredMethods: string[]): boolean {
+  if (requiredMethods.length === 0) return true;
+  return requiredMethods.includes('webauthn');
+}

@@ -353,7 +353,11 @@ paths:
         Step 2b of passkey sign-in. Verifies the browser's assertion against
         one of the user's enrolled credentials (nonce must match the one bound
         in /auth/webauthn/assertion-options) and mints the session JWT — same
-        response shape as /auth/2fa/verify, with amr ['pwd','webauthn'].
+        response shape as /auth/2fa/verify, with amr ['pwd','webauthn']. The
+        credential policy is enforced before minting: when the policy does not
+        accept 'webauthn' as a step-2 method (e.g. TOTP-only), the attempt is
+        rejected with 403 `second_factor_policy_violation` (the challenge is
+        already consumed — retry the login from the start).
       security: []
       requestBody:
         required: true
@@ -376,6 +380,11 @@ paths:
                 $ref: '#/components/schemas/LoginSessionResponse'
         '401':
           description: Invalid/expired challenge, nonce mismatch, or assertion rejected
+        '403':
+          description: >-
+            Credential policy requires a different second factor
+            (`second_factor_policy_violation`) — e.g. a TOTP-only policy
+            completed via the passkey step-2 path.
 
   # --- Usernameless passkey primary login (passkeyLoginEnabled setting) -----
 
