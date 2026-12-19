@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const ARGS = process.argv.slice(2);
-const HOST = ARGS.find((a) => !a.startsWith('--')) ?? '10.25.0.20';
+const HOST = ARGS.find((a) => !a.startsWith('--')) ?? '10.99.0.20';
 const FULL = ARGS.includes('--full');
 const SECRET_ID = process.env.LCOS_WEB_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 

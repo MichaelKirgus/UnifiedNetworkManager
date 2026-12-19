@@ -14,9 +14,9 @@
 ## 1. Goals
 
 - First-class **WLAN/SSID management** in UNM: full SSID surface, web UI + backend.
-- UNM becomes the **configuration authority** for the WLAN fleet. Today WLC01 (LANCOM)
+- UNM becomes the **configuration authority** for the WLAN fleet. Today WLC_DEMO (LANCOM)
   owns all SSIDs + profiles; the goal is that management switches over to UNM, with
-  WLC01 remaining the AP-facing controller (LANCOM APs require a LANCOM WLC — UNM
+  WLC_DEMO remaining the AP-facing controller (LANCOM APs require a LANCOM WLC — UNM
   does not replace the controller firmware role).
 - **Vendor abstraction**: the domain model is vendor-neutral; LANCOM is the first
   adapter; other WLC vendors plug in later without schema changes.
@@ -37,7 +37,7 @@ exposing vendor knobs; guest portals / hotspot billing.
 - `lancom-lcos`: SSH CLI machinery (terminal pool) + slot-based WLAN writes
   (`readWlanTable`/`writeWlanSlot`, position-based row rewriting, verified on
   LANCOM 1803VAW-5G) + `lcsSetup` SNMP SET writes.
-- `freeradius` plugin + CA service: EAP-TLS cert pipeline (KirgusNET), invite portal,
+- `freeradius` plugin + CA service: EAP-TLS cert pipeline (SampleNET), invite portal,
   P12/key vaults — the enterprise half of the SSID story.
 - `webapp/src/pages/Wifi.tsx`: scanner/spectrum monitoring (inSSIDer-style), no config.
 - Canonical-write-path patterns (from firewall work): identity consistency invariant,
@@ -45,7 +45,7 @@ exposing vendor knobs; guest portals / hotspot billing.
 
 **Gaps**
 - No SSID/WLAN domain model in core — SSIDs exist only as scan/metric data.
-- No WLC-side adapter: WLC01's profile tables (logical networks, physical parameters,
+- No WLC-side adapter: WLC_DEMO's profile tables (logical networks, physical parameters,
   AP table) are neither readable nor writable from UNM today.
 - No management UI, no drift detection.
 
@@ -140,7 +140,7 @@ WlanAssignment      # AP (or AP group/site) → WLAN profile (ssid set + radio p
 
 **Identity convention** (canonical-write-path invariant): write-side IDs must exactly
 match what the read side emits. Proposal: `wlan:<plugin>:<objectType>:<vendorName>`
-(e.g. `wlan:lancom-lcos:logical-network:KirgusNET`), stored on the canonical row as
+(e.g. `wlan:lancom-lcos:logical-network:SampleNET`), stored on the canonical row as
 `vendorSsidId` and never re-derived.
 
 ## 5. Abstraction layer (plugin contract)
@@ -172,11 +172,11 @@ Drift detection is shared: periodic canonical read → diff vs stored desired st
 - **Phase 0 — read + import:** SSH CLI reads of the WLC menu tree
   (`/Setup/WLAN-Management/...`: logical networks, physical parameters, channel
   profiles, AP table, RADIUS profiles) reusing the lancom-lcos terminal machinery;
-  or lancom-lx Web-API extension if WLC01's firmware exposes it (Q3). One-shot import
-  of WLC01's current config seeds the canonical store as the drift baseline.
+  or lancom-lx Web-API extension if WLC_DEMO's firmware exposes it (Q3). One-shot import
+  of WLC_DEMO's current config seeds the canonical store as the drift baseline.
 - **Phase 1 — write:** position-based row rewriting (the proven `writeWlanSlot`
   pattern), one plan per change set, verify-by-re-read, `config.persist` tail.
-- **Cutover runbook:** WLC01/LANconfig stays authoritative until UNM writes land;
+- **Cutover runbook:** WLC_DEMO/LANconfig stays authoritative until UNM writes land;
   then UNM owns desired state, LANconfig becomes a fallback read/escape hatch.
 
 ## 7. UNM core
@@ -203,7 +203,7 @@ is already splitter-dense; stacking a third collapsible section would degrade it
 tabs vs. panel is an implementation detail to confirm during build):
 - Managed SSID table: name / bands / security / VLAN / assigned-AP count / drift status
 - SSID detail dialog: canonical fields + `vendorExt` accordion (per-vendor form schema)
-- Radio profile view; AP assignment matrix; drift view; "Import from WLC01" button
+- Radio profile view; AP assignment matrix; drift view; "Import from WLC_DEMO" button
 - Per-action button gating via hasAction (established pattern — gate each button on
   its own intent, not one shared predicate)
 
@@ -216,8 +216,8 @@ question #1). Enterprise SSIDs bound to UNM RADIUS: enrollment flow = invite →
 
 ## 10. Phasing
 
-- **Phase 0:** domain model + LANCOM read adapter + WLC01 import + read-only UI + drift
-- **Phase 1:** writes to WLC01 (plan-gated, verified) + cutover runbook
+- **Phase 0:** domain model + LANCOM read adapter + WLC_DEMO import + read-only UI + drift
+- **Phase 1:** writes to WLC_DEMO (plan-gated, verified) + cutover runbook
 - **Phase 2:** further vendor adapters (Q4) — candidates with existing plugins:
   Mikrotik CAPsMAN, OpenWrt/hostapd; later UniFi/Omada
 - **Phase 3:** mobileconfig generator on top of the registry (its own plan)
@@ -228,9 +228,9 @@ question #1). Enterprise SSIDs bound to UNM RADIUS: enrollment flow = invite →
 
 | # | Question | Decision |
 |---|---|---|
-| Q1 | UNM's role for the LANCOM fleet | **Config authority**: UNM owns desired state + UI, pushes to WLC01; WLC01 stays AP-facing controller |
+| Q1 | UNM's role for the LANCOM fleet | **Config authority**: UNM owns desired state + UI, pushes to WLC_DEMO; WLC_DEMO stays AP-facing controller |
 | Q2 | Phase-1 (LANCOM) scope | **Import-first, read-only**: import + UI + drift; writes in phase 1 of §10 after baseline proven |
-| Q3 | Write interface to WLC01 | **SSH CLI / LCOS menu tree** (proven lancom-lcos machinery); verify Web-API availability during phase 0 |
+| Q3 | Write interface to WLC_DEMO | **SSH CLI / LCOS menu tree** (proven lancom-lcos machinery); verify Web-API availability during phase 0 |
 | Q4 | Other vendors to design for | **Vendor-neutral model, LANCOM first**; evaluate Mikrotik CAPsMAN + OpenWrt next (plugins exist); UniFi/Omada on demand |
 | Q5 | UI shape (owner correction, same day) | **Extend the existing WiFi page** — *"We have an wifi page, i think we should extend the page."* (§8) |
 
@@ -251,15 +251,15 @@ question #1). Enterprise SSIDs bound to UNM RADIUS: enrollment flow = invite →
   harness's secret sanitizer rewrote the credential-shaped `Bearer` literal in inline
   probe code before execution (same documented quirk as the GitHub-token incident).
   Prod MCP works via the on-disk helper `bin/mcp_client.py` (reads the key at runtime)
-  or hex-built headers. WLC01 identified through it:
-  - **WLC01** @ `10.25.0.20`, site *HQ Kirgusbande*, model "Other / custom LCOS router",
-    firmware **LCOS 10.94.0376RU5** (19.09.2026), serial `4029535830616951`, managed by
+  or hex-built headers. WLC_DEMO identified through it:
+  - **WLC_DEMO** @ `10.99.0.20`, site *HQ SampleCorp*, model "Other / custom LCOS router",
+    firmware **LCOS 10.99.0000DEMO** (19.09.2026), serial `1234567890123456`, managed by
     the **LANCOM LCOS Plugin** (`lancom-lcos`, UUID `00000000-0000-4000-8000-000000000006`,
     device-plugin instance `2621dd60-bc0f-4a21-b2b1-309adaf30155`) + ICMP plugin.
-  - Fleet: 4× LC-LX APs (AP_Ralf 6400, AP_Zimmer_Michael 6500, AP_Wohnzimmer 6500,
-    AP_Sideboard 7500) + LC-OAP-5G on **lancom-lx**; GW_Ralf (LCOS router);
+  - Fleet: 4× LC-LX APs (AP_Alex 6400, AP_Zimmer_Martin 6500, AP_Wohnzimmer 6500,
+    AP_Sideboard 7500) + LC-OAP-5G on **lancom-lx**; GW_Alex (LCOS router);
     Switch01/02 (GS-2310, lancom-sx).
-- ~~**LCOS version drift**~~ — **resolved:** WLC01 runs 10.94.0376RU5, same major as the
+- ~~**LCOS version drift**~~ — **resolved:** WLC_DEMO runs 10.99.0000DEMO, same major as the
   reference manual read; parameter names/defaults from §3 apply. The **live menu-tree
   paths** for the WLC tables (WLAN-Management: logical networks, physical parameters,
   channel profiles, AP table, RADIUS profiles) are still captured read-only from the
@@ -285,4 +285,4 @@ Implications when this scope is picked up (no phase-0 change):
   controller exists.
 - The write path reuses the same adapter interface + permission/audit rails
   (`wifi:write`, plan gating, 2FA where specified); verify-by-re-read applies.
-- Phase 0 (import + read-only + drift vs WLC01) is unchanged by this direction.
+- Phase 0 (import + read-only + drift vs WLC_DEMO) is unchanged by this direction.

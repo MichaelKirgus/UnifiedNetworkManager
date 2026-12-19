@@ -73,7 +73,7 @@ const deviceState: DeviceState = {
   updateDelayMs: 0,
   fsUsedKb: 196,
   fsTotalKb: 983,
-  ssid: 'KirgusNET_IoT',
+  ssid: 'SampleNET_IoT',
   updateFieldNames: [],
   updateFileName: null,
   updateBytes: 0,
@@ -416,7 +416,7 @@ async function main(): Promise<void> {
   check('wled.wifiRssiDbm', m['wled.wifiRssiDbm'] === -73, m['wled.wifiRssiDbm']);
   check('wled.wifiSignalPercent', m['wled.wifiSignalPercent'] === 54, m['wled.wifiSignalPercent']);
   check('wled.wifiBssid (AP MAC from /json/info)', m['wled.wifiBssid'] === '00:A0:57:A8:1E:A2', m['wled.wifiBssid']);
-  check('wled.wifiSsid (from GET /json/cfg nw.ins[0])', m['wled.wifiSsid'] === 'KirgusNET_IoT', m['wled.wifiSsid']);
+  check('wled.wifiSsid (from GET /json/cfg nw.ins[0])', m['wled.wifiSsid'] === 'SampleNET_IoT', m['wled.wifiSsid']);
   check('wled.wifiChannel', m['wled.wifiChannel'] === 1, m['wled.wifiChannel']);
   check('wled.fsUsedKb / wled.fsTotalKb', m['wled.fsUsedKb'] === 196 && m['wled.fsTotalKb'] === 983, { u: m['wled.fsUsedKb'], t: m['wled.fsTotalKb'] });
   check('wled.ledMaxPowerMa', m['wled.ledMaxPowerMa'] === 5_000, m['wled.ledMaxPowerMa']);
@@ -589,7 +589,7 @@ async function main(): Promise<void> {
   try {
     decodedCfg = JSON.parse(Buffer.from(String(bkDetails.backupBase64), 'base64').toString('utf8')) as Record<string, unknown>;
   } catch { /* leave empty → next check fails */ }
-  check('decoded backup carries the wifi network list (ssid)', String((decodedCfg['nw'] as any)?.ins?.[0]?.ssid ?? '') === 'KirgusNET_IoT', decodedCfg);
+  check('decoded backup carries the wifi network list (ssid)', String((decodedCfg['nw'] as any)?.ins?.[0]?.ssid ?? '') === 'SampleNET_IoT', decodedCfg);
 
   // --- input validation ------------------------------------------------------------------
   console.log('\n/config (input validation)');

@@ -224,7 +224,7 @@ grouping.
 Appliance not yet queried — user-assisted verification pending; results will
 be added to the PR description when run. The two read-only OPNSENSE01 GETs
 (`alias/search_item` built-in shapes; `alias_util/list` for `HG_GWST_WAN01` +
-`NET_S2S_RALF_INTRANET`) require the user's appliance API access. They verify
+`NET_S2S_ALEX_INTRANET`) require the user's appliance API access. They verify
 real-appliance behavior (synthetic-def assumptions, pf-table deltas); the
 implementation itself is gated by unit tests, not by this check.
 

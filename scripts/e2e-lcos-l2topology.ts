@@ -94,75 +94,75 @@ async function main(): Promise<void> {
   };
 
   // --- 1. l2.topology.read on both devices --------------------------------------
-  console.log('\n[1] l2.topology.read — WLC01 (no bridges)');
+  console.log('\n[1] l2.topology.read — WLC_DEMO (no bridges)');
   const wlc = await runStep(DEVICE_WLC, 'l2.topology.read', {});
-  check('WLC01 topology read succeeded', wlc.planStatus === 'succeeded', { status: wlc.status, error: wlc.error });
+  check('WLC_DEMO topology read succeeded', wlc.planStatus === 'succeeded', { status: wlc.status, error: wlc.error });
   const wlcTopo = (wlc.details ?? {}) as TopoDto;
   console.log(`     physicalPorts: ${JSON.stringify(wlcTopo.physicalPorts)}`);
   console.log(`     bridges: ${JSON.stringify(wlcTopo.bridges)}  bundles: ${JSON.stringify(wlcTopo.bundles)}`);
   console.log(`     l3Interfaces: ${JSON.stringify(wlcTopo.l3Interfaces)}`);
-  check('WLC01 → ETH-1 assigned to LAN-1', (wlcTopo.physicalPorts ?? []).some((p) => p.name === 'ETH-1' && p.assignment === 'LAN-1'), wlcTopo.physicalPorts);
+  check('WLC_DEMO → ETH-1 assigned to LAN-1', (wlcTopo.physicalPorts ?? []).some((p) => p.name === 'ETH-1' && p.assignment === 'LAN-1'), wlcTopo.physicalPorts);
   // Factory default: a BRG-1 exists holding the TUNNEL interfaces only — no LAN-x port is bridged.
   const wlcBrgs = (wlcTopo.bridges ?? []).filter((b) => /^BRG-\d+$/i.test(b.name));
-  check('WLC01 → factory BRG-1 present with tunnel members', Boolean(wlcBrgs.find((b) => b.name === 'BRG-1' && b.members.some((m) => /GRE-TUNNEL|L2TP-ETHERNET/i.test(m)))), wlcTopo.bridges);
-  check('WLC01 → no LAN-x port bridged (LAN domain unbridged)', !(wlcTopo.bridges ?? []).some((b) => b.members.some((m) => /^LAN-\d+$/i.test(m))), wlcTopo.bridges);
+  check('WLC_DEMO → factory BRG-1 present with tunnel members', Boolean(wlcBrgs.find((b) => b.name === 'BRG-1' && b.members.some((m) => /GRE-TUNNEL|L2TP-ETHERNET/i.test(m)))), wlcTopo.bridges);
+  check('WLC_DEMO → no LAN-x port bridged (LAN domain unbridged)', !(wlcTopo.bridges ?? []).some((b) => b.members.some((m) => /^LAN-\d+$/i.test(m))), wlcTopo.bridges);
   const wlcB1 = (wlcTopo.bundles ?? []).find((b) => b.name === 'BUNDLE-1');
-  check('WLC01 → BUNDLE-1 members LAN-1+LAN-2', Boolean(wlcB1 && wlcB1.members.includes('LAN-1') && wlcB1.members.includes('LAN-2')), wlcTopo.bundles);
-  check('WLC01 → BUNDLE-1 reported not operating (Operating=No)', wlcB1?.operating === false, wlcB1);
+  check('WLC_DEMO → BUNDLE-1 members LAN-1+LAN-2', Boolean(wlcB1 && wlcB1.members.includes('LAN-1') && wlcB1.members.includes('LAN-2')), wlcTopo.bundles);
+  check('WLC_DEMO → BUNDLE-1 reported not operating (Operating=No)', wlcB1?.operating === false, wlcB1);
   const wlcL3 = wlcTopo.l3Interfaces ?? {};
-  check('WLC01 → plain LAN-1 carries L3 networks', Array.isArray(wlcL3['LAN-1']) && wlcL3['LAN-1'].length > 0, wlcL3);
+  check('WLC_DEMO → plain LAN-1 carries L3 networks', Array.isArray(wlcL3['LAN-1']) && wlcL3['LAN-1'].length > 0, wlcL3);
 
-  console.log('\n[2] l2.topology.read — GW_Ralf (BRG-2 + BUNDLE-1/2)');
+  console.log('\n[2] l2.topology.read — GW_Alex (BRG-2 + BUNDLE-1/2)');
   const gwr = await runStep(DEVICE_GWR, 'l2.topology.read', {});
-  check('GW_Ralf topology read succeeded', gwr.planStatus === 'succeeded', { status: gwr.status, error: gwr.error });
+  check('GW_Alex topology read succeeded', gwr.planStatus === 'succeeded', { status: gwr.status, error: gwr.error });
   const gwrTopo = (gwr.details ?? {}) as TopoDto;
   console.log(`     physicalPorts: ${JSON.stringify(gwrTopo.physicalPorts)}`);
   console.log(`     bridges: ${JSON.stringify(gwrTopo.bridges)}  bundles: ${JSON.stringify(gwrTopo.bundles)}`);
   console.log(`     l3Interfaces: ${JSON.stringify(gwrTopo.l3Interfaces)}`);
   const gwrBrg2 = (gwrTopo.bridges ?? []).find((b) => b.name === 'BRG-2');
-  check('GW_Ralf → BRG-2 exists', Boolean(gwrBrg2), gwrTopo.bridges);
+  check('GW_Alex → BRG-2 exists', Boolean(gwrBrg2), gwrTopo.bridges);
   for (const m of ['LAN-1', 'LAN-2', 'LAN-3', 'LAN-4']) {
-    check(`GW_Ralf → BRG-2 member ${m}`, Boolean(gwrBrg2?.members.includes(m)), gwrBrg2?.members);
+    check(`GW_Alex → BRG-2 member ${m}`, Boolean(gwrBrg2?.members.includes(m)), gwrBrg2?.members);
   }
   const gwrB1 = (gwrTopo.bundles ?? []).find((b) => b.name === 'BUNDLE-1');
-  check('GW_Ralf → BUNDLE-1 members LAN-1+LAN-2', Boolean(gwrB1 && gwrB1.members.includes('LAN-1') && gwrB1.members.includes('LAN-2')), gwrTopo.bundles);
-  check('GW_Ralf → BUNDLE-1 protocol LACP', String(gwrB1?.protocol ?? '').toUpperCase() === 'LACP', gwrB1);
+  check('GW_Alex → BUNDLE-1 members LAN-1+LAN-2', Boolean(gwrB1 && gwrB1.members.includes('LAN-1') && gwrB1.members.includes('LAN-2')), gwrTopo.bundles);
+  check('GW_Alex → BUNDLE-1 protocol LACP', String(gwrB1?.protocol ?? '').toUpperCase() === 'LACP', gwrB1);
   const gwrB2 = (gwrTopo.bundles ?? []).find((b) => b.name === 'BUNDLE-2');
-  check('GW_Ralf → BUNDLE-2 members LAN-3+LAN-4', Boolean(gwrB2 && gwrB2.members.includes('LAN-3') && gwrB2.members.includes('LAN-4')), gwrTopo.bundles);
+  check('GW_Alex → BUNDLE-2 members LAN-3+LAN-4', Boolean(gwrB2 && gwrB2.members.includes('LAN-3') && gwrB2.members.includes('LAN-4')), gwrTopo.bundles);
   const gwrL3 = gwrTopo.l3Interfaces ?? {};
-  check('GW_Ralf → BRG-2 carries the LAN networks', Array.isArray(gwrL3['BRG-2']) && gwrL3['BRG-2'].length > 0, gwrL3);
-  check('GW_Ralf → NET_INTRANET rides BRG-2', Boolean(gwrL3['BRG-2']?.includes('NET_INTRANET')), gwrL3['BRG-2']);
+  check('GW_Alex → BRG-2 carries the LAN networks', Array.isArray(gwrL3['BRG-2']) && gwrL3['BRG-2'].length > 0, gwrL3);
+  check('GW_Alex → NET_INTRANET rides BRG-2', Boolean(gwrL3['BRG-2']?.includes('NET_INTRANET')), gwrL3['BRG-2']);
 
   // --- 3. preflight network.create — attach-point resolution per device ---------
   const pfInputs = { name: 'UNM_E2E_L2', vlanId: 397 };
 
-  console.log('\n[3] preflight network.create — GW_Ralf (expect BRG-2)');
+  console.log('\n[3] preflight network.create — GW_Alex (expect BRG-2)');
   const pfGwr = await authed('POST', '/plans/preflight', { pluginId: LCOS_PLUGIN_ID, intentActionId: 'network.create', inputs: pfInputs, deviceIds: [DEVICE_GWR] });
-  check('GW_Ralf preflight → HTTP 200', pfGwr.status === 200);
+  check('GW_Alex preflight → HTTP 200', pfGwr.status === 200);
   const gwrPf = (((await pfGwr.json()) as { results?: PreflightResultDto[] }).results ?? []).find((r) => r.deviceId === DEVICE_GWR);
-  check('GW_Ralf preflight → result present, not degraded', Boolean(gwrPf && !gwrPf.degraded), gwrPf);
+  check('GW_Alex preflight → result present, not degraded', Boolean(gwrPf && !gwrPf.degraded), gwrPf);
   console.log(`     values: ${JSON.stringify(gwrPf?.values)}`);
   const gwrIface = gwrPf?.values.find((v) => v.key === 'interface');
-  check('GW_Ralf → interface suggested BRG-2', String(gwrIface?.value ?? '') === 'BRG-2', gwrIface);
-  check('GW_Ralf → confidence high (bridge carries L3)', gwrIface?.confidence === 'high', gwrIface);
+  check('GW_Alex → interface suggested BRG-2', String(gwrIface?.value ?? '') === 'BRG-2', gwrIface);
+  check('GW_Alex → confidence high (bridge carries L3)', gwrIface?.confidence === 'high', gwrIface);
   const gwrVlanPorts = gwrPf?.values.find((v) => v.key === 'vlanPorts');
-  check('GW_Ralf → vlanPorts convention list present', Array.isArray(gwrVlanPorts?.value), gwrVlanPorts);
+  check('GW_Alex → vlanPorts convention list present', Array.isArray(gwrVlanPorts?.value), gwrVlanPorts);
   if (Array.isArray(gwrVlanPorts?.value)) {
     for (const m of ['LAN-1', 'LAN-2', 'LAN-3', 'LAN-4']) {
-      check(`GW_Ralf → vlanPorts includes ${m}`, (gwrVlanPorts.value as string[]).includes(m), gwrVlanPorts.value);
+      check(`GW_Alex → vlanPorts includes ${m}`, (gwrVlanPorts.value as string[]).includes(m), gwrVlanPorts.value);
     }
   }
 
-  console.log('\n[4] preflight network.create — WLC01 (expect plain LAN-1, NOT BUNDLE-1)');
+  console.log('\n[4] preflight network.create — WLC_DEMO (expect plain LAN-1, NOT BUNDLE-1)');
   const pfWlc = await authed('POST', '/plans/preflight', { pluginId: LCOS_PLUGIN_ID, intentActionId: 'network.create', inputs: pfInputs, deviceIds: [DEVICE_WLC] });
-  check('WLC01 preflight → HTTP 200', pfWlc.status === 200);
+  check('WLC_DEMO preflight → HTTP 200', pfWlc.status === 200);
   const wlcPf = (((await pfWlc.json()) as { results?: PreflightResultDto[] }).results ?? []).find((r) => r.deviceId === DEVICE_WLC);
-  check('WLC01 preflight → result present, not degraded', Boolean(wlcPf && !wlcPf.degraded), wlcPf);
+  check('WLC_DEMO preflight → result present, not degraded', Boolean(wlcPf && !wlcPf.degraded), wlcPf);
   console.log(`     values: ${JSON.stringify(wlcPf?.values)}`);
   const wlcIface = wlcPf?.values.find((v) => v.key === 'interface');
-  check('WLC01 → interface suggested LAN-1 (plain port carrying L3)', String(wlcIface?.value ?? '') === 'LAN-1', wlcIface);
-  check('WLC01 → confidence high (port carries L3 directly)', wlcIface?.confidence === 'high', wlcIface);
-  check('WLC01 → disabled BUNDLE-1 NOT suggested', String(wlcIface?.value ?? '') !== 'BUNDLE-1', wlcIface);
+  check('WLC_DEMO → interface suggested LAN-1 (plain port carrying L3)', String(wlcIface?.value ?? '') === 'LAN-1', wlcIface);
+  check('WLC_DEMO → confidence high (port carries L3 directly)', wlcIface?.confidence === 'high', wlcIface);
+  check('WLC_DEMO → disabled BUNDLE-1 NOT suggested', String(wlcIface?.value ?? '') !== 'BUNDLE-1', wlcIface);
 
   await pool.end();
   console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);

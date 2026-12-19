@@ -9,7 +9,7 @@
 import { dynamicSshHostVerifier } from '@unm/plugin-sdk';
 import { createSshPool } from '@unm/plugin-sdk/ssh';
 
-const host = process.env['TRUENAS_HOST'] ?? '10.25.0.10';
+const host = process.env['TRUENAS_HOST'] ?? '10.99.0.10';
 const port = Number(process.env['SSH_PORT'] ?? 22);
 const key = process.env['SSH_PRIVATE_KEY'];
 if (!key) { console.error('Set SSH_PRIVATE_KEY (PEM, single-line \\n ok).'); process.exit(1); }

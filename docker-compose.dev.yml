@@ -86,7 +86,7 @@ services:
       start_period: 15s
     restart: unless-stopped
 
-  # Tier-2 (telemetry) Postgres — the DB split from the UNM01 overload work
+  # Tier-2 (telemetry) Postgres — the DB split from the UNM-SRV01 overload work
   # (docs/TELEMETRY-DB-SPLIT.md). Starts ONLY with the "telemetry" compose
   # profile; enable by setting DATABASE_URL_TELEMETRY in .env (see the api
   # service below) and bringing the stack up with:

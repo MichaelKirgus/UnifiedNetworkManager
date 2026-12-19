@@ -3562,7 +3562,7 @@ export interface RadiusNasClient {
   id: string;
   name?: string | null;
   ip: string;
-  /** Optional radio BSSID (e.g. "00-11-22-33-44-55") — resolves the NAS name
+  /** Optional radio BSSID (e.g. "02-12-34-56-78-9A") — resolves the NAS name
    *  in the auth log / notifications when the AP reports BSSID:SSID instead
    *  of its IP as Called-Station-Id. */
   bssid?: string | null;

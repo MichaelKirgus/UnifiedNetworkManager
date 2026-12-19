@@ -1369,7 +1369,7 @@ const clientColumn: DataTableColumn<RadiusAuthLogRow> = {
 /**
  * Split a Called-Station-Id into BSSID / SSID parts for the auth-log columns.
  * AP firmware reports it in whatever shape it likes — "BSSID:SSID" (dash or
- * colon), Cisco dot notation (00a0.57a8.1eb1), bare 12-hex, SSID-only, an IP
+ * colon), Cisco dot notation (0212.3456.789a), bare 12-hex, SSID-only, an IP
  * or a hostname. Only a LEADING MAC is split (anchored — no bogus mid-string
  * splits); everything else yields nulls and the NAS column falls back to the
  * raw value, so nothing a NAS reported is ever hidden. The BSSID comes back
@@ -2140,10 +2140,10 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         </label>
         <label className={labelStackedCls}>
           BSSID / radio MAC (optional)
-          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="00-A0-57-A8-1E-B1" className={`${fieldCls} font-mono`} />
+          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="02-12-34-56-78-9A" className={`${fieldCls} font-mono`} />
           <span className={helpCls}>
             The access point's wireless MAC. Shows the NAS name in the auth log and reject notifications when the AP identifies itself as
-            BSSID:SSID (e.g. "00-A0-57-A8-1E-B1:KirgusNET") instead of its IP address.
+            BSSID:SSID (e.g. "02-12-34-56-78-9A:SampleNET") instead of its IP address.
           </span>
         </label>
         <label className={labelStackedCls}>

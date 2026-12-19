@@ -200,7 +200,7 @@ async function main(): Promise<void> {
   await expectOk('vlan.delete', { name: 'unm-v04-vlan' });
 
   // 8. Static route round-trip (next hop = the DHCP gateway on ether1's L2).
-  await expectOk('route.add', { destination: '192.0.2.0/24', gateway: '10.25.0.1' });
+  await expectOk('route.add', { destination: '192.0.2.0/24', gateway: '10.99.0.1' });
   const routesMid = actionResult((await runAction('routes.read', {})).step ?? { result: null })?.details;
   check('route visible in routes.read', JSON.stringify(routesMid).includes('192.0.2.0/24'), undefined);
   await expectOk('route.delete', { destination: '192.0.2.0/24' });

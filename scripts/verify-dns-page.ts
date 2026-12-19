@@ -52,8 +52,8 @@ async function main(): Promise<void> {
   // --- Known prod box LCOS entries (verified live via SSH + SNMP, read-only) -----
   const expected: Array<{ name: string; ip: string }> = [
     { name: 'kms03', ip: '10.120.1.22' },
-    { name: 'kirgusbande', ip: '192.168.178.49' },
-    { name: 'wlc-address', ip: '10.25.0.20' },
+    { name: 'sample-nas', ip: '203.0.113.49' },
+    { name: 'wlc-address', ip: '10.99.0.20' },
   ];
   let failures = 0;
   for (const e of expected) {

@@ -7,23 +7,23 @@ import { parseCalledStationId } from './Radius';
 // must yield no BSSID/SSID rather than a bogus split.
 describe('parseCalledStationId', () => {
   it('splits the prod shape: dash-separated BSSID + SSID', () => {
-    expect(parseCalledStationId('00-A0-57-A8-1E-B1:KirgusNET')).toEqual({ bssid: '00-A0-57-A8-1E-B1', ssid: 'KirgusNET' });
+    expect(parseCalledStationId('02-12-34-56-78-9A:SampleNET')).toEqual({ bssid: '02-12-34-56-78-9A', ssid: 'SampleNET' });
   });
 
   it('splits colon-separated BSSID + SSID', () => {
-    expect(parseCalledStationId('00:a0:57:a8:1e:b1:KirgusNET')).toEqual({ bssid: '00:a0:57:a8:1e:b1', ssid: 'KirgusNET' });
+    expect(parseCalledStationId('02:12:34:56:78:9a:SampleNET')).toEqual({ bssid: '02:12:34:56:78:9a', ssid: 'SampleNET' });
   });
 
   it('bare BSSID (no SSID suffix) → ssid null', () => {
-    expect(parseCalledStationId('00-A0-57-A8-1E-B1')).toEqual({ bssid: '00-A0-57-A8-1E-B1', ssid: null });
+    expect(parseCalledStationId('02-12-34-56-78-9A')).toEqual({ bssid: '02-12-34-56-78-9A', ssid: null });
   });
 
   it('keeps an SSID containing colons whole', () => {
-    expect(parseCalledStationId('00-A0-57-A8-1E-B1:My:Net')).toEqual({ bssid: '00-A0-57-A8-1E-B1', ssid: 'My:Net' });
+    expect(parseCalledStationId('02-12-34-56-78-9A:My:Net')).toEqual({ bssid: '02-12-34-56-78-9A', ssid: 'My:Net' });
   });
 
   it('non-MAC leads (IP, hostname, IPv6) → both null', () => {
-    expect(parseCalledStationId('10.25.1.2')).toEqual({ bssid: null, ssid: null });
+    expect(parseCalledStationId('10.99.1.2')).toEqual({ bssid: null, ssid: null });
     expect(parseCalledStationId('lobby-ap')).toEqual({ bssid: null, ssid: null });
     expect(parseCalledStationId('fe80::1')).toEqual({ bssid: null, ssid: null });
   });
@@ -35,16 +35,16 @@ describe('parseCalledStationId', () => {
   });
 
   it('the MAC must LEAD the string (anchored — no mid-string hex runs)', () => {
-    expect(parseCalledStationId('x00-A0-57-A8-1E-B1:Net')).toEqual({ bssid: null, ssid: null });
+    expect(parseCalledStationId('x02-12-34-56-78-9A:Net')).toEqual({ bssid: null, ssid: null });
   });
 
   it('splits Cisco dot notation', () => {
-    expect(parseCalledStationId('00a0.57a8.1eb1:KirgusNET')).toEqual({ bssid: '00a0.57a8.1eb1', ssid: 'KirgusNET' });
+    expect(parseCalledStationId('0212.3456.789a:SampleNET')).toEqual({ bssid: '0212.3456.789a', ssid: 'SampleNET' });
   });
 
   it('splits bare 12-hex BSSID (bounded by separator or end)', () => {
-    expect(parseCalledStationId('00A057A81EB1:KirgusNET')).toEqual({ bssid: '00A057A81EB1', ssid: 'KirgusNET' });
-    expect(parseCalledStationId('00A057A81EB1')).toEqual({ bssid: '00A057A81EB1', ssid: null });
+    expect(parseCalledStationId('02123456789A:SampleNET')).toEqual({ bssid: '02123456789A', ssid: 'SampleNET' });
+    expect(parseCalledStationId('02123456789A')).toEqual({ bssid: '02123456789A', ssid: null });
   });
 
   it('unbounded hex runs are not split (not a MAC)', () => {
@@ -52,6 +52,6 @@ describe('parseCalledStationId', () => {
   });
 
   it('SSID-only reports yield nulls — raw value stays visible via the NAS column', () => {
-    expect(parseCalledStationId('KirgusNET')).toEqual({ bssid: null, ssid: null });
+    expect(parseCalledStationId('SampleNET')).toEqual({ bssid: null, ssid: null });
   });
 });
