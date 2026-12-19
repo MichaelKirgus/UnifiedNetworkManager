@@ -75,6 +75,32 @@ export async function buildAuthenticationOptions(params: {
 }
 
 /**
+ * Builds authentication options for usernameless (discovery) login — no user
+ * is known yet, so no allowCredentials are sent and the authenticator offers
+ * discoverable credentials. UV is REQUIRED here: this is the primary login
+ * (Task 8 broker), not a 2FA step.
+ *
+ * The challenge MUST survive on the wire as the EXACT nonce string passed in:
+ * the plugin binds the raw nonce and verifies assertions with
+ * `expectedChallenge === nonce` (see basic-auth webauthn.ts), and the webapp
+ * base64url-decodes `options.challenge` into bytes for the browser. Note
+ * @simplewebauthn/server re-encodes string challenges as base64url(utf8),
+ * which would diverge from the bound nonce — so we pin it back afterwards.
+ * Any divergence is silent total breakage (plan invariant §2).
+ */
+export async function buildUsernamelessAuthenticationOptions(nonce: string) {
+  const cfg = getWebauthnConfig();
+  const opts = await generateAuthenticationOptions({
+    challenge: nonce,
+    rpID: cfg.rpId,
+    userVerification: 'required',
+    timeout: 60_000,
+    allowCredentials: [],
+  });
+  return { ...opts, challenge: nonce };
+}
+
+/**
  * Builds registration options for enrolling a new passkey. `excludeCredentials`
  * are the user's already-enrolled ids so the authenticator won't re-register
  * one of them.
