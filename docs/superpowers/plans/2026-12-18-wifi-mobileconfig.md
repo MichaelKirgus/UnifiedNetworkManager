@@ -28,9 +28,9 @@
 
 These are the failure modes most likely to bite a real user; each is pinned by a test in the task that owns the code:
 
-- **SSID case sensitivity** — `KirgusNET` ≠ `KIRGUSNET` over the air. Grouping + `SSID_STR` must preserve exact case or the profile silently never joins. *(Pinned: Task 2.)*
-- **`name` vs `rawName` trap** — using `wlanSsids.name` (`INTRANET_24GHZ`) as `SSID_STR` produces an unjoinable profile. *(Pinned: Task 2 + Task 3.)*
-- **Multi-SSID collapse** — two logical networks sharing one SSID (KirgusNET 2.4 GHz + 5 GHz) must become ONE Wi-Fi payload, not two. *(Pinned: Task 2.)*
+- **SSID case sensitivity** — `ExampleNet` ≠ `EXAMPLENET` over the air. Grouping + `SSID_STR` must preserve exact case or the profile silently never joins. *(Pinned: Task 2.)*
+- **`name` vs `rawName` trap** — using `wlanSsids.name` (`EXAMPLE_NET_24GHZ`) as `SSID_STR` produces an unjoinable profile. *(Pinned: Task 2 + Task 3.)*
+- **Multi-SSID collapse** — two logical networks sharing one SSID (ExampleNet 2.4 GHz + 5 GHz) must become ONE Wi-Fi payload, not two. *(Pinned: Task 2.)*
 - **Secret leakage** — PSK/PEAP credentials, the P12 password, and the private key must never appear in logs, DB plaintext, request URLs/bodies, or audit detail. Only the downloaded profile carries them. *(Pinned: Task 3 + Task 5 + Task 8.)*
 - **Revoked certificate** — generating for a revoked cert must 409, like the download route. *(Pinned: Task 6.)*
 - **Secret-not-found** — a binding whose `secretId` no longer exists must fail cleanly at generation (409/404), not throw a 500 or emit a half-profile. *(Pinned: Task 5.)*
@@ -95,8 +95,8 @@ These are the failure modes most likely to bite a real user; each is pinned by a
   ```
 - Detection rules (from the spec): group rows by `rawName` (skip rows with null/empty `rawName`). Per group — `radiusProfile != null` → EAP; classify with `isUnmRadiusProfile(radiusProfile)` (**this task owns this helper**): true when the profile refers to UNM's own RADIUS → `eap-tls`, else (external RADIUS) → `eap-peap`. Source of truth for "UNM's own RADIUS": UNM's radius config / the known RADIUS profile name (e.g. `RADIUS_UNM_HQ` in the fixtures); unknown → `eap-peap` (safe default). Document the mapping in a code comment and pin it with a test. `radiusProfile == null` → PSK if `security`/`wpaVersions` indicate PSK, else `open`. `encryptionType` from `wpaVersions`/`security` (WPA3 present → `WPA3`; WPA2 → `WPA2`; open → `None`). **Pin the exact `security`/`wpaVersions` vocabulary from the committed fixtures** (`plugins/lancom-lcos/test/fixtures/wlc/encryption-profiles.txt`, `network-profiles.txt`) — read them, don't guess.
 
-- [ ] **Step 1: Read the fixtures** to pin the `security`/`wpaVersions`/`radiusProfile` value vocabulary (KirgusNET rows = RADIUS_UNM_HQ; KIRGUSNET rows = external RADIUS; any PSK rows). Note them in the test file header.
-- [ ] **Step 2: Write the failing test** — feed fixture-shaped `wlanSsids` rows (KirgusNET ×2 logical networks, KIRGUSNET, a PSK row, an open row) through `detectSsidGroups`; assert: grouped by `rawName` (KirgusNET → ONE group with `memberLogicalNetworks.length === 2`); exact case preserved; types correct — KirgusNET → `eap-tls` (RADIUS_UNM_HQ = UNM's own RADIUS), KIRGUSNET → `eap-peap` (external RADIUS), a PSK row → `psk`, an open row → `open`; `hidden` text→bool normalized.
+- [ ] **Step 1: Read the fixtures** to pin the `security`/`wpaVersions`/`radiusProfile` value vocabulary (ExampleNet rows = RADIUS_UNM_HQ; EXAMPLENET rows = external RADIUS; any PSK rows). Note them in the test file header.
+- [ ] **Step 2: Write the failing test** — feed fixture-shaped `wlanSsids` rows (ExampleNet ×2 logical networks, EXAMPLENET, a PSK row, an open row) through `detectSsidGroups`; assert: grouped by `rawName` (ExampleNet → ONE group with `memberLogicalNetworks.length === 2`); exact case preserved; types correct — ExampleNet → `eap-tls` (RADIUS_UNM_HQ = UNM's own RADIUS), EXAMPLENET → `eap-peap` (external RADIUS), a PSK row → `psk`, an open row → `open`; `hidden` text→bool normalized.
 - [ ] **Step 3: Run to verify it fails.**
 - [ ] **Step 4: Implement `detectSsidGroups`** (query + group + classify). Keep classification pure/testable (extract a `classifyGroup(rows)` helper if convenient).
 - [ ] **Step 5: Run to verify it passes.**
@@ -262,6 +262,6 @@ These are the failure modes most likely to bite a real user; each is pinned by a
 
 **Decisions made in this plan (owner, confirm or adjust at review):**
 - PSK/PEAP credentials stored as **secrets via the plugin secrets system** (owner direction), bound to SSIDs via a new `wlanSsidCredentials` table following the RADIUS-NAS `secretId` pattern; resolved server-side via `getSecretFresh` — **secrets never ride in request bodies**.
-- **EAP-TLS ships first** (Tasks 1-3, no secrets, immediate value for the KirgusNET deployment); PSK/PEAP follow (Tasks 4-5).
+- **EAP-TLS ships first** (Tasks 1-3, no secrets, immediate value for the ExampleNet deployment); PSK/PEAP follow (Tasks 4-5).
 - Existing secret types reused (`usernamePassword` for PEAP; single-field for PSK) — the secrets-provider plugin is NOT modified.
 - Plist writer hand-rolled (no new dependency).

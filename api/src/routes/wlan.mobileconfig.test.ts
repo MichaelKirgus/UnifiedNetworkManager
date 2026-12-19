@@ -109,11 +109,11 @@ const row = (over: Partial<Row> & Pick<Row, 'name'>): Row => ({
 // 'psk' security → psk; open → open. Two band members share one broadcast
 // rawName (grouping); a null-rawName row never becomes a group.
 const SSID_ROWS: Row[] = [
-  row({ name: 'OFFICE_24GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
-  row({ name: 'OFFICE_5GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa2', 'wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
+  row({ name: 'EXAMPLE_LAN_H_24GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
+  row({ name: 'EXAMPLE_LAN_E_5GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa2', 'wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
   row({ name: 'STAFF_24GHZ', rawName: 'TestNet-2G', security: 'psk', wpaVersions: ['wpa2'] }),
-  row({ name: 'LAB_5GHZ', rawName: 'OfficeNet', security: 'enterprise', wpaVersions: ['wpa2', 'wpa3'], radiusProfile: 'RADIUS_HQ' }),
-  row({ name: 'GUEST_5GHZ', rawName: 'GuestNet', security: 'open', wpaVersions: ['wpa2'] }),
+  row({ name: 'LAB_5GHZ', rawName: 'OfficeNet', security: 'enterprise', wpaVersions: ['wpa2', 'wpa3'], radiusProfile: 'RADIUS_EXTERNAL_1' }),
+  row({ name: 'EXAMPLE_LAN_G_5GHZ', rawName: 'GuestNet', security: 'open', wpaVersions: ['wpa2'] }),
   row({ name: 'NO_BROADCAST', rawName: null, security: 'open' }),
 ];
 
@@ -192,7 +192,7 @@ describe('GET /wlan/mobileconfig-options', () => {
           encryptionType: 'WPA3',
           hidden: false,
           radiusProfile: 'RADIUS_UNM_HQ',
-          memberLogicalNetworks: ['OFFICE_24GHZ', 'OFFICE_5GHZ'],
+          memberLogicalNetworks: ['EXAMPLE_LAN_H_24GHZ', 'EXAMPLE_LAN_E_5GHZ'],
           credentialConfigured: false,
         },
         {
@@ -210,7 +210,7 @@ describe('GET /wlan/mobileconfig-options', () => {
           type: 'eap-peap',
           encryptionType: 'WPA3',
           hidden: false,
-          radiusProfile: 'RADIUS_HQ',
+          radiusProfile: 'RADIUS_EXTERNAL_1',
           memberLogicalNetworks: ['LAB_5GHZ'],
           credentialConfigured: true,
           credentialType: 'peap',
@@ -221,7 +221,7 @@ describe('GET /wlan/mobileconfig-options', () => {
           encryptionType: 'WPA2',
           hidden: false,
           radiusProfile: null,
-          memberLogicalNetworks: ['GUEST_5GHZ'],
+          memberLogicalNetworks: ['EXAMPLE_LAN_G_5GHZ'],
           credentialConfigured: false,
         },
       ],

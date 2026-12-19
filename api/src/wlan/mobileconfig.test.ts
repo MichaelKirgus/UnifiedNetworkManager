@@ -3,7 +3,7 @@
  * 2026-12-18-wifi-mobileconfig).
  *
  * House style (cf. import.test.ts): jest.mock the db; fixture rows mirror the
- * STORED wlanSsids vocabulary of the committed WLC01 captures (LCOS 10.94) —
+ * STORED wlanSsids vocabulary of the committed ExampleWLC captures (LCOS 10.94) —
  * the values parseWlcLogicalNetworks + mapSsid actually write, NOT the raw CLI
  * text. No real DB, no network.
  *
@@ -24,28 +24,28 @@
  *                           SSID-Broadcast column (Broadcast=No ⇒ hidden 'yes')
  *   stored `radiusProfile` device RADIUS-Server-Profiles name or null
  *
- *   WLC01 network rows relevant here (name | rawName | security | wpaVersions
+ *   ExampleWLC network rows relevant here (name | rawName | security | wpaVersions
  *   | radiusProfile — all hidden 'no', SSID-Broadcast=Yes):
- *     INTRANET_24GHZ     | KirgusNET | 'enterprise' | ['wpa3']       | 'RADIUS_UNM_HQ'
- *     INTRANET_5GHZ_WPA2 | KirgusNET | 'enterprise' | ['wpa2','wpa3'] | 'RADIUS_UNM_HQ'
- *     INTRANET_5GHZ_WPA3 | KIRGUSNET | 'enterprise' | ['wpa3']       | 'RADIUS_HQ'
- *     INTRANET_6GHZ      | KIRGUSNET | 'enterprise' | ['wpa3']       | 'RADIUS_HQ'
- *     PRINTING_24GHZ     | KirgusNET_Printing | 'psk' | ['wpa2'] | 'RADIUS_HQ'
- *       ↑ 802.11i-WPA-PSK with Key masked '*' — the RADIUS_HQ entry is
+ *     EXAMPLE_NET_24GHZ     | ExampleNet | 'enterprise' | ['wpa3']       | 'RADIUS_UNM_HQ'
+ *     EXAMPLE_NET_5GHZ_WPA2 | ExampleNet | 'enterprise' | ['wpa2','wpa3'] | 'RADIUS_UNM_HQ'
+ *     EXAMPLE_NET_5GHZ_WPA3 | EXAMPLENET | 'enterprise' | ['wpa3']       | 'RADIUS_EXTERNAL_1'
+ *     EXAMPLE_NET_6GHZ      | EXAMPLENET | 'enterprise' | ['wpa3']       | 'RADIUS_EXTERNAL_1'
+ *     EXAMPLE_LAN_A_24GHZ     | ExampleNet_Printing | 'psk' | ['wpa2'] | 'RADIUS_EXTERNAL_1'
+ *       ↑ 802.11i-WPA-PSK with Key masked '*' — the RADIUS_EXTERNAL_1 entry is
  *         VESTIGIAL (LCOS consults RADIUS only for 802.1X networks).
- *     GUEST_5GHZ         | KirgusNET_Gast | 'open' | ['wpa2'] | 'RADIUS_HQ'
+ *     EXAMPLE_LAN_G_5GHZ         | ExampleNet_Gast | 'open' | ['wpa2'] | 'RADIUS_EXTERNAL_1'
  *       ↑ Enhanced-Open-Transitional — the open profile still carries WPA2
  *         (pinned by the plugin's own wlanWlc.test.ts golden).
  *
- *   KIRGUSNET (all caps) uses RADIUS_HQ — network-profiles.txt is the source
- *   of truth; RADIUS_HQ_RALF appears only as RADIUS_HQ's Backup column in
- *   radius-server-profiles.txt (resolves the ledger's RADIUS_HQ vs
- *   RADIUS_HQ_RALF inconsistency).
+ *   EXAMPLENET (all caps) uses RADIUS_EXTERNAL_1 — network-profiles.txt is the source
+ *   of truth; RADIUS_EXTERNAL_2 appears only as RADIUS_EXTERNAL_1's Backup column in
+ *   radius-server-profiles.txt (resolves the ledger's RADIUS_EXTERNAL_1 vs
+ *   RADIUS_EXTERNAL_2 inconsistency).
  *
  * isUnmRadiusProfile pin: UNM's config provides NO authoritative WLC-profile-name
  * marker (searched api/src/radius/*, api/src/ca/serverCert*.ts — the only
  * UNM-RADIUS identity is the sidecar cert CN 'unm-radius', which is not a WLC
- * profile name). The fixture name RADIUS_UNM_HQ (10.37.1.31,
+ * profile name). The fixture name RADIUS_UNM_HQ (10.99.0.3,
  * radius-server-profiles.txt) is therefore pinned as UNM's own RADIUS; every
  * other/unknown profile → false → eap-peap (safe default), per spec open
  * question #7.
@@ -153,30 +153,30 @@ const row = (over: Partial<Row> & Pick<Row, 'name'>): Row => ({
   ...over,
 });
 
-// WLC01 capture rows, stored shape (header table above).
+// ExampleWLC capture rows, stored shape (header table above).
 const NET_24: Row = row({
-  name: 'INTRANET_24GHZ', rawName: 'KirgusNET',
+  name: 'EXAMPLE_NET_24GHZ', rawName: 'ExampleNet',
   security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ',
 });
 const NET_5GHZ_WPA2: Row = row({
-  name: 'INTRANET_5GHZ_WPA2', rawName: 'KirgusNET',
+  name: 'EXAMPLE_NET_5GHZ_WPA2', rawName: 'ExampleNet',
   security: 'enterprise', wpaVersions: ['wpa2', 'wpa3'], radiusProfile: 'RADIUS_UNM_HQ',
 });
 const NET_5GHZ_WPA3: Row = row({
-  name: 'INTRANET_5GHZ_WPA3', rawName: 'KIRGUSNET',
-  security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_HQ',
+  name: 'EXAMPLE_NET_5GHZ_WPA3', rawName: 'EXAMPLENET',
+  security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_EXTERNAL_1',
 });
 const NET_6GHZ: Row = row({
-  name: 'INTRANET_6GHZ', rawName: 'KIRGUSNET',
-  security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_HQ',
+  name: 'EXAMPLE_NET_6GHZ', rawName: 'EXAMPLENET',
+  security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_EXTERNAL_1',
 });
 const PRINTING: Row = row({
-  name: 'PRINTING_24GHZ', rawName: 'KirgusNET_Printing',
-  security: 'psk', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_HQ',
+  name: 'EXAMPLE_LAN_A_24GHZ', rawName: 'ExampleNet_Printing',
+  security: 'psk', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_EXTERNAL_1',
 });
 const GUEST: Row = row({
-  name: 'GUEST_5GHZ', rawName: 'KirgusNET_Gast',
-  security: 'open', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_HQ',
+  name: 'EXAMPLE_LAN_G_5GHZ', rawName: 'ExampleNet_Gast',
+  security: 'open', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_EXTERNAL_1',
 });
 
 beforeEach(() => {
@@ -188,7 +188,7 @@ beforeEach(() => {
   mockGetSecretFresh.mockReset();
 });
 
-// --- isUnmRadiusProfile — pinned to the WLC01 capture ------------------------
+// --- isUnmRadiusProfile — pinned to the ExampleWLC capture ------------------------
 
 describe('isUnmRadiusProfile', () => {
   it('is true only for UNM\'s own RADIUS profile (RADIUS_UNM_HQ)', () => {
@@ -196,8 +196,8 @@ describe('isUnmRadiusProfile', () => {
   });
 
   it('is false for the capture\'s external RADIUS profiles', () => {
-    // radius-server-profiles.txt: the non-UNM backends on WLC01.
-    for (const p of ['RADIUS_HQ', 'RADIUS_HQ_RALF', 'RADIUS_INTERN', 'RADIUS_TEST']) {
+    // radius-server-profiles.txt: the non-UNM backends on ExampleWLC.
+    for (const p of ['RADIUS_EXTERNAL_1', 'RADIUS_EXTERNAL_2', 'RADIUS_EXTERNAL_3', 'RADIUS_EXTERNAL_4']) {
       expect(isUnmRadiusProfile(p)).toBe(false);
     }
   });
@@ -217,82 +217,82 @@ describe('isUnmRadiusProfile', () => {
 // --- detectSsidGroups — grouping by rawName ----------------------------------
 
 describe('detectSsidGroups: grouping', () => {
-  it('collapses KirgusNET\'s two logical networks into ONE eap-tls group', async () => {
+  it('collapses ExampleNet\'s two logical networks into ONE eap-tls group', async () => {
     mockFindMany.mockResolvedValue([NET_24, NET_5GHZ_WPA2]);
     const groups = await detectSsidGroups();
     expect(groups).toHaveLength(1);
     expect(groups[0]).toEqual({
-      rawName: 'KirgusNET', // exact case preserved (SSID_STR)
+      rawName: 'ExampleNet', // exact case preserved (SSID_STR)
       type: 'eap-tls', // RADIUS_UNM_HQ = UNM's own RADIUS
       encryptionType: 'WPA3', // wpa3 present in the union
       hidden: false,
       radiusProfile: 'RADIUS_UNM_HQ',
-      memberLogicalNetworks: ['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2'],
+      memberLogicalNetworks: ['EXAMPLE_NET_24GHZ', 'EXAMPLE_NET_5GHZ_WPA2'],
     });
   });
 
-  it('classifies KIRGUSNET (all caps) as eap-peap via external RADIUS_HQ', async () => {
+  it('classifies EXAMPLENET (all caps) as eap-peap via external RADIUS_EXTERNAL_1', async () => {
     mockFindMany.mockResolvedValue([NET_5GHZ_WPA3, NET_6GHZ]);
     const groups = await detectSsidGroups();
     expect(groups).toHaveLength(1);
     expect(groups[0]).toEqual({
-      rawName: 'KIRGUSNET',
-      type: 'eap-peap', // RADIUS_HQ = external RADIUS (not UNM's own)
+      rawName: 'EXAMPLENET',
+      type: 'eap-peap', // RADIUS_EXTERNAL_1 = external RADIUS (not UNM's own)
       encryptionType: 'WPA3',
       hidden: false,
-      radiusProfile: 'RADIUS_HQ',
-      memberLogicalNetworks: ['INTRANET_5GHZ_WPA3', 'INTRANET_6GHZ'],
+      radiusProfile: 'RADIUS_EXTERNAL_1',
+      memberLogicalNetworks: ['EXAMPLE_NET_5GHZ_WPA3', 'EXAMPLE_NET_6GHZ'],
     });
   });
 
-  it('keeps KirgusNET and KIRGUSNET case-distinct, groups in first-seen order', async () => {
+  it('keeps ExampleNet and EXAMPLENET case-distinct, groups in first-seen order', async () => {
     mockFindMany.mockResolvedValue([NET_24, NET_5GHZ_WPA3, NET_5GHZ_WPA2, NET_6GHZ]);
     const groups = await detectSsidGroups();
-    expect(groups.map((g) => g.rawName)).toEqual(['KirgusNET', 'KIRGUSNET']);
-    expect(groups[0]!.memberLogicalNetworks).toEqual(['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2']);
-    expect(groups[1]!.memberLogicalNetworks).toEqual(['INTRANET_5GHZ_WPA3', 'INTRANET_6GHZ']);
+    expect(groups.map((g) => g.rawName)).toEqual(['ExampleNet', 'EXAMPLENET']);
+    expect(groups[0]!.memberLogicalNetworks).toEqual(['EXAMPLE_NET_24GHZ', 'EXAMPLE_NET_5GHZ_WPA2']);
+    expect(groups[1]!.memberLogicalNetworks).toEqual(['EXAMPLE_NET_5GHZ_WPA3', 'EXAMPLE_NET_6GHZ']);
   });
 
   it('unions wpaVersions across members — WPA3 present anywhere → WPA3', async () => {
-    // KirgusNET_Office shape: OFFICE_6GHZ (wpa3) + OFFICE_5GHZ (wpa2).
+    // ExampleNet_Office shape: EXAMPLE_LAN_F_6GHZ (wpa3) + EXAMPLE_LAN_E_5GHZ (wpa2).
     mockFindMany.mockResolvedValue([
-      row({ name: 'OFFICE_6GHZ', rawName: 'KirgusNET_Office', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
-      row({ name: 'OFFICE_5GHZ', rawName: 'KirgusNET_Office', security: 'enterprise', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_UNM_HQ' }),
+      row({ name: 'EXAMPLE_LAN_F_6GHZ', rawName: 'ExampleNet_Office', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
+      row({ name: 'EXAMPLE_LAN_E_5GHZ', rawName: 'ExampleNet_Office', security: 'enterprise', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_UNM_HQ' }),
     ]);
     const groups = await detectSsidGroups();
     expect(groups[0]!.encryptionType).toBe('WPA3');
     expect(groups[0]!.type).toBe('eap-tls');
   });
 
-  it('GOLDEN: full WLC01 capture → 9 rawName groups with the pinned types', async () => {
-    // All 12 captured network rows in DB order (name asc). VOIP_5GHZ is
+  it('GOLDEN: full ExampleWLC capture → 9 rawName groups with the pinned types', async () => {
+    // All 12 captured network rows in DB order (name asc). EXAMPLE_LAN_D_5GHZ is
     // disabled on the device (Operating=No) — detection includes it by design
     // (the brief's rules skip only null/empty rawName; see task-2-report).
     mockFindMany.mockResolvedValue([
-      row({ name: 'FREIFUNK_24GHZ', rawName: 'karlsruhe.freifunk.net', security: 'open', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_HQ' }),
+      row({ name: 'EXAMPLE_COMMUNITY_24GHZ', rawName: 'example-community.invalid', security: 'open', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_EXTERNAL_1' }),
       GUEST,
       NET_24,
       NET_5GHZ_WPA2,
       NET_5GHZ_WPA3,
       NET_6GHZ,
-      row({ name: 'IOT_24GHZ', rawName: 'KirgusNET_IoT', security: 'psk', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_HQ' }),
-      row({ name: 'OFFICE_5GHZ', rawName: 'KirgusNET_Office', security: 'enterprise', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_UNM_HQ' }),
-      row({ name: 'OFFICE_6GHZ', rawName: 'KirgusNET_Office', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
+      row({ name: 'EXAMPLE_LAN_B_24GHZ', rawName: 'ExampleNet_IoT', security: 'psk', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_EXTERNAL_1' }),
+      row({ name: 'EXAMPLE_LAN_E_5GHZ', rawName: 'ExampleNet_Office', security: 'enterprise', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_UNM_HQ' }),
+      row({ name: 'EXAMPLE_LAN_F_6GHZ', rawName: 'ExampleNet_Office', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
       PRINTING,
-      row({ name: 'STREAMING_5GHZ', rawName: 'KirgusNET_Streaming', security: 'psk', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_HQ' }),
-      row({ name: 'VOIP_5GHZ', rawName: 'KirgusNET_VoIP', security: 'enterprise', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_HQ' }),
+      row({ name: 'EXAMPLE_LAN_C_5GHZ', rawName: 'ExampleNet_Streaming', security: 'psk', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_EXTERNAL_1' }),
+      row({ name: 'EXAMPLE_LAN_D_5GHZ', rawName: 'ExampleNet_VoIP', security: 'enterprise', wpaVersions: ['wpa2'], radiusProfile: 'RADIUS_EXTERNAL_1' }),
     ]);
     const groups = await detectSsidGroups();
     expect(groups.map((g) => [g.rawName, g.type, g.encryptionType])).toEqual([
-      ['karlsruhe.freifunk.net', 'eap-peap', 'WPA2'],
-      ['KirgusNET_Gast', 'eap-peap', 'WPA2'],
-      ['KirgusNET', 'eap-tls', 'WPA3'],
-      ['KIRGUSNET', 'eap-peap', 'WPA3'],
-      ['KirgusNET_IoT', 'psk', 'WPA2'],
-      ['KirgusNET_Office', 'eap-tls', 'WPA3'],
-      ['KirgusNET_Printing', 'psk', 'WPA2'],
-      ['KirgusNET_Streaming', 'psk', 'WPA2'],
-      ['KirgusNET_VoIP', 'eap-peap', 'WPA2'],
+      ['example-community.invalid', 'eap-peap', 'WPA2'],
+      ['ExampleNet_Gast', 'eap-peap', 'WPA2'],
+      ['ExampleNet', 'eap-tls', 'WPA3'],
+      ['EXAMPLENET', 'eap-peap', 'WPA3'],
+      ['ExampleNet_IoT', 'psk', 'WPA2'],
+      ['ExampleNet_Office', 'eap-tls', 'WPA3'],
+      ['ExampleNet_Printing', 'psk', 'WPA2'],
+      ['ExampleNet_Streaming', 'psk', 'WPA2'],
+      ['ExampleNet_VoIP', 'eap-peap', 'WPA2'],
     ]);
   });
 });
@@ -301,8 +301,8 @@ describe('detectSsidGroups: grouping', () => {
 
 describe('detectSsidGroups: type classification', () => {
   it('PSK network → psk even with a vestigial RADIUS profile', async () => {
-    // WLC01 reality: PRINTING_24GHZ is 802.11i-WPA-PSK (Key masked '*') but
-    // carries RADIUS-Profile=RADIUS_HQ. LCOS consults RADIUS only for 802.1X
+    // ExampleWLC reality: EXAMPLE_LAN_A_24GHZ is 802.11i-WPA-PSK (Key masked '*') but
+    // carries RADIUS-Profile=RADIUS_EXTERNAL_1. LCOS consults RADIUS only for 802.1X
     // networks, so the entry is inert — security must win over radiusProfile,
     // otherwise the fleet's PSK networks would enroll as broken PEAP profiles.
     mockFindMany.mockResolvedValue([PRINTING]);
@@ -311,8 +311,8 @@ describe('detectSsidGroups: type classification', () => {
     expect(groups[0]!.encryptionType).toBe('WPA2');
     // radiusProfile mirrors the stored value faithfully (diagnostics); the
     // `type` field is authoritative for generation (Ruling P1).
-    expect(groups[0]!.radiusProfile).toBe('RADIUS_HQ');
-    expect(groups[0]!.memberLogicalNetworks).toEqual(['PRINTING_24GHZ']);
+    expect(groups[0]!.radiusProfile).toBe('RADIUS_EXTERNAL_1');
+    expect(groups[0]!.memberLogicalNetworks).toEqual(['EXAMPLE_LAN_A_24GHZ']);
   });
 
   it('truly open network (no radius, no WPA) → open / None', async () => {
@@ -325,8 +325,8 @@ describe('detectSsidGroups: type classification', () => {
     expect(groups[0]!.radiusProfile).toBeNull();
   });
 
-  it('Enhanced-Open-Transitional guest (open + wpa2 + RADIUS_HQ) → eap-peap / WPA2', async () => {
-    // GUEST_5GHZ shape: security 'open' still carries wpaVersions ['wpa2']
+  it('Enhanced-Open-Transitional guest (open + wpa2 + RADIUS_EXTERNAL_1) → eap-peap / WPA2', async () => {
+    // EXAMPLE_LAN_G_5GHZ shape: security 'open' still carries wpaVersions ['wpa2']
     // (device WPA-Version column; cf. wlanWlc.test.ts golden) and a RADIUS
     // profile → EAP network (PEAP, external backend) with WPA2 encryption.
     mockFindMany.mockResolvedValue([GUEST]);
@@ -337,7 +337,7 @@ describe('detectSsidGroups: type classification', () => {
 
   it('security null (dangling encryption ref) + RADIUS → EAP; without RADIUS → open', async () => {
     mockFindMany.mockResolvedValue([
-      row({ name: 'DANGLING_ENC', rawName: 'DanglingEnc', security: null, wpaVersions: [], radiusProfile: 'RADIUS_HQ' }),
+      row({ name: 'DANGLING_ENC', rawName: 'DanglingEnc', security: null, wpaVersions: [], radiusProfile: 'RADIUS_EXTERNAL_1' }),
       row({ name: 'NO_ENC', rawName: 'NoEnc', security: null, wpaVersions: [], radiusProfile: null }),
     ]);
     const groups = await detectSsidGroups();
@@ -388,8 +388,8 @@ describe('detectSsidGroups: query + skip rules', () => {
     ]);
     const groups = await detectSsidGroups();
     expect(groups).toHaveLength(1);
-    expect(groups[0]!.rawName).toBe('KirgusNET');
-    expect(groups[0]!.memberLogicalNetworks).toEqual(['INTRANET_24GHZ']);
+    expect(groups[0]!.rawName).toBe('ExampleNet');
+    expect(groups[0]!.memberLogicalNetworks).toEqual(['EXAMPLE_NET_24GHZ']);
   });
 
   it('returns [] for an empty registry / all-rawName-less registry', async () => {
@@ -401,9 +401,9 @@ describe('detectSsidGroups: query + skip rules', () => {
 
   it('passes the deviceId filter to the query when given, omits it otherwise', async () => {
     mockFindMany.mockResolvedValue([]);
-    await detectSsidGroups({ deviceId: 'wlc01' });
+    await detectSsidGroups({ deviceId: 'example-device' });
     const withDevice = mockFindMany.mock.calls[0]![0] as { where?: unknown; orderBy?: unknown };
-    expect(withDevice.where).toBeDefined(); // eq(wlanSsids.deviceId, 'wlc01')
+    expect(withDevice.where).toBeDefined(); // eq(wlanSsids.deviceId, 'example-device')
     expect(withDevice.orderBy).toBeDefined(); // deterministic member order
 
     mockFindMany.mockClear();
@@ -624,39 +624,39 @@ function fixtureDerBase64(name: string): string {
   return Buffer.from(new crypto.X509Certificate(pem).raw).toString('base64');
 }
 
-/** KirgusNET — the eap-tls/WPA3 group from the Task 2 golden vocabulary. */
+/** ExampleNet — the eap-tls/WPA3 group from the Task 2 golden vocabulary. */
 const TLS_GROUP: SsidGroup = {
-  rawName: 'KirgusNET',
+  rawName: 'ExampleNet',
   type: 'eap-tls',
   encryptionType: 'WPA3',
   hidden: false,
   radiusProfile: 'RADIUS_UNM_HQ',
-  memberLogicalNetworks: ['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2'],
+  memberLogicalNetworks: ['EXAMPLE_NET_24GHZ', 'EXAMPLE_NET_5GHZ_WPA2'],
 };
 
 // --- Task 5 fixtures: the other three group types + credential bindings -----
-// Same golden vocabulary (WLC01 capture): PSK from PRINTING_24GHZ, PEAP from
-// the KIRGUSNET rows, open from the truly-open shape. Every secret value
+// Same golden vocabulary (ExampleWLC capture): PSK from EXAMPLE_LAN_A_24GHZ, PEAP from
+// the EXAMPLENET rows, open from the truly-open shape. Every secret value
 // below is an obvious placeholder — never real secret material.
 
-/** KirgusNET_Printing — the psk/WPA2 group (PRINTING_24GHZ, WLC01). */
+/** ExampleNet_Printing — the psk/WPA2 group (EXAMPLE_LAN_A_24GHZ, ExampleWLC). */
 const PSK_GROUP: SsidGroup = {
-  rawName: 'KirgusNET_Printing',
+  rawName: 'ExampleNet_Printing',
   type: 'psk',
   encryptionType: 'WPA2',
   hidden: false,
-  radiusProfile: 'RADIUS_HQ', // vestigial — PSK security wins (Task 2 rule 1)
-  memberLogicalNetworks: ['PRINTING_24GHZ'],
+  radiusProfile: 'RADIUS_EXTERNAL_1', // vestigial — PSK security wins (Task 2 rule 1)
+  memberLogicalNetworks: ['EXAMPLE_LAN_A_24GHZ'],
 };
 
-/** KIRGUSNET — the eap-peap/WPA3 group (external RADIUS_HQ, WLC01). */
+/** EXAMPLENET — the eap-peap/WPA3 group (external RADIUS_EXTERNAL_1, ExampleWLC). */
 const PEAP_GROUP: SsidGroup = {
-  rawName: 'KIRGUSNET',
+  rawName: 'EXAMPLENET',
   type: 'eap-peap',
   encryptionType: 'WPA3',
   hidden: false,
-  radiusProfile: 'RADIUS_HQ',
-  memberLogicalNetworks: ['INTRANET_5GHZ_WPA3', 'INTRANET_6GHZ'],
+  radiusProfile: 'RADIUS_EXTERNAL_1',
+  memberLogicalNetworks: ['EXAMPLE_NET_5GHZ_WPA3', 'EXAMPLE_NET_6GHZ'],
 };
 
 /** Truly open network — open is terminal; any radiusProfile is inert. */
@@ -688,13 +688,13 @@ const PEAP_SECRET= {
 /** wlanSsidCredentials row shapes (Task 4): ssidKey = wlanSsids.rawName. */
 const PSK_BINDING = {
   id: 'fixture-binding-psk',
-  ssidKey: 'KirgusNET_Printing',
+  ssidKey: 'ExampleNet_Printing',
   secretId: 'secret-psk-1',
   credentialType: 'psk',
 };
 const PEAP_BINDING = {
   id: 'fixture-binding-peap',
-  ssidKey: 'KIRGUSNET',
+  ssidKey: 'EXAMPLENET',
   secretId: 'secret-peap-1',
   credentialType: 'peap',
 };
@@ -733,7 +733,7 @@ function fixtureInput(overrides: Partial<MobileconfigInput> = {}): MobileconfigI
 // 4122 v5 stub above — see task-3-report.md.
 const PIN_PROFILE_UUID = 'aefe23b6-0f97-5c41-9dc5-d6370c952f58';
 const PIN_IDENTITY_UUID = 'c285744c-88e5-5a1a-a7e8-3ffa3e0af9db';
-const PIN_WIFI_UUID = '1af172fd-eb88-5fca-b43a-fbe074689a7c';
+const PIN_WIFI_UUID = '17d30b56-edfb-510f-ab3d-d26b1a2d6ea3';
 const PIN_ANCHOR_UUID_A = '159c7e32-7cc4-5b16-878f-82c9bb52b58a';
 const PIN_ANCHOR_UUID_B = 'b108a29a-7600-50ed-a31e-fac238c5bfba';
 
@@ -764,8 +764,8 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
 
     // Wi-Fi payload — SSID_STR is the rawName verbatim, exact case.
     const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
-    expect(wifi['SSID_STR']).toBe('KirgusNET');
-    expect(wifi['PayloadDisplayName']).toBe('KirgusNET');
+    expect(wifi['SSID_STR']).toBe('ExampleNet');
+    expect(wifi['PayloadDisplayName']).toBe('ExampleNet');
     expect(wifi['HIDDEN_NETWORK']).toBe(false);
     expect(wifi['AutoJoin']).toBe(true);
     expect(wifi['EncryptionType']).toBe('WPA3');
@@ -845,7 +845,7 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
   it('emits one Wi-Fi payload per selected group, all wired to one identity', async () => {
     const office: SsidGroup = {
       ...TLS_GROUP,
-      rawName: 'KirgusNET_Office',
+      rawName: 'ExampleNet_Office',
       encryptionType: 'WPA2',
       hidden: true,
     };
@@ -853,7 +853,7 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
     const payloads = contentPayloads(plistXml);
     const wifiPayloads = payloads.filter((p) => p['PayloadType'] === 'com.apple.wifi.managed');
     expect(wifiPayloads).toHaveLength(2);
-    expect(wifiPayloads.map((w) => w['SSID_STR'])).toEqual(['KirgusNET', 'KirgusNET_Office']);
+    expect(wifiPayloads.map((w) => w['SSID_STR'])).toEqual(['ExampleNet', 'ExampleNet_Office']);
     expect(wifiPayloads[0]['PayloadUUID']).not.toBe(wifiPayloads[1]['PayloadUUID']); // rawName in the seed
     expect(wifiPayloads[1]['HIDDEN_NETWORK']).toBe(true);
     const identityUuid = payloadOfType(payloads, 'com.apple.security.pkcs12')['PayloadUUID'];
@@ -1001,7 +1001,7 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
       };
       expect(doc.PayloadType).toBe('Configuration');
       const wifi = doc.PayloadContent.find((p) => p['PayloadType'] === 'com.apple.wifi.managed');
-      expect(wifi?.['SSID_STR']).toBe('KirgusNET');
+      expect(wifi?.['SSID_STR']).toBe('ExampleNet');
       const identity = doc.PayloadContent.find(
         (p) => p['PayloadType'] === 'com.apple.security.pkcs12',
       );
@@ -1051,7 +1051,7 @@ describe('buildMobileconfig — PEAP / PSK / open composition (Task 5)', () => {
     const payloads = contentPayloads(plistXml);
     expect(payloads).toHaveLength(1); // Wi-Fi only — no identity, no anchors
     const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
-    expect(wifi['SSID_STR']).toBe('KirgusNET_Printing');
+    expect(wifi['SSID_STR']).toBe('ExampleNet_Printing');
     expect(wifi['EncryptionType']).toBe('WPA2');
     expect(wifi['Password']).toBe('fixture-psk-value-000');
     expect('EAPClientConfiguration' in wifi).toBe(false);
@@ -1075,7 +1075,7 @@ describe('buildMobileconfig — PEAP / PSK / open composition (Task 5)', () => {
 
     const payloads = contentPayloads(plistXml);
     const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
-    expect(wifi['SSID_STR']).toBe('KIRGUSNET');
+    expect(wifi['SSID_STR']).toBe('EXAMPLENET');
     expect(wifi['EncryptionType']).toBe('WPA3');
     expect('PayloadCertificateUUID' in wifi).toBe(false); // PEAP carries no client cert
 
@@ -1259,7 +1259,7 @@ describe('buildMobileconfig — PEAP / PSK / open composition (Task 5)', () => {
 
     expect(mockGetSecretFresh).toHaveBeenCalledTimes(1);
     expect(mockGetSecretFresh).toHaveBeenCalledWith('secret-psk-1');
-    const wifi = wifiPayloadFor(plistXml, 'KirgusNET_Printing');
+    const wifi = wifiPayloadFor(plistXml, 'ExampleNet_Printing');
     expect(wifi['Password']).toBe('fixture-psk-value-000');
   });
 
@@ -1279,19 +1279,19 @@ describe('buildMobileconfig — PEAP / PSK / open composition (Task 5)', () => {
     expect(wifiPayloads(plistXml)).toHaveLength(3);
 
     // TLS group: Task-3 wiring untouched.
-    const tlsWifi = wifiPayloadFor(plistXml, 'KirgusNET');
+    const tlsWifi = wifiPayloadFor(plistXml, 'ExampleNet');
     const identity = payloadOfType(payloads, 'com.apple.security.pkcs12');
     expect(tlsWifi['PayloadCertificateUUID']).toBe(identity['PayloadUUID']);
     expect(asDict(tlsWifi['EAPClientConfiguration'])['AcceptEAPTypes']).toEqual([13]);
 
     // PSK group: password, no EAP/identity wiring.
-    const pskWifi = wifiPayloadFor(plistXml, 'KirgusNET_Printing');
+    const pskWifi = wifiPayloadFor(plistXml, 'ExampleNet_Printing');
     expect(pskWifi['Password']).toBe('fixture-psk-value-000');
     expect('EAPClientConfiguration' in pskWifi).toBe(false);
     expect('PayloadCertificateUUID' in pskWifi).toBe(false);
 
     // PEAP group: credentials inside the EAP config, no client cert.
-    const peapWifi = wifiPayloadFor(plistXml, 'KIRGUSNET');
+    const peapWifi = wifiPayloadFor(plistXml, 'EXAMPLENET');
     const peapEap = asDict(peapWifi['EAPClientConfiguration']);
     expect(peapEap['AcceptEAPTypes']).toEqual([25]);
     expect(peapEap['UserName']).toBe('fixture-peap-user');

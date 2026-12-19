@@ -129,7 +129,7 @@ const TLS_GROUP = {
   encryptionType: 'WPA3' as const,
   hidden: false,
   radiusProfile: 'RADIUS_UNM_HQ',
-  memberLogicalNetworks: ['OFFICE_24GHZ', 'OFFICE_5GHZ'],
+  memberLogicalNetworks: ['EXAMPLE_LAN_H_24GHZ', 'EXAMPLE_LAN_E_5GHZ'],
 };
 const PSK_GROUP = {
   rawName: 'TestNet-2G',

@@ -8,7 +8,7 @@
  * logical-network `name`). Task 3's buildMobileconfig consumes the groups;
  * Task 5 consumes `SsidGroup.type` and must NOT re-derive it (Ruling P1).
  *
- * ── Pinned vocabulary (WLC01 captures, LCOS 10.94 — read, not guessed) ─────
+ * ── Pinned vocabulary (ExampleWLC captures, LCOS 10.94 — read, not guessed) ─────
  * Values below are the STORED wlanSsids shapes (what parseWlcLogicalNetworks
  * + mapSsid write), verified by running the plugin's parser logic over
  * plugins/lancom-lcos/test/fixtures/wlc/. See task-2-report.md.
@@ -32,10 +32,10 @@
  *   3. else                                     → 'open'
  *
  *   Rule 1 deviates from the spec's literal "radiusProfile != null → EAP"
- *   gate on purpose: the WLC01 capture shows the fleet's WPA2-PSK networks
- *   (PRINTING_24GHZ / IOT_24GHZ / STREAMING_5GHZ — encryption profile
+ *   gate on purpose: the ExampleWLC capture shows the fleet's WPA2-PSK networks
+ *   (EXAMPLE_LAN_A_24GHZ / EXAMPLE_LAN_B_24GHZ / EXAMPLE_LAN_C_5GHZ — encryption profile
  *   802.11i-WPA-PSK, Key masked '*') carrying an inert RADIUS-Profile=
- *   RADIUS_HQ entry. LCOS consults RADIUS only for 802.1X networks, so on a
+ *   RADIUS_EXTERNAL_1 entry. LCOS consults RADIUS only for 802.1X networks, so on a
  *   PSK network the entry is vestigial; classifying by radiusProfile alone
  *   would enroll those networks as broken PEAP profiles. Security mode wins.
  *   Fixture groups are RADIUS-uniform and security-uniform per rawName
@@ -46,10 +46,10 @@
  *   else WPA2 → 'WPA2', else 'None'. 'Any' stays in the vocabulary for
  *   operator overrides (Task 6 UI) — detection never emits it. Note the
  *   Enhanced-Open-Transitional quirk: security 'open' rows still carry
- *   wpaVersions ['wpa2'] (device WPA-Version column), so e.g. GUEST_5GHZ
+ *   wpaVersions ['wpa2'] (device WPA-Version column), so e.g. EXAMPLE_LAN_G_5GHZ
  *   gets 'WPA2' — the network does offer WPA2 to its 802.1X clients.
  *
- *   Known out-of-vocabulary edges (no such rows in the WLC01 capture, plan
+ *   Known out-of-vocabulary edges (no such rows in the ExampleWLC capture, plan
  *   rule binds): security 'wep' with no RADIUS profile → 'open'/'None';
  *   security 'enterprise' with a dangling encryption ref (radiusProfile
  *   null) → 'open'. Neither produces a correct Apple profile, but neither
@@ -99,10 +99,10 @@ export interface SsidGroup {
  * WLC-side profile name (searched api/src/radius/*, api/src/ca/serverCert*.ts
  * — the only UNM-RADIUS identity is the sidecar server-cert CN 'unm-radius',
  * which is not a WLC profile name). The name is therefore pinned from the
- * committed WLC01 capture: radius-server-profiles.txt row RADIUS_UNM_HQ
- * (10.37.1.31) is UNM's RADIUS; the capture's other profiles (RADIUS_HQ
- * 10.25.0.15, RADIUS_HQ_RALF 10.28.0.15, RADIUS_INTERN 192.168.3.33,
- * RADIUS_TEST 192.168.9.60) are external. Extend this list when UNM adds
+ * committed ExampleWLC capture: radius-server-profiles.txt row RADIUS_UNM_HQ
+ * (10.99.0.3) is UNM's RADIUS; the capture's other profiles (RADIUS_EXTERNAL_1
+ * 10.99.0.4, RADIUS_EXTERNAL_2 10.99.0.5, RADIUS_EXTERNAL_3 192.168.99.1,
+ * RADIUS_EXTERNAL_4 192.168.99.2) are external. Extend this list when UNM adds
  * more RADIUS profiles; unknown names stay external → eap-peap (safe
  * default), per spec open question #7. Exact, case-sensitive match — device
  * profile names are stored verbatim (nullIfEmpty, no normalization).
@@ -196,7 +196,7 @@ function classifySsidGroup(rawName: string, rows: SsidRegistryRow[]): SsidGroup 
  * Detect enrollment groups from the SSID registry: query wlanSsids (all
  * devices, or one when `opts.deviceId` is given), skip rows without a
  * broadcast identity (null/empty rawName), group the rest by rawName (exact
- * case — WLC01 carries both `KirgusNET` and `KIRGUSNET` with different
+ * case — ExampleWLC carries both `ExampleNet` and `EXAMPLENET` with different
  * RADIUS backends) and classify each group.
  *
  * Order is deterministic: rows come ordered by (deviceId, name), groups in

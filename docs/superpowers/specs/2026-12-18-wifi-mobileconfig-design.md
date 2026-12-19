@@ -12,10 +12,10 @@ Generate Apple configuration profiles (`.mobileconfig`) that enroll iPad/iPhone 
 Wi-Fi settings for **all common network types**, sourced from the SSID registry:
 
 1. **EAP-TLS** — client identity (PKCS#12 from the CA enrollment pipeline) + trust anchor +
-   trusted server names. Fully automated (UNM issues the client cert). Target: the KirgusNET
+   trusted server names. Fully automated (UNM issues the client cert). Target: the ExampleNet
    family (RADIUS_UNM_HQ, UNM's own RADIUS).
 2. **EAP-PEAP** — enterprise PEAP/MSCHAPv2. Credentials stored via the plugin secrets system
-   (embedded in the profile when bound, otherwise prompt-at-join). Target: KIRGUSNET (external RADIUS).
+   (embedded in the profile when bound, otherwise prompt-at-join). Target: EXAMPLENET (external RADIUS).
 3. **PSK (WPA2/WPA3-Personal)** — pre-shared key. The WLC masks the PSK (devices never expose
    it), so UNM stores it as an **operator-created secret via the plugin secrets system**, bound to
    the SSID and resolved server-side at generation.
@@ -27,17 +27,17 @@ typing for EAP-TLS.
 ## Network-type detection (from the SSID registry)
 
 Source: `wlanSsids` (phase 0, merged). Group rows by **`rawName`** — the broadcast SSID
-verbatim (the over-air SSID, e.g. `KirgusNET`). Note the trap: the `name` column is the
-**logical-network key** (`INTRANET_24GHZ`), *not* the over-air SSID; `rawName` is the SSID
-(`lancomMapper.ts:43,150`). Multiple logical networks sharing one SSID (KirgusNET =
-INTRANET_24GHZ + INTRANET_5GHZ_WPA2) collapse into **one** Wi-Fi payload.
+verbatim (the over-air SSID, e.g. `ExampleNet`). Note the trap: the `name` column is the
+**logical-network key** (`EXAMPLE_NET_24GHZ`), *not* the over-air SSID; `rawName` is the SSID
+(`lancomMapper.ts:43,150`). Multiple logical networks sharing one SSID (ExampleNet =
+EXAMPLE_NET_24GHZ + EXAMPLE_NET_5GHZ_WPA2) collapse into **one** Wi-Fi payload.
 
 Per SSID group:
 
 - **`security` indicates PSK** (Encryption-Profile mode `802.11i-WPA-PSK`) → **PSK** network →
   `EncryptionType` + `Password` (from the SSID's bound plugin secret). **PSK security wins over a
-  non-null `radiusProfile`** — the WLC01 capture shows the fleet's WPA2-PSK networks
-  (KirgusNET_Printing/IoT/Streaming) carry an inert `RADIUS-Profile` entry, and LCOS consults
+  non-null `radiusProfile`** — the ExampleWLC capture shows the fleet's WPA2-PSK networks
+  (ExampleNet_Printing/IoT/Streaming) carry an inert `RADIUS-Profile` entry, and LCOS consults
   RADIUS only for 802.1X networks, so keying on `radiusProfile != null` would enroll them as
   broken PEAP profiles (pinned by Task 2's fixture-derived tests).
 - **else `security` indicates enterprise/802.1X** → EAP network.
@@ -45,7 +45,7 @@ Per SSID group:
     UNM knows its own RADIUS config (EAP-TLS via `renderEapConf()`); the radiusProfile-name →
     UNM-RADIUS mapping is the `isUnmRadiusProfile()` helper (plan Task 2): UNM's own RADIUS (e.g.
     `RADIUS_UNM_HQ`) → EAP-TLS; external/unknown → EAP-PEAP (safe default).
-  - radiusProfile is **external** → **EAP-PEAP** (the KIRGUSNET default) or an
+  - radiusProfile is **external** → **EAP-PEAP** (the EXAMPLENET default) or an
     operator-chosen method; credentials come from the bound plugin secret (embedded when bound,
     else prompt-at-join).
 - **else** (`security` is open) → **open** → `EncryptionType None` (open is terminal; any `radiusProfile` is inert).

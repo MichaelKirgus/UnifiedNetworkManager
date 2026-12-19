@@ -171,8 +171,8 @@ const row = (over: Partial<Row> & Pick<Row, 'name'>): Row => ({
 // band members sharing one rawName (grouping), ExampleGuest is a PSK network
 // with one member. Synthetic names only.
 const SSID_ROWS: Row[] = [
-  row({ name: 'OFFICE_24GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
-  row({ name: 'OFFICE_5GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa2', 'wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
+  row({ name: 'EXAMPLE_LAN_H_24GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
+  row({ name: 'EXAMPLE_LAN_E_5GHZ', rawName: 'ExampleSSID', security: 'enterprise', wpaVersions: ['wpa2', 'wpa3'], radiusProfile: 'RADIUS_UNM_HQ' }),
   row({ name: 'GUEST_24GHZ', rawName: 'ExampleGuest', security: 'psk', wpaVersions: ['wpa2'] }),
 ];
 
@@ -510,7 +510,7 @@ describe('detect → bind → build (integration)', () => {
       ['ExampleGuest', 'psk', 'WPA2'],
     ]);
     // Two band members collapse into ONE broadcast group.
-    expect(groups[0]!.memberLogicalNetworks).toEqual(['OFFICE_24GHZ', 'OFFICE_5GHZ']);
+    expect(groups[0]!.memberLogicalNetworks).toEqual(['EXAMPLE_LAN_H_24GHZ', 'EXAMPLE_LAN_E_5GHZ']);
     expect(groups[1]!.memberLogicalNetworks).toEqual(['GUEST_24GHZ']);
   });
 
