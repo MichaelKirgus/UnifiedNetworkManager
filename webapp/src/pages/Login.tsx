@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, ExternalLink, KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { setPermissions, setUsername } from '../auth/permissions';
-import { toRequestOptions } from '../utils/webauthn';
+import { toAuthenticationResponseJSON, toRequestOptions } from '../utils/webauthn';
 import { bannerDangerCls, bannerWarningCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 type Flow = 'password' | 'oauth2' | 'ldap' | 'saml' | 'unknown';
@@ -202,7 +202,9 @@ export default function Login() {
         return;
       }
 
-      const res = await api.verifyWebauthn({ challengeToken, response: assertion, nonce });
+      // Convert the native assertion's ArrayBuffers to base64url strings —
+      // JSON.stringify would otherwise mangle them to {} (bug F1).
+      const res = await api.verifyWebauthn({ challengeToken, response: toAuthenticationResponseJSON(assertion as PublicKeyCredential), nonce });
       finishSignIn(res);
     } catch (err) {
       setError((err as Error).message);
