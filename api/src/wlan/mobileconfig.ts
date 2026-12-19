@@ -56,10 +56,17 @@
  *   exists in the fleet and the plan defines no better mapping.
  */
 
+import * as crypto from 'crypto';
+
+import { v5 as uuidv5 } from 'uuid';
 import { asc, eq } from 'drizzle-orm';
 
+import { buildWifiP12, type P12VaultCertRow } from '../ca/p12Vault';
+import { getRadiusServerCertStatus } from '../ca/serverCert';
+import { getCaBundlePem } from '../ca/stepCaAdmin';
 import { db } from '../db';
 import * as schema from '../db/schema';
+import { toPlistXml, type PlistValue } from './plist';
 
 /** Over-air network type detected for one SSID group (spec §Goal 1-4). */
 export type SsidNetworkType = 'eap-tls' | 'eap-peap' | 'psk' | 'open';
@@ -220,4 +227,277 @@ export async function detectSsidGroups(opts: { deviceId?: string } = {}): Promis
     groups.push(classifySsidGroup(rawName, members));
   }
   return groups;
+}
+
+// ---------------------------------------------------------------------------
+// Task 3 — EAP-TLS .mobileconfig assembler
+// ---------------------------------------------------------------------------
+//
+// Composes the Apple Configuration Profile (.mobileconfig) that enrolls a
+// device for UNM's EAP-TLS Wi-Fi:
+//
+//   - one com.apple.wifi.managed payload per selected SSID group. SSID_STR is
+//     the registry rawName VERBATIM (exact case — devices match the SSID
+//     string bit-for-bit; never the logical-network name).
+//   - one com.apple.security.pkcs12 identity payload built by the p12 vault
+//     (client cert + key), referenced by the Wi-Fi payloads.
+//   - one com.apple.security.root payload per CA certificate in the bundle
+//     GET /ca/root-bundle serves, referenced by EAPClientConfiguration as
+//     trust anchors (suppresses the device trust dialog).
+//
+// SECURITY: Apple's format requires the profile to embed the client private
+// key (inside the PKCS#12) and its password in the clear — the returned
+// document is therefore as secret as the vault material itself. This module
+// NEVER logs any of it (no console.*, no logger): the plistXml is the ONLY
+// carrier. Callers must treat it like any other secret (permission gate,
+// audited download, attachment disposition — Task 4).
+//
+// DETERMINISM: every PayloadUUID/PayloadIdentifier is a uuidv5 over the fixed
+// namespace below, seeded with the client-cert serial plus a payload-kind
+// string (SSID rawName for Wi-Fi payloads; the anchor cert's DER SHA-256 for
+// CA anchors — content addressing, so bundle reordering can never silently
+// re-point references). Re-issuing a profile for the same device reproduces
+// byte-identical UUIDs, so the device UPDATES its existing payloads instead
+// of stacking duplicates.
+//
+// SCOPE: EAP-TLS only (Task 3). Any other SsidGroup.type throws BEFORE any
+// side effect — Task 5 adds the peap/psk/open branches.
+
+/** Fixed uuidv5 namespace for every payload UUID UNM emits. Reverse-DNS under
+ *  the RFC 4122 DNS namespace; computed once, stable across processes. */
+const MOBILECONFIG_NAMESPACE = uuidv5('com.unifiednetworkmanager.mobileconfig', uuidv5.DNS);
+
+/** Mirrors serverCert.ts's DEFAULT_ORGANIZATION (module-private there). */
+const PAYLOAD_ORGANIZATION = 'UnifiedNetworkManager';
+
+export interface MobileconfigInput {
+  /** Client cert row whose PKCS#12 becomes the EAP-TLS identity. */
+  cert: P12VaultCertRow & { serial: string; cn: string };
+  /** Selected SSID groups (from detectSsidGroups). Task 3: eap-tls only. */
+  groups: SsidGroup[];
+  /** TLSTrustedServerNames override; else derived from the RADIUS server cert. */
+  trustedServerNames?: string[];
+  /** CA bundle PEM override; else getCaBundlePem() — the /ca/root-bundle material. */
+  caBundlePem?: string;
+}
+
+export interface MobileconfigResult {
+  /** The complete .mobileconfig document (XML declaration + plist body). */
+  plistXml: string;
+}
+
+/** Deterministic payload UUID — the same seed always yields the same UUID
+ *  (the update-not-stack mechanism for re-issued profiles). */
+function mobileconfigUuid(seed: string): string {
+  return uuidv5(seed, MOBILECONFIG_NAMESPACE);
+}
+
+/** Reverse-DNS PayloadIdentifier carrying the deterministic UUID. */
+function mobileconfigIdentifier(kind: string, uuid: string): string {
+  return `com.unifiednetworkmanager.mobileconfig.${kind}.${uuid}`;
+}
+
+/**
+ * First CN= RDN of an X509 subject. Node renders subjects as newline-
+ * separated RDNs ("CN=unm-radius\nO=UnifiedNetworkManager"); RDN values may
+ * contain escaped commas, so never split on ','.
+ */
+function subjectCommonName(subject: string): string | undefined {
+  for (const rdn of subject.split('\n')) {
+    const trimmed = rdn.trim();
+    if (trimmed.startsWith('CN=')) {
+      const cn = trimmed.slice(3).trim();
+      if (cn.length > 0) return cn;
+    }
+  }
+  return undefined;
+}
+
+/** One CA certificate rendered as a com.apple.security.root payload. */
+interface CaAnchor {
+  /** PayloadUUID — what EAPClientConfiguration references. */
+  uuid: string;
+  /** PayloadDisplayName — the CA's CN (generic fallback when absent). */
+  displayName: string;
+  /** Base64 DER — the payload's <data> content. */
+  derBase64: string;
+}
+
+const PEM_CERTIFICATE_RE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+
+/**
+ * One com.apple.security.root payload per certificate in the PEM bundle, in
+ * bundle order, deduplicated by DER SHA-256 (a bundle may repeat a cert, and
+ * duplicate PayloadUUIDs within one profile would be invalid). Content-
+ * addressed: the UUID seed includes the DER hash, so chain reordering can
+ * never silently re-point references.
+ */
+function buildCaAnchors(serial: string, bundlePem: string): CaAnchor[] {
+  const anchors: CaAnchor[] = [];
+  const seen = new Set<string>();
+  for (const match of bundlePem.matchAll(PEM_CERTIFICATE_RE)) {
+    const cert = new crypto.X509Certificate(match[0]);
+    const der = Buffer.from(cert.raw);
+    const fingerprint = crypto.createHash('sha256').update(der).digest('hex');
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    anchors.push({
+      uuid: mobileconfigUuid(`${serial}|anchor|${fingerprint}`),
+      displayName: subjectCommonName(cert.subject) ?? 'UNM CA',
+      derBase64: der.toString('base64'),
+    });
+  }
+  return anchors;
+}
+
+/**
+ * TLSTrustedServerNames source: the caller override, else the RADIUS server
+ * cert's SAN dNSNames (subject CN as fallback), guarded on .present and
+ * .parseError. Undefined when nothing trustworthy is available — the payload
+ * then omits the key (the device falls back to anchor-only validation) rather
+ * than emit a half-derived trust list.
+ */
+function resolveTrustedServerNames(override: string[] | undefined): string[] | undefined {
+  if (override !== undefined) return override;
+  const status = getRadiusServerCertStatus();
+  if (!status.present || status.parseError) return undefined;
+  if (status.sanDns !== undefined && status.sanDns.length > 0) return [...status.sanDns];
+  if (status.subject !== undefined) {
+    const cn = subjectCommonName(status.subject);
+    if (cn !== undefined) return [cn];
+  }
+  return undefined;
+}
+
+/** Shared state every Wi-Fi payload of one build composes against. */
+interface WifiPayloadContext {
+  serial: string;
+  trustedServerNames: string[] | undefined;
+  /** Anchor payload UUIDs, in bundle order. */
+  anchorUuids: string[];
+  /** The identity (pkcs12) payload UUID. */
+  identityUuid: string;
+}
+
+/**
+ * The EAPClientConfiguration dict for one Wi-Fi payload. Task 3 emits EAP-TLS
+ * only (AcceptEAPTypes [13]); TLSMinimumVersion "1.2" matches FreeRADIUS's
+ * ecdh_curve="" policy in renderEapConf() — never undercut. Task 5 adds the
+ * peap/psk/open branches beside this one.
+ */
+function buildEapClientConfiguration(ctx: WifiPayloadContext): { [key: string]: PlistValue } {
+  return {
+    AcceptEAPTypes: [13], // 13 = EAP-TLS
+    ...(ctx.trustedServerNames !== undefined
+      ? { TLSTrustedServerNames: ctx.trustedServerNames }
+      : {}),
+    PayloadCertificateAnchorUUID: ctx.anchorUuids,
+    TLSMinimumVersion: '1.2',
+  };
+}
+
+/** One com.apple.wifi.managed payload; SSID_STR = rawName verbatim (exact case). */
+function buildWifiPayload(
+  group: SsidGroup,
+  ctx: WifiPayloadContext,
+): { [key: string]: PlistValue } {
+  const uuid = mobileconfigUuid(`${ctx.serial}|${group.rawName}|wifi`);
+  return {
+    PayloadType: 'com.apple.wifi.managed',
+    PayloadIdentifier: mobileconfigIdentifier('wifi', uuid),
+    PayloadUUID: uuid,
+    PayloadDisplayName: group.rawName,
+    PayloadOrganization: PAYLOAD_ORGANIZATION,
+    PayloadVersion: 1,
+    SSID_STR: group.rawName,
+    HIDDEN_NETWORK: group.hidden,
+    AutoJoin: true,
+    EncryptionType: group.encryptionType,
+    EAPClientConfiguration: buildEapClientConfiguration(ctx),
+    // Wi-Fi payload → identity payload (the client cert EAP-TLS authenticates with).
+    PayloadCertificateUUID: ctx.identityUuid,
+  };
+}
+
+/** The com.apple.security.pkcs12 identity payload — private key + password,
+ *  secret material by Apple design (see the module security note above). */
+function buildIdentityPayload(
+  ctx: WifiPayloadContext,
+  p12: { p12Base64: string; password: string },
+  cn: string,
+): { [key: string]: PlistValue } {
+  return {
+    PayloadType: 'com.apple.security.pkcs12',
+    PayloadIdentifier: mobileconfigIdentifier('identity', ctx.identityUuid),
+    PayloadUUID: ctx.identityUuid,
+    PayloadDisplayName: `EAP-TLS identity (${cn})`,
+    PayloadOrganization: PAYLOAD_ORGANIZATION,
+    PayloadVersion: 1,
+    PayloadContent: { __plistData: p12.p12Base64 },
+    Password: p12.password,
+    AllowAllAppsAccess: false,
+  };
+}
+
+/** One com.apple.security.root payload per CA anchor. */
+function buildRootPayload(anchor: CaAnchor): { [key: string]: PlistValue } {
+  return {
+    PayloadType: 'com.apple.security.root',
+    PayloadIdentifier: mobileconfigIdentifier('root', anchor.uuid),
+    PayloadUUID: anchor.uuid,
+    PayloadDisplayName: anchor.displayName,
+    PayloadOrganization: PAYLOAD_ORGANIZATION,
+    PayloadVersion: 1,
+    PayloadContent: { __plistData: anchor.derBase64 },
+  };
+}
+
+/**
+ * Assemble the EAP-TLS .mobileconfig enrollment profile (Task 3 of the WiFi
+ * mobileconfig plan). EAP-TLS only: any other group type throws before any
+ * side effect — notably before buildWifiP12, which can persist a generated
+ * vault password on first use.
+ */
+export async function buildMobileconfig(input: MobileconfigInput): Promise<MobileconfigResult> {
+  for (const group of input.groups) {
+    if (group.type !== 'eap-tls') {
+      throw new Error(
+        `SSID type '${group.type}' is not supported by the assembler yet — PEAP/PSK/Open arrive in Task 5`,
+      );
+    }
+  }
+
+  const trustedServerNames = resolveTrustedServerNames(input.trustedServerNames);
+  const bundlePem = input.caBundlePem ?? (await getCaBundlePem());
+  const anchors = buildCaAnchors(input.cert.serial, bundlePem);
+
+  // Identity build can persist the vault password (a DB write) — kept after
+  // the validation/parsing above so those failures cause no side effect.
+  const p12 = await buildWifiP12(input.cert);
+
+  const ctx: WifiPayloadContext = {
+    serial: input.cert.serial,
+    trustedServerNames,
+    anchorUuids: anchors.map((anchor) => anchor.uuid),
+    identityUuid: mobileconfigUuid(`${input.cert.serial}|identity`),
+  };
+
+  const profileUuid = mobileconfigUuid(`${input.cert.serial}|profile`);
+  const payloads: PlistValue[] = [
+    ...input.groups.map((group) => buildWifiPayload(group, ctx)),
+    buildIdentityPayload(ctx, p12, input.cert.cn),
+    ...anchors.map(buildRootPayload),
+  ];
+
+  const profile: { [key: string]: PlistValue } = {
+    PayloadVersion: 1,
+    PayloadType: 'Configuration',
+    PayloadIdentifier: mobileconfigIdentifier('profile', profileUuid),
+    PayloadUUID: profileUuid,
+    PayloadDisplayName: 'UNM Wi-Fi (EAP-TLS)',
+    PayloadOrganization: PAYLOAD_ORGANIZATION,
+    PayloadContent: payloads,
+  };
+
+  return { plistXml: toPlistXml(profile) };
 }

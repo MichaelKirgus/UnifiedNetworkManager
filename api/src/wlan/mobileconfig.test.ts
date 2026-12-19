@@ -56,10 +56,64 @@ jest.mock('../db', () => {
   return { db: { query: { wlanSsids: { findMany } } }, __mockFindMany: findMany };
 });
 
-import { detectSsidGroups, isUnmRadiusProfile } from './mobileconfig';
+// --- Task 3 assembler dependencies (stubbable module boundaries) ------------
+// Placement rule (same as the db mock above): every jest.mock must be
+// registered before './mobileconfig' is imported below, because loading that
+// module pulls these in at require time.
+
+// uuid@14 ships ESM-only and this repo's jest config (frozen, ts-jest/CJS)
+// cannot require it — the factory below is a faithful RFC 4122 v5 (SHA-1)
+// stand-in, verified byte-identical to the real package for every seed the
+// Task 3 tests pin (see task-3-report.md). Production imports the real uuid.
+jest.mock('uuid', () => {
+  const { createHash } = require('crypto') as typeof import('crypto');
+  function v5(value: string, namespace: string): string {
+    const nsBytes = Buffer.from(namespace.replace(/-/g, ''), 'hex');
+    const digest = createHash('sha1').update(nsBytes).update(Buffer.from(value, 'utf8')).digest();
+    const out = Buffer.from(digest.subarray(0, 16));
+    out[6] = (out[6] & 0x0f) | 0x50; // version 5
+    out[8] = (out[8] & 0x3f) | 0x80; // RFC 4122 variant
+    const hex = out.toString('hex');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return {
+    v5: Object.assign(v5, {
+      DNS: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+      URL: '6ba7b811-9dad-11d1-80b4-00c04fd430c8',
+    }),
+  };
+});
+
+jest.mock('../ca/p12Vault', () => ({ buildWifiP12: jest.fn() }));
+jest.mock('../ca/serverCert', () => ({ getRadiusServerCertStatus: jest.fn() }));
+jest.mock('../ca/stepCaAdmin', () => ({ getCaBundlePem: jest.fn() }));
+
+import { execFileSync, execSync } from 'child_process';
+import * as crypto from 'crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import {
+  buildMobileconfig,
+  detectSsidGroups,
+  isUnmRadiusProfile,
+  type MobileconfigInput,
+  type SsidGroup,
+} from './mobileconfig';
+import { type PlistValue } from './plist';
 
 const { __mockFindMany: mockFindMany } = jest.requireMock('../db') as {
   __mockFindMany: jest.Mock;
+};
+const { buildWifiP12: mockBuildWifiP12 } = jest.requireMock('../ca/p12Vault') as {
+  buildWifiP12: jest.Mock;
+};
+const { getRadiusServerCertStatus: mockGetRadiusServerCertStatus } = jest.requireMock(
+  '../ca/serverCert',
+) as { getRadiusServerCertStatus: jest.Mock };
+const { getCaBundlePem: mockGetCaBundlePem } = jest.requireMock('../ca/stepCaAdmin') as {
+  getCaBundlePem: jest.Mock;
 };
 
 // --- Fixture-shaped rows (stored wlanSsids shape; see header vocabulary) ----
@@ -334,5 +388,506 @@ describe('detectSsidGroups: query + skip rules', () => {
     await detectSsidGroups();
     const withoutDevice = mockFindMany.mock.calls[0]![0] as { where?: unknown };
     expect(withoutDevice.where).toBeUndefined();
+  });
+});
+
+// ===========================================================================
+// Task 3 — buildMobileconfig (the EAP-TLS .mobileconfig assembler)
+// ===========================================================================
+//
+// The assembler embeds secret material by Apple design: the PKCS#12 carries
+// the client private key and the plist carries the P12 password in the clear.
+// Every value below is an obvious fixture placeholder — never real secret
+// material. The secret-leak test at the bottom pins the rail: nothing the
+// module logs, throws, or returns outside the plist may contain any of it.
+
+// --- Strict plist re-parser (copied from plist.test.ts, Task 1) -------------
+// plist.test.ts does not export it; this suite stays self-contained. It guards
+// against hand-rolled-writer bugs: the emitted document must parse back into
+// the constrained PlistValue tree.
+const unescapeXml = (s: string): string =>
+  s
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+
+function parsePlistXml(xml: string): PlistValue {
+  const open = '<plist version="1.0">';
+  const start = xml.indexOf(open);
+  const end = xml.lastIndexOf('</plist>');
+  if (start < 0 || end < 0) throw new Error('parse: missing plist wrapper');
+  const body = xml.slice(start + open.length, end);
+  let pos = 0;
+  const ws = (): void => {
+    while (pos < body.length && /\s/.test(body[pos])) pos++;
+  };
+  const readTag = (): { name: string; close: boolean; selfClosing: boolean } => {
+    ws();
+    const m = /^(<\/?)([A-Za-z][\w-]*)([^>]*?)(\/?)>/.exec(body.slice(pos));
+    if (!m) throw new Error(`parse: bad tag at offset ${pos}`);
+    pos += m[0].length;
+    return { close: m[1] === '</', name: m[2], selfClosing: m[4] === '/' };
+  };
+  const readText = (): string => {
+    const next = body.indexOf('<', pos);
+    if (next < 0) throw new Error('parse: unterminated text');
+    const raw = body.slice(pos, next);
+    pos = next;
+    return raw;
+  };
+  const expectClose = (name: string): void => {
+    const t = readTag();
+    if (!t.close || t.name !== name) throw new Error(`parse: expected </${name}>`);
+  };
+  const parseValue = (): PlistValue => {
+    const t = readTag();
+    if (t.close) throw new Error('parse: unexpected close tag');
+    if (t.selfClosing) {
+      if (t.name === 'true') return true;
+      if (t.name === 'false') return false;
+      if (t.name === 'dict') return {};
+      if (t.name === 'array') return [];
+      throw new Error(`parse: unexpected self-closing <${t.name}/>`);
+    }
+    if (t.name === 'string') {
+      const txt = unescapeXml(readText());
+      expectClose('string');
+      return txt;
+    }
+    if (t.name === 'integer' || t.name === 'real') {
+      const txt = readText().trim();
+      expectClose(t.name);
+      const n = Number(txt);
+      if (!Number.isFinite(n)) throw new Error(`parse: bad numeric literal "${txt}"`);
+      return n;
+    }
+    if (t.name === 'data') {
+      const closeIdx = body.indexOf('</data>', pos);
+      if (closeIdx < 0) throw new Error('parse: unterminated <data>');
+      const payload = body.slice(pos, closeIdx).replace(/\s+/g, '');
+      pos = closeIdx + '</data>'.length;
+      return { __plistData: payload };
+    }
+    if (t.name === 'array') {
+      const items: PlistValue[] = [];
+      for (;;) {
+        ws();
+        if (body.startsWith('</array>', pos)) {
+          pos += '</array>'.length;
+          return items;
+        }
+        items.push(parseValue());
+      }
+    }
+    if (t.name === 'dict') {
+      const obj: { [k: string]: PlistValue } = {};
+      for (;;) {
+        ws();
+        if (body.startsWith('</dict>', pos)) {
+          pos += '</dict>'.length;
+          return obj;
+        }
+        const kt = readTag();
+        if (kt.close || kt.selfClosing || kt.name !== 'key') {
+          throw new Error('parse: expected <key> inside <dict>');
+        }
+        const key = unescapeXml(readText());
+        expectClose('key');
+        obj[key] = parseValue();
+      }
+    }
+    throw new Error(`parse: unknown tag <${t.name}>`);
+  };
+  const root = parseValue();
+  ws();
+  if (pos !== body.length) throw new Error('parse: trailing content after root value');
+  return root;
+}
+
+// --- Plist navigation helpers -----------------------------------------------
+
+type PlistDict = { [key: string]: PlistValue };
+
+function asDict(value: PlistValue): PlistDict {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    '__plistData' in value
+  ) {
+    throw new Error('expected a plist dict');
+  }
+  return value as PlistDict;
+}
+
+function asArray(value: PlistValue): PlistValue[] {
+  if (!Array.isArray(value)) throw new Error('expected a plist array');
+  return value;
+}
+
+function asData(value: PlistValue): { __plistData: string } {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    !('__plistData' in value)
+  ) {
+    throw new Error('expected plist data');
+  }
+  return value as { __plistData: string };
+}
+
+function contentPayloads(plistXml: string): PlistDict[] {
+  return asArray(asDict(parsePlistXml(plistXml))['PayloadContent']).map(asDict);
+}
+
+function payloadOfType(payloads: PlistDict[], payloadType: string): PlistDict {
+  const matches = payloads.filter((p) => p['PayloadType'] === payloadType);
+  if (matches.length !== 1) {
+    throw new Error(`expected exactly one ${payloadType} payload, found ${matches.length}`);
+  }
+  return matches[0];
+}
+
+function eapConfigOf(plistXml: string): PlistDict {
+  const wifi = payloadOfType(contentPayloads(plistXml), 'com.apple.wifi.managed');
+  return asDict(wifi['EAPClientConfiguration']);
+}
+
+// --- Fixtures: obvious placeholders, never real secret material --------------
+
+const FIXTURE_SERIAL = 'A1B2C3D4';
+
+/** buildWifiP12 is mocked, so certPem is never parsed — placeholder only. */
+const FIXTURE_CERT: MobileconfigInput['cert'] = {
+  id: 'fixture-cert-id',
+  name: 'Fixture Device',
+  certPem:
+    '-----BEGIN CERTIFICATE-----\nZml4dHVyZS1wbGFjZWhvbGRlciwgbm90IGEgcmVhbCBjZXJ0\n-----END CERTIFICATE-----',
+  keyEncrypted: 'fixture-encrypted-key-placeholder',
+  p12PasswordEncrypted: null,
+  serial: FIXTURE_SERIAL,
+  cn: 'fixture-device.unm.example',
+};
+
+const FIXTURE_P12_BYTES = 'fixture-p12-not-real-key-material';
+// 44 chars of base64 < 68 (plist.ts DATA_LINE_WIDTH) → renders unwrapped.
+const FIXTURE_P12_BASE64 = Buffer.from(FIXTURE_P12_BYTES, 'utf8').toString('base64');
+const FIXTURE_P12_PASSWORD='fixture-p12-pw-000';
+
+/** The committed radius fixtures (test-root-a/b.pem) as the CA bundle. */
+const CA_FIXTURE_DIR = join(__dirname, '..', 'radius', '__fixtures__');
+const CA_BUNDLE_PEM =
+  readFileSync(join(CA_FIXTURE_DIR, 'test-root-a.pem'), 'utf8') +
+  readFileSync(join(CA_FIXTURE_DIR, 'test-root-b.pem'), 'utf8');
+
+function fixtureDerBase64(name: string): string {
+  const pem = readFileSync(join(CA_FIXTURE_DIR, `${name}.pem`), 'utf8');
+  return Buffer.from(new crypto.X509Certificate(pem).raw).toString('base64');
+}
+
+/** KirgusNET — the eap-tls/WPA3 group from the Task 2 golden vocabulary. */
+const TLS_GROUP: SsidGroup = {
+  rawName: 'KirgusNET',
+  type: 'eap-tls',
+  encryptionType: 'WPA3',
+  hidden: false,
+  radiusProfile: 'RADIUS_UNM_HQ',
+  memberLogicalNetworks: ['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2'],
+};
+
+/** getRadiusServerCertStatus() stub: SAN dNSNames + a CN-bearing subject. */
+const SERVER_STATUS_WITH_SAN = {
+  present: true,
+  certPath: '/data/radius/server.crt',
+  keyPath: '/data/radius/server.key',
+  serial: 'A1B2C3D5',
+  subject: 'CN=unm-radius\nO=UnifiedNetworkManager',
+  sanDns: ['radius-1.unm.example', 'radius.unm.example'],
+};
+
+function fixtureInput(overrides: Partial<MobileconfigInput> = {}): MobileconfigInput {
+  return {
+    cert: FIXTURE_CERT,
+    groups: [TLS_GROUP],
+    caBundlePem: CA_BUNDLE_PEM,
+    ...overrides,
+  };
+}
+
+// --- Pinned UUIDs -------------------------------------------------------------
+// uuidv5 over the fixed namespace com.unifiednetworkmanager.mobileconfig with
+// seeds `${serial}|profile`, `${serial}|identity`, `${serial}|${rawName}|wifi`,
+// `${serial}|anchor|${sha256(certDER)}`. Verified byte-identical between the
+// real uuid package (14.0.3, loaded via require(esm) under Node) and the RFC
+// 4122 v5 stub above — see task-3-report.md.
+const PIN_PROFILE_UUID = 'aefe23b6-0f97-5c41-9dc5-d6370c952f58';
+const PIN_IDENTITY_UUID = 'c285744c-88e5-5a1a-a7e8-3ffa3e0af9db';
+const PIN_WIFI_UUID = '1af172fd-eb88-5fca-b43a-fbe074689a7c';
+const PIN_ANCHOR_UUID_A = '159c7e32-7cc4-5b16-878f-82c9bb52b58a';
+const PIN_ANCHOR_UUID_B = 'b108a29a-7600-50ed-a31e-fac238c5bfba';
+
+describe('buildMobileconfig — EAP-TLS composition', () => {
+  beforeEach(() => {
+    mockBuildWifiP12.mockReset();
+    mockGetRadiusServerCertStatus.mockReset();
+    mockGetCaBundlePem.mockReset();
+    mockBuildWifiP12.mockResolvedValue({
+      p12Base64: FIXTURE_P12_BASE64,
+      password: FIXTURE_P12_PASSWORD,
+    });
+    mockGetRadiusServerCertStatus.mockReturnValue(SERVER_STATUS_WITH_SAN);
+    mockGetCaBundlePem.mockResolvedValue(CA_BUNDLE_PEM);
+  });
+
+  it('composes a parseable profile: one wired Wi-Fi payload, identity, anchors', async () => {
+    const { plistXml } = await buildMobileconfig(fixtureInput());
+
+    // The whole document strict-parses back into the PlistValue tree.
+    const root = asDict(parsePlistXml(plistXml));
+    expect(root['PayloadType']).toBe('Configuration');
+    expect(root['PayloadVersion']).toBe(1);
+    expect(typeof root['PayloadIdentifier']).toBe('string');
+    expect(typeof root['PayloadUUID']).toBe('string');
+
+    const payloads = contentPayloads(plistXml);
+
+    // Wi-Fi payload — SSID_STR is the rawName verbatim, exact case.
+    const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
+    expect(wifi['SSID_STR']).toBe('KirgusNET');
+    expect(wifi['PayloadDisplayName']).toBe('KirgusNET');
+    expect(wifi['HIDDEN_NETWORK']).toBe(false);
+    expect(wifi['AutoJoin']).toBe(true);
+    expect(wifi['EncryptionType']).toBe('WPA3');
+
+    // EAP-TLS client configuration.
+    const eap = asDict(wifi['EAPClientConfiguration']);
+    expect(eap['AcceptEAPTypes']).toEqual([13]);
+    expect(eap['TLSMinimumVersion']).toBe('1.2');
+    expect(eap['TLSTrustedServerNames']).toEqual(['radius-1.unm.example', 'radius.unm.example']);
+
+    // Identity payload — the P12 + the vault password.
+    const identity = payloadOfType(payloads, 'com.apple.security.pkcs12');
+    expect(identity['PayloadDisplayName']).toBe('EAP-TLS identity (fixture-device.unm.example)');
+    expect(identity['Password']).toEqual(FIXTURE_P12_PASSWORD);
+    expect(identity['AllowAllAppsAccess']).toBe(false);
+    expect(asData(identity['PayloadContent']).__plistData).toBe(FIXTURE_P12_BASE64);
+    // "the base64 decodes to the P12":
+    expect(
+      Buffer.from(asData(identity['PayloadContent']).__plistData, 'base64').toString('utf8'),
+    ).toBe(FIXTURE_P12_BYTES);
+
+    // Anchor payloads — one per CA cert; the <data> is the cert's DER, base64.
+    const anchors = payloads.filter((p) => p['PayloadType'] === 'com.apple.security.root');
+    expect(anchors).toHaveLength(2);
+    expect(anchors.map((a) => asData(a['PayloadContent']).__plistData)).toEqual([
+      fixtureDerBase64('test-root-a'),
+      fixtureDerBase64('test-root-b'),
+    ]);
+    expect(anchors.map((a) => a['PayloadDisplayName'])).toEqual([
+      'unm-fixture-root-a',
+      'unm-fixture-root-b',
+    ]);
+
+    // Wiring: Wi-Fi → identity; EAP config → anchors.
+    expect(wifi['PayloadCertificateUUID']).toBe(identity['PayloadUUID']);
+    expect(eap['PayloadCertificateAnchorUUID']).toEqual(anchors.map((a) => a['PayloadUUID']));
+
+    // Every payload carries the Apple envelope.
+    for (const p of payloads) {
+      for (const key of [
+        'PayloadType',
+        'PayloadIdentifier',
+        'PayloadUUID',
+        'PayloadDisplayName',
+        'PayloadOrganization',
+      ]) {
+        expect(typeof p[key]).toBe('string');
+      }
+      expect(p['PayloadOrganization']).toBe('UnifiedNetworkManager');
+    }
+  });
+
+  it('derives identical UUIDs across builds and pins the seed scheme', async () => {
+    const first = await buildMobileconfig(fixtureInput());
+    const second = await buildMobileconfig(fixtureInput());
+    // Byte-identical output → re-issuing UPDATES the device's payloads.
+    expect(second.plistXml).toBe(first.plistXml);
+
+    const root = asDict(parsePlistXml(first.plistXml));
+    expect(root['PayloadUUID']).toBe(PIN_PROFILE_UUID);
+    expect(root['PayloadIdentifier']).toBe(
+      `com.unifiednetworkmanager.mobileconfig.profile.${PIN_PROFILE_UUID}`,
+    );
+
+    const payloads = contentPayloads(first.plistXml);
+    const identity = payloadOfType(payloads, 'com.apple.security.pkcs12');
+    expect(identity['PayloadUUID']).toBe(PIN_IDENTITY_UUID);
+    const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
+    expect(wifi['PayloadUUID']).toBe(PIN_WIFI_UUID);
+    expect(wifi['PayloadIdentifier']).toBe(
+      `com.unifiednetworkmanager.mobileconfig.wifi.${PIN_WIFI_UUID}`,
+    );
+    const anchors = payloads.filter((p) => p['PayloadType'] === 'com.apple.security.root');
+    expect(anchors.map((a) => a['PayloadUUID'])).toEqual([PIN_ANCHOR_UUID_A, PIN_ANCHOR_UUID_B]);
+  });
+
+  it('emits one Wi-Fi payload per selected group, all wired to one identity', async () => {
+    const office: SsidGroup = {
+      ...TLS_GROUP,
+      rawName: 'KirgusNET_Office',
+      encryptionType: 'WPA2',
+      hidden: true,
+    };
+    const { plistXml } = await buildMobileconfig(fixtureInput({ groups: [TLS_GROUP, office] }));
+    const payloads = contentPayloads(plistXml);
+    const wifiPayloads = payloads.filter((p) => p['PayloadType'] === 'com.apple.wifi.managed');
+    expect(wifiPayloads).toHaveLength(2);
+    expect(wifiPayloads.map((w) => w['SSID_STR'])).toEqual(['KirgusNET', 'KirgusNET_Office']);
+    expect(wifiPayloads[0]['PayloadUUID']).not.toBe(wifiPayloads[1]['PayloadUUID']); // rawName in the seed
+    expect(wifiPayloads[1]['HIDDEN_NETWORK']).toBe(true);
+    const identityUuid = payloadOfType(payloads, 'com.apple.security.pkcs12')['PayloadUUID'];
+    for (const w of wifiPayloads) {
+      expect(w['PayloadCertificateUUID']).toBe(identityUuid);
+    }
+  });
+
+  it('prefers the trustedServerNames override over the server-cert derivation', async () => {
+    const { plistXml } = await buildMobileconfig(
+      fixtureInput({ trustedServerNames: ['radius-override.unm.example'] }),
+    );
+    expect(eapConfigOf(plistXml)['TLSTrustedServerNames']).toEqual(['radius-override.unm.example']);
+    expect(mockGetRadiusServerCertStatus).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the subject CN when the server cert has no SAN dNSNames', async () => {
+    mockGetRadiusServerCertStatus.mockReturnValue({
+      present: true,
+      certPath: '/data/radius/server.crt',
+      keyPath: '/data/radius/server.key',
+      subject: 'CN=unm-radius\nO=UnifiedNetworkManager',
+    });
+    const { plistXml } = await buildMobileconfig(fixtureInput());
+    expect(eapConfigOf(plistXml)['TLSTrustedServerNames']).toEqual(['unm-radius']);
+  });
+
+  it('omits TLSTrustedServerNames when the server cert is absent or unparseable', async () => {
+    mockGetRadiusServerCertStatus.mockReturnValue({
+      present: false,
+      certPath: '/data/radius/server.crt',
+      keyPath: '/data/radius/server.key',
+    });
+    const absent = await buildMobileconfig(fixtureInput());
+    expect('TLSTrustedServerNames' in eapConfigOf(absent.plistXml)).toBe(false);
+
+    mockGetRadiusServerCertStatus.mockReturnValue({
+      present: true,
+      parseError: true,
+      certPath: '/data/radius/server.crt',
+      keyPath: '/data/radius/server.key',
+      sanDns: ['must-not-be-used.example'],
+    });
+    const broken = await buildMobileconfig(fixtureInput());
+    expect('TLSTrustedServerNames' in eapConfigOf(broken.plistXml)).toBe(false);
+  });
+
+  it('loads the CA bundle through getCaBundlePem when no override is given', async () => {
+    const { plistXml } = await buildMobileconfig(fixtureInput({ caBundlePem: undefined }));
+    expect(mockGetCaBundlePem).toHaveBeenCalledTimes(1);
+    const anchors = contentPayloads(plistXml).filter(
+      (p) => p['PayloadType'] === 'com.apple.security.root',
+    );
+    expect(anchors.map((a) => a['PayloadUUID'])).toEqual([PIN_ANCHOR_UUID_A, PIN_ANCHOR_UUID_B]);
+  });
+
+  it('throws for non-EAP-TLS groups before any side effect', async () => {
+    for (const type of ['psk', 'eap-peap', 'open'] as const) {
+      const input = fixtureInput({ groups: [{ ...TLS_GROUP, type }] });
+      await expect(buildMobileconfig(input)).rejects.toThrow(
+        `SSID type '${type}' is not supported by the assembler yet`,
+      );
+    }
+    // buildWifiP12 can persist a generated vault password — validation must
+    // run before it is ever called.
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+  });
+
+  it('never logs secret material — the returned plist is the only carrier', async () => {
+    const spies = [
+      jest.spyOn(console, 'log').mockImplementation(() => {}),
+      jest.spyOn(console, 'info').mockImplementation(() => {}),
+      jest.spyOn(console, 'warn').mockImplementation(() => {}),
+      jest.spyOn(console, 'error').mockImplementation(() => {}),
+      jest.spyOn(console, 'debug').mockImplementation(() => {}),
+      jest.spyOn(console, 'trace').mockImplementation(() => {}),
+    ];
+    try {
+      const { plistXml } = await buildMobileconfig(fixtureInput());
+
+      // The secrets ride in the profile itself (Apple's format requires it)…
+      expect(plistXml).toContain(FIXTURE_P12_PASSWORD);
+      expect(plistXml).toContain(FIXTURE_P12_BASE64);
+
+      // …and nowhere else: zero console output during assembly, and no
+      // captured value contains any secret material.
+      for (const spy of spies) {
+        expect(spy).not.toHaveBeenCalled();
+        for (const call of spy.mock.calls) {
+          const rendered = call
+            .map((arg) => (typeof arg === 'string' ? arg : (JSON.stringify(arg) ?? String(arg))))
+            .join(' ');
+          expect(rendered).not.toContain(FIXTURE_P12_PASSWORD);
+          expect(rendered).not.toContain(FIXTURE_P12_BASE64);
+          expect(rendered).not.toContain(FIXTURE_P12_BYTES);
+        }
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it('parses under python3 plistlib when available (bonus pin)', async () => {
+    let python3: string;
+    try {
+      execSync('command -v python3', { stdio: 'ignore' });
+      python3 = 'python3';
+    } catch {
+      // No python3 on PATH here — the strict re-parse above is the pin.
+      return;
+    }
+    const { plistXml } = await buildMobileconfig(fixtureInput());
+    const dir = mkdtempSync(join(tmpdir(), 'unm-mobileconfig-'));
+    const file = join(dir, 'profile.mobileconfig');
+    try {
+      writeFileSync(file, plistXml, 'utf8');
+      const script = [
+        'import plistlib, json, sys',
+        'with open(sys.argv[1], "rb") as f:',
+        '    doc = plistlib.load(f)',
+        'def enc(o):',
+        '    if isinstance(o, bytes): return {"__hex": o.hex()}',
+        '    if isinstance(o, dict): return {k: enc(v) for k, v in o.items()}',
+        '    if isinstance(o, (list, tuple)): return [enc(v) for v in o]',
+        '    return o',
+        'print(json.dumps(enc(doc)))',
+      ].join('\n');
+      const out = execFileSync(python3, ['-c', script, file], { encoding: 'utf8' });
+      const doc = JSON.parse(out) as {
+        PayloadType: string;
+        PayloadContent: Array<Record<string, unknown>>;
+      };
+      expect(doc.PayloadType).toBe('Configuration');
+      const wifi = doc.PayloadContent.find((p) => p['PayloadType'] === 'com.apple.wifi.managed');
+      expect(wifi?.['SSID_STR']).toBe('KirgusNET');
+      const identity = doc.PayloadContent.find(
+        (p) => p['PayloadType'] === 'com.apple.security.pkcs12',
+      );
+      const content = identity?.['PayloadContent'] as { __hex: string };
+      expect(Buffer.from(content.__hex, 'hex').toString('utf8')).toBe(FIXTURE_P12_BYTES);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
