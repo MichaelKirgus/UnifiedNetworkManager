@@ -669,10 +669,6 @@ describe('detect → bind → build (integration)', () => {
       // …and nowhere else. Zero console output during the whole flow…
       for (const spy of spies) {
         expect(spy).not.toHaveBeenCalled();
-        for (const call of spy.mock.calls) {
-          const rendered = renderCall(call);
-          expect(rendered).not.toContain(PSK_SECRET_VALUE);
-        }
       }
 
       // …the DB rows (stored binding + credential lookup) carry the
