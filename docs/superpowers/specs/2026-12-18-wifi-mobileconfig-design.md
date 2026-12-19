@@ -40,7 +40,7 @@ Per SSID group:
   (KirgusNET_Printing/IoT/Streaming) carry an inert `RADIUS-Profile` entry, and LCOS consults
   RADIUS only for 802.1X networks, so keying on `radiusProfile != null` would enroll them as
   broken PEAP profiles (pinned by Task 2's fixture-derived tests).
-- **else `radiusProfile != null`** → 802.1X / EAP network.
+- **else `security` indicates enterprise/802.1X** → EAP network.
   - radiusProfile is **UNM's own RADIUS** → **EAP-TLS** (identity + anchors + trusted names).
     UNM knows its own RADIUS config (EAP-TLS via `renderEapConf()`); the radiusProfile-name →
     UNM-RADIUS mapping is the `isUnmRadiusProfile()` helper (plan Task 2): UNM's own RADIUS (e.g.
@@ -48,7 +48,7 @@ Per SSID group:
   - radiusProfile is **external** → **EAP-PEAP** (the KIRGUSNET default) or an
     operator-chosen method; credentials come from the bound plugin secret (embedded when bound,
     else prompt-at-join).
-- **else** (no PSK security, no radiusProfile) → **open** → `EncryptionType None`.
+- **else** (`security` is open) → **open** → `EncryptionType None` (open is terminal; any `radiusProfile` is inert).
 - **EncryptionType** (WPA2/WPA3/Any) from `wpaVersions`/`security`; iOS 16+ semantics
   (`WPA2` joins WPA2-or-WPA3; `WPA3` = WPA3-only). The exact `security`/`wpaVersions`
   vocabulary is pinned from the committed fixtures at implementation time.
