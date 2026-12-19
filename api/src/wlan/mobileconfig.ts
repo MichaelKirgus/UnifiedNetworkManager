@@ -59,13 +59,14 @@
 import * as crypto from 'crypto';
 
 import { v5 as uuidv5 } from 'uuid';
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 
 import { buildWifiP12, type P12VaultCertRow } from '../ca/p12Vault';
 import { getRadiusServerCertStatus } from '../ca/serverCert';
 import { getCaBundlePem } from '../ca/stepCaAdmin';
 import { db } from '../db';
 import * as schema from '../db/schema';
+import { getSecretFresh, type DecryptedSecret } from '../secretsProvider';
 import { toPlistXml, type PlistValue } from './plist';
 
 /** Over-air network type detected for one SSID group (spec §Goal 1-4). */
@@ -230,7 +231,7 @@ export async function detectSsidGroups(opts: { deviceId?: string } = {}): Promis
 }
 
 // ---------------------------------------------------------------------------
-// Task 3 — EAP-TLS .mobileconfig assembler
+// Tasks 3+5 — .mobileconfig Wi-Fi assembler (EAP-TLS / EAP-PEAP / PSK / open)
 // ---------------------------------------------------------------------------
 //
 // Composes the Apple Configuration Profile (.mobileconfig) that enrolls a
@@ -260,8 +261,10 @@ export async function detectSsidGroups(opts: { deviceId?: string } = {}): Promis
 // byte-identical UUIDs, so the device UPDATES its existing payloads instead
 // of stacking duplicates.
 //
-// SCOPE: EAP-TLS only (Task 3). Any other SsidGroup.type throws BEFORE any
-// side effect — Task 5 adds the peap/psk/open branches.
+// SCOPE: all four SsidGroup.type values (Task 5) — eap-tls (identity +
+// anchors), eap-peap (optional bound credentials), psk (bound password),
+// open (EncryptionType None). Every typed configuration error precedes every
+// side effect (notably buildWifiP12, which can persist a vault password).
 
 /** Fixed uuidv5 namespace for every payload UUID UNM emits. Reverse-DNS under
  *  the RFC 4122 DNS namespace; computed once, stable across processes. */
@@ -271,9 +274,11 @@ const MOBILECONFIG_NAMESPACE = uuidv5('com.unifiednetworkmanager.mobileconfig', 
 const PAYLOAD_ORGANIZATION = 'UnifiedNetworkManager';
 
 export interface MobileconfigInput {
-  /** Client cert row whose PKCS#12 becomes the EAP-TLS identity. */
+  /** Client cert row whose PKCS#12 becomes the EAP-TLS identity; its serial
+   *  also seeds the deterministic payload UUIDs of every branch. */
   cert: P12VaultCertRow & { serial: string; cn: string };
-  /** Selected SSID groups (from detectSsidGroups). Task 3: eap-tls only. */
+  /** Selected SSID groups (from detectSsidGroups). All four types (Task 5);
+   *  psk/eap-peap groups consume wlanSsidCredentials bindings (Task 4). */
   groups: SsidGroup[];
   /** TLSTrustedServerNames override; else derived from the RADIUS server cert. */
   trustedServerNames?: string[];
@@ -284,6 +289,33 @@ export interface MobileconfigInput {
 export interface MobileconfigResult {
   /** The complete .mobileconfig document (XML declaration + plist body). */
   plistXml: string;
+}
+
+/**
+ * Typed assembler-error discriminators (Task 5). The Task 6 route maps each
+ * kind to an HTTP status; nothing else about the message is load-bearing.
+ * Messages carry identifiers only — never secret material (module security
+ * note above).
+ */
+export type MobileconfigErrorKind =
+  | 'ssid-secret-not-configured'
+  | 'ssid-secret-not-found'
+  | 'ssid-secret-type-mismatch'
+  | 'radius-trust-unresolvable';
+
+/**
+ * Typed .mobileconfig assembler error (Task 5). Extends Error so existing
+ * `instanceof Error` handling keeps working; `kind` is the stable
+ * discriminator for callers.
+ */
+export class MobileconfigError extends Error {
+  readonly kind: MobileconfigErrorKind;
+
+  constructor(kind: MobileconfigErrorKind, message: string) {
+    super(message);
+    this.name = 'MobileconfigError';
+    this.kind = kind;
+  }
 }
 
 /** Deterministic payload UUID — the same seed always yields the same UUID
@@ -353,20 +385,29 @@ function buildCaAnchors(serial: string, bundlePem: string): CaAnchor[] {
 /**
  * TLSTrustedServerNames source: the caller override, else the RADIUS server
  * cert's SAN dNSNames (subject CN as fallback), guarded on .present and
- * .parseError. Undefined when nothing trustworthy is available — the payload
- * then omits the key (the device falls back to anchor-only validation) rather
- * than emit a half-derived trust list.
+ * .parseError.
+ *
+ * R1 (Task 3 review carry item): when nothing is derivable this is a typed
+ * HARD FAIL, not a silent omission — an anchor-only EAP configuration fails
+ * at join time on the device with no generation-time signal, so the throw
+ * (which precedes every side effect) turns it into an actionable error.
+ * Applies to BOTH EAP paths (eap-tls and eap-peap); psk/open groups never
+ * consult it.
  */
-function resolveTrustedServerNames(override: string[] | undefined): string[] | undefined {
+function resolveTrustedServerNames(override: string[] | undefined): string[] {
   if (override !== undefined) return override;
   const status = getRadiusServerCertStatus();
-  if (!status.present || status.parseError) return undefined;
-  if (status.sanDns !== undefined && status.sanDns.length > 0) return [...status.sanDns];
-  if (status.subject !== undefined) {
-    const cn = subjectCommonName(status.subject);
-    if (cn !== undefined) return [cn];
+  if (status.present && !status.parseError) {
+    if (status.sanDns !== undefined && status.sanDns.length > 0) return [...status.sanDns];
+    if (status.subject !== undefined) {
+      const cn = subjectCommonName(status.subject);
+      if (cn !== undefined) return [cn];
+    }
   }
-  return undefined;
+  throw new MobileconfigError(
+    'radius-trust-unresolvable',
+    'TLSTrustedServerNames is not derivable: the RADIUS server cert is absent or unparseable and carries no SAN dNSNames or subject CN — supply trustedServerNames explicitly',
+  );
 }
 
 /** Shared state every Wi-Fi payload of one build composes against. */
@@ -380,12 +421,163 @@ interface WifiPayloadContext {
 }
 
 /**
- * The EAPClientConfiguration dict for one Wi-Fi payload. Task 3 emits EAP-TLS
- * only (AcceptEAPTypes [13]); TLSMinimumVersion "1.2" matches FreeRADIUS's
- * ecdh_curve="" policy in renderEapConf() — never undercut. Task 5 adds the
- * peap/psk/open branches beside this one.
+ * Secret types the (unmodified — design §Secrets) secrets-provider plugin
+ * carries Wi-Fi credentials under, keyed by Task 4's binding credentialType.
+ * The plugin has no Wi-Fi-specific type: PSK rides the generic
+ * single-field/password type ('apiKeyNoSecret', field `apiKey`), PEAP rides
+ * 'usernamePassword'. Task 4's route validates secret EXISTENCE only, so the
+ * type↔credentialType consistency check happens here, at assembly time.
  */
-function buildEapClientConfiguration(ctx: WifiPayloadContext): { [key: string]: PlistValue } {
+const CREDENTIAL_SECRET_TYPES: { psk: string; peap: string } = {
+  psk: 'apiKeyNoSecret',
+  peap: 'usernamePassword',
+};
+
+/**
+ * The credential resolved for one SSID group. Secret values never leave this
+ * module except inside the composed plist (see the module security note).
+ */
+interface ResolvedSsidCredential {
+  /** psk: the pre-shared key (the payload's Password). */
+  psk?: string;
+  /** eap-peap: zero-touch EAP credentials (Apple UserName/UserPassword
+   *  subkeys of EAPClientConfiguration). */
+  username?: string;
+  password?: string;
+}
+
+/**
+ * Resolve the Wi-Fi credentials for the selected groups.
+ *
+ * Bindings live in wlanSsidCredentials (Task 4; ssidKey = wlanSsids.rawName —
+ * the same key detection groups by). The query is scoped to the selected
+ * groups' rawNames, and only rows whose ssidKey matches a selected group are
+ * consumed, so orphan bindings (Task 4 M2: ssidKeys with no wlanSsids row)
+ * are never picked up even if a store surfaces them.
+ *
+ * Every secret is fetched with getSecretFresh — never the cached path — since
+ * a stale credential must not be tolerated at configuration-apply time.
+ * Failures are typed and message-safe (identifiers only, never values):
+ *   - psk group with no binding        → ssid-secret-not-configured
+ *   - bound secretId no longer resolves → ssid-secret-not-found (plugin 404)
+ *   - secret type/shape unfit for the binding → ssid-secret-type-mismatch
+ * eap-peap with no binding is LEGAL: credentials are omitted and the device
+ * prompts at join time. Provider INFRASTRUCTURE failures (502/503/…)
+ * propagate unchanged — they must not masquerade as configuration errors.
+ */
+async function resolveSsidCredentials(
+  groups: SsidGroup[],
+): Promise<Map<string, ResolvedSsidCredential>> {
+  const resolved = new Map<string, ResolvedSsidCredential>();
+
+  const needed = groups.filter((g) => g.type === 'psk' || g.type === 'eap-peap');
+  if (needed.length === 0) return resolved;
+
+  const bindings = await db.query.wlanSsidCredentials.findMany({
+    where: inArray(schema.wlanSsidCredentials.ssidKey, needed.map((g) => g.rawName)),
+  });
+
+  const bySsidKey = new Map<string, (typeof bindings)[number]>();
+  for (const binding of bindings) bySsidKey.set(binding.ssidKey, binding);
+
+  for (const group of needed) {
+    const credentialType: 'psk' | 'peap' = group.type === 'psk' ? 'psk' : 'peap';
+    const binding = bySsidKey.get(group.rawName);
+
+    if (binding === undefined) {
+      if (credentialType === 'psk') {
+        throw new MobileconfigError(
+          'ssid-secret-not-configured',
+          `SSID '${group.rawName}' is a PSK network but has no wlanSsidCredentials binding — bind a PSK secret (credentialType 'psk') before generating`,
+        );
+      }
+      continue; // PEAP without a binding: the device prompts at join time.
+    }
+
+    if (binding.credentialType !== credentialType) {
+      throw new MobileconfigError(
+        'ssid-secret-type-mismatch',
+        `SSID '${group.rawName}' binding credentialType '${binding.credentialType}' does not match the network type '${credentialType}'`,
+      );
+    }
+
+    const secret = await getSecretFresh(binding.secretId).catch((err: unknown) => {
+      // The plugin signals a dangling secretId with 404 ('Secret not
+      // found'); callProvider rethrows the upstream status on the error.
+      if ((err as { status?: number }).status === 404) {
+        throw new MobileconfigError(
+          'ssid-secret-not-found',
+          `SSID '${group.rawName}' is bound to secret '${binding.secretId}', which no longer resolves`,
+        );
+      }
+      throw err;
+    });
+
+    const expectedType = CREDENTIAL_SECRET_TYPES[credentialType];
+    if (secret.type !== expectedType) {
+      throw new MobileconfigError(
+        'ssid-secret-type-mismatch',
+        `SSID '${group.rawName}' is bound to a '${secret.type}' secret; credentialType '${credentialType}' requires '${expectedType}'`,
+      );
+    }
+
+    if (credentialType === 'psk') {
+      const apiKey = secret.fields['apiKey'];
+      if (typeof apiKey !== 'string' || apiKey.length === 0) {
+        throw new MobileconfigError(
+          'ssid-secret-type-mismatch',
+          `SSID '${group.rawName}' secret '${binding.secretId}' (${expectedType}) is missing its apiKey field`,
+        );
+      }
+      resolved.set(group.rawName, { psk: apiKey });
+    } else {
+      const { username, password } = secret.fields;
+      if (typeof username !== 'string' || typeof password !== 'string') {
+        throw new MobileconfigError(
+          'ssid-secret-type-mismatch',
+          `SSID '${group.rawName}' secret '${binding.secretId}' (${expectedType}) is missing its username/password fields`,
+        );
+      }
+      resolved.set(group.rawName, { username, password });
+    }
+  }
+
+  return resolved;
+}
+
+/**
+ * The EAPClientConfiguration dict for one EAP-PEAP Wi-Fi payload (Task 5).
+ *
+ * AcceptEAPTypes [25] = EAP-PEAP. UserName/UserPassword are Apple's subkeys
+ * for zero-touch credentials (com.apple.wifi.managed schema — verified),
+ * present only when a usernamePassword secret is bound; without a binding
+ * they are omitted and the device prompts at join time. No
+ * TLSMinimumVersion: that pin exists for UNM's OWN FreeRADIUS
+ * (renderEapConf's ecdh_curve policy); PEAP targets external RADIUS backends
+ * whose TLS policy UNM does not control (the plan's peap key list omits it).
+ */
+function buildPeapEapConfiguration(
+  ctx: WifiPayloadContext,
+  credential: ResolvedSsidCredential | undefined,
+): { [key: string]: PlistValue } {
+  return {
+    AcceptEAPTypes: [25], // 25 = EAP-PEAP
+    ...(ctx.trustedServerNames !== undefined
+      ? { TLSTrustedServerNames: ctx.trustedServerNames }
+      : {}),
+    ...(credential?.username !== undefined ? { UserName: credential.username } : {}),
+    ...(credential?.password !== undefined ? { UserPassword: credential.password } : {}),
+    PayloadCertificateAnchorUUID: ctx.anchorUuids,
+  };
+}
+
+/**
+ * The EAPClientConfiguration dict for one EAP-TLS Wi-Fi payload — exactly
+ * what Task 3 emitted (byte-identical key set). TLSMinimumVersion "1.2"
+ * matches FreeRADIUS's ecdh_curve="" policy in renderEapConf() — never
+ * undercut.
+ */
+function buildTlsEapConfiguration(ctx: WifiPayloadContext): { [key: string]: PlistValue } {
   return {
     AcceptEAPTypes: [13], // 13 = EAP-TLS
     ...(ctx.trustedServerNames !== undefined
@@ -396,13 +588,27 @@ function buildEapClientConfiguration(ctx: WifiPayloadContext): { [key: string]: 
   };
 }
 
-/** One com.apple.wifi.managed payload; SSID_STR = rawName verbatim (exact case). */
+/**
+ * One com.apple.wifi.managed payload; SSID_STR = rawName verbatim (exact
+ * case). Branches on SsidGroup.type (Task 2's classification — consumed,
+ * never re-derived, Ruling P1):
+ *
+ *   eap-tls  → EAPClientConfiguration + identity payload reference (Task 3,
+ *              byte-identical output)
+ *   eap-peap → EAPClientConfiguration with optional bound credentials; no
+ *              client identity (PEAP authenticates with username/password)
+ *   psk      → Password from the bound secret; no EAP, no identity
+ *   open     → EncryptionType None (terminal per the plan rule — even when
+ *              transitional wpaVersions leaked a WPA2 encryptionType); no
+ *              password, no EAP, no identity
+ */
 function buildWifiPayload(
   group: SsidGroup,
   ctx: WifiPayloadContext,
+  credential: ResolvedSsidCredential | undefined,
 ): { [key: string]: PlistValue } {
   const uuid = mobileconfigUuid(`${ctx.serial}|${group.rawName}|wifi`);
-  return {
+  const base: { [key: string]: PlistValue } = {
     PayloadType: 'com.apple.wifi.managed',
     PayloadIdentifier: mobileconfigIdentifier('wifi', uuid),
     PayloadUUID: uuid,
@@ -413,10 +619,40 @@ function buildWifiPayload(
     HIDDEN_NETWORK: group.hidden,
     AutoJoin: true,
     EncryptionType: group.encryptionType,
-    EAPClientConfiguration: buildEapClientConfiguration(ctx),
-    // Wi-Fi payload → identity payload (the client cert EAP-TLS authenticates with).
-    PayloadCertificateUUID: ctx.identityUuid,
   };
+
+  switch (group.type) {
+    case 'eap-tls':
+      return {
+        ...base,
+        EAPClientConfiguration: buildTlsEapConfiguration(ctx),
+        // Wi-Fi payload → identity payload (the client cert EAP-TLS authenticates with).
+        PayloadCertificateUUID: ctx.identityUuid,
+      };
+    case 'eap-peap':
+      return {
+        ...base,
+        EAPClientConfiguration: buildPeapEapConfiguration(ctx, credential),
+      };
+    case 'psk': {
+      const psk = credential?.psk;
+      if (psk === undefined) {
+        // Unreachable: resolveSsidCredentials throws
+        // ssid-secret-not-configured for a psk group without a binding.
+        // Defensive — never emit a profile with an empty Password.
+        throw new MobileconfigError(
+          'ssid-secret-not-configured',
+          `SSID '${group.rawName}' reached assembly without a resolved PSK credential`,
+        );
+      }
+      return { ...base, Password: psk };
+    }
+    case 'open':
+      // Open is terminal (plan rule): EncryptionType None regardless of any
+      // transitional wpaVersions the detection union may carry (the
+      // Enhanced-Open-Transitional quirk — see the module header).
+      return { ...base, EncryptionType: 'None' };
+  }
 }
 
 /** The com.apple.security.pkcs12 identity payload — private key + password,
@@ -453,27 +689,39 @@ function buildRootPayload(anchor: CaAnchor): { [key: string]: PlistValue } {
 }
 
 /**
- * Assemble the EAP-TLS .mobileconfig enrollment profile (Task 3 of the WiFi
- * mobileconfig plan). EAP-TLS only: any other group type throws before any
- * side effect — notably before buildWifiP12, which can persist a generated
- * vault password on first use.
+ * Assemble the .mobileconfig Wi-Fi enrollment profile (Tasks 3+5 of the WiFi
+ * mobileconfig plan). Handles all four SsidGroup.type values (Task 2's
+ * classification — consumed, never re-derived).
+ *
+ * Ordering — every typed error precedes every side effect, notably
+ * buildWifiP12 (which can persist a generated vault password on first use):
+ *   1. credential resolution (bindings + getSecretFresh)
+ *   2. R1 trust derivation (both EAP paths; hard fail when nothing is derivable)
+ *   3. CA bundle fetch (only when an EAP group needs anchors)
+ *   4. identity build (only when an eap-tls group needs one)
  */
 export async function buildMobileconfig(input: MobileconfigInput): Promise<MobileconfigResult> {
-  for (const group of input.groups) {
-    if (group.type !== 'eap-tls') {
-      throw new Error(
-        `SSID type '${group.type}' is not supported by the assembler yet — PEAP/PSK/Open arrive in Task 5`,
-      );
-    }
-  }
+  const hasTls = input.groups.some((g) => g.type === 'eap-tls');
+  const hasEap = input.groups.some((g) => g.type === 'eap-tls' || g.type === 'eap-peap');
 
-  const trustedServerNames = resolveTrustedServerNames(input.trustedServerNames);
-  const bundlePem = input.caBundlePem ?? (await getCaBundlePem());
-  const anchors = buildCaAnchors(input.cert.serial, bundlePem);
+  // 1. Credentials first: typed configuration errors (not-configured /
+  //    not-found / type-mismatch) must precede every side effect.
+  const credentials = await resolveSsidCredentials(input.groups);
 
-  // Identity build can persist the vault password (a DB write) — kept after
-  // the validation/parsing above so those failures cause no side effect.
-  const p12 = await buildWifiP12(input.cert);
+  // 2. R1: the trust list is a hard fail when nothing is derivable — but
+  //    only EAP groups consult it at all.
+  const trustedServerNames = hasEap
+    ? resolveTrustedServerNames(input.trustedServerNames)
+    : undefined;
+
+  // 3. Anchors matter only for EAP trust validation; psk/open never fetch the
+  //    CA bundle and emit no root payloads.
+  const anchors: CaAnchor[] = hasEap
+    ? buildCaAnchors(input.cert.serial, input.caBundlePem ?? (await getCaBundlePem()))
+    : [];
+
+  // 4. Identity only for eap-tls; buildWifiP12 can persist the vault password.
+  const p12 = hasTls ? await buildWifiP12(input.cert) : null;
 
   const ctx: WifiPayloadContext = {
     serial: input.cert.serial,
@@ -484,17 +732,21 @@ export async function buildMobileconfig(input: MobileconfigInput): Promise<Mobil
 
   const profileUuid = mobileconfigUuid(`${input.cert.serial}|profile`);
   const payloads: PlistValue[] = [
-    ...input.groups.map((group) => buildWifiPayload(group, ctx)),
-    buildIdentityPayload(ctx, p12, input.cert.cn),
+    ...input.groups.map((group) => buildWifiPayload(group, ctx, credentials.get(group.rawName))),
+    ...(p12 !== null ? [buildIdentityPayload(ctx, p12, input.cert.cn)] : []),
     ...anchors.map(buildRootPayload),
   ];
+
+  // Pure EAP-TLS profiles keep Task 3's display name byte-for-byte; anything
+  // mixed (or non-TLS) gets the generic name.
+  const pureTls = hasTls && input.groups.every((g) => g.type === 'eap-tls');
 
   const profile: { [key: string]: PlistValue } = {
     PayloadVersion: 1,
     PayloadType: 'Configuration',
     PayloadIdentifier: mobileconfigIdentifier('profile', profileUuid),
     PayloadUUID: profileUuid,
-    PayloadDisplayName: 'UNM Wi-Fi (EAP-TLS)',
+    PayloadDisplayName: pureTls ? 'UNM Wi-Fi (EAP-TLS)' : 'UNM Wi-Fi',
     PayloadOrganization: PAYLOAD_ORGANIZATION,
     PayloadContent: payloads,
   };

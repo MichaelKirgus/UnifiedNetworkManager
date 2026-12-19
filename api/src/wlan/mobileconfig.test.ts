@@ -53,7 +53,14 @@
 
 jest.mock('../db', () => {
   const findMany = jest.fn();
-  return { db: { query: { wlanSsids: { findMany } } }, __mockFindMany: findMany };
+  // Task 5: resolveSsidCredentials queries the binding table
+  // (wlanSsidCredentials) — stubbed here so no test touches a real DB.
+  const credFindMany = jest.fn();
+  return {
+    db: { query: { wlanSsids: { findMany }, wlanSsidCredentials: { findMany: credFindMany } } },
+    __mockFindMany: findMany,
+    __mockCredFindMany: credFindMany,
+  };
 });
 
 // --- Task 3 assembler dependencies (stubbable module boundaries) ------------
@@ -88,6 +95,10 @@ jest.mock('../ca/p12Vault', () => ({ buildWifiP12: jest.fn() }));
 jest.mock('../ca/serverCert', () => ({ getRadiusServerCertStatus: jest.fn() }));
 jest.mock('../ca/stepCaAdmin', () => ({ getCaBundlePem: jest.fn() }));
 
+// Task 5: secret resolution goes through getSecretFresh (never cached) —
+// stubbed so no test ever reaches a real secrets provider or DB.
+jest.mock('../secretsProvider', () => ({ getSecretFresh: jest.fn() }));
+
 import { execFileSync, execSync } from 'child_process';
 import * as crypto from 'crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
@@ -114,6 +125,12 @@ const { getRadiusServerCertStatus: mockGetRadiusServerCertStatus } = jest.requir
 ) as { getRadiusServerCertStatus: jest.Mock };
 const { getCaBundlePem: mockGetCaBundlePem } = jest.requireMock('../ca/stepCaAdmin') as {
   getCaBundlePem: jest.Mock;
+};
+const { __mockCredFindMany: mockCredFindMany } = jest.requireMock('../db') as {
+  __mockCredFindMany: jest.Mock;
+};
+const { getSecretFresh: mockGetSecretFresh } = jest.requireMock('../secretsProvider') as {
+  getSecretFresh: jest.Mock;
 };
 
 // --- Fixture-shaped rows (stored wlanSsids shape; see header vocabulary) ----
@@ -164,6 +181,11 @@ const GUEST: Row = row({
 
 beforeEach(() => {
   mockFindMany.mockReset();
+  // Task 5: credential-binding + secret-resolution stubs. The Task 2/3 suites
+  // never reach them (no psk/eap-peap groups), but resetting everywhere keeps
+  // cross-test leakage impossible.
+  mockCredFindMany.mockReset();
+  mockGetSecretFresh.mockReset();
 });
 
 // --- isUnmRadiusProfile — pinned to the WLC01 capture ------------------------
@@ -556,6 +578,20 @@ function eapConfigOf(plistXml: string): PlistDict {
   return asDict(wifi['EAPClientConfiguration']);
 }
 
+// Task 5: selections with several Wi-Fi payloads need per-SSID navigation —
+// payloadOfType/eapConfigOf above pin exactly-one-Wi-Fi documents.
+function wifiPayloads(plistXml: string): PlistDict[] {
+  return contentPayloads(plistXml).filter((p) => p['PayloadType'] === 'com.apple.wifi.managed');
+}
+
+function wifiPayloadFor(plistXml: string, ssid: string): PlistDict {
+  const matches = wifiPayloads(plistXml).filter((w) => w['SSID_STR'] === ssid);
+  if (matches.length !== 1) {
+    throw new Error(`expected exactly one wifi payload for '${ssid}', found ${matches.length}`);
+  }
+  return matches[0];
+}
+
 // --- Fixtures: obvious placeholders, never real secret material --------------
 
 const FIXTURE_SERIAL = 'A1B2C3D4';
@@ -596,6 +632,78 @@ const TLS_GROUP: SsidGroup = {
   hidden: false,
   radiusProfile: 'RADIUS_UNM_HQ',
   memberLogicalNetworks: ['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2'],
+};
+
+// --- Task 5 fixtures: the other three group types + credential bindings -----
+// Same golden vocabulary (WLC01 capture): PSK from PRINTING_24GHZ, PEAP from
+// the KIRGUSNET rows, open from the truly-open shape. Every secret value
+// below is an obvious placeholder — never real secret material.
+
+/** KirgusNET_Printing — the psk/WPA2 group (PRINTING_24GHZ, WLC01). */
+const PSK_GROUP: SsidGroup = {
+  rawName: 'KirgusNET_Printing',
+  type: 'psk',
+  encryptionType: 'WPA2',
+  hidden: false,
+  radiusProfile: 'RADIUS_HQ', // vestigial — PSK security wins (Task 2 rule 1)
+  memberLogicalNetworks: ['PRINTING_24GHZ'],
+};
+
+/** KIRGUSNET — the eap-peap/WPA3 group (external RADIUS_HQ, WLC01). */
+const PEAP_GROUP: SsidGroup = {
+  rawName: 'KIRGUSNET',
+  type: 'eap-peap',
+  encryptionType: 'WPA3',
+  hidden: false,
+  radiusProfile: 'RADIUS_HQ',
+  memberLogicalNetworks: ['INTRANET_5GHZ_WPA3', 'INTRANET_6GHZ'],
+};
+
+/** Truly open network — open is terminal; any radiusProfile is inert. */
+const OPEN_GROUP: SsidGroup = {
+  rawName: 'OpenNet',
+  type: 'open',
+  encryptionType: 'None',
+  hidden: false,
+  radiusProfile: null,
+  memberLogicalNetworks: ['OPEN_NET'],
+};
+
+/**
+ * The plugin's single-field/password secret type for PSK (SECRET_TYPES
+ * 'apiKeyNoSecret', field `apiKey` — plugins/secrets-provider/src/index.ts).
+ * Task 4 binds credentialType 'psk' to exactly this shape.
+ */
+const PSK_SECRET= {
+  type: 'apiKeyNoSecret',
+  fields: { apiKey: 'fixture-psk-value-000' },
+};
+
+/** The plugin's usernamePassword secret type — PEAP credentials. */
+const PEAP_SECRET= {
+  type: 'usernamePassword',
+  fields: { username: 'fixture-peap-user', password: 'fixture-peap-pw-000' },
+};
+
+/** wlanSsidCredentials row shapes (Task 4): ssidKey = wlanSsids.rawName. */
+const PSK_BINDING = {
+  id: 'fixture-binding-psk',
+  ssidKey: 'KirgusNET_Printing',
+  secretId: 'secret-psk-1',
+  credentialType: 'psk',
+};
+const PEAP_BINDING = {
+  id: 'fixture-binding-peap',
+  ssidKey: 'KIRGUSNET',
+  secretId: 'secret-peap-1',
+  credentialType: 'peap',
+};
+/** Task 4 M2: a binding whose ssidKey has no wlanSsids row (orphan). */
+const ORPHAN_BINDING = {
+  id: 'fixture-binding-orphan',
+  ssidKey: 'GoneSSID',
+  secretId: 'secret-orphan-1',
+  credentialType: 'peap',
 };
 
 /** getRadiusServerCertStatus() stub: SAN dNSNames + a CN-bearing subject. */
@@ -773,15 +881,23 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
     expect(eapConfigOf(plistXml)['TLSTrustedServerNames']).toEqual(['unm-radius']);
   });
 
-  it('omits TLSTrustedServerNames when the server cert is absent or unparseable', async () => {
+  it('throws a typed radius-trust-unresolvable error when nothing is derivable (R1)', async () => {
+    // R1 (Task 3 review carry item): a missing trust list used to be a silent
+    // omission — an anchor-only EAP config then fails at join time on the
+    // device with no generation-time signal. It is now a typed hard fail, on
+    // BOTH EAP paths (this suite pins the eap-tls side; the Task 5 suite pins
+    // the eap-peap side). Structural kind assertions (not instanceof) until
+    // the class exists — ts-jest typechecks this file.
     mockGetRadiusServerCertStatus.mockReturnValue({
       present: false,
       certPath: '/data/radius/server.crt',
       keyPath: '/data/radius/server.key',
     });
-    const absent = await buildMobileconfig(fixtureInput());
-    expect('TLSTrustedServerNames' in eapConfigOf(absent.plistXml)).toBe(false);
+    const absent = await buildMobileconfig(fixtureInput()).catch((e: unknown) => e);
+    expect(absent).toBeInstanceOf(Error);
+    expect((absent as { kind?: string }).kind).toBe('radius-trust-unresolvable');
 
+    // Unparseable cert — a stale sanDns must not be used.
     mockGetRadiusServerCertStatus.mockReturnValue({
       present: true,
       parseError: true,
@@ -789,8 +905,20 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
       keyPath: '/data/radius/server.key',
       sanDns: ['must-not-be-used.example'],
     });
-    const broken = await buildMobileconfig(fixtureInput());
-    expect('TLSTrustedServerNames' in eapConfigOf(broken.plistXml)).toBe(false);
+    const broken = await buildMobileconfig(fixtureInput()).catch((e: unknown) => e);
+    expect((broken as { kind?: string }).kind).toBe('radius-trust-unresolvable');
+
+    // Parseable, but no SAN dNSNames and no subject CN to derive from.
+    mockGetRadiusServerCertStatus.mockReturnValue({
+      present: true,
+      certPath: '/data/radius/server.crt',
+      keyPath: '/data/radius/server.key',
+    });
+    const bare = await buildMobileconfig(fixtureInput()).catch((e: unknown) => e);
+    expect((bare as { kind?: string }).kind).toBe('radius-trust-unresolvable');
+
+    // The hard fail precedes buildWifiP12 (side-effect ordering).
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
   });
 
   it('loads the CA bundle through getCaBundlePem when no override is given', async () => {
@@ -802,17 +930,10 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
     expect(anchors.map((a) => a['PayloadUUID'])).toEqual([PIN_ANCHOR_UUID_A, PIN_ANCHOR_UUID_B]);
   });
 
-  it('throws for non-EAP-TLS groups before any side effect', async () => {
-    for (const type of ['psk', 'eap-peap', 'open'] as const) {
-      const input = fixtureInput({ groups: [{ ...TLS_GROUP, type }] });
-      await expect(buildMobileconfig(input)).rejects.toThrow(
-        `SSID type '${type}' is not supported by the assembler yet`,
-      );
-    }
-    // buildWifiP12 can persist a generated vault password — validation must
-    // run before it is ever called.
-    expect(mockBuildWifiP12).not.toHaveBeenCalled();
-  });
+  // Task 5 removed the old 'throws for non-EAP-TLS groups before any side
+  // effect' test: psk/eap-peap/open are now supported. Its intent (typed
+  // configuration errors must precede buildWifiP12, which can persist a
+  // generated vault password) is pinned by the Task 5 suite's error tests.
 
   it('never logs secret material — the returned plist is the only carrier', async () => {
     const spies = [
@@ -888,6 +1009,355 @@ describe('buildMobileconfig — EAP-TLS composition', () => {
       expect(Buffer.from(content.__hex, 'hex').toString('utf8')).toBe(FIXTURE_P12_BYTES);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ===========================================================================
+// Task 5 — buildMobileconfig: PEAP / PSK / open composition + secret resolution
+// ===========================================================================
+//
+// The same secret rails as the Task 3 suite above: every credential value is
+// an obvious placeholder; the secret-leak test at the bottom pins that nothing
+// the module logs, throws, or returns outside the plist contains any of it.
+// getSecretFresh is stubbed (module mock) — no test reaches a real secrets
+// provider or DB. Error assertions are structural (kind) because ts-jest
+// typechecks this file and MobileconfigError does not exist on Task 3's HEAD.
+
+describe('buildMobileconfig — PEAP / PSK / open composition (Task 5)', () => {
+  beforeEach(() => {
+    mockBuildWifiP12.mockReset();
+    mockGetRadiusServerCertStatus.mockReset();
+    mockGetCaBundlePem.mockReset();
+    mockCredFindMany.mockReset();
+    mockGetSecretFresh.mockReset();
+    mockBuildWifiP12.mockResolvedValue({
+      p12Base64: FIXTURE_P12_BASE64,
+      password: FIXTURE_P12_PASSWORD,
+    });
+    mockGetRadiusServerCertStatus.mockReturnValue(SERVER_STATUS_WITH_SAN);
+    mockGetCaBundlePem.mockResolvedValue(CA_BUNDLE_PEM);
+    mockCredFindMany.mockResolvedValue([]);
+  });
+
+  it('(a) composes a PSK profile: Password from the bound apiKeyNoSecret, nothing else', async () => {
+    mockCredFindMany.mockResolvedValue([PSK_BINDING]);
+    mockGetSecretFresh.mockResolvedValue(PSK_SECRET);
+
+    const { plistXml } = await buildMobileconfig(
+      fixtureInput({ groups: [PSK_GROUP], caBundlePem: undefined }),
+    );
+
+    const payloads = contentPayloads(plistXml);
+    expect(payloads).toHaveLength(1); // Wi-Fi only — no identity, no anchors
+    const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
+    expect(wifi['SSID_STR']).toBe('KirgusNET_Printing');
+    expect(wifi['EncryptionType']).toBe('WPA2');
+    expect(wifi['Password']).toBe('fixture-psk-value-000');
+    expect('EAPClientConfiguration' in wifi).toBe(false);
+    expect('PayloadCertificateUUID' in wifi).toBe(false);
+
+    // Resolved fresh from the provider by the binding's secretId.
+    expect(mockGetSecretFresh).toHaveBeenCalledTimes(1);
+    expect(mockGetSecretFresh).toHaveBeenCalledWith('secret-psk-1');
+
+    // No EAP group → the trust machinery and the CA bundle are never touched.
+    expect(mockGetRadiusServerCertStatus).not.toHaveBeenCalled();
+    expect(mockGetCaBundlePem).not.toHaveBeenCalled();
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+  });
+
+  it('(b) composes a PEAP profile with bound usernamePassword credentials (zero-touch)', async () => {
+    mockCredFindMany.mockResolvedValue([PEAP_BINDING]);
+    mockGetSecretFresh.mockResolvedValue(PEAP_SECRET);
+
+    const { plistXml } = await buildMobileconfig(fixtureInput({ groups: [PEAP_GROUP] }));
+
+    const payloads = contentPayloads(plistXml);
+    const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
+    expect(wifi['SSID_STR']).toBe('KIRGUSNET');
+    expect(wifi['EncryptionType']).toBe('WPA3');
+    expect('PayloadCertificateUUID' in wifi).toBe(false); // PEAP carries no client cert
+
+    // Apple's schema: UserName/UserPassword are subkeys of
+    // EAPClientConfiguration (com.apple.wifi.managed schema, verified).
+    const eap = asDict(wifi['EAPClientConfiguration']);
+    expect(eap['AcceptEAPTypes']).toEqual([25]); // 25 = EAP-PEAP
+    expect(eap['UserName']).toBe('fixture-peap-user');
+    expect(eap['UserPassword']).toBe('fixture-peap-pw-000');
+    expect(eap['TLSTrustedServerNames']).toEqual(['radius-1.unm.example', 'radius.unm.example']);
+    // TLSMinimumVersion '1.2' pins UNM's OWN FreeRADIUS (renderEapConf's
+    // ecdh_curve policy) — the eap-tls path. PEAP targets external RADIUS
+    // backends and follows the plan's peap key list: no TLSMinimumVersion.
+    expect('TLSMinimumVersion' in eap).toBe(false);
+
+    // Anchors ARE relevant for EAP → root payloads, wired into the EAP config.
+    const anchors = payloads.filter((p) => p['PayloadType'] === 'com.apple.security.root');
+    expect(anchors).toHaveLength(2);
+    expect(eap['PayloadCertificateAnchorUUID']).toEqual(anchors.map((a) => a['PayloadUUID']));
+
+    // No client identity for PEAP.
+    expect(payloads.some((p) => p['PayloadType'] === 'com.apple.security.pkcs12')).toBe(false);
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+  });
+
+  it('(c) composes a PEAP profile without a binding — no credentials (prompt at join)', async () => {
+    mockCredFindMany.mockResolvedValue([]);
+
+    const { plistXml } = await buildMobileconfig(fixtureInput({ groups: [PEAP_GROUP] }));
+
+    const eap = eapConfigOf(plistXml);
+    expect(eap['AcceptEAPTypes']).toEqual([25]);
+    expect('UserName' in eap).toBe(false);
+    expect('UserPassword' in eap).toBe(false);
+    // The trust machinery still applies to PEAP (R1 rail).
+    expect(eap['TLSTrustedServerNames']).toEqual(['radius-1.unm.example', 'radius.unm.example']);
+    expect(mockGetSecretFresh).not.toHaveBeenCalled();
+  });
+
+  it('applies the R1 trust hard-fail to PEAP as well (carry item)', async () => {
+    mockCredFindMany.mockResolvedValue([PEAP_BINDING]);
+    mockGetSecretFresh.mockResolvedValue(PEAP_SECRET);
+    mockGetRadiusServerCertStatus.mockReturnValue({
+      present: false,
+      certPath: '/data/radius/server.crt',
+      keyPath: '/data/radius/server.key',
+    });
+    const err = await buildMobileconfig(fixtureInput({ groups: [PEAP_GROUP] })).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect((err as { kind?: string }).kind).toBe('radius-trust-unresolvable');
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+  });
+
+  it('(d) composes an open profile — EncryptionType None, no password, no EAP', async () => {
+    const { plistXml } = await buildMobileconfig(fixtureInput({ groups: [OPEN_GROUP] }));
+
+    const payloads = contentPayloads(plistXml);
+    expect(payloads).toHaveLength(1);
+    const wifi = payloadOfType(payloads, 'com.apple.wifi.managed');
+    expect(wifi['SSID_STR']).toBe('OpenNet');
+    expect(wifi['EncryptionType']).toBe('None');
+    expect('Password' in wifi).toBe(false);
+    expect('EAPClientConfiguration' in wifi).toBe(false);
+
+    // Open consults nothing: no bindings, no trust machinery, no CA, no identity.
+    expect(mockCredFindMany).not.toHaveBeenCalled();
+    expect(mockGetRadiusServerCertStatus).not.toHaveBeenCalled();
+    expect(mockGetCaBundlePem).not.toHaveBeenCalled();
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+  });
+
+  it('(d2) open is terminal — EncryptionType None even with transitional WPA2 wpaVersions', async () => {
+    // Out-of-vocabulary edge (header docs): an open-type group can carry a
+    // WPA2 encryptionType (dangling encryption ref / Enhanced-Open-Transitional
+    // shapes). The plan's rule binds: open → EncryptionType None.
+    const quirk: SsidGroup = { ...OPEN_GROUP, encryptionType: 'WPA2' };
+    const { plistXml } = await buildMobileconfig(fixtureInput({ groups: [quirk] }));
+    const wifi = payloadOfType(contentPayloads(plistXml), 'com.apple.wifi.managed');
+    expect(wifi['EncryptionType']).toBe('None');
+  });
+
+  it('(e1) throws a typed not-configured error for a psk group with no binding', async () => {
+    mockCredFindMany.mockResolvedValue([]);
+    const err = await buildMobileconfig(fixtureInput({ groups: [PSK_GROUP] })).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(Error);
+    expect((err as { kind?: string }).kind).toBe('ssid-secret-not-configured');
+    // Typed errors cause no side effect (buildWifiP12 can persist a vault
+    // password; the CA bundle fetch must not run either).
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+    expect(mockGetCaBundlePem).not.toHaveBeenCalled();
+  });
+
+  it('(e2) throws a typed not-found error when a bound secretId no longer resolves', async () => {
+    // The provider signals a dangling secretId with 404 (plugin GET
+    // /secrets/:id → 'Secret not found'; callProvider rethrows the status).
+    mockCredFindMany.mockResolvedValue([PSK_BINDING]);
+    mockGetSecretFresh.mockRejectedValue(
+      Object.assign(new Error('Secret not found'), { status: 404 }),
+    );
+    const pskErr = await buildMobileconfig(fixtureInput({ groups: [PSK_GROUP] })).catch(
+      (e: unknown) => e,
+    );
+    expect(pskErr).toBeInstanceOf(Error);
+    expect((pskErr as { kind?: string }).kind).toBe('ssid-secret-not-found');
+
+    // Same rail for PEAP — a dangling binding never yields a half-profile.
+    mockCredFindMany.mockResolvedValue([PEAP_BINDING]);
+    mockGetSecretFresh.mockRejectedValue(
+      Object.assign(new Error('Secret not found'), { status: 404 }),
+    );
+    const peapErr = await buildMobileconfig(fixtureInput({ groups: [PEAP_GROUP] })).catch(
+      (e: unknown) => e,
+    );
+    expect((peapErr as { kind?: string }).kind).toBe('ssid-secret-not-found');
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+
+    // Infrastructure failures (provider down) propagate unchanged — they must
+    // not masquerade as configuration errors. (Re-bind to the PSK binding:
+    // the PEAP sub-case above left credFindMany returning PEAP_BINDING.)
+    mockCredFindMany.mockResolvedValue([PSK_BINDING]);
+    mockGetSecretFresh.mockRejectedValue(Object.assign(new Error('Bad Gateway'), { status: 502 }));
+    const infraErr = await buildMobileconfig(fixtureInput({ groups: [PSK_GROUP] })).catch(
+      (e: unknown) => e,
+    );
+    expect((infraErr as { status?: number }).status).toBe(502);
+    expect((infraErr as { kind?: string }).kind).toBeUndefined();
+  });
+
+  it('(e3) throws a typed error when the bound secret does not fit the credentialType', async () => {
+    // (1) psk binding, but the secret is a usernamePassword carrying values.
+    mockCredFindMany.mockResolvedValue([PSK_BINDING]);
+    mockGetSecretFresh.mockResolvedValue(PEAP_SECRET);
+    let err = await buildMobileconfig(fixtureInput({ groups: [PSK_GROUP] })).catch(
+      (e: unknown) => e,
+    );
+    expect((err as { kind?: string }).kind).toBe('ssid-secret-type-mismatch');
+    // Error messages carry identifiers — never secret material.
+    expect(String((err as Error).message)).not.toContain('fixture-peap-pw');
+
+    // (2) peap binding, but the secret is an apiKeyNoSecret.
+    mockGetSecretFresh.mockReset();
+    mockCredFindMany.mockResolvedValue([PEAP_BINDING]);
+    mockGetSecretFresh.mockResolvedValue(PSK_SECRET);
+    err = await buildMobileconfig(fixtureInput({ groups: [PEAP_GROUP] })).catch((e: unknown) => e);
+    expect((err as { kind?: string }).kind).toBe('ssid-secret-type-mismatch');
+
+    // (3) apiKeyNoSecret missing its apiKey field — malformed for the type.
+    mockGetSecretFresh.mockReset();
+    mockCredFindMany.mockResolvedValue([PSK_BINDING]);
+    mockGetSecretFresh.mockResolvedValue({ type: 'apiKeyNoSecret', fields: {} });
+    err = await buildMobileconfig(fixtureInput({ groups: [PSK_GROUP] })).catch((e: unknown) => e);
+    expect((err as { kind?: string }).kind).toBe('ssid-secret-type-mismatch');
+
+    expect(mockBuildWifiP12).not.toHaveBeenCalled();
+  });
+
+  it('(e4) throws when the binding credentialType disagrees with the network type', async () => {
+    // A 'peap' binding on a PSK network cannot produce a PSK password.
+    mockCredFindMany.mockResolvedValue([{ ...PSK_BINDING, credentialType: 'peap' }]);
+    const err = await buildMobileconfig(fixtureInput({ groups: [PSK_GROUP] })).catch(
+      (e: unknown) => e,
+    );
+    expect((err as { kind?: string }).kind).toBe('ssid-secret-type-mismatch');
+    expect(mockGetSecretFresh).not.toHaveBeenCalled();
+  });
+
+  it('(e5) tolerates orphan bindings — an ssidKey outside the selection is never consumed', async () => {
+    // Task 4 M2: PUT accepts ssidKeys with no wlanSsids row. The binding
+    // lookup is scoped to the selected groups' rawNames; rows outside the
+    // selection are ignored even if a store surfaces them.
+    mockCredFindMany.mockResolvedValue([PSK_BINDING, ORPHAN_BINDING]);
+    mockGetSecretFresh.mockResolvedValue(PSK_SECRET);
+
+    const { plistXml } = await buildMobileconfig(
+      fixtureInput({ groups: [PSK_GROUP, OPEN_GROUP] }),
+    );
+
+    expect(mockGetSecretFresh).toHaveBeenCalledTimes(1);
+    expect(mockGetSecretFresh).toHaveBeenCalledWith('secret-psk-1');
+    const wifi = wifiPayloadFor(plistXml, 'KirgusNET_Printing');
+    expect(wifi['Password']).toBe('fixture-psk-value-000');
+  });
+
+  it('composes a mixed selection: TLS identity wiring + PSK password + PEAP credentials', async () => {
+    mockCredFindMany.mockResolvedValue([PSK_BINDING, PEAP_BINDING]);
+    mockGetSecretFresh.mockImplementation(async (id: string) =>
+      id === 'secret-psk-1' ? PSK_SECRET : PEAP_SECRET,
+    );
+
+    const input = fixtureInput({ groups: [TLS_GROUP, PSK_GROUP, PEAP_GROUP] });
+    const { plistXml } = await buildMobileconfig(input);
+    // The determinism rail holds for the new branches too.
+    const again = await buildMobileconfig(input);
+    expect(again.plistXml).toBe(plistXml);
+
+    const payloads = contentPayloads(plistXml);
+    expect(wifiPayloads(plistXml)).toHaveLength(3);
+
+    // TLS group: Task-3 wiring untouched.
+    const tlsWifi = wifiPayloadFor(plistXml, 'KirgusNET');
+    const identity = payloadOfType(payloads, 'com.apple.security.pkcs12');
+    expect(tlsWifi['PayloadCertificateUUID']).toBe(identity['PayloadUUID']);
+    expect(asDict(tlsWifi['EAPClientConfiguration'])['AcceptEAPTypes']).toEqual([13]);
+
+    // PSK group: password, no EAP/identity wiring.
+    const pskWifi = wifiPayloadFor(plistXml, 'KirgusNET_Printing');
+    expect(pskWifi['Password']).toBe('fixture-psk-value-000');
+    expect('EAPClientConfiguration' in pskWifi).toBe(false);
+    expect('PayloadCertificateUUID' in pskWifi).toBe(false);
+
+    // PEAP group: credentials inside the EAP config, no client cert.
+    const peapWifi = wifiPayloadFor(plistXml, 'KIRGUSNET');
+    const peapEap = asDict(peapWifi['EAPClientConfiguration']);
+    expect(peapEap['AcceptEAPTypes']).toEqual([25]);
+    expect(peapEap['UserName']).toBe('fixture-peap-user');
+    expect('PayloadCertificateUUID' in peapWifi).toBe(false);
+
+    // One identity for the profile; anchors shared by both EAP configs.
+    const anchors = payloads.filter((p) => p['PayloadType'] === 'com.apple.security.root');
+    expect(anchors).toHaveLength(2);
+  });
+
+  it('keeps the EAP-TLS display name for pure-TLS profiles, generic otherwise', async () => {
+    // Pure EAP-TLS keeps Task 3's name byte-for-byte.
+    const tlsOnly = asDict(parsePlistXml((await buildMobileconfig(fixtureInput())).plistXml));
+    expect(tlsOnly['PayloadDisplayName']).toBe('UNM Wi-Fi (EAP-TLS)');
+
+    mockCredFindMany.mockResolvedValue([PSK_BINDING]);
+    mockGetSecretFresh.mockResolvedValue(PSK_SECRET);
+    const mixed = asDict(
+      parsePlistXml(
+        (await buildMobileconfig(fixtureInput({ groups: [TLS_GROUP, PSK_GROUP] }))).plistXml,
+      ),
+    );
+    expect(mixed['PayloadDisplayName']).toBe('UNM Wi-Fi');
+  });
+
+  it('(f) never logs resolved PSK/PEAP secrets — the profile is the only carrier', async () => {
+    const spies = [
+      jest.spyOn(console, 'log').mockImplementation(() => {}),
+      jest.spyOn(console, 'info').mockImplementation(() => {}),
+      jest.spyOn(console, 'warn').mockImplementation(() => {}),
+      jest.spyOn(console, 'error').mockImplementation(() => {}),
+      jest.spyOn(console, 'debug').mockImplementation(() => {}),
+      jest.spyOn(console, 'trace').mockImplementation(() => {}),
+    ];
+    try {
+      mockCredFindMany.mockResolvedValue([PSK_BINDING, PEAP_BINDING]);
+      mockGetSecretFresh.mockImplementation(async (id: string) =>
+        id === 'secret-psk-1' ? PSK_SECRET : PEAP_SECRET,
+      );
+      const { plistXml } = await buildMobileconfig(
+        fixtureInput({ groups: [PSK_GROUP, PEAP_GROUP, TLS_GROUP] }),
+      );
+
+      // The secrets ride in the profile itself (Apple's format requires it)…
+      expect(plistXml).toContain('fixture-psk-value-000');
+      expect(plistXml).toContain('fixture-peap-pw');
+      expect(plistXml).toContain(FIXTURE_P12_PASSWORD);
+      expect(plistXml).toContain(FIXTURE_P12_BASE64);
+
+      // …and nowhere else: zero console output during assembly, and no
+      // captured value contains any secret material.
+      for (const spy of spies) {
+        expect(spy).not.toHaveBeenCalled();
+        for (const call of spy.mock.calls) {
+          const rendered = call
+            .map((arg) => (typeof arg === 'string' ? arg : (JSON.stringify(arg) ?? String(arg))))
+            .join(' ');
+          expect(rendered).not.toContain('fixture-psk-value-000');
+          expect(rendered).not.toContain('fixture-peap-pw');
+          expect(rendered).not.toContain(FIXTURE_P12_PASSWORD);
+          expect(rendered).not.toContain(FIXTURE_P12_BASE64);
+          expect(rendered).not.toContain(FIXTURE_P12_BYTES);
+        }
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
     }
   });
 });
