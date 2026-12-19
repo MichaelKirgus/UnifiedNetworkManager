@@ -1,4 +1,4 @@
-import { Router, Response } from 'express';
+import { Router, Request, Response } from 'express';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { db, pgErrorCode } from '../db';
@@ -34,6 +34,11 @@ import {
   type ImportStatus,
 } from '../ca/chainImport';
 import { getSecretFields, resolveSecretsProvider } from '../secretsProvider';
+import {
+  buildMobileconfig,
+  detectSsidGroups,
+  MobileconfigError,
+} from '../wlan/mobileconfig';
 
 /**
  * Certificate Authority management (the unm-ca service — step-ca).
@@ -372,6 +377,125 @@ router.get(
     res.setHeader('Content-Disposition', `attachment; filename="${row.cn}-eaptls.pem"`);
     res.status(200).send(bundle);
   }
+);
+
+// POST /ca/wifi-certs/:serial/mobileconfig - generate an Apple .mobileconfig
+// enrollment profile for the WiFi client certificate with this serial (Task 6,
+// plan 2026-12-18-wifi-mobileconfig). Mirrors the download route's gates above
+// (hex serial → 400, unknown serial → 404, revoked → 409), but the body
+// carries ONLY the selected SSID rawNames ({ ssids: string[] }) — secrets are
+// never accepted in the body (ruling C4); PSK/PEAP credentials are resolved
+// server-side from the Task-4 wlanSsidCredentials bindings at build time. The
+// profile embeds the client key + PKCS#12 identity by design, hence ca:manage,
+// the attachment headers, no caching, and a dedicated audit row (identifiers
+// only — never secret material). Typed assembler errors map to explicit 4xx
+// (ruling C1): ssid-secret-not-found → 404; ssid-secret-not-configured /
+// ssid-secret-type-mismatch / radius-trust-unresolvable → 409 — never a 500,
+// never a half-profile. Non-MobileconfigError infra errors propagate unchanged.
+export async function wifiCertMobileconfigHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const serial = String(req.params.serial ?? '').trim();
+  if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+    res.status(400).json({ error: 'serial must be a hex string' });
+    return;
+  }
+
+  // Body: { ssids: string[] } — the selected broadcast rawNames (from
+  // GET /wlan/mobileconfig-options). Secret-shaped extra fields are ignored,
+  // never read (ruling C4). Missing/empty/non-string ssids → 400.
+  const rawBody = req.body as { ssids?: unknown } | null | undefined;
+  const rawSsids: unknown = rawBody?.ssids;
+  if (
+    !Array.isArray(rawSsids) ||
+    rawSsids.length === 0 ||
+    !rawSsids.every((s) => typeof s === 'string' && s.trim() !== '')
+  ) {
+    res
+      .status(400)
+      .json({ error: 'body must carry a non-empty "ssids" array of SSID names' });
+    return;
+  }
+  const selectedRawNames = rawSsids as string[];
+  const selectedSet = new Set(selectedRawNames);
+
+  try {
+    const rows = await db.query.wifiClientCerts.findMany({
+      where: eq(wifiClientCerts.serial, serial),
+    });
+    if (rows.length === 0) {
+      res
+        .status(404)
+        .json({ error: `No WiFi client certificate with serial ${serial}` });
+      return;
+    }
+    const row = rows[0];
+    if (row.status === 'revoked') {
+      res.status(409).json({
+        error: 'This certificate has been revoked — profile generation is disabled',
+      });
+      return;
+    }
+
+    // Global detection (no deviceId in the body — wifiClientCerts is not
+    // per-device; ruling P4 groups by broadcast rawName across the registry).
+    const groups = await detectSsidGroups();
+    const selectedGroups = groups.filter((g) => selectedSet.has(g.rawName));
+    if (selectedGroups.length === 0) {
+      res
+        .status(400)
+        .json({ error: 'None of the selected SSIDs exist in the registry' });
+      return;
+    }
+
+    // C9: the wifiClientCerts row IS the vault cert row — buildMobileconfig
+    // takes P12VaultCertRow & { serial, cn }. `status` is the only column on
+    // the registry row that the vault row does not carry, so drop it and pass
+    // the rest through. buildMobileconfig runs the PKCS#12 build internally —
+    // no separate buildWifiP12 call here.
+    const { status: _status, ...vaultCert } = row;
+    const result = await buildMobileconfig({
+      cert: vaultCert,
+      groups: selectedGroups,
+    });
+
+    // Dedicated audit event (C5) — identifiers only, never secret material.
+    await recordCaAudit({
+      actor: req.user?.sub ?? 'unknown',
+      action: 'mobileconfig-generate',
+      targetType: 'wifi-cert',
+      targetId: serial,
+      detail: { cn: row.cn, ssids: selectedRawNames },
+      ip: req.ip || null,
+      userAgent: req.get('user-agent') ?? null,
+    });
+
+    res.setHeader('Content-Type', 'application/x-apple-asax-mobileconfig');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${row.cn}-wifi.mobileconfig"`,
+    );
+    res.setHeader('Cache-Control', 'no-cache');
+    res.status(200).send(result.plistXml);
+  } catch (err) {
+    if (err instanceof MobileconfigError) {
+      // Ruling C1: typed assembler errors are explicit 4xx — never a 500 and
+      // never a half-profile. The body carries the kind identifier + message
+      // only — never secret material.
+      const status = err.kind === 'ssid-secret-not-found' ? 404 : 409;
+      res.status(status).json({ error: err.message, kind: err.kind });
+      return;
+    }
+    throw err;
+  }
+}
+
+router.post(
+  '/ca/wifi-certs/:serial/mobileconfig',
+  requireAuth,
+  requirePermission('ca:manage'),
+  wifiCertMobileconfigHandler,
 );
 
 // GET /ca/wifi-certs/:serial/password - reveal the stored P12 import password.

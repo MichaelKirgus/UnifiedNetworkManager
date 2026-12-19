@@ -9429,6 +9429,142 @@ paths:
         '409':
           description: A WLAN import for this device is already in flight
 
+  /wlan/ssid-credentials:
+    get:
+      tags: [Inventory]
+      summary: List SSID-to-secret credential bindings (metadata only)
+      description: >-
+        Returns every SSID-to-secret binding as metadata: ssidKey,
+        credentialType, secretId and the bound secret's label, never decrypted
+        values. The binding table is not per-device; deviceId is an access gate
+        (the caller must have access to that device). Requires permission
+        `wifi:read` and device access scope; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose access gates this listing
+      responses:
+        '200':
+          description: All SSID-to-secret bindings (metadata only)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+    put:
+      tags: [Inventory]
+      summary: Create or update the credential binding for one SSID
+      description: >-
+        Upserts the SSID-to-secret binding (the unique index on ssidKey makes
+        PUT an upsert). The secretId must reference an existing secret in the
+        secrets-provider plugin (404 otherwise); the secret itself is never
+        stored, logged or returned here, only the binding is. Requires
+        permission `wifi:write`; no 2FA in this phase.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssidKey, secretId, credentialType]
+              properties:
+                ssidKey:
+                  type: string
+                  description: The SSID (rawName) to bind
+                secretId:
+                  type: string
+                  description: Existing secret to bind (404 if it does not exist)
+                credentialType:
+                  type: string
+                  enum: [psk, peap]
+      responses:
+        '200':
+          description: The stored binding (metadata only, including the secret label)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Invalid payload (missing/empty ssidKey or secretId, or credentialType not psk|peap)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: The referenced secretId does not exist
+    delete:
+      tags: [Inventory]
+      summary: Remove the credential binding for one SSID
+      description: >-
+        Deletes the SSID-to-secret binding (the secret itself is left
+        untouched in the secrets-provider plugin). Requires permission
+        `wifi:write`; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: ssidKey
+          required: true
+          schema: { type: string }
+          description: The SSID whose binding to remove
+      responses:
+        '204':
+          description: SSID credential binding deleted
+        '400':
+          description: Missing ssidKey
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: No binding exists for this ssidKey
+
+  /wlan/mobileconfig-options:
+    get:
+      tags: [Inventory]
+      summary: SSID discovery for the .mobileconfig generator (metadata only)
+      description: >-
+        Returns the device's SSID groups (detected from the wlanSsids registry,
+        grouped by broadcast rawName) augmented with credential-binding
+        metadata: whether a credential is bound (credentialConfigured) and of
+        what kind (credentialType 'psk' or 'peap'). Secret values and secret
+        references NEVER appear in this response (ruling C4). credentialType
+        is null for eap-tls and open groups — they need no credential, and a
+        stray binding on them never surfaces (ruling C8). trustedServerNames
+        is always [] here: RADIUS trust anchors are resolved server-side at
+        generation time (POST /ca/wifi-certs/{serial}/mobileconfig), so
+        discovery never hard-fails on trust resolution (ruling C3). deviceId
+        is an access gate. Requires permission wifi:read; no 2FA in this
+        phase.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose SSID groups to enumerate
+      responses:
+        '200':
+          description: SSID groups with credential-binding metadata (never secrets)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanMobileconfigOptions'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+        '500':
+          description: Internal server error (class-only message; never leaks details)
+
   /storage:
     get:
       tags: [Inventory]
@@ -12035,6 +12171,72 @@ paths:
           description: No WiFi client certificate with this serial
         '409':
           description: Certificate is revoked — download disabled
+
+  /ca/wifi-certs/{serial}/mobileconfig:
+    post:
+      tags: [Certificate Authority]
+      summary: Generate an Apple .mobileconfig enrollment profile for a WiFi certificate
+      description: >-
+        Builds an Apple .mobileconfig profile embedding the certificate's
+        PKCS#12 identity (client cert + key + stable vault password) plus
+        Wi-Fi payloads for the selected SSIDs. Body: { ssids: string[] } —
+        the selected broadcast rawNames (from GET /wlan/mobileconfig-options);
+        secrets are NEVER accepted in the body (ruling C4) — PSK/PEAP
+        credentials resolve server-side from the wlanSsidCredentials bindings
+        at build time. Trust anchors (TLSTrustedServerNames + CA bundle) also
+        resolve server-side; limitation (ruling C2): the builder takes a
+        single build-wide trusted-server-names override — per-network trust
+        anchors are not expressible in the plan's { ssids } body shape.
+        Revoked certificates are refused (409). Requires permission ca:manage.
+        Typed assembler errors map to explicit 4xx carrying the kind
+        identifier (never secret material): ssid-secret-not-found → 404;
+        ssid-secret-not-configured, ssid-secret-type-mismatch,
+        radius-trust-unresolvable → 409 — never a 500, never a half-profile.
+        Every successful generation is audited (mobileconfig-generate;
+        identifiers only).
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-fA-F]{1,64}$' }
+          description: Hex serial number of the certificate (no 0x prefix)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssids]
+              properties:
+                ssids:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+                  description: >-
+                    The selected SSID broadcast rawNames (from
+                    GET /wlan/mobileconfig-options). Secret-shaped extra
+                    fields are ignored, never read — credentials resolve
+                    server-side from the bindings (ruling C4).
+      responses:
+        '200':
+          description: >-
+            Apple .mobileconfig enrollment profile (plist body).
+            Content-Type application/x-apple-asax-mobileconfig;
+            Content-Disposition attachment; filename "<cn>-wifi.mobileconfig";
+            no caching.
+          content:
+            application/x-apple-asax-mobileconfig:
+              schema: { type: string, format: binary }
+        '400':
+          description: Invalid serial format; missing/empty/non-string ssids; or none of the selected SSIDs exist in the registry
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission
+        '404':
+          description: No WiFi client certificate with this serial; or a bound secret is missing (kind ssid-secret-not-found)
+        '409':
+          description: Certificate is revoked — profile generation is disabled; or assembly refused (kinds ssid-secret-not-configured, ssid-secret-type-mismatch, radius-trust-unresolvable)
 
   /ca/root-bundle:
     get:
@@ -17031,6 +17233,86 @@ components:
             - $ref: '#/components/schemas/WlanDriftCounts'
             - type: 'null'
           description: "Drift counts vs. the previous import (from the latest successful import); null when none"
+
+    WlanSsidCredential:
+      type: object
+      required: [ssidKey, credentialType, secretId, secretLabel]
+      description: >-
+        One SSID-to-secret credential binding as metadata (Task 4). The actual
+        PSK/PEAP secret lives only in the secrets-provider plugin and is
+        referenced by secretId; this record never carries decrypted values.
+        secretLabel is the bound secret's label (metadata), null when unset.
+      properties:
+        ssidKey:
+          type: string
+          description: The SSID (rawName) this binding applies to
+        credentialType:
+          type: string
+          enum: [psk, peap]
+          description: Credential kind; psk resolves to the apiKeyNoSecret secret type and peap to usernamePassword (consumed at assembly time, Task 5)
+        secretId:
+          type: string
+          description: Reference to secrets.id (the secret itself lives in the secrets-provider plugin)
+        secretLabel:
+          type: [string, 'null']
+          description: Label of the bound secret (metadata only); null when unset
+
+    # SSID discovery for the .mobileconfig generator (Task 6, plan
+    # 2026-12-18-wifi-mobileconfig): one entry per broadcast rawName,
+    # augmented with credential-binding metadata. Secret values and secret
+    # references NEVER appear here (ruling C4).
+    WlanMobileconfigSsid:
+      type: object
+      required: [rawName, type, encryptionType, hidden, radiusProfile, memberLogicalNetworks, credentialConfigured]
+      properties:
+        rawName:
+          type: string
+          description: Broadcast SSID (wlanSsids.rawName, exact case) — the selection key sent to POST /ca/wifi-certs/{serial}/mobileconfig
+        type:
+          type: string
+          enum: [eap-tls, eap-peap, psk, open]
+          description: Detected network type (psk wins over a vestigial RADIUS entry; a RADIUS profile means EAP — UNM's own → eap-tls, else eap-peap)
+        encryptionType:
+          type: string
+          enum: [None, WPA2, WPA3, Any]
+          description: Union of the member networks' WPA versions (WPA3 present → WPA3, else WPA2, else None)
+        hidden:
+          type: boolean
+          description: True when any member network is broadcast hidden
+        radiusProfile:
+          type: [string, 'null']
+          description: Stored RADIUS profile value, mirrored faithfully (may be vestigial on psk rows)
+        memberLogicalNetworks:
+          type: array
+          items: { type: string }
+          description: Logical network names (wlanSsids.name) sharing this broadcast SSID
+        credentialConfigured:
+          type: boolean
+          description: >-
+            True when a wlanSsidCredentials binding exists for this SSID and
+            it needs a credential (psk/eap-peap). Always false for eap-tls and
+            open groups — a stray binding on those never surfaces (ruling C8).
+        credentialType:
+          type: [string, 'null']
+          description: >-
+            Kind of the bound credential: 'psk' or 'peap'. Null for eap-tls
+            and open groups (no credential needed) and for unbound SSIDs
+            (ruling C8). Never the secret value itself (ruling C4).
+    WlanMobileconfigOptions:
+      type: object
+      required: [ssids, trustedServerNames]
+      properties:
+        ssids:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanMobileconfigSsid'
+        trustedServerNames:
+          type: array
+          items: { type: string }
+          description: >-
+            Always [] on discovery: RADIUS trust anchors resolve server-side
+            at generation time (POST /ca/wifi-certs/{serial}/mobileconfig), so
+            this route never hard-fails on trust resolution (ruling C3).
 
     # One plugin's monitoring snapshot for a device (a device can have several).
     PluginTelemetrySnapshot:

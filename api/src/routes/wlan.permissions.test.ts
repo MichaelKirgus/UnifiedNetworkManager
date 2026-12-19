@@ -10,8 +10,16 @@
 // uuid v14 ships an ESM node entry that jest cannot require — importing the
 // router reaches it via wlan/import.ts (uuid), the plugin-dispatch chain and
 // db. The map test never calls uuid; the mock just lets the module graph load
-// (house pattern: diagnostics.permissions.test.ts).
-jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
+// (house pattern: diagnostics.permissions.test.ts). The v5 stub only needs to
+// survive module load: wlan.ts now imports wlan/mobileconfig.ts, which
+// computes its payload-UUID namespace at import time (Task 6).
+jest.mock('uuid', () => ({
+  v4: () => '00000000-0000-4000-8000-000000000000',
+  v5: Object.assign((value: string) => `5-${value}`, {
+    DNS: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+    URL: '6ba7b811-9dad-11d1-80b4-00c04fd430c8',
+  }),
+}));
 
 import { WLAN_ROUTE_PERMISSIONS } from './wlan';
 
