@@ -14,9 +14,16 @@
  * names (redaction directive).
  */
 
-// uuid v14 ships an ESM entry ts-jest cannot resolve — stub it before anything
-// imports the router graph (house pattern: wlan.permissions.test.ts).
-jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
+// uuid v14 ESM stub (house pattern: wlan.permissions.test.ts) — the v5 part
+// only needs to survive module load: wlan.ts imports wlan/mobileconfig.ts
+// (Task 6), which computes its payload-UUID namespace at import time.
+jest.mock('uuid', () => ({
+  v4: () => '00000000-0000-4000-8000-000000000000',
+  v5: Object.assign((value: string) => `5-${value}`, {
+    DNS: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+    URL: '6ba7b811-9dad-11d1-80b4-00c04fd430c8',
+  }),
+}));
 
 jest.mock('../db', () => ({
   pool: { query: jest.fn() },

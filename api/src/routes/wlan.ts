@@ -20,7 +20,7 @@
  * rule); error responses never embed row payloads (class-only logging).
  */
 import { Router, Request, Response } from 'express';
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, inArray } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 
 import { requireAuth, requirePermission } from '../auth/middleware';
@@ -29,6 +29,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { listSecrets } from '../secretsProvider';
 import { runWlanImport } from '../wlan/import';
+import { detectSsidGroups, type SsidGroup } from '../wlan/mobileconfig';
 
 /**
  * Load-bearing permission map — the router builds every route's gate from it.
@@ -54,6 +55,16 @@ export const WLAN_CREDENTIAL_ROUTE_PERMISSIONS = {
   list: 'wifi:read',
   upsert: 'wifi:write',
   remove: 'wifi:write',
+} as const;
+
+/**
+ * Permission map for the mobileconfig discovery route (Task 6, plan
+ * 2026-12-18-wifi-mobileconfig). Declared separately (same pattern as the
+ * credential map above) so wlan.permissions.test.ts keeps pinning the
+ * phase-0 map. Discovery reads need `wifi:read`.
+ */
+export const WLAN_MOBILECONFIG_ROUTE_PERMISSIONS = {
+  options: 'wifi:read',
 } as const;
 
 const router = Router();
@@ -504,6 +515,79 @@ export async function ssidCredentialDeleteHandler(
   }
 }
 
+/** One SSID group as surfaced by GET /wlan/mobileconfig-options (Task 6):
+ *  the detected group (Task 5) plus binding metadata — credentialConfigured
+ *  and credentialType (ruling C8: 'psk' | 'peap' only; eap-tls/open groups
+ *  need no credential and never surface one, not even a stray binding).
+ *  NEVER carries secret values or secret references (ruling C4). */
+interface MobileconfigOptionSsid extends SsidGroup {
+  credentialConfigured: boolean;
+  credentialType?: 'psk' | 'peap';
+}
+
+/** GET /wlan/mobileconfig-options?deviceId= — SSID discovery for the
+ *  .mobileconfig generator (Task 6, plan 2026-12-18-wifi-mobileconfig):
+ *  the device's SSID groups (Task 5 detection, grouped by broadcast rawName)
+ *  augmented with credential-binding metadata. NEVER returns secret values
+ *  (ruling C4) — only whether a binding exists and of what kind.
+ *  trustedServerNames is always [] here: RADIUS trust anchors are resolved
+ *  server-side at generation time (ruling C3 — the resolver is internal and
+ *  hard-fails; discovery must never hard-fail). deviceId is an access gate:
+ *  400 when missing, 403 when outside the caller's scope. */
+export async function mobileconfigOptionsHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const deviceId = parseDeviceId(req.query);
+  if (!deviceId) {
+    res.status(400).json({ error: 'deviceId query parameter is required' });
+    return;
+  }
+  const denial = await scopeDenial(req, deviceId);
+  if (denial) {
+    res.status(denial.status).json({ error: denial.error });
+    return;
+  }
+
+  try {
+    const groups = await detectSsidGroups({ deviceId });
+    const rawNames = groups.map((g) => g.rawName);
+    // Binding metadata only (C4): which SSIDs have a credential bound and of
+    // what kind — never the secret itself, never its id or label.
+    const bindings =
+      rawNames.length === 0
+        ? []
+        : await db.query.wlanSsidCredentials.findMany({
+            where: inArray(schema.wlanSsidCredentials.ssidKey, rawNames),
+          });
+    const bindingBySsidKey = new Map(bindings.map((b) => [b.ssidKey, b]));
+    const ssids: MobileconfigOptionSsid[] = groups.map((group) => {
+      // C8: only psk/eap-peap groups consume a credential; eap-tls/open
+      // report unconfigured even when a stray binding exists.
+      const needsCredential = group.type === 'psk' || group.type === 'eap-peap';
+      const binding = bindingBySsidKey.get(group.rawName);
+      const stored = binding?.credentialType;
+      const credentialType =
+        needsCredential && (stored === 'psk' || stored === 'peap')
+          ? stored
+          : undefined;
+      return {
+        ...group,
+        credentialConfigured: needsCredential && binding !== undefined,
+        credentialType,
+      };
+    });
+    // C3: trust anchors are resolved server-side at generation time — this
+    // route never hard-fails on trust resolution and always reports [].
+    res.status(200).json({ ssids, trustedServerNames: [] });
+  } catch (err) {
+    console.error(
+      `[wlan-routes] mobileconfig-options failed device=${deviceId}: ${errorClassOf(err)}`,
+    );
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
 router.get(
   '/wlan/ssid-credentials',
   requireAuth,
@@ -521,6 +605,12 @@ router.delete(
   requireAuth,
   requirePermission(WLAN_CREDENTIAL_ROUTE_PERMISSIONS.remove),
   ssidCredentialDeleteHandler,
+);
+router.get(
+  '/wlan/mobileconfig-options',
+  requireAuth,
+  requirePermission(WLAN_MOBILECONFIG_ROUTE_PERMISSIONS.options),
+  mobileconfigOptionsHandler,
 );
 
 export default router;
