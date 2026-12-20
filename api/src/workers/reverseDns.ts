@@ -34,13 +34,25 @@ const ALL_SCOPE_WINDOW_MS = 7 * 86_400_000;
 /** Cache pruning cadence — far beyond any TTL, so growth stays bounded. */
 const PRUNE_INTERVAL_MS = 3_600_000;
 /**
- * Statement timeout for the history write-back (v0.19.3). The UPDATE is window-
- * and budget-bounded, but on large fleets it can still touch a large fraction
- * of flow_agg_5m — an unbounded run would pin a backend indefinitely. On
- * timeout the beat fails and retries next minute; the `IS NULL` guard makes
- * every retry idempotent.
+ * Statement timeout for the history write-back (v0.19.3). Each write-back
+ * CHUNK transaction (see WRITE_BACK_CHUNK_IPS) runs under this timeout: a
+ * stalled chunk must not pin a backend forever. On timeout the chunk rolls
+ * back and the beat retries it (and only it) on a later minute; the `IS NULL`
+ * guard makes every retry idempotent and completed chunks persist.
  */
 const WRITE_BACK_TIMEOUT_MS = 300_000; // default — overridable via setting `rdnsWriteBackTimeoutMs` (v0.19.4; keep in sync with systemSettings.ts)
+/**
+ * IPs per write-back transaction (fix 4). The old single UPDATE ... FROM
+ * unnest(...) join over the whole backfill window ran 233 s on a 114 GB
+ * prod table — one statement, one transaction: it held locks for minutes,
+ * threatened the 300 s timeout (a timeout rolled back EVERYTHING and the
+ * next beat started from zero — starvation), and let the planner pick a
+ * full-window scan. Now the write-back is per-IP equality UPDATEs (only an
+ * index seek is plannable — no join) grouped into transactions of this size:
+ * each statement is bounded, a timeout loses only one group, and commits
+ * stay small. Pinned by reverseDns.worker.test.ts — changing it is deliberate.
+ */
+export const WRITE_BACK_CHUNK_IPS = 20;
 
 let lastPruneAt = 0;
 /** Overlap guard — a slow beat must not pile up unbounded concurrent scans. */
@@ -130,34 +142,46 @@ async function runReverseDnsBeat(): Promise<void> {
   let written = 0;
   for (const d of dirs) {
     const scopeClause = scopeAll ? '' : `AND "${d.classCol}" = 'internet'`;
-    // v0.19.3: explicit transaction + statement timeout — a stalled write-back
-    // must not pin a backend forever (see WRITE_BACK_TIMEOUT_MS).
-    let client: import('pg').PoolClient;
-    try {
-      client = await poolTelemetry.connect(); // bounded wait — fails fast when the pool is exhausted
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.warn(`[reverse-dns] write-back skipped for ${d.ipCol} (pool unavailable):`, (err as Error).message);
-      continue;
-    }
-    try {
-      await client.query('BEGIN');
-      await client.query(`SET LOCAL statement_timeout = ${writeBackTimeoutMs}`);
-      const res = await client.query(
-        `UPDATE flow_agg_5m f SET "${d.hostCol}" = u.hostname, "${d.sourceCol}" = 'reverse-dns'
-         FROM (SELECT * FROM unnest($1::text[], $2::text[]) AS u(ip, hostname)) u
-         WHERE f."${d.ipCol}" = u.ip::inet AND f."${d.hostCol}" IS NULL ${scopeClause}
-           AND f.bucket >= $3`,
-        [ips, hostnames, backfillFromIso],
-      );
-      written += Number(res.rowCount ?? 0);
-      await client.query('COMMIT');
-    } catch (err) {
-      try { await client.query('ROLLBACK'); } catch { /* connection already unusable */ }
-      // eslint-disable-next-line no-console
-      console.warn(`[reverse-dns] write-back failed for ${d.ipCol}:`, (err as Error).message);
-    } finally {
-      client.release();
+    // fix 4 — CHUNKED write-back (see WRITE_BACK_CHUNK_IPS): per-IP equality
+    // UPDATEs grouped into transactions. A failed/timed-out chunk rolls back
+    // only itself — completed chunks persist and the next beat retries just
+    // the remainder (the IS NULL guard makes every retry idempotent).
+    for (let start = 0; start < ips.length; start += WRITE_BACK_CHUNK_IPS) {
+      const chunkIps = ips.slice(start, start + WRITE_BACK_CHUNK_IPS);
+      const chunkHosts = hostnames.slice(start, start + WRITE_BACK_CHUNK_IPS);
+      // v0.19.3: explicit transaction + statement timeout — a stalled write-back
+      // must not pin a backend forever (see WRITE_BACK_TIMEOUT_MS).
+      let client: import('pg').PoolClient;
+      try {
+        client = await poolTelemetry.connect(); // bounded wait — fails fast when the pool is exhausted
+      } catch (err) {
+        // Pool exhausted — the remaining chunks would fail identically; skip
+        // this direction's rest and let a later beat retry (idempotent).
+        // eslint-disable-next-line no-console
+        console.warn(`[reverse-dns] write-back chunk at ${d.ipCol}[${start}] skipped (pool unavailable):`, (err as Error).message);
+        break;
+      }
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL statement_timeout = ${writeBackTimeoutMs}`);
+        for (let i = 0; i < chunkIps.length; i++) {
+          const res = await client.query(
+            `UPDATE flow_agg_5m SET "${d.hostCol}" = $2, "${d.sourceCol}" = 'reverse-dns'
+             WHERE "${d.ipCol}" = $1::inet AND "${d.hostCol}" IS NULL ${scopeClause}
+               AND bucket >= $3`,
+            [chunkIps[i], chunkHosts[i], backfillFromIso],
+          );
+          written += Number(res.rowCount ?? 0);
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        try { await client.query('ROLLBACK'); } catch { /* connection already unusable */ }
+        // Only THIS chunk is lost — log and carry on with the next one.
+        // eslint-disable-next-line no-console
+        console.warn(`[reverse-dns] write-back chunk failed for ${d.ipCol}[${start}..${start + chunkIps.length}):`, (err as Error).message);
+      } finally {
+        client.release();
+      }
     }
   }
   if (written > 0) {

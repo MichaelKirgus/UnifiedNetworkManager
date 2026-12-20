@@ -929,7 +929,7 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: 300_000,
     envVar: 'UNM_RDNS_WRITE_BACK_TIMEOUT_MS',
     help:
-      'Hard ceiling for the history write-back UPDATE (hostnames written into flow_agg_5m). The statement is window- and budget-bounded, but on very large fleets it can still touch a lot of rows — if it exceeds this timeout it is killed and retried on a later beat. Retries are always safe because only still-empty rows are updated. Raise it only if you see write-backs being cut off.',
+      'Hard ceiling for each history write-back chunk (hostnames written into flow_agg_5m in per-IP groups — see the write-back chunk size). Each statement is a window-bounded equality update; if a chunk exceeds this timeout it is rolled back and retried on a later beat, while completed chunks persist — so a timeout costs only the failed group, not the whole backfill. Retries are always safe because only still-empty rows are updated. Raise it only if you see chunks being cut off.',
   },
   {
     key: 'rdnsTimeoutMs',
