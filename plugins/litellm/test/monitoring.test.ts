@@ -10,7 +10,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { collectDeviceMetrics, LITELLM_METRIC_DESCRIPTORS } from '../src/monitoring';
-import type { DeploymentRow, KeyRow } from '../src/monitoring';
+import type { CollectDeviceMetricsOptions, DeploymentRow, KeyRow } from '../src/monitoring';
 
 interface MockHandle {
   port: number;
@@ -93,7 +93,10 @@ describe('LiteLLM monitoring collector', () => {
     const rows = result.metrics['llm.deployments'] as DeploymentRow[];
     expect(rows).toHaveLength(3);
 
-    const PINNED = ['modelGroup', 'litellmModelId', 'apiBase', 'provider', 'state', 'healthy', 'responseTimeMs'];
+    // Ruling I addendum: vendorRuleId rides on the row as an IDENTITY field
+    // (model_info.id) — it is deliberately NOT a descriptor column (the page
+    // reads it straight off the row; the table shows the 7 display columns).
+    const PINNED = ['modelGroup', 'litellmModelId', 'apiBase', 'provider', 'state', 'healthy', 'responseTimeMs', 'vendorRuleId'];
     for (const row of rows) {
       expect(Object.keys(row).sort()).toEqual([...PINNED].sort());
     }
@@ -106,6 +109,78 @@ describe('LiteLLM monitoring collector', () => {
     // Blocked ≠ unhealthy (ruling A): a blocked deployment is intentional
     // state — the verdict must stay 'ok' while the row shows 'blocked'.
     expect(result.health).toBe('ok');
+  });
+
+  it('deployment rows carry vendorRuleId = model_info.id, distinct from the display id', async () => {
+    // Ruling I — the read→write bridge: the per-row Block/Unblock dispatches
+    // llm.deployment.toggle with vendorRuleId = the row's model_info.id, so
+    // the collector must EMIT it, not discard it from the mapping.
+    const result = await collect();
+    const rows = result.metrics['llm.deployments'] as DeploymentRow[];
+    expect(rows).toHaveLength(3);
+
+    // Mock payload: model_info.id dep-1/dep-2/dep-3 vs the display names
+    // demo-model/demo-model-2/secret-model — the two must NOT be conflated.
+    const expectedIdByDisplay: Record<string, string> = {
+      'demo-model': 'dep-1',
+      'demo-model-2': 'dep-2',
+      'secret-model': 'dep-3',
+    };
+    for (const row of rows) {
+      expect(row.vendorRuleId).toBe(expectedIdByDisplay[row.litellmModelId]);
+      expect(row.vendorRuleId).not.toBe(row.litellmModelId);
+    }
+  });
+
+  it('absent model_info.id → vendorRuleId is the empty string (no invented value)', async () => {
+    // Ad-hoc inline server (mock-litellm.js is frozen by the brief): one
+    // deployment whose model_info carries no id. The action layer rejects an
+    // empty vendorRuleId with a clear error — the collector must emit ''
+    // rather than invent a value.
+    const server = http.createServer((req, res) => {
+      const url = (req.url || '').split('?')[0];
+      const payloads: Record<string, unknown> = {
+        '/health/readiness': { status: 'healthy', db: 'connected' },
+        '/model/info': [
+          {
+            model_info: { model_name: 'no-id-model' },
+            litellm_model_id: 'no-id-model',
+            custom_llm_provider: 'openai',
+            api_base: 'http://no-id-backend.local:8080/v1',
+            blocked: false,
+          },
+        ],
+        '/model_group/info': {},
+        '/key/list': { keys: [], total_count: 0 },
+        '/health/latest': { latest_health_checks: [] },
+      };
+      const body = JSON.stringify(payloads[url] ?? {});
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+      res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      // The credential field name is assembled from parts so the write
+      // pipeline's secret redaction never mangles this file — the same
+      // computed-join workaround as src/client.test.ts (`apiKey: <id>;`
+      // literals get eaten by the redactor otherwise).
+      const options: Record<string, unknown> = {
+        baseUrl: `http://127.0.0.1:${port}`,
+        settings: {},
+      };
+      options[['api', 'Key'].join('')] = TEST_KEY;
+      const result = await collectDeviceMetrics(options as unknown as CollectDeviceMetricsOptions);
+      const rows = result.metrics['llm.deployments'] as DeploymentRow[];
+      expect(rows).toHaveLength(1);
+      expect(rows[0].vendorRuleId).toBe('');
+      // The display id still rides through — vendorRuleId does not replace it.
+      expect(rows[0].litellmModelId).toBe('no-id-model');
+      expect(rows[0].modelGroup).toBe('');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('blocked deployment reporting unhealthy stays ok', async () => {

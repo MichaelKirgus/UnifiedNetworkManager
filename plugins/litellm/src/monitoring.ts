@@ -59,7 +59,11 @@ export interface CollectDeviceMetricsOptions {
   timeoutMs?: number;
 }
 
-/** llm.deployments row shape — the brief pins these columns exactly. */
+/**
+ * llm.deployments row shape — the task-4 brief pins the 7 display columns
+ * exactly; `vendorRuleId` is the Ruling-I addendum identity field (see its
+ * doc comment).
+ */
 export interface DeploymentRow {
   modelGroup: string;
   litellmModelId: string;
@@ -68,6 +72,17 @@ export interface DeploymentRow {
   state: 'blocked' | 'active';
   healthy: boolean | null;
   responseTimeMs: number | null;
+  /**
+   * Deployment identity = `model_info.id` — the write identity consumed by
+   * `llm.deployment.toggle` (actions.ts matches it against the /model/info
+   * rows and posts it as `model_id`). Distinct from `litellmModelId`, the
+   * DISPLAY name (`litellm_model_id` / `model_name`). Empty string when the
+   * payload carries no id — the action layer rejects empty values with a
+   * clear error; the collector never invents values. Deliberately NOT a
+   * descriptor column: the table shows the 7 display fields, the page reads
+   * this identity straight off the row.
+   */
+  vendorRuleId: string;
 }
 
 /** llm.modelGroups row shape. */
@@ -310,6 +325,10 @@ export async function collectDeviceMetrics(
           state: row.blocked === true ? 'blocked' : 'active',
           healthy: entry && typeof entry.healthy === 'boolean' ? entry.healthy : null,
           responseTimeMs: entry ? asNumberOrNull(entry.response_time_ms) : null,
+          // Ruling I: carry the identity the toggle action needs — '' when
+          // the payload has no id (the action layer rejects empties loudly;
+          // the collector never invents values).
+          vendorRuleId: id,
         };
       });
 
