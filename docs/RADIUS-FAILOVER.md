@@ -30,18 +30,16 @@ Plus, outside the tables:
   **original ids** so the NAS client references keep working. The envelope is
   fully self-contained — the two instances do **not** need matching
   `MASTER_KEY`/`CRYPTO_SALT`; only the passphrase matters.
-- **CA trust anchor** — the primary's step-ca root certificate is adopted into
-  the slave's `radiusTrustedCaPem` setting (only when it actually changed, so a
-  primary CA re-key follows automatically). The slave's radius sidecar renders
-  it to `trusted-ca.pem`, builds `ca/bundle.pem` from it (plus its own local
-  root + intermediate, if any), and points the EAP-TLS module's `ca_file` at
-  that bundle — so a slave **without its own step-ca** still validates client
-  certs issued by the primary's CA.
-  Caveat: only the primary's ROOT is replicated — its intermediate is not.
-  Client certs chain through that intermediate, so a leaf-only supplicant is
-  rejected by the slave until the primary's `intermediate_ca.crt` is also pasted
-  into the slave's `radiusTrustedCaPem` (a primary re-key overwrites that
-  setting, so re-paste after any CA re-key).
+- **CA trust chain** — the primary's step-ca ROOT **and** INTERMEDIATE
+  certificates are adopted into the slave's `radiusTrustedCaPem` setting (only
+  when they actually changed, so a primary CA re-key follows automatically).
+  The slave's radius sidecar renders them to `trusted-ca.pem`, builds
+  `ca/bundle.pem` from it (plus its own local root + intermediate, if any), and
+  points the EAP-TLS module's `ca_file` at that bundle — so a slave **without
+  its own step-ca** still validates client certs issued by the primary's CA.
+  Client certs chain THROUGH the intermediate, so replicating the full chain
+  (root + intermediate) is what lets a leaf-only supplicant authenticate on the
+  slave without any manual paste.
 
 Deliberately **not** replicated: `radpostauth` (live accounting logs),
 `radius_db_credentials` (each instance has its own least-privilege DB role) and
@@ -213,8 +211,9 @@ slave can live on different hardware, in another rack, or at another site:
 
 - Every instance keeps fully local state: its own Postgres, its own rendered
   raddb, its own CA volume. The slave's `ca` volume is intentionally EMPTY —
-  the trust anchor arrives inside the sync payload (`caRootPem`), not via a
-  shared mount.
+  the trust chain arrives inside the sync payload (`caChainPem`: root +
+  intermediate), not via a shared mount. Client certs chain THROUGH the
+  intermediate, so the slave needs both to validate EAP-TLS client certs.
 - After a sync the slave has **zero runtime dependency on the primary**: each
   EAP-TLS auth checks the client cert against its local CA bundle, looks the
   serial up in its own `revoked_serials`, and reads reply attributes (VLAN /
@@ -237,13 +236,13 @@ slave can live on different hardware, in another rack, or at another site:
   revoked cert can still authenticate on the slave, and how long after a CA
   re-key the slave keeps trusting the old root (see below).
 - **CA renewal is fully automatic — no manual action.** Every sync exports the
-  primary's *current* root (`/data/ca/root_ca.crt` at export time); when it
-  differs from what the slave has, the inbound apply adopts it into the
-  `radiusTrustedCaPem` setting (logged as a warning: "CA root PEM adopted from
-  the peer") and the sidecar rebuilds its bundle on the next config sync. The
-  adoption REPLACES the old root rather than adding to it — exactly mirroring
-  what happens on the primary itself, so both servers switch trust at the same
-  logical moment (one sync apart).
+  primary's *current* chain (`/data/ca/root_ca.crt` + `intermediate_ca.crt` at
+  export time); when it differs from what the slave has, the inbound apply
+  adopts it into the `radiusTrustedCaPem` setting (logged as a warning: "CA
+  chain (N certs) adopted from the peer") and the sidecar rebuilds its bundle
+  on the next config sync. The adoption REPLACES the old chain rather than
+  adding to it — exactly mirroring what happens on the primary itself, so both
+  servers switch trust at the same logical moment (one sync apart).
 - **Network direction:** with *Include secrets* enabled the sync is push-only
   (the wrapping passphrase lives in the primary's target row), so the PRIMARY
   must be able to reach the slave's API. If site-to-site firewalling only

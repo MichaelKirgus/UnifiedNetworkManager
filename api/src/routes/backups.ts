@@ -348,12 +348,12 @@ backupsRouter.delete('/backups/restore/pending/:pendingId', requireAuth, require
 // ---------------------------------------------------------------------------
 
 // POST /replication/inbound — receive a push from a peer instance.
-// Body: { manifest, data, caRootPem?, secretsPassphrase? }. Applies the SAME safe
+// Body: { manifest, data, caChainPem?, caRootPem?, secretsPassphrase? }. Applies the SAME safe
 // merge as restore; only portable sections are accepted (400 otherwise) — except
 // `secrets`, which is allowed when the sender provides the envelope passphrase
 // (RADIUS failover slaves need the NAS shared secrets to authenticate identically).
 backupsRouter.post('/replication/inbound', requireAuth, requirePermission('instance:backup'), async (req: Request, res: Response) => {
-  const body = (req.body ?? {}) as { manifest?: unknown; data?: Record<string, Record<string, unknown[]>>; caRootPem?: unknown; secretsPassphrase?: unknown };
+  const body = (req.body ?? {}) as { manifest?: unknown; data?: Record<string, Record<string, unknown[]>>; caChainPem?: unknown; caRootPem?: unknown; secretsPassphrase?: unknown };
   if (!body.manifest || typeof body.manifest !== 'object' || !body.data || typeof body.data !== 'object') {
     res.status(400).json({ error: 'Body must be a backup archive { manifest, data } (see GET /replication/export)' });
     return;
@@ -367,11 +367,11 @@ backupsRouter.post('/replication/inbound', requireAuth, requirePermission('insta
       return;
     }
     const reports = await applyArchive(
-      { manifest: body.manifest as BackupArchive['manifest'], data: body.data, ...(typeof body.caRootPem === 'string' ? { caRootPem: body.caRootPem } : {}) },
+      { manifest: body.manifest as BackupArchive['manifest'], data: body.data, ...(typeof body.caChainPem === 'string' ? { caChainPem: body.caChainPem } : {}), ...(typeof body.caRootPem === 'string' ? { caRootPem: body.caRootPem } : {}) },
       { passphrase: passphrase || undefined },
     );
     // RADIUS failover: merged NAS clients / profiles / revocations (and an adopted
-    // CA root) only take effect once the raddb files are re-rendered — do it now,
+    // CA chain) only take effect once the raddb files are re-rendered — do it now,
     // not on the next local mutation. The sidecar watches mtimes and SIGHUPs radiusd.
     if (sections.includes('radius') || sections.includes('secrets')) {
       void rerenderRadiusConfig();
@@ -388,7 +388,13 @@ backupsRouter.get('/replication/export', requireAuth, requirePermission('instanc
     const raw = typeof req.query.sections === 'string' ? req.query.sections : '';
     const sections = raw.split(',').map((s) => s.trim()).filter(Boolean);
     const archive = await buildPortableExport(sections.length > 0 ? sections : undefined);
-    res.status(200).json({ manifest: archive.manifest, data: archive.data });
+    // caChainPem rides along for RADIUS failover slaves (public certs — the peer
+    // adopts it into its radiusTrustedCaPem setting when applying `radius`).
+    // Support both caChainPem (new) and caRootPem (deprecated, backward compat).
+    const body: Record<string, unknown> = { manifest: archive.manifest, data: archive.data };
+    if (typeof archive.caChainPem === 'string') body.caChainPem = archive.caChainPem;
+    else if (typeof archive.caRootPem === 'string') body.caRootPem = archive.caRootPem;
+    res.status(200).json(body);
   } catch (err) {
     return sendError(res, err);
   }

@@ -378,10 +378,13 @@ export interface BackupArchive {
   // `envelope` → [SecretEnvelope] and carries a numeric `rowCount` instead.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data: Record<string, Record<string, any>>;
-  /** Public CA root PEM (PEM text) — set when the archive includes the `radius`
+  /** Public CA chain PEM (root + intermediate, concatenated) — set when the archive includes the `radius`
    *  section and this instance has a bootstrapped CA. A RADIUS failover slave
    *  applies it to its `radiusTrustedCaPem` setting so EAP-TLS validates client
-   *  certs issued by the primary's CA (the slave runs no step-ca of its own). */
+   *  certs issued by the primary's CA (the slave runs no step-ca of its own).
+   *  Client certificates chain THROUGH the intermediate, so the chain must be complete. */
+  caChainPem?: string | null;
+  /** @deprecated Use caChainPem instead. Kept for backward compatibility with older archives. */
   caRootPem?: string | null;
 }
 
@@ -448,17 +451,40 @@ export async function buildBackup(sections: string[], passphrase?: string): Prom
 /** Builds a full archive (manifest + data) for the given sections. */
 /** Path of the local CA root (read-only mount of the CA volume) — public cert only. */
 const LOCAL_CA_ROOT_PATH = '/data/ca/root_ca.crt';
+/** Path of the local CA intermediate (read-only mount of the CA volume) — public cert only. */
+const LOCAL_CA_INTERMEDIATE_PATH = '/data/ca/intermediate_ca.crt';
 
-/** Reads the local CA root PEM for archives that carry the `radius` section.
+/** Reads the local CA chain (root + intermediate) PEM for archives that carry the `radius` section.
  *  Returns null when no CA has bootstrapped yet (fresh install) — a slave then
- *  simply has nothing to trust until the primary's next sync. */
-function readLocalCaRootPem(): string | null {
+ *  simply has nothing to trust until the primary's next sync.
+ *
+ *  The chain is concatenated in order: root first, then intermediate (if present).
+ *  Client certificates chain THROUGH the intermediate, so the bundle must carry it
+ *  for EAP-TLS validation to succeed on a failover slave. */
+function readLocalCaChainPem(): string | null {
+  const parts: string[] = [];
+
+  // Read root CA
   try {
-    const pem = fs.readFileSync(LOCAL_CA_ROOT_PATH, 'utf8').trim();
-    return pem.includes('BEGIN CERTIFICATE') ? pem : null;
+    const root = fs.readFileSync(LOCAL_CA_ROOT_PATH, 'utf8').trim();
+    if (root.includes('BEGIN CERTIFICATE')) {
+      parts.push(root);
+    }
   } catch {
-    return null; // no CA volume / not bootstrapped — fine
+    // No CA volume / not bootstrapped — fine
   }
+
+  // Read intermediate CA
+  try {
+    const intermediate = fs.readFileSync(LOCAL_CA_INTERMEDIATE_PATH, 'utf8').trim();
+    if (intermediate.includes('BEGIN CERTIFICATE')) {
+      parts.push(intermediate);
+    }
+  } catch {
+    // No intermediate yet (CA not bootstrapped or intermediate not issued) — fine
+  }
+
+  return parts.length > 0 ? parts.join('\n') : null;
 }
 
 export async function buildArchive(sections: string[], opts: { passphrase?: string } = {}): Promise<BackupArchive> {
@@ -490,9 +516,10 @@ export async function buildArchive(sections: string[], opts: { passphrase?: stri
       sections: manifestSections,
     },
     data,
-    // RADIUS failover: ship the CA trust anchor alongside the radius section so
+    // RADIUS failover: ship the CA trust chain (root + intermediate) alongside the radius section so
     // a slave (no local step-ca) can validate client certs issued by this CA.
-    ...(sections.includes('radius') ? { caRootPem: readLocalCaRootPem() } : {}),
+    // Client certificates chain THROUGH the intermediate, so the bundle must carry it.
+    ...(sections.includes('radius') ? { caChainPem: readLocalCaChainPem() } : {}),
   };
 }
 
@@ -838,15 +865,21 @@ export async function applyArchive(archive: BackupArchive, opts: ApplyOptions = 
           report.tables.push(await mergeTable(tx, meta, rows));
         }
       });
-      // RADIUS failover: adopt the peer's CA root as a trusted anchor so EAP-TLS
+      // RADIUS failover: adopt the peer's CA chain (root + intermediate) as trusted anchors so EAP-TLS
       // validates client certs issued by the primary's CA (this instance may run
-      // no step-ca of its own). Only written when it actually changed — the PEM
+      // no step-ca of its own). Client certificates chain THROUGH the intermediate,
+      // so the full chain must be present. Only written when it actually changed — the PEM
       // is public, and keeping it in lockstep also follows a primary CA re-key.
-      if (section === 'radius' && typeof archive.caRootPem === 'string' && archive.caRootPem.includes('BEGIN CERTIFICATE')) {
+      // Support both caChainPem (new) and caRootPem (deprecated, backward compat).
+      const caChain = typeof archive.caChainPem === 'string' && archive.caChainPem.includes('BEGIN CERTIFICATE')
+        ? archive.caChainPem
+        : (typeof archive.caRootPem === 'string' && archive.caRootPem.includes('BEGIN CERTIFICATE') ? archive.caRootPem : null);
+      if (section === 'radius' && caChain) {
         const current = String(await getEffectiveSettingValue('radiusTrustedCaPem') ?? '');
-        if (current !== archive.caRootPem) {
-          await updateSetting('radiusTrustedCaPem', archive.caRootPem);
-          report.warnings.push('CA root PEM adopted from the peer — RADIUS now trusts client certs issued by its CA');
+        if (current !== caChain) {
+          await updateSetting('radiusTrustedCaPem', caChain);
+          const certCount = (caChain.match(/BEGIN CERTIFICATE/g) || []).length;
+          report.warnings.push(`CA chain (${certCount} cert${certCount > 1 ? 's' : ''}) adopted from the peer — RADIUS now trusts client certs issued by its CA`);
         }
       }
     } catch (err) {
