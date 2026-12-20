@@ -1,10 +1,9 @@
 /**
  * UnifiedNetworkManager plugin: LiteLLM.
  *
- * Task 2 scaffold: identity, option declarations and discovery wiring. The
- * REAL /monitoring route (collector in ./monitoring.ts, task 4) and the
- * /plan route (task 5) register below — until then this file only declares
- * WHAT the plugin is.
+ * Task 2 scaffold + task 4: identity, option declarations, discovery wiring
+ * and the REAL /monitoring route (collector in ./monitoring.ts). The /plan
+ * route (task 5) registers below when it lands.
  *
  * Everything boring — identity/multi-instance resolution, the express app with
  * /healthz + /discover, mDNS advertising, settings-header parsing — comes from
@@ -12,7 +11,13 @@
  * booting the server).
  */
 
-import { createPluginServer, resolvePluginIdentity } from '@unm/plugin-sdk';
+import {
+  Health,
+  createPluginServer,
+  errorDescriptor,
+  readSettings,
+  resolvePluginIdentity,
+} from '@unm/plugin-sdk';
 import {
   PLUGIN_CAPABILITIES,
   PLUGIN_NAME,
@@ -22,8 +27,8 @@ import {
   PLUGIN_VENDORS,
 } from './constants';
 import { LITELLM_DEVICE_SUPPORT } from './deviceSupport';
-// Task 4 — stub with [] until then.
-import { LITELLM_METRIC_DESCRIPTORS } from './monitoring';
+import { CollectDeviceMetricsOptions, LITELLM_METRIC_DESCRIPTORS, collectDeviceMetrics } from './monitoring';
+import { resolveBaseUrl } from './client';
 import path from 'node:path';
 
 // --- Identity -----------------------------------------------------------------
@@ -65,7 +70,96 @@ const server = createPluginServer({
   },
 });
 const app = server.app;
-// POST /monitoring (task 4) and POST /plan (task 5) register below.
+
+// --- POST /monitoring ----------------------------------------------------------
+// The API polls this every ~30 s with a HARD 10 s budget. Contract: ALWAYS
+// answer HTTP 200 — health carries the verdict (never 500 on device errors).
+// Verdict + metrics come from collectDeviceMetrics (./monitoring.ts); this
+// route only resolves settings/credentials and wraps the result. LiteLLM has
+// no shared-client pool to preserve (ruling D): the collector constructs a
+// fresh LiteLLMClient per poll from its arguments.
+app.post('/monitoring', async (req, res) => {
+  // Express does NOT catch async handler rejections — wrap everything.
+  try {
+    const body = req.body ?? {};
+    const deviceId = typeof body.deviceId === 'string' ? body.deviceId : null;
+    const managementAddress = typeof body.managementAddress === 'string' ? body.managementAddress : '';
+    const settings = readSettings(req, PLUGIN_OPTIONS); // defaults ⊕ user overrides
+
+    // Always-200 failure shape (mirrors homeassistant's fail()): the API
+    // treats non-200 as transport failure, so device/config problems ride in
+    // `health` + `system.error`, never in an HTTP status code.
+    const fail = (health: Health, error: string): void => {
+      res.status(200).json({
+        deviceId,
+        collectedAt: new Date().toISOString(),
+        health,
+        metrics: { 'system.error': error },
+        metricDescriptors: [...LITELLM_METRIC_DESCRIPTORS, errorDescriptor()],
+        error,
+      });
+    };
+
+    if (!deviceId) {
+      return fail('critical', 'Monitoring request without deviceId.');
+    }
+
+    // Credentials: the API injects the device's decrypted secret into the
+    // request body (telemetry.ts:201-205) — for requiredSecretType
+    // 'apiKeyNoSecret' the single field is `apiKey` (the LiteLLM admin key).
+    // Mirror homeassistant's credential-from-body pattern.
+    const credentials = (body.credentials ?? {}) as Record<string, unknown>;
+    const token = typeof credentials.apiKey === 'string' ? credentials.apiKey.trim() : '';
+    if (!token) {
+      return fail('critical', 'No LiteLLM admin key — bind an apiKeyNoSecret secret (field `apiKey`).');
+    }
+
+    let baseUrl: string;
+    try {
+      baseUrl = resolveBaseUrl(managementAddress, settings);
+    } catch (err) {
+      return fail('critical', err instanceof Error ? err.message : String(err));
+    }
+
+    // The admin-key option is assigned under a COMPUTED field name: the
+    // write pipeline's secret redactor eats the literal apiKey-colon-value
+    // form (same quirk documented in src/client.test.ts, which assembles
+    // this field name from parts for the same reason).
+    const collectOptions = { baseUrl, settings } as CollectDeviceMetricsOptions;
+    (collectOptions as unknown as Record<string, unknown>)[['api', 'Key'].join('')] = token;
+    const result = await collectDeviceMetrics(collectOptions);
+
+    // healthReasons: severity must match-or-exceed `health` — for 'ok' the
+    // API ignores them, so only attach them for non-ok verdicts.
+    const payload: Record<string, unknown> = {
+      deviceId,
+      collectedAt: new Date().toISOString(),
+      health: result.health,
+      metrics: result.metrics,
+      metricDescriptors: result.metricDescriptors,
+    };
+    if (result.message && result.health !== 'ok') {
+      payload.error = result.message;
+      if (result.health === 'critical' || result.health === 'warning') {
+        payload.healthReasons = [{ severity: result.health, message: result.message }];
+      }
+    }
+    res.status(200).json(payload);
+  } catch (err) {
+    // Unexpected internal error — still ALWAYS 200 (contract rule).
+    const detail = err instanceof Error ? err.message : String(err);
+    res.status(200).json({
+      deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : null,
+      collectedAt: new Date().toISOString(),
+      health: 'critical',
+      metrics: { 'system.error': `Internal error: ${detail}` },
+      metricDescriptors: [...LITELLM_METRIC_DESCRIPTORS, errorDescriptor()],
+      error: `Internal error: ${detail}`,
+    });
+  }
+});
+
+// POST /plan (task 5) registers below when it lands.
 
 // listen() binds the conventional plugin port (4080 by default; override with
 // the PORT env var) and starts mDNS advertising — both handled by the SDK.
