@@ -21,8 +21,10 @@ import {
   LLM_TEST_CONNECTION_SCHEMA,
   createRegistry,
   pollUntil,
+  validateInput,
 } from '@unm/plugin-sdk';
 import type { ActionResult, ActionDescriptor } from '@unm/plugin-sdk';
+import { resolveBaseUrl } from './client';
 
 /**
  * The minimal client surface the actions need. LiteLLMClient satisfies this
@@ -197,9 +199,9 @@ export const litellmActions = createRegistry<LiteLLMActionContext>([
 ]);
 
 /**
- * Direct-dispatch entry point (mirrors homeassistant's execute()) — when the
- * /config route lands (a later task; see the task-5 report), it resolves the
- * action and delegates here.
+ * Direct-dispatch entry point (mirrors homeassistant's execute()) — the
+ * /config route's dispatchConfigRequest (below) resolves the action for the
+ * route-level guards + input validation, then delegates the execution here.
  */
 export async function execute(
   actionId: string,
@@ -209,4 +211,147 @@ export async function execute(
   const action = litellmActions.getAction(actionId);
   if (!action) return { success: false, details: { error: `Unknown action "${actionId}"` } };
   return action.execute(ctx, params);
+}
+
+// ---------------------------------------------------------------------------
+// /config dispatch
+// ---------------------------------------------------------------------------
+
+export interface ConfigRequestDeps {
+  /** Declared plugin options (readSettings output). */
+  settings: Record<string, unknown>;
+  /**
+   * Builds the client for this request. LiteLLM has no shared-client pool
+   * (ruling D) — the route injects a fresh LiteLLMClient per call, the same
+   * way /monitoring does; tests inject stubs. The admin key is a secret —
+   * never log it (client.ts redaction rules apply here too).
+   */
+  makeClient: (baseUrl: string, token: string) => LiteLLMActionClient;
+}
+
+export interface ConfigRequestOutcome {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+/**
+ * The /config route logic. It lives HERE (not in src/index.ts) because
+ * index.ts calls server.listen() at module scope and cannot be imported in
+ * jest — the same reason the route itself has no HTTP test (homeassistant's
+ * /config is likewise un-HTTP-tested). The shape mirrors homeassistant's
+ * dispatchConfigRequest exactly:
+ *
+ *  - 400 for a missing actionId, a missing managementAddress, or an unknown
+ *    action (route-level request errors);
+ *  - 200 {success:false, result:{error}} for input-validation and
+ *    credential problems (the API only marks a job failed on success:false;
+ *    non-200 would read as a transport failure);
+ *  - 200 {success, result:{...result}} for execution outcomes — runtime
+ *    failures carry their text at result.details.error;
+ *  - 200 {success:false, result:{error}} for unexpected throws.
+ *
+ * Accepts BOTH request shapes per docs/PLUGIN-DEVELOPMENT.md §Actions:
+ * {actionId, input} and the legacy {action, payload}.
+ */
+export async function dispatchConfigRequest(
+  body: unknown,
+  deps: ConfigRequestDeps,
+): Promise<ConfigRequestOutcome> {
+  const b =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {};
+  const deviceId = typeof b.deviceId === 'string' ? b.deviceId : null;
+  const managementAddress = typeof b.managementAddress === 'string' ? b.managementAddress : '';
+  const actionId =
+    typeof b.actionId === 'string' ? b.actionId : typeof b.action === 'string' ? b.action : undefined;
+  const input =
+    b.input && typeof b.input === 'object' && !Array.isArray(b.input)
+      ? (b.input as Record<string, unknown>)
+      : b.payload && typeof b.payload === 'object' && !Array.isArray(b.payload)
+        ? (b.payload as Record<string, unknown>)
+        : {};
+
+  if (!actionId) {
+    return {
+      status: 400,
+      body: { success: false, result: { error: 'Missing actionId (or legacy "action")' } },
+    };
+  }
+  if (!managementAddress.trim()) {
+    return { status: 400, body: { success: false, result: { error: 'Missing managementAddress' } } };
+  }
+  const action = litellmActions.getAction(actionId);
+  if (!action) {
+    return {
+      status: 400,
+      body: { success: false, result: { error: `Unknown action "${actionId}"` } },
+    };
+  }
+
+  // Credentials: the API injects the device's decrypted secret into the
+  // request body (same pattern as /monitoring) — for requiredSecretType
+  // 'apiKeyNoSecret' the single field is `apiKey` (the LiteLLM admin key).
+  const credentials =
+    b.credentials && typeof b.credentials === 'object' && !Array.isArray(b.credentials)
+      ? (b.credentials as Record<string, unknown>)
+      : {};
+  const token = typeof credentials.apiKey === 'string' ? credentials.apiKey.trim() : '';
+  if (!token) {
+    return {
+      status: 200,
+      body: {
+        success: false,
+        result: { error: 'No LiteLLM admin key — bind an apiKeyNoSecret secret (field `apiKey`).' },
+      },
+    };
+  }
+
+  let client: LiteLLMActionClient;
+  try {
+    client = deps.makeClient(resolveBaseUrl(managementAddress, deps.settings), token);
+  } catch (err) {
+    return {
+      status: 200,
+      body: {
+        success: false,
+        result: { error: `Could not prepare the LiteLLM client — ${errMessage(err)}` },
+      },
+    };
+  }
+
+  // Input validation — shelly's mechanism, unchanged: the descriptor's
+  // inputSchema IS the SDK validator's input.
+  const issues = validateInput(action.inputSchema, input);
+  if (issues.length > 0) {
+    return {
+      status: 200,
+      body: {
+        success: false,
+        result: {
+          error: `Invalid input for ${actionId}: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`,
+        },
+      },
+    };
+  }
+
+  const ctx: LiteLLMActionContext = {
+    client,
+    deviceId,
+    managementAddress,
+    settings: deps.settings,
+  };
+  try {
+    // Delegate to the exported execute() helper (task 5) — the same path the
+    // plan executor's ad-hoc dispatches take. homeassistant's handler calls
+    // action.execute() on the already-resolved descriptor; execute() resolves
+    // the SAME catalog entry, so the behavior is identical (execute()'s own
+    // unknown-action fallback is unreachable here — the guard above 400s).
+    // No settle tail: LiteLLM writes are immediate and verification lives
+    // inside the action (verify-by-re-read).
+    const result = await execute(actionId, input, ctx);
+    return { status: 200, body: { success: result.success, result: { ...result } } };
+  } catch (err) {
+    return { status: 200, body: { success: false, result: { error: errMessage(err) } } };
+  }
 }

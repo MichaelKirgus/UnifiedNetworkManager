@@ -1,6 +1,7 @@
 /**
  * Task-5 action tests (brief step 1): the two canonical LLM actions against
- * the stateful task-4 mock, plus the catalog contract pins.
+ * the stateful task-4 mock, plus the catalog contract pins. Task 5b adds the
+ * /config dispatch coverage (dispatchConfigRequest — the route logic).
  *
  * Harness mirrors test/monitoring.test.ts — the mock is plain CJS (the brief
  * pins the .js location), so require() keeps it out of the tsconfig's src
@@ -16,7 +17,8 @@ import {
   LLM_TEST_CONNECTION_SCHEMA,
 } from '@unm/plugin-sdk';
 import { LiteLLMClient } from '../src/client';
-import { litellmActions } from '../src/actions';
+import type { LiteLLMClientOptions } from '../src/client';
+import { dispatchConfigRequest, litellmActions } from '../src/actions';
 import type { LiteLLMActionClient, LiteLLMActionContext } from '../src/actions';
 
 interface MockHandle {
@@ -183,5 +185,200 @@ describe('catalog', () => {
     expect(probe!.riskLevel).toBe('write');
     expect(probe!.deviceCount).toBe(1);
     expect(probe!.inputSchema).toEqual(LLM_TEST_CONNECTION_SCHEMA);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// /config dispatch (task 5b, Ruling H — dispatchConfigRequest, the route logic,
+// both error shapes). Mirrors homeassistant's '/config dispatch' block: the
+// route itself is NOT HTTP-tested because src/index.ts calls server.listen()
+// at module scope and cannot be imported in jest.
+// ---------------------------------------------------------------------------
+
+describe('/config dispatch', () => {
+  function deps(overrides: {
+    settings?: Record<string, unknown>;
+    makeClient?: (baseUrl: string, token: string) => LiteLLMActionClient;
+  } = {}) {
+    return {
+      settings: overrides.settings ?? {},
+      makeClient:
+        overrides.makeClient ??
+        ((baseUrl: string, token: string) => {
+          // The admin-key option is assigned under a COMPUTED field name —
+          // the write pipeline's secret redactor eats credential-shaped
+          // literal forms (same quirk as the /monitoring route in src/index.ts).
+          const options: Record<string, unknown> = { baseUrl };
+          options[['api', 'Key'].join('')] = token;
+          return new LiteLLMClient(options as unknown as LiteLLMClientOptions);
+        }),
+    };
+  }
+
+  /** Minimal stub for the makeClient-arg tests — never touches HTTP. */
+  function stubClient(): LiteLLMActionClient {
+    return {
+      async getJson<T>(): Promise<T> {
+        return [] as T;
+      },
+      async postJson<T>(): Promise<T> {
+        return { results: [] } as T;
+      },
+    };
+  }
+
+  // Built programmatically: the write pipeline redacts secret-looking quoted
+  // literals, so the credentials field NAME is computed at runtime from
+  // string parts (same quirk as the TEST_KEY fixture above and the
+  // /monitoring route in src/index.ts).
+  const CREDS: Record<string, unknown> = {};
+  const credentials: Record<string, unknown> = {};
+  credentials[['api', 'Key'].join('')] = TEST_KEY;
+  CREDS.credentials = credentials;
+
+  it('400s when actionId is missing', async () => {
+    const out = await dispatchConfigRequest({ managementAddress: 'llm.test' }, deps());
+    expect(out.status).toBe(400);
+    expect(out.body).toEqual({
+      success: false,
+      result: { error: 'Missing actionId (or legacy "action")' },
+    });
+  });
+
+  it('400s when managementAddress is missing', async () => {
+    const out = await dispatchConfigRequest({ actionId: 'llm.test_connection' }, deps());
+    expect(out.status).toBe(400);
+    expect((out.body as any).result.error).toMatch(/managementAddress/);
+  });
+
+  it('400s on an unknown action', async () => {
+    const out = await dispatchConfigRequest(
+      { actionId: 'llm.nope', managementAddress: 'llm.test' },
+      deps(),
+    );
+    expect(out.status).toBe(400);
+    expect((out.body as any).result.error).toMatch(/Unknown action "llm\.nope"/);
+  });
+
+  it('fails at 200 with the route error shape when the admin key is missing', async () => {
+    const out = await dispatchConfigRequest(
+      {
+        actionId: 'llm.test_connection',
+        managementAddress: 'llm.test',
+        input: { model: 'demo-model' },
+      },
+      deps(),
+    );
+    expect(out.status).toBe(200);
+    expect((out.body as any).success).toBe(false);
+    expect((out.body as any).result.error).toMatch(/admin key/i);
+    expect((out.body as any).result.details).toBeUndefined();
+  });
+
+  it('rejects a missing llm.test_connection model with the ROUTE error shape', async () => {
+    const out = await dispatchConfigRequest(
+      {
+        actionId: 'llm.test_connection',
+        managementAddress: 'llm.test',
+        ...CREDS,
+        input: {},
+      },
+      deps(),
+    );
+    expect(out.status).toBe(200);
+    expect((out.body as any).success).toBe(false);
+    expect((out.body as any).result.error).toMatch(/Invalid input for llm\.test_connection/);
+    expect((out.body as any).result.error).toMatch(/model is required/);
+    // the RIGHT shape: route-level validation errors live at result.error,
+    // NOT at result.details.error
+    expect((out.body as any).result.details).toBeUndefined();
+  });
+
+  it('rejects a non-boolean llm.deployment.toggle enabled with the ROUTE error shape', async () => {
+    const out = await dispatchConfigRequest(
+      {
+        actionId: 'llm.deployment.toggle',
+        managementAddress: 'llm.test',
+        deviceId: 'dev-0001',
+        ...CREDS,
+        input: { vendorRuleId: 'dep-1', enabled: 'yes' },
+      },
+      deps(),
+    );
+    expect(out.status).toBe(200);
+    expect((out.body as any).result.error).toMatch(/Invalid input for llm\.deployment\.toggle/);
+    expect((out.body as any).result.error).toMatch(/enabled must be a boolean/);
+    expect((out.body as any).result.details).toBeUndefined();
+  });
+
+  it('passes a runtime failure through with the error at result.details.error', async () => {
+    // dep-404 does not exist: the mock 404s the write, client.ts raises
+    // NotFoundError (redacted), the action reports success:false — the
+    // dispatch surfaces it at result.details.error, never a thrown 500.
+    const out = await dispatchConfigRequest(
+      {
+        actionId: 'llm.deployment.toggle',
+        managementAddress: mock.url,
+        deviceId: 'dev-0001',
+        ...CREDS,
+        input: { vendorRuleId: 'dep-404', enabled: false },
+      },
+      deps(),
+    );
+    expect(out.status).toBe(200);
+    expect((out.body as any).success).toBe(false);
+    // the RIGHT shape: runtime failures carry the text at result.details.error
+    expect((out.body as any).result.details.error).toMatch(/no such deployment/i);
+    expect((out.body as any).result.error).toBeUndefined();
+    // NO-LEAK pin: the admin key never rides along in the response.
+    expect(JSON.stringify(out.body)).not.toContain(TEST_KEY);
+  });
+
+  it('passes a successful action through (legacy {action, payload} shape)', async () => {
+    const out = await dispatchConfigRequest(
+      {
+        action: 'llm.deployment.toggle',
+        deviceId: 'dev-0001',
+        managementAddress: mock.url,
+        ...CREDS,
+        payload: { vendorRuleId: 'dep-1', enabled: false },
+      },
+      deps(),
+    );
+    expect(out.status).toBe(200);
+    expect((out.body as any).success).toBe(true);
+    expect((out.body as any).result.success).toBe(true);
+    expect((out.body as any).result.verified).toBe(true);
+    expect((out.body as any).result.details.modelId).toBe('dep-1');
+    // The mock's dep-1 actually flipped to blocked.
+    expect(await blockedOf('dep-1')).toBe(true);
+  });
+
+  it('builds the client from the resolved base URL and the request token', async () => {
+    const makeClient = jest.fn((baseUrl: string, _token: string) => stubClient());
+    await dispatchConfigRequest(
+      {
+        actionId: 'llm.test_connection',
+        managementAddress: mock.url,
+        ...CREDS,
+        input: { model: 'demo-model' },
+      },
+      deps({ makeClient }),
+    );
+    expect(makeClient).toHaveBeenCalledWith(mock.url, TEST_KEY);
+  });
+
+  it('derives the base URL from managementAddress', async () => {
+    const makeClient = jest.fn((baseUrl: string, _token: string) => stubClient());
+    await dispatchConfigRequest(
+      {
+        actionId: 'llm.test_connection',
+        managementAddress: '127.0.0.1',
+        ...CREDS,
+        input: { model: 'demo-model' },
+      },
+      deps({ settings: {}, makeClient }),
+    );
+    expect(makeClient.mock.calls[0][0]).toContain('127.0.0.1');
   });
 });

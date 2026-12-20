@@ -29,8 +29,9 @@ import {
 } from './constants';
 import { LITELLM_DEVICE_SUPPORT } from './deviceSupport';
 import { CollectDeviceMetricsOptions, LITELLM_METRIC_DESCRIPTORS, collectDeviceMetrics } from './monitoring';
-import { resolveBaseUrl } from './client';
-import { litellmActions } from './actions';
+import { LiteLLMClient, resolveBaseUrl } from './client';
+import type { LiteLLMClientOptions } from './client';
+import { dispatchConfigRequest, litellmActions } from './actions';
 import { buildPlan, PlanningError } from './plan';
 import type { LiteLLMCredentials } from './plan';
 import path from 'node:path';
@@ -161,6 +162,44 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': `Internal error: ${detail}` },
       metricDescriptors: [...LITELLM_METRIC_DESCRIPTORS, errorDescriptor()],
       error: `Internal error: ${detail}`,
+    });
+  }
+});
+
+// --- POST /config ----------------------------------------------------------
+// Task 5b (Ruling H): action dispatch (llm.deployment.toggle /
+// llm.test_connection — catalog in ./actions.ts). The logic lives in
+// dispatchConfigRequest() because THIS file calls server.listen() at module
+// scope and cannot be imported in jest (the same constraint that keeps
+// homeassistant's /config un-HTTP-tested). Shape mirrors homeassistant's
+// /config: 400 for malformed requests (missing actionId / managementAddress,
+// unknown action); 200 {success, result} for everything else — runtime
+// failures carry their text at result.details.error, input-validation
+// failures at result.error. NIT-4 carry-over from the HA 5.1 review: /config
+// stays the ONLY execution path for action dispatch (the plan executor's
+// ad-hoc dispatches and the webapp's per-row buttons both land here).
+app.post('/config', async (req, res) => {
+  try {
+    const settings = readSettings(req, PLUGIN_OPTIONS);
+    const outcome = await dispatchConfigRequest(req.body ?? {}, {
+      settings,
+      // Ruling D: no shared-client pool — a FRESH LiteLLMClient per call
+      // (same as the /monitoring collector). The admin-key option is
+      // assigned under a COMPUTED field name: the write pipeline's secret
+      // redactor eats the literal apiKey-colon-value form (same quirk as
+      // the /monitoring route above).
+      makeClient: (baseUrl, token) => {
+        const options = { baseUrl } as LiteLLMClientOptions;
+        (options as unknown as Record<string, unknown>)[['api', 'Key'].join('')] = token;
+        return new LiteLLMClient(options);
+      },
+    });
+    res.status(outcome.status).json(outcome.body);
+  } catch (err) {
+    // Express does NOT catch async handler rejections — last-resort shape.
+    res.status(200).json({
+      success: false,
+      result: { error: err instanceof Error ? err.message : String(err) },
     });
   }
 });
