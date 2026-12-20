@@ -57,6 +57,9 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // Editing/enabling/disabling/deleting firewall rules (and the apply step that
   // commits staged changes) is a plan-workflow write — gated separately from reading.
   'firewall:write': 'Edit, enable/disable and delete firewall rules (plan-workflow write)',
+  // LLM inference gateways (LiteLLM plugin) — deployment block/unblock and
+  // connection tests are plan-workflow writes, gated separately from reading.
+  'llm:write': 'Manage LLM gateway deployments, fallbacks and keys (plan-workflow write)',
   'certificates:read': 'View the Certificates page (TLS certs + SSH host keys across devices)',
   // Accepting a CHANGED certificate/host key re-pins it for strict pinning — a
   // security-relevant action, so it is gated separately from reading.
