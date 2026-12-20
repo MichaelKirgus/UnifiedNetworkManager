@@ -3,8 +3,8 @@
  *
  * CommonJS node:http server following the plugin-test-kit contract
  * {port, url, requests, stop()} (pattern: packages/plugin-test-kit/src/mocks/
- * applianceHttp.js). State: per-deployment blocked flags, an authFail test
- * hook, and the pinned fixtures from the task-4 brief (authoritative per the
+ * applianceHttp.js). State: per-deployment blocked flags, authFail + setHealth
+ * test hooks, and the pinned fixtures from the task-4 brief (authoritative per the
  * controller ruling — openapi.json divergences are noted in the task-4
  * report, e.g. the block/unblock body field).
  *
@@ -37,7 +37,7 @@ const READINESS = { status: 'healthy', db: 'connected' };
 
 /**
  * Start the mock on an ephemeral port. Resolves the kit contract handle:
- * {port, url, requests, authFail, reset(), stop()}.
+ * {port, url, requests, authFail, setHealth(), reset(), stop()}.
  */
 async function startLiteLLMMock() {
   const requests = [];
@@ -46,9 +46,17 @@ async function startLiteLLMMock() {
     'dep-2': { blocked: false },
     'dep-3': { blocked: false },
   };
+  // Test hook: per-deployment healthy overrides for /health/latest — lets a
+  // test make a deployment report healthy:false (blocked or not), which the
+  // collector's unhealthy-deployment warning branch needs.
+  const healthOverrides = new Map();
   const handle = {
     /** Test hook: when true, every route answers 401 (auth-failure tests). */
     authFail: false,
+    /** Test hook: force a deployment's /health/latest `healthy` flag. */
+    setHealth(modelId, healthy) {
+      healthOverrides.set(modelId, healthy);
+    },
   };
 
   function modelInfoRows() {
@@ -103,11 +111,12 @@ async function startLiteLLMMock() {
   }
 
   function healthLatestPayload() {
+    const healthyOf = (modelId) => (healthOverrides.has(modelId) ? healthOverrides.get(modelId) : true);
     return {
       latest_health_checks: [
-        { model_group: 'demo-model', model_id: 'dep-1', healthy: true, response_time_ms: 42.5 },
-        { model_group: 'demo-model', model_id: 'dep-2', healthy: true, response_time_ms: 31.2 },
-        { model_group: 'secret-model', model_id: 'dep-3', healthy: true, response_time_ms: 55.0 },
+        { model_group: 'demo-model', model_id: 'dep-1', healthy: healthyOf('dep-1'), response_time_ms: 42.5 },
+        { model_group: 'demo-model', model_id: 'dep-2', healthy: healthyOf('dep-2'), response_time_ms: 31.2 },
+        { model_group: 'secret-model', model_id: 'dep-3', healthy: healthyOf('dep-3'), response_time_ms: 55.0 },
       ],
     };
   }
@@ -198,6 +207,7 @@ async function startLiteLLMMock() {
   handle.requests = requests;
   handle.reset = () => {
     handle.authFail = false;
+    healthOverrides.clear();
     requests.length = 0;
     for (const id of Object.keys(deployments)) deployments[id].blocked = false;
   };

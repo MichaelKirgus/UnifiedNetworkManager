@@ -17,6 +17,7 @@ interface MockHandle {
   url: string;
   requests: Array<{ method: string; url: string; headers: Record<string, unknown>; body: string }>;
   authFail: boolean;
+  setHealth(modelId: string, healthy: boolean): void;
   reset(): void;
   stop(): Promise<void>;
 }
@@ -105,6 +106,45 @@ describe('LiteLLM monitoring collector', () => {
     // Blocked ≠ unhealthy (ruling A): a blocked deployment is intentional
     // state — the verdict must stay 'ok' while the row shows 'blocked'.
     expect(result.health).toBe('ok');
+  });
+
+  it('blocked deployment reporting unhealthy stays ok', async () => {
+    // Non-vacuous blocked ≠ unhealthy (review Important #1): the BLOCKED
+    // deployment below reports healthy:false through /health/latest, so the
+    // verdict stays 'ok' ONLY because of the blockedIds exclusion in the
+    // unhealthy scan (src/monitoring.ts:322). Remove that exclusion and the
+    // scan picks dep-1 up → verdict 'warning' → this test fails.
+    const blockRes = await fetch(`${mock.url}/model/block`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model_id: 'dep-1' }),
+    });
+    expect(blockRes.status).toBe(200);
+    mock.setHealth('dep-1', false);
+
+    const result = await collect();
+    const rows = result.metrics['llm.deployments'] as DeploymentRow[];
+    const dep1 = rows.find((r) => r.litellmModelId === 'demo-model');
+    // The row surfaces both facts…
+    expect(dep1?.state).toBe('blocked');
+    expect(dep1?.healthy).toBe(false);
+    // …but blocked ≠ unhealthy: the verdict stays 'ok' (ruling A).
+    expect(result.health).toBe('ok');
+  });
+
+  it('unhealthy deployment → warning with model id in message', async () => {
+    // Covers the unhealthy-deployment warning branch (src/monitoring.ts:
+    // 318-327): a NON-blocked deployment reporting healthy:false yields
+    // 'warning' with the deployment id listed in the message.
+    mock.setHealth('dep-2', false);
+
+    const result = await collect();
+    expect(result.health).toBe('warning');
+    expect(result.message).toContain('unhealthy deployments');
+    expect(result.message).toContain('dep-2');
+    // A warning still carries metrics (only critical wipes them).
+    const rows = result.metrics['llm.deployments'] as DeploymentRow[];
+    expect(rows.find((r) => r.litellmModelId === 'demo-model-2')?.healthy).toBe(false);
   });
 
   it('api_base credentials are sanitized', async () => {
