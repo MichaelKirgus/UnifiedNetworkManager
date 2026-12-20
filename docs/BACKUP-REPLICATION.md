@@ -4,7 +4,7 @@ The **Backups** page (gated on the `instance:backup` permission) manages UNM's o
 
 ## Backups
 
-- **Backups** are section-based gzip-compressed JSON archives (`.unmbak.gz`). Sections: `identity` (users/roles/policies), `settings`, `devices` (+plugins/secrets), `documented` (planned networks/hosts), `plans`, and `liveInventory` (regenerable telemetry — only in the *All* preset). Presets bundle sections; any combination works. Deliberately excluded from every backup: API tokens, passkeys, live telemetry/logs/events and the plugin registry cache.
+- **Backups** are section-based gzip-compressed JSON archives (`.unmbak.gz`). Sections: `identity` (users/roles/policies), `settings`, `devices` (sites, plugins, ports), `documented` (planned networks/hosts), `plans`, `automations` (rules + run audit trail), `radius` (NAS allowlist, per-user reply profiles, revocation list + the public CA root PEM), `secrets` (passphrase-encrypted credential envelope — ships only with the *All* preset or an explicit selection) and `liveInventory` (regenerable telemetry — only in the *All* preset). Presets bundle sections; any combination works. Deliberately excluded from every backup: API tokens, passkeys, live telemetry/logs/events, the plugin registry cache and instance-local RADIUS state (per-instance audit trail, probe client, DB credentials).
 - **Destinations** are per-backup: the local volume (`unm-backups` → `/data/backups`, override with `UNM_BACKUP_VOLUME`) or a registered file-repo instance (bytes content-addressed there; the backup is bound to exactly one instance — no fallback to a sibling).
 
 ## Restore
@@ -13,9 +13,9 @@ Restore is a safe merge: rows are upserted by primary key, and rows absent from 
 
 ## Replication (cross-instance sync)
 
-Replication syncs portable config (everything except `liveInventory`) one-way to/from a peer instance using a peer API token that carries `instance:backup` there. Targets support manual *Sync now* and an optional interval (leader-gated scheduler). A default exclusion list strips stack-dependent settings (`instanceName`, update feed, provider bindings, …) before sending/applying — editable per target.
+Replication syncs portable config (everything except `liveInventory`; the `secrets` envelope can be added opt-in, push targets only) one-way to/from a peer instance using a peer API token that carries `instance:backup` there. Targets support manual *Sync now* and an optional interval (leader-gated scheduler). A default exclusion list strips stack-dependent settings (`instanceName`, update feed, provider bindings, …) before sending/applying — editable per target. A RADIUS failover slave is a target scoped to the `radius` section — see `docs/RADIUS-FAILOVER.md`.
 
-**Cross-instance secret portability:** device secrets are encrypted with a key derived from `MASTER_KEY` + `CRYPTO_SALT`. For replicated/restored secrets to decrypt on the peer, both instances MUST run with identical values for both variables (set them in each stack's `.env`).
+**Cross-instance secret portability:** the `secrets` section travels as a passphrase-encrypted envelope (scrypt + AES-256-GCM; the passphrase is never stored). On import the credentials are re-encrypted under the target instance's own provider key with their original ids preserved, so `MASTER_KEY`/`CRYPTO_SALT` do NOT need to match across instances.
 
 ## Dev → prod recipe
 
