@@ -197,6 +197,51 @@ function sanitizeApiBase(value: unknown): string {
   return out;
 }
 
+/** First non-empty string among the candidates ('' when none qualify). */
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const value of values) {
+    const s = asString(value);
+    if (s !== '') return s;
+  }
+  return '';
+}
+
+/**
+ * Task 4c — resolve a deployment row's `blocked` flag across BOTH payload
+ * shapes: the brief/mock shape carries it at the row top level; the LIVE
+ * proxy nests it under `model_info.blocked`. Either location counts.
+ */
+function rowBlocked(row: Record<string, unknown>): boolean {
+  return row.blocked === true || asObject(row.model_info)?.blocked === true;
+}
+
+/**
+ * Task 4c — derive a boolean `healthy` for a /health/latest entry. The
+ * brief/mock shape carries an explicit boolean `healthy`; the LIVE proxy
+ * reports `status` + `healthy_count`/`unhealthy_count` instead. Derivation
+ * order (pinned by test/monitoring.test.ts, task 4c):
+ *  1. an explicit boolean `healthy` always wins (brief/mock shape);
+ *  2. otherwise a non-empty string `status` decides: healthy iff
+ *     status === 'healthy' (the proxy's own verdict — anything else, e.g.
+ *     'unhealthy', is NOT healthy);
+ *  3. otherwise the counts decide: healthy iff unhealthy_count === 0 AND
+ *     healthy_count > 0;
+ *  4. neither signal present -> null (unknown): the row shows `healthy:
+ *     null` and the strict `healthy !== false` unhealthy scan ignores it —
+ *     missing data degrades the verdict, it never invents one.
+ */
+function deriveHealthy(entry: Record<string, unknown>): boolean | null {
+  if (typeof entry.healthy === 'boolean') return entry.healthy;
+  const status = entry.status;
+  if (typeof status === 'string' && status !== '') return status === 'healthy';
+  const healthyCount = asNumberOrNull(entry.healthy_count);
+  const unhealthyCount = asNumberOrNull(entry.unhealthy_count);
+  if (healthyCount !== null && unhealthyCount !== null) {
+    return unhealthyCount === 0 && healthyCount > 0;
+  }
+  return null;
+}
+
 export async function collectDeviceMetrics(
   options: CollectDeviceMetricsOptions,
 ): Promise<MonitoringResult> {
@@ -260,12 +305,27 @@ export async function collectDeviceMetrics(
       warnings.push(`read 'health/latest' failed: ${rejectionText(healthLatestRes)}`);
     } else {
       const payload = asObject(healthLatestRes.value);
-      if (!payload || !Array.isArray(payload.latest_health_checks)) {
+      // Task 4c: the brief/mock shape is an ARRAY of entries; the LIVE proxy
+      // keys latest_health_checks by UUID (object map). Accept both; anything
+      // else degrades to the shape warning.
+      const rawChecks = payload?.latest_health_checks;
+      let checks: Array<Record<string, unknown>> | null = null;
+      if (Array.isArray(rawChecks)) {
+        checks = asObjectArray(rawChecks);
+      } else {
+        const checkMap = asObject(rawChecks);
+        if (checkMap) checks = asObjectArray(Object.values(checkMap));
+      }
+      if (!payload || checks === null) {
         warnings.push("read 'health/latest' failed: unexpected payload shape");
       } else {
-        for (const entry of asObjectArray(payload.latest_health_checks)) {
+        for (const entry of checks) {
           const id = asString(entry.model_id);
-          if (id !== '') healthById.set(id, entry);
+          // Normalize the derived `healthy` boolean INTO the stored entry so
+          // the existing `=== true` / `!== false` verdict logic keeps working
+          // for both payload shapes (task 4c — live entries carry status +
+          // counts instead of a boolean).
+          if (id !== '') healthById.set(id, { ...entry, healthy: deriveHealthy(entry) });
         }
       }
     }
@@ -300,49 +360,75 @@ export async function collectDeviceMetrics(
     // --- model/info -> deployment rows --------------------------------------
     if (modelInfoRes.status === 'rejected') {
       warnings.push(`read 'model/info' failed: ${rejectionText(modelInfoRes)}`);
-    } else if (!Array.isArray(modelInfoRes.value)) {
-      warnings.push("read 'model/info' failed: unexpected payload shape");
     } else {
-      const modelRows = asObjectArray(modelInfoRes.value);
-
-      const blockedIds = new Set<string>();
-      for (const row of modelRows) {
-        if (row.blocked === true) {
-          const id = asString(asObject(row.model_info)?.id);
-          if (id !== '') blockedIds.add(id);
+      // Task 4c: the brief/mock shape is a bare top-level ARRAY of rows; the
+      // LIVE proxy wraps them in {data: [...]}. Accept both; anything else
+      // degrades to the shape warning.
+      let modelRows: Array<Record<string, unknown>> | null = null;
+      if (Array.isArray(modelInfoRes.value)) {
+        modelRows = asObjectArray(modelInfoRes.value);
+      } else {
+        const wrapper = asObject(modelInfoRes.value);
+        if (wrapper && Array.isArray(wrapper.data)) {
+          modelRows = asObjectArray(wrapper.data);
         }
       }
+      if (modelRows === null) {
+        warnings.push("read 'model/info' failed: unexpected payload shape");
+      } else {
+        const blockedIds = new Set<string>();
+        for (const row of modelRows) {
+          if (rowBlocked(row)) {
+            const id = asString(asObject(row.model_info)?.id);
+            if (id !== '') blockedIds.add(id);
+          }
+        }
 
-      metrics['llm.deployments'] = modelRows.map((row): DeploymentRow => {
-        const info = asObject(row.model_info) ?? {};
-        const id = asString(info.id);
-        const entry = id !== '' ? healthById.get(id) ?? null : null;
-        return {
-          modelGroup: id !== '' ? groupIndex.get(id) ?? '' : '',
-          litellmModelId: asString(row.litellm_model_id) || asString(info.model_name),
-          apiBase: sanitizeApiBase(row.api_base),
-          provider: asString(row.custom_llm_provider),
-          state: row.blocked === true ? 'blocked' : 'active',
-          healthy: entry && typeof entry.healthy === 'boolean' ? entry.healthy : null,
-          responseTimeMs: entry ? asNumberOrNull(entry.response_time_ms) : null,
-          // Ruling I: carry the identity the toggle action needs — '' when
-          // the payload has no id (the action layer rejects empties loudly;
-          // the collector never invents values).
-          vendorRuleId: id,
-        };
-      });
+        metrics['llm.deployments'] = modelRows.map((row): DeploymentRow => {
+          const info = asObject(row.model_info) ?? {};
+          const params = asObject(row.litellm_params) ?? {};
+          const id = asString(info.id);
+          const entry = id !== '' ? healthById.get(id) ?? null : null;
+          return {
+            modelGroup: id !== '' ? groupIndex.get(id) ?? '' : '',
+            // Display name: the brief/mock shape carries `litellm_model_id`;
+            // the LIVE proxy carries the display name at the row top level
+            // (`model_name`) with the model identity nested under
+            // `litellm_params.model` — first non-empty wins (task 4c).
+            litellmModelId: firstNonEmptyString(
+              row.litellm_model_id,
+              row.model_name,
+              info.model_name,
+              params.model,
+            ),
+            // api_base / provider: top level first (brief/mock), then the
+            // LIVE proxy's `litellm_params` nesting (task 4c). sanitizeApiBase
+            // runs on the RESOLVED value either way — the nested live api_base
+            // can embed credentials just like the mock's.
+            apiBase: sanitizeApiBase(firstNonEmptyString(row.api_base, params.api_base)),
+            provider: firstNonEmptyString(row.custom_llm_provider, params.custom_llm_provider),
+            state: rowBlocked(row) ? 'blocked' : 'active',
+            healthy: entry && typeof entry.healthy === 'boolean' ? entry.healthy : null,
+            responseTimeMs: entry ? asNumberOrNull(entry.response_time_ms) : null,
+            // Ruling I: carry the identity the toggle action needs — '' when
+            // the payload has no id (the action layer rejects empties loudly;
+            // the collector never invents values).
+            vendorRuleId: id,
+          };
+        });
 
-      // Unhealthy-deployment verdict — blocked deployments are EXCLUDED:
-      // blocked is intentional state and must not degrade health (ruling A).
-      const unhealthy: string[] = [];
-      for (const entry of healthById.values()) {
-        if (entry.healthy !== false) continue; // strict false (brief)
-        const id = asString(entry.model_id);
-        if (blockedIds.has(id)) continue; // blocked != unhealthy
-        if (id !== '') unhealthy.push(id);
-      }
-      if (unhealthy.length > 0) {
-        warnings.push(`unhealthy deployments: ${unhealthy.join(', ')}`);
+        // Unhealthy-deployment verdict — blocked deployments are EXCLUDED:
+        // blocked is intentional state and must not degrade health (ruling A).
+        const unhealthy: string[] = [];
+        for (const entry of healthById.values()) {
+          if (entry.healthy !== false) continue; // strict false (brief)
+          const id = asString(entry.model_id);
+          if (blockedIds.has(id)) continue; // blocked != unhealthy
+          if (id !== '') unhealthy.push(id);
+        }
+        if (unhealthy.length > 0) {
+          warnings.push(`unhealthy deployments: ${unhealthy.join(', ')}`);
+        }
       }
     }
 
