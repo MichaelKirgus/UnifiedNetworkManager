@@ -2449,6 +2449,10 @@ export interface PostgresTableStat {
   longRunningTransactions: LongRunningTransaction[];
   /** Tables with highest dead tuple percentage (bloat candidates). */
   tableBloat: TableBloatStat[];
+  /** Second-pool (tier-2 telemetry) snapshot — absent in single-instance mode.
+   *  Mirrors the optional `telemetry` field that api/src/workers/stats.ts attaches
+   *  to the system-status payload when DATABASE_URL_TELEMETRY is set. */
+  telemetry?: PostgresStats;
 }
 
 /** Full system status payload (GET /system/status). */
