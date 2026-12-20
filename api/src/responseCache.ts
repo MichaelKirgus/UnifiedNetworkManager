@@ -65,6 +65,27 @@ export const logsQueryCache = new TtlCache<unknown>({ maxSize: 256 });
 export const flowsResponseCache = new TtlCache<unknown>({ maxSize: 512 });
 
 /**
+ * Express middleware for the devices router: ANY non-GET/HEAD request busts
+ * the devices-list response cache for ALL callers (keys are per-scope, so a
+ * write by one user must invalidate every viewer's entry).
+ *
+ * Without it, the UI's invalidate-refetch after create/edit was served the
+ * ≤TTL-old cached entry and the table only updated at the next 30 s poll
+ * (2026-12-19 "edits don't show up until later" bug). Clearing is cheap and
+ * the list query is ~ms (per-pair telemetry seeks), so busting on every
+ * device write — including action-only routes — is the safe default and
+ * covers future routes registered on the same router automatically.
+ */
+export function devicesListCacheBust(
+  req: Pick<Request, 'method'>,
+  _res: Response,
+  next: NextFunction,
+): void {
+  if (req.method !== 'GET' && req.method !== 'HEAD') devicesListCache.clear();
+  next();
+}
+
+/**
  * Generic cached read: return the fresh entry, else run compute() and store
  * its (successful) result. ttlMs <= 0 bypasses the cache entirely.
  */

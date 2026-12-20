@@ -427,28 +427,43 @@ async function latestTelemetryForPairs(deviceIds: string[]): Promise<Map<string,
   // The pairs live in device_plugins (core instance); the snapshots in
   // telemetry (tier-2 instance since the split). The old LEFT JOIN LATERAL
   // spanned both tables in ONE statement — impossible across instances now,
-  // so: pairs from core, latest-per-pair from tier-2 (DISTINCT ON over the
-  // (deviceId, pluginId, collectedAt) index), merged in process. Pairs with
-  // no snapshot get no map entry — same as the old all-NULL skip.
+  // so: pairs from core, latest-per-pair from tier-2, merged in process.
+  // The tier-2 probe is ONE LATERAL index seek per pair over unnest() of the
+  // parallel pair arrays (cost is flat in telemetry-table size). A previous
+  // rewrite used a single DISTINCT ON statement instead: the mixed-direction
+  // ORDER BY can't use the btree index for the trailing collectedAt key, so
+  // PG scanned EVERY telemetry row of the in-scope devices and sorted it —
+  // measured 1.9 s @300k rows vs 4 ms for the per-pair seeks (2026-12-19),
+  // which stalled GET /devices for minutes at prod size (3.77M rows / 8.8 GB).
   const pairs = await db.query.devicePlugins.findMany({
     where: inArray(schema.devicePlugins.deviceId, deviceIds),
     columns: { deviceId: true, pluginId: true },
   });
   if (pairs.length === 0) return out;
-  const pairDeviceIds = Array.from(new Set(pairs.map((p) => p.deviceId)));
+  const pairDeviceIds = pairs.map((p) => p.deviceId);
+  const pairPluginIds = pairs.map((p) => p.pluginId);
   const { rows } = await poolTelemetry.query(
-    `SELECT DISTINCT ON ("deviceId", "pluginId")
-            "deviceId", "pluginId", metrics, "metricDescriptors", "collectedAt"
-       FROM telemetry
-      WHERE "deviceId" = ANY($1::text[])
-      ORDER BY "deviceId", "pluginId", "collectedAt" DESC`,
-    // Wrap: node-postgres binds the values array POSITIONALLY — an unwrapped
-    // string[] would expand into N parameters against the single $1
-    // placeholder ("bind message supplies N parameters, but prepared
-    // statement requires 1"). Pinned by devicePlugins.telemetryBind.test.ts.
-    [pairDeviceIds],
+    `SELECT p."deviceId" AS "deviceId", p."pluginId" AS "pluginId",
+            t.metrics, t."metricDescriptors", t."collectedAt"
+       FROM unnest($1::text[], $2::text[]) AS p("deviceId", "pluginId")
+       LEFT JOIN LATERAL (
+         SELECT metrics, "metricDescriptors", "collectedAt"
+           FROM telemetry
+          WHERE "deviceId" = p."deviceId" AND "pluginId" = p."pluginId"
+          ORDER BY "collectedAt" DESC
+          LIMIT 1
+       ) t ON true`,
+    // Two WRAPPED array parameters: node-postgres binds the values array
+    // POSITIONALLY ($1 = deviceIds, $2 = pluginIds) — an unwrapped string[]
+    // would expand into N parameters ("bind message supplies N parameters,
+    // but prepared statement requires M"). Pinned by
+    // devicePlugins.telemetryBind.test.ts.
+    [pairDeviceIds, pairPluginIds],
   );
   for (const r of rows) {
+    // LEFT JOIN LATERAL: pairs without a snapshot come back all-NULL — skip
+    // them so they get no map entry (same semantics as the old all-NULL skip).
+    if (r['metrics'] == null && r['metricDescriptors'] == null && r['collectedAt'] == null) continue;
     out.set(`${r['deviceId']}|${r['pluginId']}`, r as TelemetryRow);
   }
   return out;
