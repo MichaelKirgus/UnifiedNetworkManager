@@ -1,9 +1,10 @@
 /**
  * UnifiedNetworkManager plugin: LiteLLM.
  *
- * Task 2 scaffold + task 4: identity, option declarations, discovery wiring
- * and the REAL /monitoring route (collector in ./monitoring.ts). The /plan
- * route (task 5) registers below when it lands.
+ * Task 2 scaffold + task 4 monitoring + task 5 canonical actions: identity,
+ * option declarations, discovery wiring (incl. the action catalog), the
+ * REAL /monitoring route (collector in ./monitoring.ts) and the /plan route
+ * (planner in ./plan.ts, actions in ./actions.ts).
  *
  * Everything boring — identity/multi-instance resolution, the express app with
  * /healthz + /discover, mDNS advertising, settings-header parsing — comes from
@@ -29,6 +30,9 @@ import {
 import { LITELLM_DEVICE_SUPPORT } from './deviceSupport';
 import { CollectDeviceMetricsOptions, LITELLM_METRIC_DESCRIPTORS, collectDeviceMetrics } from './monitoring';
 import { resolveBaseUrl } from './client';
+import { litellmActions } from './actions';
+import { buildPlan, PlanningError } from './plan';
+import type { LiteLLMCredentials } from './plan';
 import path from 'node:path';
 
 // --- Identity -----------------------------------------------------------------
@@ -64,9 +68,11 @@ const server = createPluginServer({
     iconUrl: '/icons/litellm.svg',
     // License/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: LITELLM_DEVICE_SUPPORT,
-    // Phase 1 (spec §5): deliberately NO actions/modules/quickActions in
-    // discovery — the LLM page supplies per-row context, and the action
-    // catalog lands with the plan-task registration in task 5.
+    // Task 5: the canonical action catalog + its modules, so the webapp LLM
+    // page can gate its per-row test/toggle buttons on the catalog (spec §5
+    // keeps quickActions out — the page supplies per-row context).
+    actions: litellmActions.listCatalog(),
+    modules: litellmActions.listModules(),
   },
 });
 const app = server.app;
@@ -159,7 +165,48 @@ app.post('/monitoring', async (req, res) => {
   }
 });
 
-// POST /plan (task 5) registers below when it lands.
+// --- POST /plan ---------------------------------------------------------------
+// Task 5: build an execution plan for a canonical LLM intent across devices.
+// Called by the API's createPlanCore (POST /plans). Both actions target
+// exactly one device, so this is a pure fan-out with input validation; NO
+// settle tail is appended — LiteLLM writes are immediate and verification
+// happens inside execute (verify-by-re-read), unlike homeassistant's
+// install→reboot flow. See src/plan.ts. Route shape mirrors homeassistant's:
+// PlanningError → 400 {error}, unexpected → 500.
+app.post('/plan', async (req, res) => {
+  const body = req.body ?? {};
+
+  const planReq: Parameters<typeof buildPlan>[0] = {
+    intent: {
+      actionId: typeof body.intent?.actionId === 'string' ? body.intent.actionId : '',
+      inputs: (body.intent?.inputs && typeof body.intent.inputs === 'object' ? body.intent.inputs : {}) as Record<string, unknown>,
+    },
+    devices: Array.isArray(body.devices)
+      ? (body.devices as { deviceId?: unknown; managementAddress?: unknown; credentials?: unknown }[]).map((d) => ({
+          deviceId: String(d.deviceId ?? ''),
+          managementAddress: String(d.managementAddress ?? ''),
+          credentials: (d.credentials ?? {}) as LiteLLMCredentials,
+        }))
+      : [],
+    deviceInputs:
+      body.deviceInputs && typeof body.deviceInputs === 'object'
+        ? (body.deviceInputs as Record<string, Record<string, unknown>>)
+        : undefined,
+  };
+
+  try {
+    const plan = buildPlan(planReq);
+    res.status(200).json({ plan });
+  } catch (err) {
+    if (err instanceof PlanningError) {
+      console.error(`[litellm-plugin] Planning ${planReq.intent.actionId} failed: ${err.message} (devices=${planReq.devices.length})`);
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    console.error(`[litellm-plugin] Planning crashed: ${(err as Error).message}`);
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
 
 // listen() binds the conventional plugin port (4080 by default; override with
 // the PORT env var) and starts mDNS advertising — both handled by the SDK.
