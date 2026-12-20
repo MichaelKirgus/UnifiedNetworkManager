@@ -163,6 +163,31 @@ the new image (and running state when it was running) — otherwise the step lan
 in `unverified`. TrueNAS verifies by re-reading every app's config and checking
 each rewritten service carries its target.
 
+## `llm.deployment.toggle` / `llm.test_connection` — field contract
+
+Write intents for the LLM gateway fleet (LiteLLM proxy). They ride the same
+canonical-intent machinery as the firewall-rule intents: one id everywhere,
+flat superset schemas, and identity supplied by the read model (per-row
+buttons on the LLM page) — never free-text id fields.
+
+**`llm.deployment.toggle`** — enable/disable an existing LLM deployment.
+LiteLLM mapping: `POST /model/block` (`enabled: false`) / `POST /model/unblock`
+(`enabled: true`). Documented quirk: blocking removes the deployment from
+router selection — it does **NOT** mark the backend unreachable and does
+**not** engage fallback chains (blocked ≠ unreachable).
+
+| Field | Type / constraint | Meaning | Supported by |
+|---|---|---|---|
+| `vendorRuleId` | string, required, 1..256 | Deployment identity from the read model (LiteLLM `model_info.id`). Read/write identity must agree: the value the read model emits is the value the toggle targets. 1..256 (not the firewall's 1..128) because LiteLLM deployment ids can be namespaced strings. | litellm |
+| `enabled` | boolean, required | New enabled state — `false` = block, `true` = unblock. | litellm |
+
+**`llm.test_connection`** — proxy-originated backend connectivity probe.
+LiteLLM mapping: `POST /health/test_connection`.
+
+| Field | Type / constraint | Meaning | Supported by |
+|---|---|---|---|
+| `model` | string, required, 1..256 | LiteLLM model/deployment name to probe from the proxy. | litellm |
+
 ## `l2.topology.read` — result contract
 
 Empty input schema. Returns an `L2Topology`
@@ -174,15 +199,16 @@ it.
 
 ## Implementation matrix (as of 2026-09)
 
-| Plugin | create | delete | l2.topology.read | preflight resolver | Notes |
-|---|---|---|---|---|---|
-| opnsense | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | staged REST (26.7+) or SSH fallback; DHCP via dnsmasq only |
-| openwrt | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | UCI over SSH, one batch + commit + reload |
-| lancom-lcos | ✅ `'N'` write | ✅ `'N'` **dangerous** | ✅ `1` read | yes | LCOS CLI tables; only plugin with `dhcpPool`+`ssid`; delete tears down 5 tables |
-| mikrotik-routeros | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | RouterOS API; `vlanPorts` → `/interface/switch.vlan` (switch-chip SoCs) |
-| mikrotik-swos | ✅ `'N'` write (**L2-only**) | ✅ `'N'` write | ✅ `1` read | yes | `vlanId` required; L3 inputs reported `l3Skipped`; delete accepts optional `vlanId` |
-| generic-ssh | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | iproute2 over SSH + best-effort ifupdown hook persistence |
-| ix-truenas | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | `interface.assign` upsert (full property set); no DHCP/SSID surface |
+| Plugin | create | delete | l2.topology.read | preflight resolver | llm.deployment.toggle | llm.test_connection | Notes |
+|---|---|---|---|---|---|---|---|
+| opnsense | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | staged REST (26.7+) or SSH fallback; DHCP via dnsmasq only |
+| openwrt | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | UCI over SSH, one batch + commit + reload |
+| lancom-lcos | ✅ `'N'` write | ✅ `'N'` **dangerous** | ✅ `1` read | yes | — | — | LCOS CLI tables; only plugin with `dhcpPool`+`ssid`; delete tears down 5 tables |
+| mikrotik-routeros | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | RouterOS API; `vlanPorts` → `/interface/switch.vlan` (switch-chip SoCs) |
+| mikrotik-swos | ✅ `'N'` write (**L2-only**) | ✅ `'N'` write | ✅ `1` read | yes | — | — | `vlanId` required; L3 inputs reported `l3Skipped`; delete accepts optional `vlanId` |
+| generic-ssh | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | iproute2 over SSH + best-effort ifupdown hook persistence |
+| ix-truenas | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | `interface.assign` upsert (full property set); no DHCP/SSID surface |
+| litellm | — | — | — | no | ✅ | ✅ | LiteLLM proxy gateway; deployment block/unblock + `/health/test_connection` — see field contract above |
 
 All seven plugins register a preflight resolver for `network.create`
 (`PREFLIGHT_RESOLVERS` in each plugin's `index.ts`).
