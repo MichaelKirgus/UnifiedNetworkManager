@@ -1,12 +1,18 @@
 /**
- * Regression tests for the verifyAssertion counter guard.
+ * Regression tests for the verifyAssertion guards (counter + verified flag).
  *
- * @simplewebauthn/server always returns authenticationInfo.newCounter equal
- * to the response's counter — for a freshly enrolled credential (and for any
- * non-counting authenticator) that value is 0. A truthiness guard
- * (`!newCounter`) rejected that legitimate 0, so EVERY first-use assertion
- * failed with the generic 401 'Passkey verification failed'. Caught by the
- * Task 13 E2E harness; the guard must be a typeof check, not truthiness.
+ * Counter guard: @simplewebauthn/server always returns
+ * authenticationInfo.newCounter equal to the response's counter — for a
+ * freshly enrolled credential (and for any non-counting authenticator) that
+ * value is 0. A truthiness guard (`!newCounter`) rejected that legitimate 0,
+ * so EVERY first-use assertion failed with the generic 401 'Passkey
+ * verification failed'. Caught by the Task 13 E2E harness; the guard must be
+ * a typeof check, not truthiness.
+ *
+ * Verified-flag guard (R18): @simplewebauthn/server@14 RESOLVES with
+ * verified:false on a bad signature instead of throwing, so the wrapper must
+ * check the flag and re-throw — otherwise a forged assertion is treated as
+ * verified (login bypass).
  */
 import { verifyAssertion } from './webauthn';
 import { verifyAuthenticationResponse } from '@simplewebauthn/server';
@@ -84,5 +90,43 @@ describe('verifyAssertion counter guard', () => {
         credential,
       }),
     ).rejects.toThrow('Assertion verification did not produce a counter');
+  });
+});
+
+describe('verifyAssertion verified-flag guard (R18 signature fix)', () => {
+  afterEach(() => {
+    jest.resetAllMocks();
+  });
+
+  it('rejects when the library resolves verified:false (forged signature)', async () => {
+    // @simplewebauthn/server@14 RESOLVES with verified:false on a bad
+    // signature — it does NOT throw. The wrapper must re-throw and never
+    // return a result, or a forged assertion mints a webauthnProven token.
+    mockVerify.mockResolvedValue({
+      verified: false,
+      authenticationInfo: { newCounter: 5, userVerified: true },
+    });
+    await expect(
+      verifyAssertion({
+        response: {},
+        expectedChallenge: 'forged-signature-nonce',
+        credential,
+      }),
+    ).rejects.toThrow('Assertion signature verification failed');
+  });
+
+  it('returns normally when verified:true (counter passthrough)', async () => {
+    mockVerify.mockResolvedValue({
+      verified: true,
+      authenticationInfo: { newCounter: 5, userVerified: true },
+    });
+    const result = await verifyAssertion({
+      response: {},
+      expectedChallenge: 'valid-signature-nonce',
+      credential,
+    });
+    expect(result.newCounter).toBe(5);
+    expect(result.userVerified).toBe(true);
+    expect(result.credentialDbId).toBe('row-1');
   });
 });

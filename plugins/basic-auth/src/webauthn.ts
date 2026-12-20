@@ -37,7 +37,11 @@ export interface VerifiedAssertion {
 
 /**
  * Verifies a login assertion against ONE enrolled credential. Throws on any
- * verification failure (SimpleWebAuthn raises with descriptive messages).
+ * verification failure. Note: @simplewebauthn/server@14 does NOT throw on a
+ * bad signature — `verifyAuthenticationResponse` RESOLVES with
+ * `verified: false` (empirically proven + source-cited in the R18 fix brief).
+ * This wrapper checks that flag immediately after the call and re-throws, so
+ * callers still see failures as thrown errors.
  */
 export async function verifyAssertion(params: {
   response: unknown; // PublicKeyCredentialAuthenticationResponse from the browser
@@ -69,6 +73,16 @@ export async function verifyAssertion(params: {
     // WebAuthn. The usernameless login flow opts in via the parameter.
     requireUserVerification: params.requireUserVerification ?? false,
   });
+
+  // The verified flag is the signature verdict. @simplewebauthn/server@14
+  // RESOLVES with verified:false on a bad signature (it does not throw —
+  // proven empirically and source-cited in the R18 fix brief), so without
+  // this check a forged assertion with a valid nonce + known credential id +
+  // correct origin/RPID would sail through to a webauthnProven token.
+  // Checked BEFORE any other inspection of the result.
+  if (!verified.verified) {
+    throw new Error('Assertion signature verification failed');
+  }
 
   // typeof — NOT truthiness: newCounter is legitimately 0 for fresh
   // credentials and non-counting authenticators (SimpleWebAuthn always

@@ -358,6 +358,21 @@ app.post('/auth/webauthn/assertion-options', requirePluginKey, async (req, res) 
     return;
   }
 
+  // webauthnProven challenges are consumable ONLY by /auth/passkey/login/complete
+  // and /auth/2fa/verify — never by this step-2 WebAuthn path. Without this
+  // guard, a policy change within the challenge TTL (requiredMethods narrowed
+  // so step 2 no longer 403s) would let the holder complete step-2 here and
+  // mint amr ['pwd','webauthn'] though no password was ever presented — a
+  // violation of Invariant 6 (passkey-minted sessions never claim amr:'pwd').
+  // The token is NOT deleted: its legitimate completions stay available.
+  // Generic 401, same shape as the invalid-token case (Invariant 4 — no
+  // user enumeration).
+  if (entry.webauthnProven) {
+    logger.warn('Step-2 WebAuthn assertion-options requested for a webauthn-proven challenge token');
+    res.status(401).json({ error: 'Invalid or expired 2FA challenge/token' });
+    return;
+  }
+
   entry.webauthnNonce = nonce;
 
   let credentialIds: string[] = [];
