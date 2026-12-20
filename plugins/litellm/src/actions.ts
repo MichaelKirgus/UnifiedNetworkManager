@@ -59,7 +59,7 @@ const VERIFY_INTERVAL_MS = 1_000;
 
 /** The /model/info row subset the verify-by-re-read keys off. */
 interface LiteLLMModelInfoRow {
-  model_info?: { id?: string; model_name?: string };
+  model_info?: { id?: string; model_name?: string; blocked?: boolean };
   blocked?: boolean;
 }
 
@@ -67,13 +67,31 @@ interface LiteLLMModelInfoRow {
  * Current `blocked` flag for `vendorRuleId` from a /model/info payload —
  * undefined when the row (or the flag) is absent, so pollUntil keeps probing
  * instead of concluding on garbage.
+ *
+ * Task 4d: tolerate BOTH payload shapes. The brief/mock shape is a bare
+ * top-level array; the LIVE proxy wraps the rows in `{ data: [...] }` and
+ * nests the flag at `model_info.blocked` instead of the row top level. The
+ * flag is read from EITHER location (top-level `blocked` OR
+ * `model_info.blocked` — same locations as monitoring.ts's rowBlocked, task
+ * 4c, duplicated here per the hands-off constraint; do NOT import it).
+ * Anything else degrades to undefined — never collapse absent to `false`,
+ * or an unparseable payload would read as a confirmed unblock.
  */
 function blockedFlagOf(rows: unknown, vendorRuleId: string): boolean | undefined {
-  if (!Array.isArray(rows)) return undefined;
-  for (const row of rows) {
+  let list: unknown[];
+  if (Array.isArray(rows)) {
+    list = rows;
+  } else if (rows !== null && typeof rows === 'object' && Array.isArray((rows as { data?: unknown }).data)) {
+    list = (rows as { data: unknown[] }).data;
+  } else {
+    return undefined;
+  }
+  for (const row of list) {
     const r = row as LiteLLMModelInfoRow;
     if (r?.model_info?.id === vendorRuleId) {
-      return typeof r.blocked === 'boolean' ? r.blocked : undefined;
+      if (typeof r.blocked === 'boolean') return r.blocked;
+      if (typeof r.model_info?.blocked === 'boolean') return r.model_info.blocked;
+      return undefined;
     }
   }
   return undefined;

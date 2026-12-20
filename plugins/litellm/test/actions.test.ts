@@ -145,6 +145,111 @@ describe('llm.deployment.toggle', () => {
     expect(result.verified).toBe(false);
     expect(result.details).toMatchObject({ reason: expect.stringContaining('re-read mismatch') });
   }, 15_000); // pollUntil's 5×1s budget ≈ 5s — jest's 5s default would flake.
+
+  // -------------------------------------------------------------------------
+  // Task 4d — the LIVE proxy's /model/info shape: rows wrapped in
+  // {data:[...]} with the blocked flag nested at model_info.blocked (never
+  // at the row top level). Stub-client injection pattern (the action's
+  // client is injected — no HTTP server, no mock-litellm.js change): the
+  // stub flips its own state on post, so the verify-by-re-read poll
+  // observes a real transition. Convergence tests stay fast (pollUntil
+  // probes before sleeping, so they converge on probe 1); only the
+  // non-converging pin pays the 5s budget — same mechanism as the
+  // non-flipping test above.
+  // -------------------------------------------------------------------------
+
+  /** Live-shape stub: {data:[row]} wrapper, blocked flag ONLY under model_info. */
+  function liveShapeStub(initialBlocked: boolean, depId = 'dep-live') {
+    const state = { blocked: initialBlocked };
+    const client: LiteLLMActionClient = {
+      async getJson<T>(): Promise<T> {
+        return {
+          data: [
+            {
+              model_name: 'live-demo-model',
+              litellm_params: { api_base: 'http://live-backend.local:8080/v1', model: 'live-demo-model' },
+              model_info: { id: depId, model_name: 'live-demo-model', blocked: state.blocked },
+            },
+          ],
+        } as T;
+      },
+      async postJson<T>(path: string): Promise<T> {
+        if (path === '/model/block') state.blocked = true;
+        else if (path === '/model/unblock') state.blocked = false;
+        return { message: 'success' } as T;
+      },
+    };
+    return { client, state };
+  }
+
+  it('live shape: block converges verified:true ({data:[...]} wrapper + nested model_info.blocked)', async () => {
+    const { client } = liveShapeStub(false);
+    const action = litellmActions.getAction(INTENT_LLM_DEPLOYMENT_TOGGLE)!;
+
+    const result = await action.execute(ctxFor(client), { vendorRuleId: 'dep-live', enabled: false });
+
+    expect(result.success).toBe(true);
+    expect(result.applied).toBe(true);
+    expect(result.verified).toBe(true);
+    // previousState comes from the best-effort PRE-read — the live shape
+    // must feed BOTH blockedFlagOf call sites, not just the verify poll.
+    expect(result.details).toMatchObject({ modelId: 'dep-live', previousState: false, newState: true });
+  });
+
+  it('live shape: unblock converges verified:true from a seeded blocked state', async () => {
+    const { client } = liveShapeStub(true);
+    const action = litellmActions.getAction(INTENT_LLM_DEPLOYMENT_TOGGLE)!;
+
+    const result = await action.execute(ctxFor(client), { vendorRuleId: 'dep-live', enabled: true });
+
+    expect(result.success).toBe(true);
+    expect(result.verified).toBe(true);
+    expect(result.details).toMatchObject({ previousState: true, newState: false });
+  });
+
+  it('reads a nested model_info.blocked regardless of the wrapper (bare array too)', async () => {
+    // BARE top-level array (brief/mock wrapper shape) BUT the flag lives
+    // ONLY under model_info — the dual-read must not depend on the wrapper.
+    let blocked = false;
+    const client: LiteLLMActionClient = {
+      async getJson<T>(): Promise<T> {
+        return [{ model_name: 'live-demo-model', model_info: { id: 'dep-live', blocked } }] as T;
+      },
+      async postJson<T>(path: string): Promise<T> {
+        if (path === '/model/block') blocked = true;
+        else if (path === '/model/unblock') blocked = false;
+        return { message: 'success' } as T;
+      },
+    };
+    const action = litellmActions.getAction(INTENT_LLM_DEPLOYMENT_TOGGLE)!;
+
+    const result = await action.execute(ctxFor(client), { vendorRuleId: 'dep-live', enabled: false });
+
+    expect(result.verified).toBe(true);
+    expect(result.details).toMatchObject({ previousState: false, newState: true });
+  });
+
+  it('absent flag stays undefined: a live-shape row with NO blocked flag never verifies', async () => {
+    // Contract pin: undefined means "flag absent" so pollUntil keeps
+    // probing — the fix must NEVER collapse absent to false, or an
+    // unparseable payload would read as a confirmed unblock.
+    const client: LiteLLMActionClient = {
+      async getJson<T>(): Promise<T> {
+        return { data: [{ model_info: { id: 'dep-live' } }] } as T; // no blocked anywhere
+      },
+      async postJson<T>(): Promise<T> {
+        return { message: 'success' } as T;
+      },
+    };
+    const action = litellmActions.getAction(INTENT_LLM_DEPLOYMENT_TOGGLE)!;
+
+    const result = await action.execute(ctxFor(client), { vendorRuleId: 'dep-live', enabled: false });
+
+    expect(result.success).toBe(true);
+    expect(result.applied).toBe(true);
+    expect(result.verified).toBe(false);
+    expect(result.details).toMatchObject({ reason: expect.stringContaining('re-read mismatch') });
+  }, 15_000); // pays pollUntil's 5×1s budget — jest's 5s default would flake.
 });
 
 describe('llm.test_connection', () => {
