@@ -25,6 +25,7 @@ import DocumentedNetworkImportPage from './pages/DocumentedNetworkImportPage';
 import Tunnels from './pages/Tunnels';
 import Services from './pages/Services';
 import Mail from './pages/Mail';
+import Llm from './pages/Llm';
 import Firewall from './pages/Firewall';
 import FirewallEvents from './pages/FirewallEvents';
 import Certificates from './pages/Certificates';
@@ -94,6 +95,9 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/services', permission: 'services:read' },
   // Cross-device mail inventory — domains, mailboxes and aliases (mailcow).
   { path: '/mail', permission: 'mail:read' },
+  // Cross-device LLM gateway inventory (LiteLLM). Phase-1 read gate is
+  // devices:read; phase 2 moves this to a dedicated llm:read.
+  { path: '/llm', permission: 'devices:read' },
   { path: '/firewall', permission: 'firewall:read' },
   // Firewall event log (blocked/allowed traffic) — same read perm as the rules page.
   { path: '/firewall-events', permission: 'firewall:read' },
@@ -226,6 +230,8 @@ export default function App() {
       {/* Cross-device service inventory (OPNsense rc, TrueNAS middleware, Linux inits). */}
       <Route path="/services" element={<Page permission="services:read"><Services /></Page>} />
       <Route path="/mail" element={<Page permission="mail:read"><Mail /></Page>} />
+      {/* Cross-device LLM gateway inventory (LiteLLM) — proxy health, deployments, keys, model groups. */}
+      <Route path="/llm" element={<Page permission="devices:read"><Llm /></Page>} />
       <Route path="/firewall" element={<Page permission="firewall:read"><Firewall /></Page>} />
       {/* Firewall event log — which traffic is allowed and which is blocked. */}
       <Route path="/firewall-events" element={<Page permission="firewall:read"><FirewallEvents /></Page>} />
