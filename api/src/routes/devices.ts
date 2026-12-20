@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {db, Device, Plugin, Telemetry, dbTelemetry} from '../db';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
 import { allowedDeviceIds, invalidateDeviceAccessCache } from '../deviceAccess';
-import { cachedResponse, devicesListCache, scopeKey, settingTtlMs } from '../responseCache';
+import { cachedResponse, devicesListCache, devicesListCacheBust, scopeKey, settingTtlMs } from '../responseCache';
 import { mintConsoleTicket } from '../consoleTickets';
 import { DeviceConsoleError, resolveConsoleTarget } from '../deviceConsole';
 import { asc, eq, and, desc, inArray } from 'drizzle-orm';
@@ -48,6 +48,12 @@ import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
 import { forceRefreshDevices } from '../workers/telemetry';
 
 const router = Router();
+
+// Any device write (create/edit/delete/clone/bulk/IPs/plugins/refresh/…) busts
+// the GET /devices response cache, so the UI's invalidate-refetch after a
+// mutation lands on fresh data instead of a ≤TTL-old entry (2026-12-19 fix).
+// Pinned by routes/devices.cacheBust.test.ts — keep this BEFORE any route.
+router.use(devicesListCacheBust);
 
 // readStringArray / parseStringArrayField come from utils/stringArrays (shared).
 

@@ -331,10 +331,10 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     unit: 'sec',
     min: 0,
     max: 3600,
-    default: 5,
+    default: 45,
     envVar: 'DEVICES_LIST_CACHE_TTL_SEC',
     help:
-      'How long identical GET /devices responses (same caller scope + vendor/site filters) are served from the in-process cache. The Devices page polls every 30 s, so this mainly saves repeated identical queries when several viewers or tabs are open; data is at most this old. 0 = query every request.',
+      'How long identical GET /devices responses (same caller scope + vendor/site filters) are served from the in-process cache. The Devices page polls every 30 s, so the default exceeds one poll interval: repeated polls hit the cache instead of re-querying. Device writes (create/edit/delete/clone/bulk/IPs/plugins/refresh) invalidate the cache immediately, so edits show up without waiting for the TTL — only background changes (telemetry, firmware/serial inventories) can lag by up to this long. 0 = query every request.',
   },
   {
     key: 'logsQueryCacheTtlSec',
