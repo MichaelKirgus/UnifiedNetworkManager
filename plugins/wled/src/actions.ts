@@ -9,7 +9,7 @@
  * firmware; we verify by polling /json/info until it reports the target version.
  */
 
-import { ActionResult, ActionDescriptor, createRegistry, compareVersions, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, webFetchViaApi } from '@unm/plugin-sdk';
 import { WledClientOptions, getCfg, get, getInfo, postJson, postMultipart } from './client';
 
 /** Hard cap for a firmware image (WLED bins are ~1–2 MB; 20 MB is generous). */
@@ -161,6 +161,13 @@ const firmwareRevertAction: ActionDescriptor<WledActionContext> = {
   },
 };
 
+/** Lazily-built shared UNM file-repo client (the SDK's ONE implementation). */
+let repoClient: FileRepoClient | null = null;
+function fileRepo(): FileRepoClient {
+  if (!repoClient) repoClient = createFileRepoClient();
+  return repoClient;
+}
+
 /**
  * Backs up the full configuration — GET /json/cfg is PIN-free for READS
  * (source-verified: WLED's JSON handler only gates POSTs behind the settings
@@ -173,25 +180,68 @@ const configBackupAction: ActionDescriptor<WledActionContext> = {
   id: 'wled.config.backup',
   label: 'Back up configuration',
   description:
-    "Reads the controller's FULL configuration (GET /json/cfg — PIN-free) and returns it as base64 in the step result (details.backupBase64 + sizeBytes). Run before risky operations or on a schedule; restore by uploading the decoded JSON as cfg.json through WLED's own web editor. Note: WiFi passwords are excluded — WLED keeps them in wsec.json, which it never serves over HTTP.",
+    "Reads the controller's FULL configuration (GET /json/cfg — PIN-free) and stores it in UNM's central file repository — optionally on a specific file-repo instance (providerId); the step result carries repoFileId + repoProviderId + sizeBytes + fileName. With no explicit selection the default instance resolves; if the store fails the bytes fall back to base64 in the step result (details.backupBase64). Run before risky operations or on a schedule; restore by uploading the decoded JSON as cfg.json through WLED's own web editor. Note: WiFi passwords are excluded — WLED keeps them in wsec.json, which it never serves over HTTP.",
   module: 'Config',
   riskLevel: 'read' as const,
   deviceCount: 1 as const,
   timeoutMs: 30_000,
-  inputSchema: {},
-  async execute(ctx: WledActionContext): Promise<ActionResult> {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+  },
+  async execute(ctx: WledActionContext, input: Record<string, unknown>): Promise<ActionResult> {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
     const res = await getCfg(ctx.client);
     if (!res.ok || !res.data || typeof res.data === 'string') {
       return { success: false, details: { error: `Config read failed (${res.error ?? 'no response'})` } };
     }
     const json = JSON.stringify(res.data);
+    const data = Buffer.from(json, 'utf8');
+    // Store the backup in UNM's central file repository so it is downloadable /
+    // archivable from the Files page — no more base64 blobs buried in step results.
+    // Named with the shared SDK convention (<device>__config-backup-<UTC-ts>.json).
+    const fileName = configBackupFileName({ host: ctx.client.address, ext: 'json' });
+    let repoFileId: string | null = null;
+    let repoProviderId: string | null = null;
+    try {
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId }, 120_000);
+      repoFileId = entry.id;
+      repoProviderId = entry.providerId ?? null;
+      void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.client.address} (/json/cfg)` }).catch(() => undefined);
+    } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      // The repo is a convenience — a failed store must not fail the backup itself.
+      return {
+        success: true,
+        applied: false,
+        verified: true,
+        details: {
+          sizeBytes: data.length,
+          fileName,
+          warning: `Backup read but could NOT be stored in the UNM file repository: ${e instanceof Error ? e.message : String(e)}`,
+          // Fallback so the bytes are still available (legacy contract).
+          backupBase64: data.toString('base64'),
+          note: 'Full /json/cfg snapshot (WiFi passwords excluded — WLED keeps them in wsec.json).',
+        },
+      };
+    }
     return {
       success: true,
       applied: false,
       verified: true,
       details: {
-        backupBase64: Buffer.from(json, 'utf8').toString('base64'),
-        sizeBytes: Buffer.byteLength(json),
+        sizeBytes: data.length,
+        fileName,
+        // Reference the stored backup by repo id — download it from the Files page.
+        repoFileId,
+        // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
+        repoProviderId,
         note: 'Full /json/cfg snapshot (WiFi passwords excluded — WLED keeps them in wsec.json).',
       },
     };

@@ -307,15 +307,16 @@ api-local volume).
   is `string | null`, null = api-local volume).
 
 **An explicit selection must never degrade to success-with-warning.** The
-seven vendor plugins' config-backup actions encode this — five are
+eight vendor plugins' config-backup actions encode this — five are
 `config.backup.download` (opnsense, e.g.
 `plugins/opnsense/src/actions/configBackup.ts`; ix-truenas, lancom-lcos,
-lancom-lx, mikrotik-routeros) and two carry vendor-specific ids:
-`shelly.config.backup` (`plugins/shelly/src/actions.ts`) and
-`swos.backup.download` (`plugins/mikrotik-swos/src/actions/registry.ts`).
+lancom-lx, mikrotik-routeros) and three carry vendor-specific ids:
+`wled.config.backup` (`plugins/wled/src/actions.ts`), `shelly.config.backup`
+(`plugins/shelly/src/actions.ts`) and `swos.backup.download`
+(`plugins/mikrotik-swos/src/actions/registry.ts`).
 When the upload fails WITH an explicit `providerId`, return
 `{ success: false, error: 'Could not store the backup in file-repo instance "<id>": …' }`.
-With no selection the repo is a convenience — six of the seven keep today's
+With no selection the repo is a convenience — seven of the eight keep today's
 behavior on a failed store (success + a `warning` in `details` + the
 `backupBase64` fallback so the bytes are still available). **Exception:**
 shelly returns `success: false` with a detailed error and NO base64 fallback,
