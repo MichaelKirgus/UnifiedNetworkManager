@@ -27,6 +27,61 @@ export function b64uToBytes(b64u?: string): Uint8Array | undefined {
   return bytes;
 }
 
+/**
+ * Binary → base64url string (no padding). Returns '' for null/undefined/empty.
+ * Chunks the latin1 conversion so large credentials don't blow the argument limit.
+ */
+export function bytesToB64u(bytes: ArrayBuffer | null | undefined): string {
+  if (!bytes || bytes.byteLength === 0) return '';
+  const u8 = new Uint8Array(bytes);
+  let bin = '';
+  for (let i = 0; i < u8.length; i += 0x8000) {
+    bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Native assertion credential → SimpleWebAuthn JSON payload. The native
+ * object's binary fields are ArrayBuffers; JSON.stringify mangles them to
+ * {}, so they must be base64url-encoded first (bug F1).
+ */
+export function toAuthenticationResponseJSON(credential: PublicKeyCredential): Record<string, unknown> {
+  const resp = credential.response as AuthenticatorAssertionResponse;
+  const userHandle = bytesToB64u(resp.userHandle ?? null);
+  return {
+    id: credential.id,
+    rawId: bytesToB64u(credential.rawId),
+    type: credential.type,
+    clientExtensionResults: credential.getClientExtensionResults(),
+    response: {
+      clientDataJSON: bytesToB64u(resp.clientDataJSON),
+      authenticatorData: bytesToB64u(resp.authenticatorData),
+      signature: bytesToB64u(resp.signature),
+      ...(userHandle ? { userHandle } : {}),
+    },
+  };
+}
+
+/**
+ * Native attestation credential → SimpleWebAuthn JSON payload (see
+ * toAuthenticationResponseJSON for why conversion is mandatory).
+ */
+export function toRegistrationResponseJSON(credential: PublicKeyCredential): Record<string, unknown> {
+  const resp = credential.response as AuthenticatorAttestationResponse;
+  return {
+    id: credential.id,
+    rawId: bytesToB64u(credential.rawId),
+    type: credential.type,
+    clientExtensionResults: credential.getClientExtensionResults(),
+    response: {
+      attestationObject: bytesToB64u(resp.attestationObject),
+      clientDataJSON: bytesToB64u(resp.clientDataJSON),
+      ...(typeof resp.getTransports === 'function' ? { transports: resp.getTransports() } : {}),
+    },
+  };
+}
+
 /** Registration options JSON → browser-ready PublicKeyCredentialCreationOptions. */
 export function toCreationOptions(options: unknown): PublicKeyCredentialCreationOptions {
   const o = options as Record<string, any>;

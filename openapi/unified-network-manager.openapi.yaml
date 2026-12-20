@@ -236,6 +236,11 @@ paths:
                     enum: [password, oauth2, ldap, saml]
                   # True when the active provider supports passkey (WebAuthn) step-2.
                   supportsPasskey: { type: boolean }
+                  # True when usernameless passkey PRIMARY login is offered:
+                  # the `passkeyLoginEnabled` setting is on AND the active
+                  # provider is the basic-auth provider (same condition as
+                  # supportsPasskey).
+                  passkeyLogin: { type: boolean }
                   # Instance display name (global `instanceName` setting) for the window title.
                   instanceName: { type: string }
         '503':
@@ -348,7 +353,11 @@ paths:
         Step 2b of passkey sign-in. Verifies the browser's assertion against
         one of the user's enrolled credentials (nonce must match the one bound
         in /auth/webauthn/assertion-options) and mints the session JWT — same
-        response shape as /auth/2fa/verify, with amr ['pwd','webauthn'].
+        response shape as /auth/2fa/verify, with amr ['pwd','webauthn']. The
+        credential policy is enforced before minting: when the policy does not
+        accept 'webauthn' as a step-2 method (e.g. TOTP-only), the attempt is
+        rejected with 403 `second_factor_policy_violation` (the challenge is
+        already consumed — retry the login from the start).
       security: []
       requestBody:
         required: true
@@ -371,6 +380,92 @@ paths:
                 $ref: '#/components/schemas/LoginSessionResponse'
         '401':
           description: Invalid/expired challenge, nonce mismatch, or assertion rejected
+        '403':
+          description: >-
+            Credential policy requires a different second factor
+            (`second_factor_policy_violation`) — e.g. a TOTP-only policy
+            completed via the passkey step-2 path.
+
+  # --- Usernameless passkey primary login (passkeyLoginEnabled setting) -----
+
+  /auth/passkey/login/options:
+    post:
+      tags: [Authentication]
+      summary: Fetch usernameless passkey login options
+      description: >-
+        Step 1 of passkey-primary sign-in. The API generates a fresh nonce,
+        arms the provider's burn-on-attempt nonce store with it, and builds
+        discovery (usernameless) assertion options with the WebAuthn challenge
+        pinned to that nonce. Responds 403 `passkey_login_disabled` when the
+        `passkeyLoginEnabled` setting is off (server-side guard — Review Focus
+        #4). Public route; rate-limited with the other /auth endpoints.
+      security: []
+      responses:
+        '200':
+          description: Discovery assertion options + nonce
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebauthnAssertionOptionsResponse'
+        '403':
+          description: Passkey login is not enabled (error code `passkey_login_disabled`)
+        '429':
+          description: Too many login attempts
+        '503':
+          description: No identity provider available
+
+  /auth/passkey/login/verify:
+    post:
+      tags: [Authentication]
+      summary: Complete passkey-primary login using a usernameless assertion
+      description: >-
+        Step 2 of passkey-primary sign-in. The provider burns the nonce FIRST,
+        proves the assertion (generic 401s on every failure path — no
+        enumeration), and the API decides the post-assertion outcome from the
+        user's credential policy: a session (LoginSessionResponse — same shape
+        as /auth/2fa/verify), a TOTP step ({ challengeToken, twoFactorRequired }
+        — shape-identical to /auth/login's 2FA arm), or 403 `no_2fa_enrolled`.
+        Deliberately does NOT check password expiry (design D7): an expired
+        password must not lock a user out of the passkey path.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [response, nonce]
+              properties:
+                # PublicKeyCredentialAuthenticationResponse from the browser.
+                response: { type: object }
+                nonce: { type: string }
+      responses:
+        '200':
+          description: Session minted, or TOTP step required (policy decision)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LoginSessionResponse'
+                  - type: object
+                    required: [challengeToken, twoFactorRequired]
+                    properties:
+                      challengeToken: { type: string }
+                      twoFactorRequired: { type: boolean }
+        '400':
+          description: Malformed request body
+        '401':
+          description: Assertion rejected (generic — no enumeration), or the user no longer exists
+        '403':
+          description: >-
+            Passkey login is not enabled (`passkey_login_disabled`), the
+            account is disabled (`user_disabled`), it is service-only without
+            interactive login (`no_interactive_login`), or no enrolled second
+            factor satisfies the credential policy (`no_2fa_enrolled`).
+        '429':
+          description: Too many login attempts
+        '503':
+          description: No identity provider available
 
   # --- In-session two-factor re-validation ---------------------------------
   # A session whose 2FA `amr` has expired is rejected by require2FA-gated

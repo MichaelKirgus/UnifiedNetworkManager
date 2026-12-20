@@ -465,6 +465,7 @@ export function internalRouter() {
       res.json(
         rows.map((c) => ({
           id: c.id,
+          userId: c.userId,
           credentialId: c.credentialId,
           publicKey: c.publicKey,
           counter: Number(c.counter ?? 0),
@@ -473,6 +474,35 @@ export function internalRouter() {
       );
     } catch (error) {
       console.error('Error listing webauthn credentials:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // GET /plugin/webauthn/credential/:credentialId - resolve ONE passkey by its
+  // credentialId (usernameless login: the browser assertion carries only the
+  // credentialId, so the plugin must find the owning user BEFORE it knows who
+  // is logging in). credentialId is UNIQUE (schema.ts), so this is a
+  // single-row findFirst. 404 when unknown — callers must treat that as a
+  // normal outcome (generic 401, no user enumeration).
+  router.get('/plugin/webauthn/credential/:credentialId', pluginAuth, async (req: Request, res: Response) => {
+    const credentialId = String(req.params.credentialId ?? '');
+    try {
+      const row = await db.query.webauthnCredentials.findFirst({
+        where: eq(schema.webauthnCredentials.credentialId, credentialId),
+      });
+      if (!row) {
+        return res.status(404).json({ error: 'Credential not found' });
+      }
+      res.json({
+        id: row.id,
+        userId: row.userId,
+        credentialId: row.credentialId,
+        publicKey: row.publicKey,
+        counter: Number(row.counter ?? 0),
+        transports: row.transports ? JSON.parse(row.transports) : null,
+      });
+    } catch (error) {
+      console.error('Error looking up webauthn credential:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   });
