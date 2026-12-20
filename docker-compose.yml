@@ -991,7 +991,7 @@ services:
       - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
       - UNM_API_URL=http://api:3000/v1
       - UNM_TLS=${UNM_TLS:-}
-      - PLUGIN_API_KEY=${PLUG…key}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     healthcheck:
       test:
         - CMD-SHELL

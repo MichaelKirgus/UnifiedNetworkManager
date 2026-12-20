@@ -1788,7 +1788,7 @@ services:
       # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
       # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
       - UNM_TLS=${UNM_TLS:-}
-      - PLUGIN_API_KEY=${PLUG…key}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     # Liveness check against the SDK's dedicated plain-HTTP health listener on
     # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
     # so no client cert is needed. A dead process fails this; a broken TLS swap
