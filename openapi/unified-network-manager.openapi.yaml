@@ -5389,8 +5389,10 @@ paths:
         only portable sections are accepted — liveInventory & co. are rejected with 400.
         Optional `secretsPassphrase` unlocks the passphrase-encrypted `secrets`
         section (RADIUS failover slaves need the NAS shared secrets); optional
-        `caRootPem` is adopted into the receiver's radiusTrustedCaPem setting when
-        the archive carries the `radius` section.
+        `caChainPem` (public root + intermediate certs) is adopted into the
+        receiver's radiusTrustedCaPem setting when the archive carries the
+        `radius` section. The legacy `caRootPem` field (root only) is still
+        accepted for backward compatibility with older senders.
       requestBody:
         required: true
         content:
@@ -5404,7 +5406,8 @@ paths:
                   type: object
                   additionalProperties:
                     $ref: '#/components/schemas/BackupSectionData'
-                caRootPem: { type: string, description: Public CA root PEM (RADIUS failover trust anchor) }
+                caChainPem: { type: string, description: Public CA chain PEM — root + intermediate concatenated (RADIUS failover trust chain; client certs chain THROUGH the intermediate) }
+                caRootPem: { type: string, description: "DEPRECATED — use caChainPem. Public CA root PEM only (RADIUS failover trust anchor); accepted from older senders" }
                 secretsPassphrase: { type: string, description: Passphrase for the secrets envelope — required when data contains a `secrets` section }
       responses:
         '200':
@@ -5430,8 +5433,11 @@ paths:
       summary: Portable export for pull-mode peers
       description: >-
         Requires permission `instance:backup`. Returns the portable sections of
-        this instance as `{ manifest, data }` (liveInventory is never included).
-        Peers in pull mode fetch this and merge it locally.
+        this instance as `{ manifest, data }` (liveInventory is never included),
+        plus `caChainPem` (public root + intermediate certs) when the export
+        carries the `radius` section — pull-mode slaves adopt it into their
+        radiusTrustedCaPem setting. Peers in pull mode fetch this and merge it
+        locally.
       parameters:
         - name: sections
           in: query
@@ -5452,6 +5458,8 @@ paths:
                     type: object
                     additionalProperties:
                       $ref: '#/components/schemas/BackupSectionData'
+                  caChainPem: { type: string, description: Public CA chain PEM — root + intermediate concatenated (RADIUS failover trust chain), present when the export includes the `radius` section }
+                  caRootPem: { type: string, description: "DEPRECATED — use caChainPem. Present only from older senders" }
         '401':
           description: Authentication required (requires instance:backup)
 
