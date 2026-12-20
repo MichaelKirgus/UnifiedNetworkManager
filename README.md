@@ -118,6 +118,7 @@ before you can use anything else. There is no skip — once the wizard completes
 | [docs/POSTGRES-STALL-RESILIENCE.md](docs/POSTGRES-STALL-RESILIENCE.md) | Postgres-stall resilience — L1–L5 guard layers, tunable settings and multi-replica analysis |
 | [docs/TELEMETRY-DB-SPLIT.md](docs/TELEMETRY-DB-SPLIT.md) | Telemetry DB split (tier-2 instance) — runbook: what moved, how to enable and roll it back, and the invariants the code enforces |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Repository layout, hot-reload dev setup, build workflow and key API environment variables |
+| [docs/DESIGN-LANGUAGE.md](docs/DESIGN-LANGUAGE.md) | The webapp design contract — one style per control type: theme tokens, canonical control classes, and the reference implementation |
 
 ## Security model
 
