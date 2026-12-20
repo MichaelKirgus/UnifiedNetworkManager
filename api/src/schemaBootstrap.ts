@@ -176,6 +176,17 @@ export async function ensureSchemaBootstrapped(): Promise<void> {
     // Existing deployment: apply additive changes automatically — new tables/columns/indexes
     // from this image's schema.ts land here on first boot after a tag change. Additive-only and
     // non-fatal by design; see src/schemaSync.ts for the mechanics and safety properties.
+    //
+    // DELIBERATELY UNFILTERED: this pass syncs every drizzle-declared table, tier-2 ones
+    // included (telemetry, security_events, host_states, …). In split mode those land on the
+    // core instance as empty mirror shells by design — the core boot path still ALTERs
+    // `telemetry` (src/db.ts initDbSteps) and the partitioner renames `security_events`, so
+    // excluding them here would break boot and the documented single-instance rollback. (The
+    // raw flow tier is not drizzle-declared; its core shells come from FLOW_TIER_DDL in
+    // src/db.ts initDbSteps.) The webapp badges the shells with a "Tier-2" chip instead
+    // (webapp/src/pages/workersPgTier2.ts). Do not "fix" this into a filter without
+    // re-checking those two callers. Design:
+    // docs/superpowers/specs/2026-12-20-postgres-tier2-visibility-design.md.
     try {
       const summary = await withAdvisoryLock(pool, ADVISORY_LOCK_KEY, () => applyAdditiveSchema(pool));
       if (summary.createdTables.length === 0 && summary.addedColumns.length === 0 && summary.ensuredIndexes === 0) {

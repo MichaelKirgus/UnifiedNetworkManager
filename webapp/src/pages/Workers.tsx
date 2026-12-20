@@ -1,9 +1,11 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useMemo, useState } from 'react';
+import clsx from 'clsx';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
 import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { api, PostgresTableStat, SystemEvent, WorkerRuntime } from '../api/client';
+import { tier2MirrorNames } from './workersPgTier2';
 import { formatMs } from '../components/formatMetric';
 import { useTimeFormat } from '../utils/time';
 import { can } from '../auth/permissions';
@@ -138,6 +140,9 @@ export default function Workers() {
   // event trail, tuning form and database health. All tabs share the same
   // status/settings queries, so switching never re-fetches.
   const [tab, setTab] = useState<'workers' | 'events' | 'settings' | 'postgres'>('workers');
+  // Postgres tab pool selection — 'tier2' is only meaningful when the API ships
+  // status.postgres.telemetry (split mode); the toggle hides itself otherwise.
+  const [pgPool, setPgPool] = useState<'core' | 'tier2'>('core');
 
   const workerColumns: DataTableColumn<WorkerRuntime>[] = [
     {
@@ -255,7 +260,24 @@ export default function Workers() {
   ];
 
   const tableColumns: DataTableColumn<PostgresTableStat>[] = [
-    { header: 'Table', key: 'name', width: 240, render: (row) => <span className="font-mono text-sm">{row.name}</span> },
+    {
+      header: 'Table',
+      key: 'name',
+      width: 240,
+      render: (row) => (
+        <span className="inline-flex items-center gap-1.5">
+          <span className="font-mono text-sm">{row.name}</span>
+          {pgPool === 'core' && mirrorNames.has(row.name) && (
+            <span
+              title="Empty on core — data lives on the Tier-2 instance"
+              className="rounded bg-info px-1.5 py-0.5 text-[11px] font-medium text-info-fg"
+            >
+              Tier-2
+            </span>
+          )}
+        </span>
+      ),
+    },
     {
       // Partition status — count + PARTITION BY key for partitioned parents.
       header: 'Partitioned',
@@ -324,7 +346,18 @@ export default function Workers() {
   }
 
   const pg = status?.postgres;
-  const connPct = pg && pg.maxConnections > 0 ? Math.min(100, Math.round((pg.connectionsTotal / pg.maxConnections) * 100)) : 0;
+  // Selected pool for the Postgres tab. 'tier2' falls back to core when the API
+  // ships no tier-2 snapshot (single-instance mode, or a rollback mid-session),
+  // so the tab can never render an empty view.
+  const pgView = pg && pgPool === 'tier2' && pg.telemetry ? pg.telemetry : pg;
+  const hasTier2 = !!pg?.telemetry;
+  const connPct = pgView && pgView.maxConnections > 0 ? Math.min(100, Math.round((pgView.connectionsTotal / pgView.maxConnections) * 100)) : 0;
+  // Core tables that are empty shells whose real data lives on tier-2 — the
+  // "Tier-2" chip targets (core view only).
+  const mirrorNames = useMemo(
+    () => (pg ? tier2MirrorNames(pg.tables, pg.telemetry?.tables) : new Set<string>()),
+    [pg?.tables, pg?.telemetry],
+  );
 
   return (
     <Layout
@@ -536,26 +569,49 @@ export default function Workers() {
         )}
 
         {/* Postgres tab — database health + table sizes. */}
-        {tab === 'postgres' && (pg ? (
+        {tab === 'postgres' && (pgView ? (
           <section className="rounded-md border border-border bg-card shadow-sm">
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
               <Database className="h-4 w-4 text-muted-foreground" />
               <h2 className="text-sm font-semibold text-foreground">Postgres</h2>
-              <span className="ml-auto max-w-md truncate font-mono text-xs text-faint" title={pg.version}>
-                {pg.version}
+              {hasTier2 && (
+                <div
+                  role="tablist"
+                  aria-label="Postgres pool"
+                  className="flex items-center gap-0.5 rounded-md border border-border bg-muted/40 p-0.5"
+                >
+                  {([['core', 'Core'], ['tier2', 'Tier-2']] as const).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={pgPool === id}
+                      onClick={() => setPgPool(id)}
+                      className={clsx(
+                        'rounded px-2 py-0.5 text-xs font-medium',
+                        pgPool === id ? 'bg-card text-foreground shadow-sm' : 'text-secondary hover:text-foreground',
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span className="ml-auto max-w-md truncate font-mono text-xs text-faint" title={pgView.version}>
+                {pgView.version}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-3 p-4 md:grid-cols-4">
-              <Stat label="Database" value={pg.databaseName} sub={pg.databaseSizePretty ? `total ${pg.databaseSizePretty}` : undefined} />
+              <Stat label="Database" value={pgView.databaseName} sub={pgView.databaseSizePretty ? `total ${pgView.databaseSizePretty}` : undefined} />
               <Stat
                 label="Connections"
-                value={`${pg.connectionsTotal} / ${pg.maxConnections}`}
-                sub={`${pg.connectionsActive} active · ${pg.connectionsIdle} idle`}
+                value={`${pgView.connectionsTotal} / ${pgView.maxConnections}`}
+                sub={`${pgView.connectionsActive} active · ${pgView.connectionsIdle} idle`}
               />
               <Stat
                 label="Cache Hit Ratio"
-                value={`${(pg.cacheHitRatio * 100).toFixed(2)}%`}
-                sub={pg.cacheHitRatio > 0.95 ? 'Healthy' : pg.cacheHitRatio > 0.90 ? 'Warning' : 'Critical'}
+                value={`${(pgView.cacheHitRatio * 100).toFixed(2)}%`}
+                sub={pgView.cacheHitRatio > 0.95 ? 'Healthy' : pgView.cacheHitRatio > 0.90 ? 'Warning' : 'Critical'}
               />
               <div className="col-span-2">
                 <div className="mb-1 flex items-center justify-between text-xs text-muted-foreground">
@@ -572,14 +628,14 @@ export default function Workers() {
             </div>
             
             {/* Wait Events Summary */}
-            {pg.waitEvents && pg.waitEvents.length > 0 && (
+            {pgView.waitEvents && pgView.waitEvents.length > 0 && (
               <div className="border-t border-border px-4 py-3">
                 <div className="mb-2 flex items-center gap-2">
                   <Clock className="h-4 w-4 text-muted-foreground" />
                   <h3 className="text-sm font-semibold text-foreground">Wait Events</h3>
                 </div>
                 <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-                  {pg.waitEvents.slice(0, 4).map((we, idx) => (
+                  {pgView.waitEvents.slice(0, 4).map((we, idx) => (
                     <div key={idx} className="rounded border border-border bg-muted/30 px-3 py-2">
                       <div className="text-xs font-medium text-muted-foreground">{we.waitType}</div>
                       <div className="text-sm font-semibold text-foreground">{we.count}</div>
@@ -591,15 +647,15 @@ export default function Workers() {
             )}
             
             {/* Long-Running Transactions */}
-            {pg.longRunningTransactions && pg.longRunningTransactions.length > 0 && (
+            {pgView.longRunningTransactions && pgView.longRunningTransactions.length > 0 && (
               <div className="border-t border-border px-4 py-3">
                 <div className="mb-2 flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4 text-status-warn" />
                   <h3 className="text-sm font-semibold text-foreground">Long-Running Transactions</h3>
-                  <span className="ml-auto text-xs text-muted-foreground">{pg.longRunningTransactions.length} found</span>
+                  <span className="ml-auto text-xs text-muted-foreground">{pgView.longRunningTransactions.length} found</span>
                 </div>
                 <div className="space-y-2">
-                  {pg.longRunningTransactions.slice(0, 5).map((tx, idx) => (
+                  {pgView.longRunningTransactions.slice(0, 5).map((tx, idx) => (
                     <div key={idx} className="rounded border border-status-warn/30 bg-status-warn/5 px-3 py-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-foreground">PID {tx.pid} · {tx.usename}</span>
@@ -618,14 +674,14 @@ export default function Workers() {
             )}
             
             {/* Table Bloat */}
-            {pg.tableBloat && pg.tableBloat.length > 0 && (
+            {pgView.tableBloat && pgView.tableBloat.length > 0 && (
               <div className="border-t border-border px-4 py-3">
                 <div className="mb-2 flex items-center gap-2">
                   <TrendingUp className="h-4 w-4 text-muted-foreground" />
                   <h3 className="text-sm font-semibold text-foreground">Table Bloat (Dead Tuples)</h3>
                 </div>
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                  {pg.tableBloat.slice(0, 6).map((tb, idx) => (
+                  {pgView.tableBloat.slice(0, 6).map((tb, idx) => (
                     <div key={idx} className="rounded border border-border bg-muted/30 px-3 py-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-foreground">{tb.name}</span>
@@ -649,12 +705,12 @@ export default function Workers() {
             
             <DataTable<PostgresTableStat>
               columns={tableColumns}
-              rows={pg.tables}
+              rows={pgView.tables}
               rowKey={(row) => row.name}
               storageKey="unm:table:pg-tables"
               emptyMessage="No user tables found"
               expandable={{
-                childrenOf: (row) => pg.partitions.filter((p) => p.parent === row.name),
+                childrenOf: (row) => pgView.partitions.filter((p) => p.parent === row.name),
                 renderChild: (child, _parent, ctx) => <PgPartitionRow child={child} ctx={ctx} />,
               }}
             />
