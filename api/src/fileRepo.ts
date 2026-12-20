@@ -212,6 +212,16 @@ export async function addRepoFile(args: {
   // different instance (multi-segment repos); otherwise the default, else local.
   const provider = await resolveFileRepoProvider(args.providerId ?? null);
 
+  // An EXPLICIT provider that resolves to no registered fileRepo plugin is a
+  // hard 400 — never a silent fallback to the local volume: the caller asked
+  // for a specific repo, and quietly storing the bytes elsewhere would misplace
+  // them. An explicit id that IS registered but offline proceeds to the
+  // provider path and fails there with the provider's own error.
+  const explicit = typeof args.providerId === 'string' ? args.providerId.trim() : '';
+  if (explicit && !provider) {
+    throw new FileRepoError(400, `File repo instance "${explicit}" is not registered as a file-repo plugin`);
+  }
+
   let sha256: string;
   let sizeBytes = 0;
   let storagePath: string;

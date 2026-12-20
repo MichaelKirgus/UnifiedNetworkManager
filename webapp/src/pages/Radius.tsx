@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
+import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, Device, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WlanMobileconfigSsid, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
@@ -271,6 +271,158 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
   );
 }
 
+/**
+ * Credential indicator for one SSID group (metadata only — never a secret
+ * value or id). An ABSENT credentialType reads as 'no credential' (Task 6
+ * Minor #2): eap-tls/open groups carry no credentialType key on the wire.
+ */
+function MobileconfigCredentialNote({ ssid }: { ssid: WlanMobileconfigSsid }) {
+  if (ssid.credentialConfigured) {
+    return (
+      <p className="text-xs text-success-fg">
+        Credential bound{ssid.credentialType ? ` (${ssid.credentialType})` : ''}
+      </p>
+    );
+  }
+  if (ssid.type === 'psk' || ssid.type === 'eap-peap') {
+    // No binding-creation UI exists in the webapp — point at the API instead
+    // of a dead link (Task 7 brief §3).
+    return (
+      <p className="text-xs text-warning-fg">
+        <span className="font-medium">Credential needed</span>
+        {' — '}
+        <span>configure a PSK secret via the API (wlanSsidCredentials binding); this UI has no binding editor.</span>
+      </p>
+    );
+  }
+  return <p className="text-xs text-faint">No credential needed.</p>;
+}
+
+/**
+ * SSID-selection dialog for the Apple .mobileconfig enrollment profile.
+ * Discovery is per-device (GET /wlan/mobileconfig-options?deviceId=), generation
+ * is per-cert (POST /ca/wifi-certs/:serial/mobileconfig). Every group the
+ * options route returns is listed — no disabled-SSID filtering (deferred).
+ */
+function WifiMobileconfigDialog({ row, devices, onClose }: { row: WifiClientCert; devices: Device[]; onClose: () => void }) {
+  // The options route is device-gated (the API 400s without a deviceId), so the
+  // dialog picks the SSID source device — defaulting to the first registered one.
+  const [deviceChoice, setDeviceChoice] = useState<string | null>(null);
+  const deviceId = deviceChoice ?? devices[0]?.id ?? '';
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const optionsQuery = useQuery({
+    queryKey: ['wlanMobileconfigOptions', deviceId],
+    queryFn: () => api.wlanMobileconfigOptions(deviceId),
+    enabled: deviceId !== '',
+  });
+  const ssids = optionsQuery.data?.ssids ?? [];
+
+  function toggleSsid(rawName: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(rawName)) next.delete(rawName);
+      else next.add(rawName);
+      return next;
+    });
+  }
+
+  async function generate() {
+    if (selected.size === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const blob = await api.caWifiMobileconfig(row.serial, Array.from(selected));
+      saveBlob(blob, `${row.cn}-wifi.mobileconfig`);
+      onClose();
+    } catch (err) {
+      // Typed errors (400/404/409, body { error, kind }) arrive as ApiError —
+      // surface the message; never fail silently.
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <DialogShell
+      title={`Enrollment profile — ${row.name}`}
+      subtitle={`${row.cn} · Apple .mobileconfig WiFi enrollment`}
+      icon={<Network className="h-4 w-4" />}
+      onClose={onClose}
+      maxWidth="max-w-lg"
+    >
+      <div className="space-y-3">
+        {devices.length > 0 ? (
+          <label className={labelStackedCls}>
+            SSID source device
+            <select
+              value={deviceId}
+              onChange={(e) => { setDeviceChoice(e.target.value); setSelected(new Set()); setError(null); }}
+              className={fieldCls}
+            >
+              {devices.map((d) => (
+                <option key={d.id} value={d.id}>{d.name}</option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="text-xs text-faint">No devices registered — SSID discovery needs at least one device with a WLAN plugin.</p>
+        )}
+
+        {optionsQuery.isLoading && <p className="text-xs text-faint">Discovering SSID groups…</p>}
+        {optionsQuery.isError && (
+          <div className="text-xs text-danger-fg">{(optionsQuery.error as Error).message}</div>
+        )}
+
+        {ssids.length > 0 && (
+          <ul className="space-y-1.5">
+            {ssids.map((s) => (
+              <li key={s.rawName} className="flex items-start gap-2 rounded border border-border px-2.5 py-2">
+                <input
+                  type="checkbox"
+                  aria-label={`Include SSID ${s.rawName}`}
+                  checked={selected.has(s.rawName)}
+                  onChange={() => toggleSsid(s.rawName)}
+                  disabled={busy}
+                  className="mt-0.5"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-xs font-semibold">{s.rawName}</span>
+                    <span className={chipNeutralCls}>{s.type}</span>
+                    <span className={chipNeutralCls}>{s.encryptionType}</span>
+                    {s.hidden && <span className={chipWarningCls}>hidden</span>}
+                  </div>
+                  <MobileconfigCredentialNote ssid={s} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {deviceId !== '' && ssids.length === 0 && !optionsQuery.isLoading && !optionsQuery.isError && (
+          <p className="text-xs text-faint">No SSID groups discovered for this device.</p>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void generate()}
+          disabled={busy || selected.size === 0 || deviceId === ''}
+          className={`w-full justify-center ${btnPrimaryCls}`}
+        >
+          <Download className={`h-3.5 w-3.5 ${busy ? 'animate-pulse' : ''}`} />
+          {busy ? 'Generating…' : `Confirm${selected.size > 0 ? ` & download (${selected.size})` : ''}`}
+        </button>
+
+        {error && <div className="text-xs text-danger-fg">{error}</div>}
+      </div>
+    </DialogShell>
+  );
+}
+
 /** Days until an ISO date (negative when already past). */
 function daysUntil(iso?: string | null): number | null {
   if (!iso) return null;
@@ -360,6 +512,8 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
 
   // Install dialog target (a full table row, or a minimal one right after enrollment).
   const [installRow, setInstallRow] = useState<WifiClientCert | null>(null);
+  // Mobileconfig enrollment dialog target (an issued row).
+  const [mobileconfigRow, setMobileconfigRow] = useState<WifiClientCert | null>(null);
 
   const statusQuery = useQuery({
     queryKey: ['caStatus'],
@@ -705,7 +859,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
           {
             header: 'Actions',
             key: 'actions',
-            width: 96,
+            width: 128,
             sortable: false,
             filterable: false,
             excludeFromExport: true,
@@ -730,6 +884,9 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
                     <div className="flex gap-1">
                       <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className={btnIconCls}>
                         <Download className="h-4 w-4" />
+                      </button>
+                      <button type="button" aria-label={`Enrollment profile for ${row.name}`} onClick={() => setMobileconfigRow(row)} title="Enrollment profile (.mobileconfig) — generate an Apple WiFi enrollment profile embedding this certificate and the selected SSIDs" className={btnIconCls}>
+                        <Network className="h-4 w-4" />
                       </button>
                       <button type="button" aria-label={`Revoke certificate ${row.name}`} onClick={() => void revokeWifi(row)} title="Revoke this certificate" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg">
                         <ShieldOff className="h-4 w-4" />
@@ -951,6 +1108,15 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
 
       {/* Install dialog — platform picker + P12 password. */}
       {installRow && <WifiInstallDialog row={installRow} onClose={() => setInstallRow(null)} />}
+
+      {/* Mobileconfig enrollment dialog — SSID picker + profile download. */}
+      {mobileconfigRow && (
+        <WifiMobileconfigDialog
+          row={mobileconfigRow}
+          devices={devicesQuery.data ?? []}
+          onClose={() => setMobileconfigRow(null)}
+        />
+      )}
 
       {/* Enrollment templates manager (metadata CRUD — not plan-gated). */}
       {templatesOpen && canManage && (
@@ -1203,7 +1369,7 @@ const clientColumn: DataTableColumn<RadiusAuthLogRow> = {
 /**
  * Split a Called-Station-Id into BSSID / SSID parts for the auth-log columns.
  * AP firmware reports it in whatever shape it likes — "BSSID:SSID" (dash or
- * colon), Cisco dot notation (00a0.57a8.1eb1), bare 12-hex, SSID-only, an IP
+ * colon), Cisco dot notation (0212.3456.789a), bare 12-hex, SSID-only, an IP
  * or a hostname. Only a LEADING MAC is split (anchored — no bogus mid-string
  * splits); everything else yields nulls and the NAS column falls back to the
  * raw value, so nothing a NAS reported is ever hidden. The BSSID comes back
@@ -1974,10 +2140,10 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         </label>
         <label className={labelStackedCls}>
           BSSID / radio MAC (optional)
-          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="00-A0-57-A8-1E-B1" className={`${fieldCls} font-mono`} />
+          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="02-12-34-56-78-9A" className={`${fieldCls} font-mono`} />
           <span className={helpCls}>
             The access point's wireless MAC. Shows the NAS name in the auth log and reject notifications when the AP identifies itself as
-            BSSID:SSID (e.g. "00-A0-57-A8-1E-B1:KirgusNET") instead of its IP address.
+            BSSID:SSID (e.g. "02-12-34-56-78-9A:SampleNET") instead of its IP address.
           </span>
         </label>
         <label className={labelStackedCls}>

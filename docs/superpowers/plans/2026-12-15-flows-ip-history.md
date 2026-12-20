@@ -17,7 +17,7 @@
 - Run jest/tsc from package directories only, never repo root.
 - SQL line comments use `--`, never `//` (flows SQL gate convention).
 - Quoted camelCase columns everywhere in flow SQL (`"srcIp"`, `"dstIp"`, `"estBytes"`, …).
-- Atomic commits, explicit paths only (never `git add -A`); identity is already repo-local (`Hermes Agent <hermes-agent@kirgus.net>`); multi-line commit messages via file + `git commit -F`.
+- Atomic commits, explicit paths only (never `git add -A`); identity is already repo-local (`Hermes Agent <hermes-agent@example.net>`); multi-line commit messages via file + `git commit -F`.
 - OAS 3.1 nullability: `type: [X, 'null']`, never bare `nullable`.
 - The OpenAPI yaml must be edited with a Python insertion script (the patch tool refuses it), anchor-uniqueness asserted.
 

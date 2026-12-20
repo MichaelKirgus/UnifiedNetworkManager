@@ -866,6 +866,16 @@ function NotificationActionEditor({ block, onChange }: { block: Extract<Automati
 
 function InternalActionEditor({ block, onChange }: { block: Extract<AutomationActionBlock, { type: 'internal' }>; onChange: (b: AutomationActionBlock) => void }) {
   const targetsQuery = useQuery({ queryKey: ['replication-targets'], queryFn: () => api.listReplicationTargets() });
+  // Shared react-query cache key with SchemaForm's FileRepoProviderSelect and
+  // Files/Backups — one fetch for the same data, same offline/stale conventions.
+  const providersQuery = useQuery({ queryKey: ['repoFileProviders'], queryFn: api.repoFileProviders, enabled: block.kind === 'backup' });
+  const destination = block.destination ?? 'local';
+  const providers = providersQuery.data?.providers ?? [];
+  const currentProviderId = block.providerId ?? '';
+  // A saved id that is no longer registered renders as a stale extra option
+  // (same convention as SchemaForm's FileRepoProviderSelect) — the run then
+  // fails loudly at fire time instead of the select silently blanking.
+  const staleProviderId = destination === 'repo' && currentProviderId !== '' && !providers.some((p) => p.id === currentProviderId) ? currentProviderId : null;
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
@@ -884,7 +894,56 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
               {BACKUP_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
           </div>
-          <p className="sm:col-span-2 text-xs text-faint">Stored on the local volume (same path as the auto-backup worker).</p>
+          <div>
+            <label className={labelCls} htmlFor={`internal-destination-${block.id}`}>Destination</label>
+            <select
+              id={`internal-destination-${block.id}`}
+              className={fieldCls}
+              value={destination}
+              onChange={(e) => {
+                const dest = e.target.value as 'local' | 'repo';
+                // A local backup never carries an instance binding — switching
+                // back to local drops providerId so the block stays honest.
+                onChange({ ...block, destination: dest, providerId: dest === 'repo' ? block.providerId : undefined });
+              }}
+            >
+              <option value="local">Local volume</option>
+              <option value="repo">File-repo instance</option>
+            </select>
+          </div>
+          {destination === 'repo' && (
+            providersQuery.isLoading ? (
+              <div>
+                <span className={labelCls}>File-repo instance<span className="text-danger-fg"> *</span></span>
+                <select className={fieldCls} disabled><option>Loading…</option></select>
+              </div>
+            ) : providersQuery.isError || providers.length === 0 ? (
+              <p className="sm:col-span-2 text-xs text-faint">No file-repo instances registered — register one, or keep the Local volume destination.</p>
+            ) : (
+              <div>
+                <label className={labelCls} htmlFor={`internal-provider-${block.id}`}>File-repo instance<span className="text-danger-fg"> *</span></label>
+                <select
+                  id={`internal-provider-${block.id}`}
+                  className={fieldCls}
+                  value={currentProviderId}
+                  onChange={(e) => onChange({ ...block, providerId: e.target.value || undefined })}
+                >
+                  <option value="" disabled>Select a file-repo instance…</option>
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id} disabled={!p.online && currentProviderId !== p.id}>
+                      {p.name}{!p.online ? ' (offline)' : ''}
+                    </option>
+                  ))}
+                  {staleProviderId && <option value={staleProviderId}>{staleProviderId} (not registered)</option>}
+                </select>
+              </div>
+            )
+          )}
+          <p className="sm:col-span-2 text-xs text-faint">
+            {destination === 'repo'
+              ? 'Stored on the selected file-repo instance — the run fails if the instance is offline or no longer registered.'
+              : 'Stored on the local volume (same path as the auto-backup worker).'}
+          </p>
         </>
       )}
       {block.kind === 'retentionSweep' && (

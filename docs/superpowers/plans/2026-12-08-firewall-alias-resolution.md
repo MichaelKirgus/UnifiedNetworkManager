@@ -23,8 +23,8 @@
 - **NAT rules have zero resolution today:** `dst='lanip'`, `forwardTo='opt15ip'` rows carry no `resolved*` fields (only filter rules resolve).
 - **Built-in/internal aliases are NOT in `search_item`:** GWBN01 filter rules referencing `bogons`/`bogonsv6` have NO `resolvedSource` — the alias map never contained them. Interface-address pseudo-refs (`wanip`, `lanip`, `opt97ip`, `opt32ip`, `opt15ip`) appear as raw stored tokens → synthetic defs needed (Task 2).
 - **Angle-bracketed internal refs exist:** `<__captiveportal_zone_0>` appears verbatim in rule fields → resolver strips `<>` wrappers.
-- **FQDN alias members fall into `unresolved`:** e.g. `HG_GWST_WAN01` → `01-static-bonding-gwst04.management.kirgus-it.de` (hostname matching, Task 4).
-- **Alias content is newline-separated** (OPNsense core `Alias.php`: `explode("\n", content)`; docs confirm host/range/FQDN networks/CIDR entries, `!` exclusions, first-class nesting incl. network groups). Comma-lists of aliases in rule fields already occur (`NET_S2S_RALF_INTRANET,NET_S2S_RALF_IOT,…`).
+- **FQDN alias members fall into `unresolved`:** e.g. `HG_GWST_WAN01` → `01-static-bonding-gwdemo.management.example.internal` (hostname matching, Task 4).
+- **Alias content is newline-separated** (OPNsense core `Alias.php`: `explode("\n", content)`; docs confirm host/range/FQDN networks/CIDR entries, `!` exclusions, first-class nesting incl. network groups). Comma-lists of aliases in rule fields already occur (`NET_S2S_ALEX_INTRANET,NET_S2S_ALEX_IOT,…`).
 - **Payload safety:** largest resolved field in prod today is 290 chars, but huge aliases (bogons-scale) are possible → resolver caps output at 500 tokens.
 
 ## Global Constraints
@@ -244,7 +244,7 @@ const setResolved = (extra: Record<string, unknown>, key: 'resolvedSource' | 're
 - [ ] Run `node packages/plugin-test-kit/bin/run-all.mjs --only opnsense` from repo root — suite passes with the new fixture endpoints (T4 monitoring happy-path exercises the new collection path).
 - [ ] **Live read-only verification (user-assisted; record results in the PR description):** ask the user to run (or provide access for) two read-only OPNsense GETs against OPNSENSE01:
   1. `GET /api/firewall/alias/search_item` (all pages) — check whether `wanip`/`lanip`/`opt97ip`/`bogons`/`sshlockout`/`virusprot`/`__captiveportal_zone_0` appear, and with what `content`. (If internal aliases ARE present with content, synthetic defs auto-skip for them — real alias wins.)
-  2. `GET /api/firewall/alias_util/list/<name>` for `HG_GWST_WAN01` and `NET_S2S_RALF_INTRANET` (exact path per `controllers/OPNsense/Firewall/Api/AliasUtilController.php` in opnsense/core — UNVERIFIED, confirm before calling) — compare loaded pf-table contents with the static expansion; note deltas (e.g. appliance-resolved FQDN members). `alias_util` is a VERIFICATION tool only — not wired into the pipeline.
+  2. `GET /api/firewall/alias_util/list/<name>` for `HG_GWST_WAN01` and `NET_S2S_ALEX_INTRANET` (exact path per `controllers/OPNsense/Firewall/Api/AliasUtilController.php` in opnsense/core — UNVERIFIED, confirm before calling) — compare loaded pf-table contents with the static expansion; note deltas (e.g. appliance-resolved FQDN members). `alias_util` is a VERIFICATION tool only — not wired into the pipeline.
 - [ ] Commit (needs user authorization): stage `plugins/opnsense/src/firewall.ts plugins/opnsense/src/firewall.test.ts packages/plugin-test-kit/src/fixtures/opnsenseAppliance.cjs` explicitly.
 
 ---
@@ -305,7 +305,7 @@ Independent of Tasks 1–3 (can run in parallel).
 - [ ] Write `api/src/utils/firewallEnrichment.test.ts` (TDD — write first; follow the style of `api/src/utils/clientIp.test.ts`; construct index rows directly via the exported types):
   1. Index build: host rows with hostnames `NAS01` / `printer-2` → `hostnameToMac` keyed lowercase, multiple MACs per hostname collected in a Set.
   2. `enrichFirewallAddress('nas01', …)` → host matched (case-insensitive), `unresolved` empty.
-  3. Prod-shaped FQDN token `01-static-bonding-gwst04.management.kirgus-it.de` with a matching hostname row → matched.
+  3. Prod-shaped FQDN token `01-static-bonding-gwdemo.management.example.internal` with a matching hostname row → matched.
   4. Unknown token `bogons` → still `unresolved` (regression).
   5. Mixed value `'10.0.0.0/24, NAS01'` → subnet + host both resolved.
   6. Token that is an interface name on the device still resolves via the iface path (not hostname) when both could match.

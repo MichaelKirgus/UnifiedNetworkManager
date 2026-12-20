@@ -295,7 +295,7 @@ export const radiusNasClients = pgTable(
     // A NAS has one address — unique inline constraint (matches the raw DDL's
     // `ip TEXT NOT NULL UNIQUE`, so drizzle-kit push never sees a drift).
     ip: text('ip').notNull().unique(),
-    // Optional radio BSSID (e.g. "00-A0-57-A8-1E-B1"). APs that report
+    // Optional radio BSSID (e.g. "02-12-34-56-78-9A"). APs that report
     // Called-Station-Id as BSSID:SSID instead of their address can't be
     // matched by ip/name — the auth-log/notification enrichment resolves the
     // NAS name through this field (normalizeClientMac on both sides). Never
@@ -2843,7 +2843,7 @@ export const webauthnCredentials = pgTable(
     publicKey: text('publicKey').notNull(),
     // Signature counter (clamped to 64-bit by WebAuthn); replay protection.
     counter: bigint('counter', { mode: 'number' }).notNull().default(0),
-    // User-assigned label, e.g. "Michael's MacBook" — display only.
+    // User-assigned label, e.g. "Martin's MacBook" — display only.
     label: text('label'),
     // JSON string array of transports (e.g. ["platform","hybrid"]).
     transports: text('transports'),
@@ -3693,6 +3693,34 @@ export const wlanSsids = pgTable(
         table.deviceId,
         table.vendorSsidId,
       ),
+    };
+  }
+);
+
+// SSID→secret credential binding (plan 2026-12-18-wifi-mobileconfig, Task 4):
+// which secrets-provider secret backs each SSID. The secret itself lives ONLY
+// in the plugin secrets system (POST /secrets) — this table stores the binding
+// and nothing decryptable. Mirrors radius_nas_clients.secretId: validated at
+// write time (404 if the referenced secret does not exist), decrypted only at
+// use time. ssidKey references wlanSsids.rawName (the broadcast SSID,
+// case-sensitive). Plain text ids, no FKs (house style).
+export const wlanSsidCredentials = pgTable(
+  'wlan_ssid_credentials',
+  {
+    id: text('id').primaryKey(),
+    // The SSID rawName this binding applies to (wlanSsids.rawName).
+    ssidKey: text('ssidKey').notNull(),
+    // Reference to secrets.id (validated at write time; decrypted only at use).
+    secretId: text('secretId').notNull(),
+    // 'psk' | 'peap' — resolved to a secret type at assembly time (Task 5).
+    credentialType: text('credentialType').notNull(),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // One binding per SSID — the PUT upsert's conflict target.
+      uqWlanSsidCredentialsSsid: uniqueIndex('uq_wlan_ssid_credentials_ssid').on(table.ssidKey),
     };
   }
 );

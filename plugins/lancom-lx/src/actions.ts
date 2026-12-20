@@ -22,7 +22,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FileRepoClient, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, webFetchViaApi } from '@unm/plugin-sdk';
 import { isWriteOk, LcosWebClient, parseLcosConfigText, REDACTED, redactConfig, tableCell, type ParsedLcosConfig } from './webapi';
 import { ianaToLxTimezoneEnum } from './lcosOids';
 import { deviceModelDigits, findRepoFirmwareTarget, liveVersionCore, parseLxFwFileName } from './firmwareFiles';
@@ -1532,8 +1532,13 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
   riskLevel: 'read' as const,
   deviceCount: 1 as const,
   timeoutMs: 60_000,
-  inputSchema: {},
-  execute: async (ctx: LxActionContext): Promise<ActionResult> => {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+  },
+  execute: async (ctx: LxActionContext, input: Record<string, unknown>): Promise<ActionResult> => {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
     const c = client(ctx);
     let text: string;
     try {
@@ -1546,11 +1551,19 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
     // archivable from the Files page — no base64 blobs buried in step results.
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'cfg' });
     let repoFileId: string | null = null;
+    let repoProviderId: string | null = null;
     try {
-      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup' }, 120_000);
+      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup', providerId }, 120_000);
       repoFileId = entry.id;
+      repoProviderId = entry.providerId ?? null;
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (GetConfig)` }).catch(() => undefined);
     } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
         success: true,
@@ -1573,6 +1586,8 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
         fileName,
         // Reference the stored backup by repo id — restore it with config.restore {repoFileId}.
         repoFileId,
+        // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
+        repoProviderId,
       },
     };
   },
@@ -1816,9 +1831,22 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
     url: { type: 'string', required: false, minLength: 8, description: "Absolute https:// URL of a .upx to download through UNM's web-fetch broker and flash (pre-filled by the Updates page for LANCOM release-feed entries). Provide exactly one of repoFileId/url." },
     fileName: { type: 'string', required: false, maxLength: 200, description: "Original file name when flashing from `url` (defaults to the URL's last path segment) — must follow LC-LX-<model>-<version>.upx" },
     allowDowngrade: { type: 'boolean', required: false, default: false, description: 'Allow installing an older version than currently running (default false)' },
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference) for the URL-source FLEET CACHE upload.
+    // Absent/empty = today's default resolution; the cache store stays
+    // best-effort — the flash never fails because of it.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
   },
   execute: async (ctx: LxActionContext, input): Promise<ActionResult> => {
     const allowDowngrade = input.allowDowngrade === true;
+    // Same normalization as the config-backup actions: trim, blank → absent.
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    // Fleet-cache outcome (URL source only) — surfaced in the success details:
+    // repoProviderId = the ACTUAL instance hosting the cached row (null =
+    // system default); repoStoreWarning = best-effort rejection notice
+    // (explicit providerId only — an absent one keeps today's silent behavior).
+    let repoProviderId: string | null | undefined; // undefined = no cache row written
+    let repoStoreWarning: string | undefined;
     const repoFileId = typeof input.repoFileId === 'string' && input.repoFileId.trim() ? input.repoFileId.trim() : null;
     const imageUrl = typeof input.url === 'string' && /^https?:\/\//i.test(input.url.trim()) ? input.url.trim() : null;
     if (repoFileId && imageUrl) {
@@ -1919,14 +1947,30 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
         data = dl.bytes;
         if (data.length === 0) return { success: false, error: 'The downloaded firmware image is empty' };
         // Store into the repo for fleet reuse + audit trail — best-effort: a repo
-        // failure must not block an explicit URL flash.
+        // failure must not block an explicit URL flash. The store stays
+        // best-effort ALWAYS (Global Constraints exception — even with an
+        // explicit providerId a rejecting upload must NOT fail the flash), but
+        // an explicit selection gets a visible warning in the result details.
         try {
-          const entry = await fileRepo().upload(data, { name: meta.name, category: 'firmware' }, FW_DOWNLOAD_TIMEOUT_MS);
+          const entry = await fileRepo().upload(data, { name: meta.name, category: 'firmware', providerId }, FW_DOWNLOAD_TIMEOUT_MS);
           meta.id = entry.id;
           meta.sha256 = entry.sha256 ?? null;
-        } catch { /* repo unavailable — continue with the downloaded bytes */ }
+          repoProviderId = entry.providerId ?? null;
+        } catch (e) {
+          if (providerId) {
+            repoStoreWarning = `Could not cache the firmware in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}`;
+          }
+          /* repo unavailable — continue with the downloaded bytes */
+        }
       }
     }
+
+    // Fleet-cache outcome for the result details — present only when the URL
+    // source attempted a cache upload (repoFileId / cache-hit paths keep
+    // today's details byte-for-byte).
+    const cacheDetails: Record<string, unknown> = {};
+    if (repoProviderId !== undefined) cacheDetails.repoProviderId = repoProviderId;
+    if (repoStoreWarning !== undefined) cacheDetails.repoStoreWarning = repoStoreWarning;
 
     // --- Local integrity check -----------------------------------------------------
     const localSha256 = createHash('sha256').update(data).digest('hex');
@@ -1984,7 +2028,7 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
       if (!afterRaw) {
         return {
           success: true, applied: true, verified: false,
-          details: { fileName: meta.name, from: currentRaw, expectedVersion: parsed.version, note: `The upgrade was triggered and the image staged+accepted (SHA-256 verified), but ${ctx.host} had not come back within ${Math.round(FW_REBOOT_WAIT_MS / 1000)}s. Check it manually — if it is up, verify the firmware version.` },
+          details: { fileName: meta.name, from: currentRaw, expectedVersion: parsed.version, note: `The upgrade was triggered and the image staged+accepted (SHA-256 verified), but ${ctx.host} had not come back within ${Math.round(FW_REBOOT_WAIT_MS / 1000)}s. Check it manually — if it is up, verify the firmware version.`, ...cacheDetails },
         };
       }
 
@@ -1994,14 +2038,14 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
       try {
         cmpAfter = compareVersions(after, parsed.version);
       } catch (e) {
-        return { success: true, applied: true, verified: false, details: { fileName: meta.name, from: currentRaw, to: afterRaw, note: `Device is back but its version string (${afterRaw}) could not be compared with the target ${parsed.version}: ${e instanceof Error ? e.message : String(e)}` } };
+        return { success: true, applied: true, verified: false, details: { fileName: meta.name, from: currentRaw, to: afterRaw, note: `Device is back but its version string (${afterRaw}) could not be compared with the target ${parsed.version}: ${e instanceof Error ? e.message : String(e)}`, ...cacheDetails } };
       }
       if (cmpAfter < 0) {
         return { success: false, error: `${ctx.host} came back reporting ${afterRaw}, but the target was ${parsed.version} — the update may have failed on the device side. Investigate before retrying.` };
       }
       return {
         success: true, applied: true, verified: true,
-        details: { fileName: meta.name, from: currentRaw, to: afterRaw, expectedVersion: parsed.version, sha256: localSha256 },
+        details: { fileName: meta.name, from: currentRaw, to: afterRaw, expectedVersion: parsed.version, sha256: localSha256, ...cacheDetails },
       };
     } finally {
       await c2.destroy().catch(() => undefined);

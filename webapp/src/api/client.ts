@@ -113,6 +113,9 @@ export interface AuthFlow {
   flow: string;
   /** True when the active provider supports passkey (WebAuthn) step-2. */
   supportsPasskey?: boolean;
+  /** True when the `passkeyLoginEnabled` setting makes passkey the PRIMARY
+   *  sign-in method: usernameless assertion first, password form as fallback. */
+  passkeyLogin?: boolean;
   /** Instance display name (global `instanceName` setting) for the window title. */
   instanceName?: string;
 }
@@ -2786,6 +2789,46 @@ export interface WlanOverview {
   driftSummary?: WlanDriftCounts | null;
 }
 
+/**
+ * One broadcast SSID group from GET /wlan/mobileconfig-options — SSID discovery
+ * for the .mobileconfig generator. Metadata only: secret values and secret
+ * references NEVER appear here (ruling C4).
+ */
+export interface WlanMobileconfigSsid {
+  /** Broadcast SSID (exact case) — the selection key sent to
+   * POST /ca/wifi-certs/{serial}/mobileconfig. */
+  rawName: string;
+  /** Detected network type (psk wins over a vestigial RADIUS entry; a RADIUS
+   * profile means EAP — UNM's own → eap-tls, else eap-peap). */
+  type: 'eap-tls' | 'eap-peap' | 'psk' | 'open';
+  /** Union of the member networks' WPA versions (WPA3 → WPA3, else WPA2, else None). */
+  encryptionType: 'None' | 'WPA2' | 'WPA3' | 'Any';
+  /** True when any member network is broadcast hidden. */
+  hidden: boolean;
+  /** Stored RADIUS profile value, mirrored faithfully (may be vestigial on psk rows). */
+  radiusProfile: string | null;
+  /** Logical network names sharing this broadcast SSID. */
+  memberLogicalNetworks: string[];
+  /** True when a credential binding exists AND the group needs one (psk/eap-peap).
+   * Always false for eap-tls/open — a stray binding never surfaces (ruling C8). */
+  credentialConfigured: boolean;
+  /**
+   * Kind of the bound credential ('psk' | 'peap'). OPTIONAL on the wire: the
+   * key is OMITTED for eap-tls/open groups and for unbound SSIDs — treat
+   * 'absent' as 'no credential' (Task 6 carry-item, Minor #2). Never the
+   * secret value itself (ruling C4).
+   */
+  credentialType?: 'psk' | 'peap';
+}
+
+/** Response of GET /wlan/mobileconfig-options — SSID groups + credential metadata. */
+export interface WlanMobileconfigOptions {
+  ssids: WlanMobileconfigSsid[];
+  /** Always [] at discovery — RADIUS trust anchors resolve server-side at
+   * generation time, so this route never hard-fails on trust (ruling C3). */
+  trustedServerNames: string[];
+}
+
 // --- Storage (cross-device filesystems + physical disks) -------------------
 
 /** One filesystem/pool/dataset row from GET /storage. */
@@ -3522,7 +3565,7 @@ export interface RadiusNasClient {
   id: string;
   name?: string | null;
   ip: string;
-  /** Optional radio BSSID (e.g. "00-A0-57-A8-1E-B1") — resolves the NAS name
+  /** Optional radio BSSID (e.g. "02-12-34-56-78-9A") — resolves the NAS name
    *  in the auth log / notifications when the AP reports BSSID:SSID instead
    *  of its IP as Called-Station-Id. */
   bssid?: string | null;
@@ -4187,6 +4230,9 @@ export interface InputSchemaProperty {
   min?: number;
   max?: number;
   enum?: (string | number)[];
+  /** Marker for inputs whose options come from a live endpoint instead of
+   * `enum` (e.g. 'fileRepoProviders' → GET /files/providers). */
+  dynamicOptions?: 'fileRepoProviders';
   items?: InputSchemaProperty;
   properties?: Record<string, InputSchemaProperty>;
 }
@@ -4924,6 +4970,8 @@ export interface AutomationInternalAction {
   preset?: BackupPresetValue;
   sections?: string[];
   destination?: 'local' | 'repo';
+  /** backup + destination 'repo': file-repo instance id — REQUIRED by the API for repo backups. */
+  providerId?: string;
   targetId?: string;
 }
 
@@ -5336,6 +5384,15 @@ export const api = {
     apiFetch<WebauthnAssertionOptions>(`/auth/webauthn/assertion-options?challengeToken=${encodeURIComponent(challengeToken)}`),
   verifyWebauthn: (body: { challengeToken: string; response: unknown; nonce: string }) =>
     apiFetch<VerifyResponse>('/auth/webauthn/verify', { method: 'POST', body: JSON.stringify(body) }),
+  // Usernameless passkey PRIMARY login (passkeyLoginEnabled setting): fetch
+  // discovery options, then verify the assertion. Verify resolves the session
+  // shape OR the 2FA arm ({ challengeToken, twoFactorRequired }) when the
+  // user's credential policy requires TOTP — discriminate with
+  // `'twoFactorRequired' in res`.
+  passkeyLoginOptions: () =>
+    apiFetch<{ options: Record<string, unknown>; nonce: string }>('/auth/passkey/login/options', { method: 'POST' }),
+  passkeyLoginVerify: (body: { response: Record<string, unknown>; nonce: string }) =>
+    apiFetch<VerifyResponse | LoginResponse>('/auth/passkey/login/verify', { method: 'POST', body: JSON.stringify(body) }),
   /** The caller's own profile (no users:read needed). */
   me: () => apiFetch<User & { effectivePermissions: string[]; deviceAccessUnrestricted?: boolean; instanceName?: string; /** Rows-per-page choices for server-paginated tables (global `tablePageSizeOptions` setting). */ tablePageSizeOptions?: number[] }>('/auth/me'),
   /** Server-computed session expiry + warning lead time (top-bar countdown chip). */
@@ -6810,6 +6867,34 @@ export const api = {
     const token = getToken();
     const res = await fetch(`${BASE}/ca/wifi-certs/${encodeURIComponent(serial)}/download`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `API error ${res.status}`;
+      try { const b = await res.json(); if (b?.error) message = b.error; } catch { /* keep generic */ }
+      throw new ApiError(message, res.status);
+    }
+    return res.blob();
+  },
+  /** SSID discovery for the .mobileconfig generator (metadata only — never
+   * secrets). deviceId is an access gate (the API 400s without it); the param
+   * is optional here so callers can omit it and surface the typed error. */
+  wlanMobileconfigOptions: (deviceId?: string) =>
+    apiFetch<WlanMobileconfigOptions>(`/wlan/mobileconfig-options${deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : ''}`),
+
+  /** Generate an Apple .mobileconfig enrollment profile for one WiFi client
+   * cert. Body carries ONLY the selected broadcast SSID rawNames (from
+   * GET /wlan/mobileconfig-options) — secrets resolve server-side from the
+   * wlanSsidCredentials bindings and are never accepted here. Typed assembler
+   * errors → 400/404/409 with { error, kind }; never a half-profile. */
+  caWifiMobileconfig: async (serial: string, ssids: string[]): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(`${BASE}/ca/wifi-certs/${encodeURIComponent(serial)}/mobileconfig`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ ssids }),
     });
     if (!res.ok) {
       let message = `API error ${res.status}`;

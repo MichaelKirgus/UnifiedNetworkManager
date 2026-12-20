@@ -1,7 +1,10 @@
 import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import clsx from 'clsx';
-import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
-import { useTablePrefs } from './useTablePrefs';
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, arrayMove, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, GripVertical, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { mergeColumnOrder, orderColumnsByPref, useTablePrefs } from './useTablePrefs';
 import { LoadingBar } from './LoadingBar';
 import { ALL_PAGES } from './useServerTable';
 import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
@@ -304,6 +307,82 @@ function getDataTableCount(): number {
   return dataTableMounts;
 }
 
+/** One data-column header cell: drag handle (column reorder) + sort button +
+ * resize grip. Its own component so `useSortable` can run once per column —
+ * hooks cannot be called inside the render loop. */
+interface ColumnHeaderProps {
+  col: { header: string; key: string; sortable?: boolean };
+  /** Last visible column — its resize grip sits INSIDE the cell (see below). */
+  isLast: boolean;
+  sortable: boolean;
+  activeDir: 'asc' | 'desc' | null;
+  onSortClick: () => void;
+  onResizeStart: (e: ReactMouseEvent<HTMLSpanElement>, key: string) => void;
+}
+
+function ColumnHeader({ col, isLast, sortable, activeDir, onSortClick, onResizeStart }: ColumnHeaderProps) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: col.key });
+  return (
+    <th
+      ref={setNodeRef}
+      scope="col"
+      aria-sort={sortable ? (activeDir === 'asc' ? 'ascending' : activeDir === 'desc' ? 'descending' : 'none') : undefined}
+      // sticky pins the header to the top of the scroll container;
+      // opaque bg is required so rows don't show through. The
+      // border-b replaces the old table-level divide-y (which would
+      // scroll away under the pinned header).
+      // While a column drag is in flight dnd-kit puts an inline transform on
+      // the cell; the z-index bump lifts it over its sticky neighbours.
+      style={transform ? { transform: CSS.Transform.toString(transform), transition, zIndex: 30 } : undefined}
+      className={clsx(
+        'group sticky top-0 z-10 select-none border-b border-r border-border bg-background px-4 py-2 text-left font-semibold text-secondary last:border-r-0',
+        isDragging && 'opacity-50'
+      )}
+    >
+      {/* Column drag handle — left edge, revealed on hover / keyboard focus /
+          drag. On its own handle (like the nav customizer) so it never
+          competes with the sort click or the resize grip. */}
+      <button
+        type="button"
+        {...attributes}
+        {...listeners}
+        title={`Drag to reorder the "${col.header}" column`}
+        aria-label={`Reorder column ${col.header}`}
+        className={clsx(
+          'absolute left-0 top-0 flex h-full w-4 cursor-grab items-center justify-center text-faint transition-opacity hover:bg-muted focus-visible:opacity-100 active:cursor-grabbing',
+          isDragging ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+        )}
+      >
+        <GripVertical className="h-3.5 w-3.5" />
+      </button>
+      {sortable ? (
+        <button type="button" onClick={onSortClick} className="group flex w-full items-center gap-1.5 text-left">
+          <span className="truncate">{col.header}</span>
+          <span aria-hidden="true" className={clsx('text-xs leading-none', activeDir ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
+            {activeDir === 'asc' ? '▲' : activeDir === 'desc' ? '▼' : '↕'}
+          </span>
+        </button>
+      ) : (
+        <span className="block truncate">{col.header}</span>
+      )}
+      {/* Resize grip on the right edge of the header cell. On the LAST
+          column it sits INSIDE the cell (right-0) — straddling the edge
+          (-right-1) would push 4px past the table's border-box and keep
+          a horizontal scrollbar visible at all times. */}
+      <span
+        role="separator"
+        aria-orientation="vertical"
+        title="Drag to resize column"
+        onMouseDown={(e) => onResizeStart(e, col.key)}
+        className={clsx(
+          'absolute top-0 h-full w-2 cursor-col-resize rounded hover:bg-status-neutral/70 active:bg-faint',
+          isLast ? 'right-0' : '-right-1'
+        )}
+      />
+    </th>
+  );
+}
+
 export function DataTable<T>({
   columns,
   rows = [],
@@ -498,18 +577,44 @@ export function DataTable<T>({
     if (next && autoRefresh) for (const q of autoRefresh.queries) void q.refetch?.();
   }
 
+  // Column drag & drop sensors — same setup as the nav customizer: pointer with
+  // a small activation distance (the handle is the only drag surface anyway, so
+  // a stray press never starts a drag) + keyboard.
+  const columnSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor)
+  );
+
+  // Column order: the user-dragged order (persisted prefs) first; columns the
+  // page defines that the saved order doesn't mention append in page order —
+  // so pages adding columns later don't disturb saved layouts.
+  const orderedColumns = useMemo(() => orderColumnsByPref(columns, prefs.columnOrder), [columns, prefs.columnOrder]);
+
   // Columns a page marks `hiddenByDefault` stay hidden until the user has
   // explicitly customized visibility (or reset to defaults) — so new
   // default-hidden columns also apply for users with pre-existing saved prefs.
   const visibleColumns = useMemo(
     () =>
-      columns.filter((c) => {
+      orderedColumns.filter((c) => {
         if (prefs.hiddenKeys.includes(c.key)) return false;
         if (!prefs.visibilityTouched && c.hiddenByDefault) return false;
         return true;
       }),
-    [columns, prefs.hiddenKeys, prefs.visibilityTouched]
+    [orderedColumns, prefs.hiddenKeys, prefs.visibilityTouched]
   );
+
+  /** Commit a finished column drag: the VISIBLE columns take their new relative
+   * order; hidden columns keep their slots in the persisted full order. */
+  function handleColumnDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const visibleKeys = visibleColumns.map((c) => c.key);
+    const oldIndex = visibleKeys.indexOf(String(active.id));
+    const newIndex = visibleKeys.indexOf(String(over.id));
+    if (oldIndex === -1 || newIndex === -1) return;
+    const nextVisible = arrayMove(visibleKeys, oldIndex, newIndex);
+    setPrefs((p) => ({ ...p, columnOrder: mergeColumnOrder(orderedColumns.map((c) => c.key), nextVisible) }));
+  }
 
   // Server-pagination mode: the API already applied search/filters/sort — render
   // the page AS-IS and skip the whole client-side pipeline below.
@@ -882,7 +987,7 @@ export function DataTable<T>({
           // top-full: open below the toolbar (see export menu note above).
           <div className="absolute right-3 top-full z-20 mt-1 w-52 rounded-md border border-border bg-card p-2 shadow-lg">
             <p className="mb-1 px-1 text-xs font-semibold uppercase tracking-wide text-faint">Visible columns</p>
-            {columns.map((col) => {
+            {orderedColumns.map((col) => {
               // Effective state — a `hiddenByDefault` column reads as unchecked
               // even before the user has customized anything.
               const hidden = isColHidden(prefs, col.key);
@@ -1007,6 +1112,11 @@ export function DataTable<T>({
         // inside it, so they stay visible while the body scrolls. Dimmed (not
         // hidden) while a server refetch is in flight.
         <div className={clsx('min-h-0 flex-1 overflow-auto transition-opacity duration-150', isFetching && 'opacity-60')}>
+        {/* Column drag & drop: sortable data-column headers; the expand/select
+            columns stay fixed. DndContext/SortableContext render no DOM nodes,
+            so the table structure is unchanged. */}
+        <DndContext sensors={columnSensors} collisionDetection={closestCenter} onDragEnd={handleColumnDragEnd}>
+        <SortableContext items={visibleColumns.map((c) => c.key)} strategy={horizontalListSortingStrategy}>
         <table className="min-w-full table-fixed text-sm">
           {/* Only columns with an explicit width (resized or declared) are pinned;
               the rest share the remaining space, so the table fits its container
@@ -1038,7 +1148,7 @@ export function DataTable<T>({
                     />
                   </th>
                 )}
-              {visibleColumns.map((col) => {
+              {visibleColumns.map((col, colIdx) => {
                 // Client mode: always sortable (unless the page opts out). Server
                 // mode: only when the parent wired onSortChange — otherwise sorting
                 // one page client-side would be misleading.
@@ -1048,59 +1158,29 @@ export function DataTable<T>({
                   ? (serverPagination?.sort?.key === col.key ? serverPagination.sort.dir : null)
                   : (sortKey === col.key && prefs.sort ? prefs.sort.dir : null);
                 return (
-                  <th
+                  <ColumnHeader
                     key={col.key}
-                    scope="col"
-                    aria-sort={sortable ? (active === 'asc' ? 'ascending' : active === 'desc' ? 'descending' : 'none') : undefined}
-                    // sticky pins the header to the top of the scroll container;
-                    // opaque bg is required so rows don't show through. The
-                    // border-b replaces the old table-level divide-y (which would
-                    // scroll away under the pinned header).
-                    className="sticky top-0 z-10 select-none border-b border-r border-border bg-background px-4 py-2 text-left font-semibold text-secondary last:border-r-0"
-                  >
-                    {sortable ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (serverMode && serverPagination?.onSortChange) {
-                            // Same 3-state cycle as client mode: none → asc → desc → off.
-                            const cur = serverPagination.sort;
-                            serverPagination.onSortChange(
-                              !cur || cur.key !== col.key
-                                ? { key: col.key, dir: 'asc' }
-                                : cur.dir === 'asc'
-                                  ? { key: col.key, dir: 'desc' }
-                                  : null
-                            );
-                          } else {
-                            cycleSort(col.key);
-                          }
-                        }}
-                        className="group flex w-full items-center gap-1.5 text-left"
-                      >
-                        <span className="truncate">{col.header}</span>
-                        <span aria-hidden="true" className={clsx('text-xs leading-none', active ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
-                          {active === 'asc' ? '▲' : active === 'desc' ? '▼' : '↕'}
-                        </span>
-                      </button>
-                    ) : (
-                      <span className="block truncate">{col.header}</span>
-                    )}
-                    {/* Resize grip on the right edge of the header cell. On the LAST
-                        column it sits INSIDE the cell (right-0) — straddling the edge
-                        (-right-1) would push 4px past the table's border-box and keep
-                        a horizontal scrollbar visible at all times. */}
-                    <span
-                      role="separator"
-                      aria-orientation="vertical"
-                      title="Drag to resize column"
-                      onMouseDown={(e) => startResize(e, col.key)}
-                      className={clsx(
-                        'absolute top-0 h-full w-2 cursor-col-resize rounded hover:bg-status-neutral/70 active:bg-faint',
-                        col === visibleColumns[visibleColumns.length - 1] ? 'right-0' : '-right-1'
-                      )}
-                    />
-                  </th>
+                    col={col}
+                    isLast={colIdx === visibleColumns.length - 1}
+                    sortable={sortable}
+                    activeDir={active}
+                    onSortClick={() => {
+                      if (serverMode && serverPagination?.onSortChange) {
+                        // Same 3-state cycle as client mode: none → asc → desc → off.
+                        const cur = serverPagination.sort;
+                        serverPagination.onSortChange(
+                          !cur || cur.key !== col.key
+                            ? { key: col.key, dir: 'asc' }
+                            : cur.dir === 'asc'
+                              ? { key: col.key, dir: 'desc' }
+                              : null
+                        );
+                      } else {
+                        cycleSort(col.key);
+                      }
+                    }}
+                    onResizeStart={startResize}
+                  />
                 );
               })}
             </tr>
@@ -1231,6 +1311,8 @@ export function DataTable<T>({
             })}
           </tbody>
         </table>
+        </SortableContext>
+        </DndContext>
         </div>
       )}
 

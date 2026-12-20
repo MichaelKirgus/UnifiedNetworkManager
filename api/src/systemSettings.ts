@@ -331,10 +331,10 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     unit: 'sec',
     min: 0,
     max: 3600,
-    default: 5,
+    default: 45,
     envVar: 'DEVICES_LIST_CACHE_TTL_SEC',
     help:
-      'How long identical GET /devices responses (same caller scope + vendor/site filters) are served from the in-process cache. The Devices page polls every 30 s, so this mainly saves repeated identical queries when several viewers or tabs are open; data is at most this old. 0 = query every request.',
+      'How long identical GET /devices responses (same caller scope + vendor/site filters) are served from the in-process cache. The Devices page polls every 30 s, so the default exceeds one poll interval: repeated polls hit the cache instead of re-querying. Device writes (create/edit/delete/clone/bulk/IPs/plugins/refresh) invalidate the cache immediately, so edits show up without waiting for the TTL — only background changes (telemetry, firmware/serial inventories) can lag by up to this long. 0 = query every request.',
   },
   {
     key: 'logsQueryCacheTtlSec',
@@ -929,7 +929,7 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: 300_000,
     envVar: 'UNM_RDNS_WRITE_BACK_TIMEOUT_MS',
     help:
-      'Hard ceiling for the history write-back UPDATE (hostnames written into flow_agg_5m). The statement is window- and budget-bounded, but on very large fleets it can still touch a lot of rows — if it exceeds this timeout it is killed and retried on a later beat. Retries are always safe because only still-empty rows are updated. Raise it only if you see write-backs being cut off.',
+      'Hard ceiling for each history write-back chunk (hostnames written into flow_agg_5m in per-IP groups — see the write-back chunk size). Each statement is a window-bounded equality update; if a chunk exceeds this timeout it is rolled back and retried on a later beat, while completed chunks persist — so a timeout costs only the failed group, not the whole backfill. Retries are always safe because only still-empty rows are updated. Raise it only if you see chunks being cut off.',
   },
   {
     key: 'rdnsTimeoutMs',
@@ -1440,6 +1440,14 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: 60_000,
     help:
       'How long a single-use SSH console ticket stays valid before it is swept and rejected. Tickets are minted when the console opens; keep this short so an abandoned ticket cannot be replayed.',
+  },
+  {
+    key: 'passkeyLoginEnabled',
+    label: 'Passkey login',
+    type: 'boolean',
+    category: 'Security',
+    default: false,
+    help: 'When enabled, the login page offers "Sign in with passkey" as the primary sign-in method. The second factor is still decided by each user\'s credential policy. Password login remains available as a fallback.',
   },
 
   // Execution budgets (also exposed to plugins).

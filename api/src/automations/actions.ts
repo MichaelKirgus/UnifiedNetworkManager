@@ -18,9 +18,10 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { emitNotification } from '../notifications';
 import { sweepFileRepoRetention } from '../fileRepoRetention';
+import { listFileRepoProviders } from '../fileRepoBroker';
 import { catalogDeviceCount, createPlanCore, PlanBuildError } from '../utils/createPlanCore';
 import { enqueuePlanExecution } from '../workers/planExecutor';
-import { PRESETS, buildArchive, gzipArchive, scopeForSections, storeLocalBackup } from '../backup';
+import { PRESETS, buildArchive, gzipArchive, resolveBoundProvider, scopeForSections, storeLocalBackup, storeRepoBackup } from '../backup';
 import { runTargetSync } from '../replication';
 import { deleteSecret } from '../secretsProvider';
 import { parseJsonField, renderTemplate, templateVarsFor } from './engine';
@@ -145,14 +146,37 @@ export async function executeAction(automationId: string, automationName: string
 
       case 'internal': {
         if (action.kind === 'backup') {
-          // v1 stores to the local volume only — repo destinations need a bound
-          // file-repo provider id which the action block does not carry yet.
           const preset = action.preset ?? 'config';
           const sections = action.sections?.length ? action.sections : [...(PRESETS[preset] ?? PRESETS['config'])];
           const archive = await buildArchive(sections);
           const { buffer, sha256, sizeBytes } = gzipArchive(archive);
           const id = randomUUID();
           const name = `automation-backup-${preset}-${new Date().toISOString().slice(0, 10)}`;
+
+          if (action.destination === 'repo') {
+            // Mirror POST /backups (routes/backups.ts): strict providerId binding —
+            // "no fallback to siblings". Store the bytes FIRST, insert the row
+            // second, so a failed store leaves NO orphan row (same ordering as
+            // the manual path). A gone/unresolvable instance throws from
+            // resolveBoundProvider and surfaces via the catch below.
+            const providerId = typeof action.providerId === 'string' && action.providerId.trim() !== '' ? action.providerId.trim().slice(0, 128) : null;
+            if (!providerId) return { ok: false, error: 'Repo backup destination requires a providerId', planIds: [] };
+            const provider = await resolveBoundProvider(providerId); // 409-style failure when the instance is gone/offline
+            // The provider computed the content identity — trust it over our local hash.
+            const identity = await storeRepoBackup(provider, buffer);
+            await db.insert(schema.backups).values({
+              id,
+              name,
+              scope: scopeForSections(sections),
+              sections: JSON.stringify(sections),
+              sizeBytes: identity.sizeBytes,
+              sha256: identity.sha256,
+              source: 'repo',
+              providerId: provider.id,
+              createdAt: new Date().toISOString(),
+            });
+            return { ok: true, planIds: [] };
+          }
 
           await storeLocalBackup(id, buffer);
           await db.insert(schema.backups).values({
@@ -401,7 +425,21 @@ export async function simulateAction(automationId: string, automationName: strin
     }
 
     case 'internal': {
-      if (action.kind === 'backup') return { id: action.id, type: 'internal', status: 'would-run', summary: `local backup (${action.preset ?? 'config'})` };
+      if (action.kind === 'backup') {
+        if (action.destination === 'repo') {
+          const providerId = typeof action.providerId === 'string' ? action.providerId.trim() : '';
+          // Predict the runtime failure exactly — a repo backup without an instance binding never runs.
+          if (!providerId) return { id: action.id, type: 'internal', status: 'error', summary: 'repo backup requires a providerId', detail: 'Repo backup destination requires a providerId' };
+          // Name the instance like the Backups list does; an unknown id falls back to the raw id.
+          let providerName = providerId;
+          try {
+            const providers = await listFileRepoProviders();
+            providerName = providers.find((p) => p.id === providerId)?.name ?? providerId;
+          } catch { /* broker unreachable — the raw id is still the truthful preview */ }
+          return { id: action.id, type: 'internal', status: 'would-run', summary: `backup (${action.preset ?? 'config'}) → repo (${providerName})` };
+        }
+        return { id: action.id, type: 'internal', status: 'would-run', summary: `local backup (${action.preset ?? 'config'})` };
+      }
       if (action.kind === 'replicationSync') return { id: action.id, type: 'internal', status: 'would-run', summary: `replication sync → target ${action.targetId ?? '?'}` };
       return { id: action.id, type: 'internal', status: 'error', summary: 'unknown internal kind', detail: String(action.kind) };
     }

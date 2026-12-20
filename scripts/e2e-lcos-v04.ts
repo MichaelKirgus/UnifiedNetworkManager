@@ -96,14 +96,14 @@ async function main(): Promise<void> {
   check('catalog no longer has wlan.ssid.state.set (runtime-only state)', !actions.some((a) => a.id === 'wlan.ssid.state.set'));
 
   // --- 2. prod box: WLAN reads --------------------------------------------------
-  console.log('\n[2] wlan.networks.read on GW_Ralf');
+  console.log('\n[2] wlan.networks.read on GW_Alex');
   const nets = await runStep(DEVICE_GW, 'wlan.networks.read', {});
   check('networks-read plan succeeded', nets.status === 'succeeded', { status: nets.status, error: nets.error });
   const networkList = (nets.details?.networks ?? []) as Array<{ ifc?: string; name?: string; operating?: number | null; stations?: number | null }>;
   check('at least one SSID reported', networkList.length >= 1, { count: networkList.length });
   check('SSID names are non-empty (status MIB carries them)', networkList.some((n) => typeof n.name === 'string' && n.name.length > 0), networkList);
 
-  console.log('\n[3] wlan.radios.read on GW_Ralf');
+  console.log('\n[3] wlan.radios.read on GW_Alex');
   const radios = await runStep(DEVICE_GW, 'wlan.radios.read', {});
   check('radios-read plan succeeded', radios.status === 'succeeded', { status: radios.status, error: radios.error });
   const radioList = (radios.details?.radios ?? []) as Array<{ ifc?: string; band?: number | null; channel?: number | null }>;
@@ -111,7 +111,7 @@ async function main(): Promise<void> {
   check('radio rows carry a channel value', radioList.some((r) => typeof r.channel === 'number'), radioList);
 
   // --- 4. vRouter negative: channel set on a radio-less device --------------------
-  console.log('\n[4] wlan.radio.channel.set negative test on WLC01 (no WLAN radio)');
+  console.log('\n[4] wlan.radio.channel.set negative test on WLC_DEMO (no WLAN radio)');
   const ch = await runStep(DEVICE_WLC, 'wlan.radio.channel.set', { ifc: 'WLAN-1', channel: 6 });
   check('channel-set failed cleanly (expected — no radio)', ch.status === 'failed' || Boolean(ch.error), { status: ch.status, error: ch.error });
 
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   // KNOWN FINDING: physical LCOS devices expose an EMPTY SFTP /config file (opens,
   // never delivers data) — only the vRouter vRouter serves the real LCF document.
   // This documents the behavior; it does not fail the E2E.
-  console.log('\n[5] config.backup.download on GW_Ralf (soft check — empty-/config finding)');
+  console.log('\n[5] config.backup.download on GW_Alex (soft check — empty-/config finding)');
   const backup = await runStep(DEVICE_GW, 'config.backup.download', {});
   const sizeBytes = Number(backup.details?.sizeBytes ?? -1);
   if (backup.status === 'succeeded' && sizeBytes > 50_000) {

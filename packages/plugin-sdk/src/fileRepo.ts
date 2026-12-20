@@ -28,6 +28,7 @@
 import type { Readable } from 'stream';
 import axios, { AxiosInstance } from 'axios';
 import { createApiClient } from './apiClient';
+import type { InputSchemaProperty } from './types';
 
 /** One repo file as reported by the API. */
 export interface FileRepoEntry {
@@ -46,6 +47,8 @@ export interface FileRepoEntry {
   uploadedBy: string | null;
   /** ISO-8601 — when the file was uploaded. */
   createdAt: string;
+  /** File-repo plugin instance that stores this file (null = api-local volume). */
+  providerId: string | null;
 }
 
 /** Options for createFileRepoClient(). */
@@ -55,6 +58,20 @@ export interface FileRepoClientOptions {
   /** Shared plugin API key (default PLUGIN_API_KEY env). */
   apiKey?: string;
 }
+
+/**
+ * The shared input-schema fragment for choosing a file-repo instance. Every
+ * action that writes to the central file repo embeds this as its `providerId`
+ * property (Tasks 2-5 consume it). The webapp renders it as a dynamic picker
+ * sourced from the API's provider list; '' / absent = the system default.
+ */
+export const FILE_REPO_PROVIDER_INPUT: InputSchemaProperty = {
+  type: 'string',
+  label: 'File-repo instance',
+  description:
+    'File-repo plugin instance that stores the file. Leave empty for the system default.',
+  dynamicOptions: 'fileRepoProviders',
+};
 
 /** The shared repo client — one per plugin process is fine. */
 export interface FileRepoClient {
@@ -77,10 +94,14 @@ export interface FileRepoClient {
    * stream mid-transfer. The caller's plan-step budget bounds the operation.
    */
   getStream(fileId: string, timeoutMs?: number): Promise<Readable>;
-  /** Adds a file to the repo. `name` is required; category defaults to 'other'; tags are flat feature metadata (optional). */
+  /**
+   * Adds a file to the repo. `name` is required; category defaults to 'other';
+   * tags are flat feature metadata (optional). `providerId` targets a specific
+   * file-repo plugin instance (omitted/empty = the system default provider).
+   */
   upload(
     data: Buffer | Uint8Array,
-    meta: { name: string; category?: string; tags?: string[] },
+    meta: { name: string; category?: string; tags?: string[]; providerId?: string },
     timeoutMs?: number
   ): Promise<FileRepoEntry>;
   /** Removes a file from the repo (content + metadata). */
@@ -154,6 +175,7 @@ export function createFileRepoClient(opts: FileRepoClientOptions = {}): FileRepo
             'x-file-name': meta.name,
             ...(meta.category ? { 'x-file-category': meta.category } : {}),
             ...(meta.tags && meta.tags.length > 0 ? { 'x-file-tags': meta.tags.join(',') } : {}),
+            ...(meta.providerId ? { 'x-file-provider': meta.providerId } : {}),
           },
           ...(timeoutMs ? { timeout: timeoutMs } : {}),
         }

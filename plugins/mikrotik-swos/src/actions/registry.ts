@@ -11,7 +11,7 @@
  * changes are applied and persisted immediately by the switch.
  */
 
-import { configBackupFileName, createFileRepoClient, createRegistry, isCanonicalIntent, FileRepoClient, pollUntil } from '@unm/plugin-sdk';
+import { configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, isCanonicalIntent, FileRepoClient, pollUntil } from '@unm/plugin-sdk';
 import { buildPostArray, buildPostData, encodeHexString, encodeIpLe, encodePortMask } from '../swosClient';
 import { getField, hasField } from '../swosPlatform';
 import { decodeFilePayload, FIRMWARE_MAX_BYTES, rebootSwitch, restoreConfig, runFirmwareUpgrade } from '../firmware';
@@ -147,8 +147,13 @@ const backupDownloadAction: ActionDescriptor = {
   riskLevel: 'read',
   deviceCount: 1,
   timeoutMs: 60_000,
-  inputSchema: {},
-  async execute(ctx) {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+  },
+  async execute(ctx, input) {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
     const data = await ctx.client.getRaw('backup.swb');
     if (data.length === 0) throw new Error('Switch returned an empty backup (default configuration — nothing to save)');
 
@@ -156,7 +161,7 @@ const backupDownloadAction: ActionDescriptor = {
     // archivable from the Files page — no more base64 blobs buried in step results.
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'swb' });
     try {
-      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup' }, 120_000);
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId }, 120_000);
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (backup.swb)` }).catch(() => undefined);
       return {
         success: true,
@@ -165,9 +170,17 @@ const backupDownloadAction: ActionDescriptor = {
           fileName,
           // Reference the stored backup by repo id — restore it with swos.config.restore {repoFileId}.
           repoFileId: entry.id,
+          // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
+          repoProviderId: entry.providerId ?? null,
         },
       };
     } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
         success: true,

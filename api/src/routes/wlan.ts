@@ -20,13 +20,16 @@
  * rule); error responses never embed row payloads (class-only logging).
  */
 import { Router, Request, Response } from 'express';
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, inArray } from 'drizzle-orm';
+import { v4 as uuidv4 } from 'uuid';
 
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
 import { db } from '../db';
 import * as schema from '../db/schema';
+import { listSecrets } from '../secretsProvider';
 import { runWlanImport } from '../wlan/import';
+import { detectSsidGroups, type SsidGroup } from '../wlan/mobileconfig';
 
 /**
  * Load-bearing permission map — the router builds every route's gate from it.
@@ -39,6 +42,29 @@ export const WLAN_ROUTE_PERMISSIONS = {
   imports: 'wifi:read',
   drift: 'wifi:read',
   import: 'wifi:write',
+} as const;
+
+/**
+ * Permission map for the SSID→secret credential binding routes (Task 4, plan
+ * 2026-12-18-wifi-mobileconfig). Declared separately from WLAN_ROUTE_PERMISSIONS
+ * so wlan.permissions.test.ts keeps pinning the phase-0 map while
+ * wlan.credentials.test.ts pins this one. Reads need `wifi:read`; binding
+ * mutations need `wifi:write`.
+ */
+export const WLAN_CREDENTIAL_ROUTE_PERMISSIONS = {
+  list: 'wifi:read',
+  upsert: 'wifi:write',
+  remove: 'wifi:write',
+} as const;
+
+/**
+ * Permission map for the mobileconfig discovery route (Task 6, plan
+ * 2026-12-18-wifi-mobileconfig). Declared separately (same pattern as the
+ * credential map above) so wlan.permissions.test.ts keeps pinning the
+ * phase-0 map. Discovery reads need `wifi:read`.
+ */
+export const WLAN_MOBILECONFIG_ROUTE_PERMISSIONS = {
+  options: 'wifi:read',
 } as const;
 
 const router = Router();
@@ -311,6 +337,280 @@ router.post(
       res.status(409).json({ error: 'A WLAN import for this device is already in flight' });
     }
   },
+);
+
+// ---------------------------------------------------------------------------
+// SSID→secret credential bindings (Task 4, plan 2026-12-18-wifi-mobileconfig).
+//
+// The secrets themselves live ONLY in the secrets-provider plugin (created via
+// POST /secrets); these routes store/serve the SSID→secretId binding plus the
+// secret's LABEL metadata. Nothing here decrypts a secret or type-checks it —
+// the psk↔apiKeyNoSecret / peap↔usernamePassword mapping is consumed at
+// assembly time in Task 5. secretId is validated for EXISTENCE at write time
+// (404 when the broker does not know it). The three handlers are exported
+// seams so wlan.credentials.test.ts can drive them with fake req/res (house
+// pattern); the router builds each gate from WLAN_CREDENTIAL_ROUTE_PERMISSIONS.
+// ---------------------------------------------------------------------------
+
+/** Minimal secret-metadata shape the binding routes read (the broker's
+ *  listSecrets() returns unknown[]; only id + label are consumed). */
+interface SsidCredentialSecretMeta {
+  id: string;
+  label: string | null;
+}
+
+/** PUT /wlan/ssid-credentials { ssidKey, secretId, credentialType } — upsert
+ *  the binding. The unique ssidKey index makes a repeat PUT update in place. */
+export async function ssidCredentialUpsertHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const body = req.body as
+    | { ssidKey?: unknown; secretId?: unknown; credentialType?: unknown }
+    | undefined;
+  const ssidKey = body?.ssidKey;
+  const secretId = body?.secretId;
+  const credentialType = body?.credentialType;
+  if (
+    typeof ssidKey !== 'string' ||
+    ssidKey.trim() === '' ||
+    typeof secretId !== 'string' ||
+    secretId.trim() === '' ||
+    (credentialType !== 'psk' && credentialType !== 'peap')
+  ) {
+    res.status(400).json({
+      error: 'ssidKey, secretId and credentialType (psk|peap) are required',
+    });
+    return;
+  }
+
+  let secrets: SsidCredentialSecretMeta[];
+  try {
+    secrets = (await listSecrets()) as SsidCredentialSecretMeta[];
+  } catch (err) {
+    // Class only — never embed the broker message (it can echo material).
+    console.error(
+      `[wlan-routes] ssid-credentials upsert secret lookup failed: ${errorClassOf(err)}`,
+    );
+    res.status(500).json({ error: 'Internal server error' });
+    return;
+  }
+
+  const secret = secrets.find((s) => s.id === secretId);
+  if (!secret) {
+    res.status(404).json({ error: 'Secret not found' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  try {
+    await db
+      .insert(schema.wlanSsidCredentials)
+      .values({
+        id: uuidv4(),
+        ssidKey,
+        secretId,
+        credentialType,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: schema.wlanSsidCredentials.ssidKey,
+        set: { secretId, credentialType, updatedAt: now },
+      });
+  } catch (err) {
+    console.error(
+      `[wlan-routes] ssid-credentials upsert failed ssidKey=${ssidKey}: ${errorClassOf(err)}`,
+    );
+    res.status(500).json({ error: 'Internal server error' });
+    return;
+  }
+
+  // Metadata only — the binding plus the secret's label, never its value.
+  res.status(200).json({
+    ssidKey,
+    credentialType,
+    secretId,
+    secretLabel: secret.label ?? null,
+  });
+}
+
+/** GET /wlan/ssid-credentials?deviceId= — list every binding as metadata
+ *  (ssidKey/credentialType/secretId + the secret label). deviceId is an access
+ *  gate (the binding table is not per-device); never decrypted values. */
+export async function ssidCredentialListHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const deviceId = parseDeviceId(req.query);
+  if (!deviceId) {
+    res.status(400).json({ error: 'deviceId query parameter is required' });
+    return;
+  }
+  const denial = await scopeDenial(req, deviceId);
+  if (denial) {
+    res.status(denial.status).json({ error: denial.error });
+    return;
+  }
+
+  try {
+    const rows = await db.query.wlanSsidCredentials.findMany();
+    let secrets: SsidCredentialSecretMeta[];
+    try {
+      secrets = (await listSecrets()) as SsidCredentialSecretMeta[];
+    } catch (err) {
+      console.error(
+        `[wlan-routes] ssid-credentials list secret lookup failed: ${errorClassOf(err)}`,
+      );
+      res.status(500).json({ error: 'Internal server error' });
+      return;
+    }
+    const labelBySecretId = new Map(secrets.map((s) => [s.id, s.label ?? null]));
+    res.status(200).json(
+      rows.map((row) => ({
+        ssidKey: row.ssidKey,
+        credentialType: row.credentialType,
+        secretId: row.secretId,
+        secretLabel: labelBySecretId.get(row.secretId) ?? null,
+      })),
+    );
+  } catch (err) {
+    console.error(
+      `[wlan-routes] ssid-credentials list failed device=${deviceId}: ${errorClassOf(err)}`,
+    );
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/** DELETE /wlan/ssid-credentials?ssidKey= — remove the binding (404 when the
+ *  ssidKey has no binding). */
+export async function ssidCredentialDeleteHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const raw = req.query.ssidKey;
+  const ssidKey = typeof raw === 'string' ? raw : '';
+  if (ssidKey.trim() === '') {
+    res.status(400).json({ error: 'ssidKey query parameter is required' });
+    return;
+  }
+
+  try {
+    const existing = await db.query.wlanSsidCredentials.findFirst({
+      where: eq(schema.wlanSsidCredentials.ssidKey, ssidKey),
+    });
+    if (!existing) {
+      res.status(404).json({ error: 'SSID credential binding not found' });
+      return;
+    }
+    await db
+      .delete(schema.wlanSsidCredentials)
+      .where(eq(schema.wlanSsidCredentials.ssidKey, ssidKey));
+    res.status(204).send();
+  } catch (err) {
+    console.error(
+      `[wlan-routes] ssid-credentials delete failed ssidKey=${ssidKey}: ${errorClassOf(err)}`,
+    );
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+/** One SSID group as surfaced by GET /wlan/mobileconfig-options (Task 6):
+ *  the detected group (Task 5) plus binding metadata — credentialConfigured
+ *  and credentialType (ruling C8: 'psk' | 'peap' only; eap-tls/open groups
+ *  need no credential and never surface one, not even a stray binding).
+ *  NEVER carries secret values or secret references (ruling C4). */
+interface MobileconfigOptionSsid extends SsidGroup {
+  credentialConfigured: boolean;
+  credentialType?: 'psk' | 'peap';
+}
+
+/** GET /wlan/mobileconfig-options?deviceId= — SSID discovery for the
+ *  .mobileconfig generator (Task 6, plan 2026-12-18-wifi-mobileconfig):
+ *  the device's SSID groups (Task 5 detection, grouped by broadcast rawName)
+ *  augmented with credential-binding metadata. NEVER returns secret values
+ *  (ruling C4) — only whether a binding exists and of what kind.
+ *  trustedServerNames is always [] here: RADIUS trust anchors are resolved
+ *  server-side at generation time (ruling C3 — the resolver is internal and
+ *  hard-fails; discovery must never hard-fail). deviceId is an access gate:
+ *  400 when missing, 403 when outside the caller's scope. */
+export async function mobileconfigOptionsHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const deviceId = parseDeviceId(req.query);
+  if (!deviceId) {
+    res.status(400).json({ error: 'deviceId query parameter is required' });
+    return;
+  }
+  const denial = await scopeDenial(req, deviceId);
+  if (denial) {
+    res.status(denial.status).json({ error: denial.error });
+    return;
+  }
+
+  try {
+    const groups = await detectSsidGroups({ deviceId });
+    const rawNames = groups.map((g) => g.rawName);
+    // Binding metadata only (C4): which SSIDs have a credential bound and of
+    // what kind — never the secret itself, never its id or label.
+    const bindings =
+      rawNames.length === 0
+        ? []
+        : await db.query.wlanSsidCredentials.findMany({
+            where: inArray(schema.wlanSsidCredentials.ssidKey, rawNames),
+          });
+    const bindingBySsidKey = new Map(bindings.map((b) => [b.ssidKey, b]));
+    const ssids: MobileconfigOptionSsid[] = groups.map((group) => {
+      // C8: only psk/eap-peap groups consume a credential; eap-tls/open
+      // report unconfigured even when a stray binding exists.
+      const needsCredential = group.type === 'psk' || group.type === 'eap-peap';
+      const binding = bindingBySsidKey.get(group.rawName);
+      const stored = binding?.credentialType;
+      const credentialType =
+        needsCredential && (stored === 'psk' || stored === 'peap')
+          ? stored
+          : undefined;
+      return {
+        ...group,
+        credentialConfigured: needsCredential && binding !== undefined,
+        credentialType,
+      };
+    });
+    // C3: trust anchors are resolved server-side at generation time — this
+    // route never hard-fails on trust resolution and always reports [].
+    res.status(200).json({ ssids, trustedServerNames: [] });
+  } catch (err) {
+    console.error(
+      `[wlan-routes] mobileconfig-options failed device=${deviceId}: ${errorClassOf(err)}`,
+    );
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
+router.get(
+  '/wlan/ssid-credentials',
+  requireAuth,
+  requirePermission(WLAN_CREDENTIAL_ROUTE_PERMISSIONS.list),
+  ssidCredentialListHandler,
+);
+router.put(
+  '/wlan/ssid-credentials',
+  requireAuth,
+  requirePermission(WLAN_CREDENTIAL_ROUTE_PERMISSIONS.upsert),
+  ssidCredentialUpsertHandler,
+);
+router.delete(
+  '/wlan/ssid-credentials',
+  requireAuth,
+  requirePermission(WLAN_CREDENTIAL_ROUTE_PERMISSIONS.remove),
+  ssidCredentialDeleteHandler,
+);
+router.get(
+  '/wlan/mobileconfig-options',
+  requireAuth,
+  requirePermission(WLAN_MOBILECONFIG_ROUTE_PERMISSIONS.options),
+  mobileconfigOptionsHandler,
 );
 
 export default router;

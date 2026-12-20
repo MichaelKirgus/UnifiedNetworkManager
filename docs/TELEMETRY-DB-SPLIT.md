@@ -6,7 +6,7 @@ invariants the code now enforces.
 
 ## 1. Why
 
-On UNM01, heavy NetFlow + syslog ingress saturated the single PostgreSQL
+On UNM-SRV01, heavy NetFlow + syslog ingress saturated the single PostgreSQL
 instance: long-running queries held pool connections (max 20, 5 s acquire
 timeout) while the telemetry worker ran up to 18 in-flight polls, and unrelated
 SQL timed out — devices that were perfectly healthy got marked `offline` /

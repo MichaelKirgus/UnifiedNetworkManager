@@ -16,7 +16,7 @@
 - **Git hygiene: `git add -A` is forbidden — stage explicit paths. Commits happen ONLY on explicit user authorization — every commit step below is gated: ask the user before running `git commit`.**
 - All npm installs use `--legacy-peer-deps` (repo convention).
 - Do NOT change any tsconfig's `module`/`moduleResolution` (all are commonjs/node10; the design depends on that).
-- Node runtime floor is ~130 MB (node:24-alpine); image target ≤180 MB is measured with `docker images` on devvm (10.36.3.1, user `agent`, key `/opt/data/home/.ssh/id_ed25519_devvm`).
+- Node runtime floor is ~130 MB (node:24-alpine); image target ≤180 MB is measured with `docker images` on devvm (10.99.3.1, user `agent`, key `/opt/data/home/.ssh/id_ed25519_devvm`).
 - Public API rule: everything currently exported from the SDK root that does NOT need ssh2/ws at module scope stays exported from the root. Moved symbols: `SshClient`, `createSshPool`, `SftpSession`, `createSftpPool`, `resolvePath`, `SftpPathError`, `SshTerminalSession`, `SshTerminalConnection`, `createTerminalPool`, `makeConsoleUpgrade` (+ their option types).
 - Version pins for new plugin deps: `ssh2: "^1.16.0"`, `ws: "^8.23.1"` (match SDK's current ranges).
 

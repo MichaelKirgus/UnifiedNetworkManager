@@ -197,8 +197,8 @@ function mapAssignment(a: unknown): WlanAssignmentRecord | null {
  * Map one `wlan.wlc.read` result onto the canonical snapshot.
  *
  * Total by contract (batch discipline): malformed families/rows are skipped
- * or defaulted — never thrown. Identity is case-sensitive end to end (WLC01
- * carries both `KirgusNET` and `KIRGUSNET` with different RADIUS backends).
+ * or defaulted — never thrown. Identity is case-sensitive end to end (WLC_DEMO
+ * carries both `SampleNET` and `SAMPLENET` with different RADIUS backends).
  */
 export function mapWlcReadDetails(
   deviceId: string,

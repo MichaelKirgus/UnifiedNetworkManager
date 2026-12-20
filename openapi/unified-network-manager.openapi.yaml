@@ -236,6 +236,11 @@ paths:
                     enum: [password, oauth2, ldap, saml]
                   # True when the active provider supports passkey (WebAuthn) step-2.
                   supportsPasskey: { type: boolean }
+                  # True when usernameless passkey PRIMARY login is offered:
+                  # the `passkeyLoginEnabled` setting is on AND the active
+                  # provider is the basic-auth provider (same condition as
+                  # supportsPasskey).
+                  passkeyLogin: { type: boolean }
                   # Instance display name (global `instanceName` setting) for the window title.
                   instanceName: { type: string }
         '503':
@@ -348,7 +353,11 @@ paths:
         Step 2b of passkey sign-in. Verifies the browser's assertion against
         one of the user's enrolled credentials (nonce must match the one bound
         in /auth/webauthn/assertion-options) and mints the session JWT — same
-        response shape as /auth/2fa/verify, with amr ['pwd','webauthn'].
+        response shape as /auth/2fa/verify, with amr ['pwd','webauthn']. The
+        credential policy is enforced before minting: when the policy does not
+        accept 'webauthn' as a step-2 method (e.g. TOTP-only), the attempt is
+        rejected with 403 `second_factor_policy_violation` (the challenge is
+        already consumed — retry the login from the start).
       security: []
       requestBody:
         required: true
@@ -371,6 +380,92 @@ paths:
                 $ref: '#/components/schemas/LoginSessionResponse'
         '401':
           description: Invalid/expired challenge, nonce mismatch, or assertion rejected
+        '403':
+          description: >-
+            Credential policy requires a different second factor
+            (`second_factor_policy_violation`) — e.g. a TOTP-only policy
+            completed via the passkey step-2 path.
+
+  # --- Usernameless passkey primary login (passkeyLoginEnabled setting) -----
+
+  /auth/passkey/login/options:
+    post:
+      tags: [Authentication]
+      summary: Fetch usernameless passkey login options
+      description: >-
+        Step 1 of passkey-primary sign-in. The API generates a fresh nonce,
+        arms the provider's burn-on-attempt nonce store with it, and builds
+        discovery (usernameless) assertion options with the WebAuthn challenge
+        pinned to that nonce. Responds 403 `passkey_login_disabled` when the
+        `passkeyLoginEnabled` setting is off (server-side guard — Review Focus
+        #4). Public route; rate-limited with the other /auth endpoints.
+      security: []
+      responses:
+        '200':
+          description: Discovery assertion options + nonce
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebauthnAssertionOptionsResponse'
+        '403':
+          description: Passkey login is not enabled (error code `passkey_login_disabled`)
+        '429':
+          description: Too many login attempts
+        '503':
+          description: No identity provider available
+
+  /auth/passkey/login/verify:
+    post:
+      tags: [Authentication]
+      summary: Complete passkey-primary login using a usernameless assertion
+      description: >-
+        Step 2 of passkey-primary sign-in. The provider burns the nonce FIRST,
+        proves the assertion (generic 401s on every failure path — no
+        enumeration), and the API decides the post-assertion outcome from the
+        user's credential policy: a session (LoginSessionResponse — same shape
+        as /auth/2fa/verify), a TOTP step ({ challengeToken, twoFactorRequired }
+        — shape-identical to /auth/login's 2FA arm), or 403 `no_2fa_enrolled`.
+        Deliberately does NOT check password expiry (design D7): an expired
+        password must not lock a user out of the passkey path.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [response, nonce]
+              properties:
+                # PublicKeyCredentialAuthenticationResponse from the browser.
+                response: { type: object }
+                nonce: { type: string }
+      responses:
+        '200':
+          description: Session minted, or TOTP step required (policy decision)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LoginSessionResponse'
+                  - type: object
+                    required: [challengeToken, twoFactorRequired]
+                    properties:
+                      challengeToken: { type: string }
+                      twoFactorRequired: { type: boolean }
+        '400':
+          description: Malformed request body
+        '401':
+          description: Assertion rejected (generic — no enumeration), or the user no longer exists
+        '403':
+          description: >-
+            Passkey login is not enabled (`passkey_login_disabled`), the
+            account is disabled (`user_disabled`), it is service-only without
+            interactive login (`no_interactive_login`), or no enrolled second
+            factor satisfies the credential policy (`no_2fa_enrolled`).
+        '429':
+          description: Too many login attempts
+        '503':
+          description: No identity provider available
 
   # --- In-session two-factor re-validation ---------------------------------
   # A session whose 2FA `amr` has expired is rejected by require2FA-gated
@@ -4544,7 +4639,7 @@ paths:
         - name: x-file-provider
           in: header
           required: false
-          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default.
+          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default; an unknown instance id is rejected with 400 (no silent fallback).
           schema: { type: string }
         - name: x-file-tags
           in: header
@@ -4570,7 +4665,7 @@ paths:
                     $ref: '#/components/schemas/RepoFileEntry'
                   deduplicated: { type: boolean }
         '400':
-          description: Missing x-file-name header or JSON body sent instead of octet-stream
+          description: Missing x-file-name header, JSON body sent instead of octet-stream, or an `x-file-provider` naming an id that is not a registered file-repo plugin (hard 400 — no silent fallback)
         '401':
           description: Authentication required (requires files:write)
 
@@ -4583,9 +4678,14 @@ paths:
         state, plus `defaultProviderId` — the effective default repository for new
         uploads (system setting `fileRepoDefaultProviderId`, else env baseline,
         else auto-resolved; null = no provider available). Files are stored by a
-        plugin; the API keeps all metadata in Postgres. Requires permission
-        `files:read`. Feeds a multi-repo picker — uploads can target a specific
-        backend via the optional `x-file-provider` header on POST /files.
+        plugin; the API keeps all metadata in Postgres. Reachable by any
+        authenticated session (no files:read required): the webapp action-form
+        and rule-builder pickers render for plugins:read-level users, and the
+        payload is plugin-registration metadata only (id, name, endpoint, online
+        state, default — no file names, sizes or paths), the same visibility
+        class GET /plugins returns under plugins:read. Feeds a multi-repo picker
+        — uploads can target a specific backend via the optional
+        `x-file-provider` header on POST /files.
       responses:
         '200':
           description: File-repo backends (online first)
@@ -4609,7 +4709,7 @@ paths:
                     nullable: true
                     description: Effective default repository for new uploads (null = no provider available)
         '401':
-          description: Authentication required (requires files:read)
+          description: Authentication required
 
   /files/retention-policies:
     get:
@@ -9429,6 +9529,142 @@ paths:
         '409':
           description: A WLAN import for this device is already in flight
 
+  /wlan/ssid-credentials:
+    get:
+      tags: [Inventory]
+      summary: List SSID-to-secret credential bindings (metadata only)
+      description: >-
+        Returns every SSID-to-secret binding as metadata: ssidKey,
+        credentialType, secretId and the bound secret's label, never decrypted
+        values. The binding table is not per-device; deviceId is an access gate
+        (the caller must have access to that device). Requires permission
+        `wifi:read` and device access scope; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose access gates this listing
+      responses:
+        '200':
+          description: All SSID-to-secret bindings (metadata only)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+    put:
+      tags: [Inventory]
+      summary: Create or update the credential binding for one SSID
+      description: >-
+        Upserts the SSID-to-secret binding (the unique index on ssidKey makes
+        PUT an upsert). The secretId must reference an existing secret in the
+        secrets-provider plugin (404 otherwise); the secret itself is never
+        stored, logged or returned here, only the binding is. Requires
+        permission `wifi:write`; no 2FA in this phase.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssidKey, secretId, credentialType]
+              properties:
+                ssidKey:
+                  type: string
+                  description: The SSID (rawName) to bind
+                secretId:
+                  type: string
+                  description: Existing secret to bind (404 if it does not exist)
+                credentialType:
+                  type: string
+                  enum: [psk, peap]
+      responses:
+        '200':
+          description: The stored binding (metadata only, including the secret label)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Invalid payload (missing/empty ssidKey or secretId, or credentialType not psk|peap)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: The referenced secretId does not exist
+    delete:
+      tags: [Inventory]
+      summary: Remove the credential binding for one SSID
+      description: >-
+        Deletes the SSID-to-secret binding (the secret itself is left
+        untouched in the secrets-provider plugin). Requires permission
+        `wifi:write`; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: ssidKey
+          required: true
+          schema: { type: string }
+          description: The SSID whose binding to remove
+      responses:
+        '204':
+          description: SSID credential binding deleted
+        '400':
+          description: Missing ssidKey
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: No binding exists for this ssidKey
+
+  /wlan/mobileconfig-options:
+    get:
+      tags: [Inventory]
+      summary: SSID discovery for the .mobileconfig generator (metadata only)
+      description: >-
+        Returns the device's SSID groups (detected from the wlanSsids registry,
+        grouped by broadcast rawName) augmented with credential-binding
+        metadata: whether a credential is bound (credentialConfigured) and of
+        what kind (credentialType 'psk' or 'peap'). Secret values and secret
+        references NEVER appear in this response (ruling C4). credentialType
+        is null for eap-tls and open groups — they need no credential, and a
+        stray binding on them never surfaces (ruling C8). trustedServerNames
+        is always [] here: RADIUS trust anchors are resolved server-side at
+        generation time (POST /ca/wifi-certs/{serial}/mobileconfig), so
+        discovery never hard-fails on trust resolution (ruling C3). deviceId
+        is an access gate. Requires permission wifi:read; no 2FA in this
+        phase.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose SSID groups to enumerate
+      responses:
+        '200':
+          description: SSID groups with credential-binding metadata (never secrets)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanMobileconfigOptions'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+        '500':
+          description: Internal server error (class-only message; never leaks details)
+
   /storage:
     get:
       tags: [Inventory]
@@ -12035,6 +12271,72 @@ paths:
           description: No WiFi client certificate with this serial
         '409':
           description: Certificate is revoked — download disabled
+
+  /ca/wifi-certs/{serial}/mobileconfig:
+    post:
+      tags: [Certificate Authority]
+      summary: Generate an Apple .mobileconfig enrollment profile for a WiFi certificate
+      description: >-
+        Builds an Apple .mobileconfig profile embedding the certificate's
+        PKCS#12 identity (client cert + key + stable vault password) plus
+        Wi-Fi payloads for the selected SSIDs. Body: { ssids: string[] } —
+        the selected broadcast rawNames (from GET /wlan/mobileconfig-options);
+        secrets are NEVER accepted in the body (ruling C4) — PSK/PEAP
+        credentials resolve server-side from the wlanSsidCredentials bindings
+        at build time. Trust anchors (TLSTrustedServerNames + CA bundle) also
+        resolve server-side; limitation (ruling C2): the builder takes a
+        single build-wide trusted-server-names override — per-network trust
+        anchors are not expressible in the plan's { ssids } body shape.
+        Revoked certificates are refused (409). Requires permission ca:manage.
+        Typed assembler errors map to explicit 4xx carrying the kind
+        identifier (never secret material): ssid-secret-not-found → 404;
+        ssid-secret-not-configured, ssid-secret-type-mismatch,
+        radius-trust-unresolvable → 409 — never a 500, never a half-profile.
+        Every successful generation is audited (mobileconfig-generate;
+        identifiers only).
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-fA-F]{1,64}$' }
+          description: Hex serial number of the certificate (no 0x prefix)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssids]
+              properties:
+                ssids:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+                  description: >-
+                    The selected SSID broadcast rawNames (from
+                    GET /wlan/mobileconfig-options). Secret-shaped extra
+                    fields are ignored, never read — credentials resolve
+                    server-side from the bindings (ruling C4).
+      responses:
+        '200':
+          description: >-
+            Apple .mobileconfig enrollment profile (plist body).
+            Content-Type application/x-apple-asax-mobileconfig;
+            Content-Disposition attachment; filename "<cn>-wifi.mobileconfig";
+            no caching.
+          content:
+            application/x-apple-asax-mobileconfig:
+              schema: { type: string, format: binary }
+        '400':
+          description: Invalid serial format; missing/empty/non-string ssids; or none of the selected SSIDs exist in the registry
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission
+        '404':
+          description: No WiFi client certificate with this serial; or a bound secret is missing (kind ssid-secret-not-found)
+        '409':
+          description: Certificate is revoked — profile generation is disabled; or assembly refused (kinds ssid-secret-not-configured, ssid-secret-type-mismatch, radius-trust-unresolvable)
 
   /ca/root-bundle:
     get:
@@ -17032,6 +17334,86 @@ components:
             - type: 'null'
           description: "Drift counts vs. the previous import (from the latest successful import); null when none"
 
+    WlanSsidCredential:
+      type: object
+      required: [ssidKey, credentialType, secretId, secretLabel]
+      description: >-
+        One SSID-to-secret credential binding as metadata (Task 4). The actual
+        PSK/PEAP secret lives only in the secrets-provider plugin and is
+        referenced by secretId; this record never carries decrypted values.
+        secretLabel is the bound secret's label (metadata), null when unset.
+      properties:
+        ssidKey:
+          type: string
+          description: The SSID (rawName) this binding applies to
+        credentialType:
+          type: string
+          enum: [psk, peap]
+          description: Credential kind; psk resolves to the apiKeyNoSecret secret type and peap to usernamePassword (consumed at assembly time, Task 5)
+        secretId:
+          type: string
+          description: Reference to secrets.id (the secret itself lives in the secrets-provider plugin)
+        secretLabel:
+          type: [string, 'null']
+          description: Label of the bound secret (metadata only); null when unset
+
+    # SSID discovery for the .mobileconfig generator (Task 6, plan
+    # 2026-12-18-wifi-mobileconfig): one entry per broadcast rawName,
+    # augmented with credential-binding metadata. Secret values and secret
+    # references NEVER appear here (ruling C4).
+    WlanMobileconfigSsid:
+      type: object
+      required: [rawName, type, encryptionType, hidden, radiusProfile, memberLogicalNetworks, credentialConfigured]
+      properties:
+        rawName:
+          type: string
+          description: Broadcast SSID (wlanSsids.rawName, exact case) — the selection key sent to POST /ca/wifi-certs/{serial}/mobileconfig
+        type:
+          type: string
+          enum: [eap-tls, eap-peap, psk, open]
+          description: Detected network type (psk wins over a vestigial RADIUS entry; a RADIUS profile means EAP — UNM's own → eap-tls, else eap-peap)
+        encryptionType:
+          type: string
+          enum: [None, WPA2, WPA3, Any]
+          description: Union of the member networks' WPA versions (WPA3 present → WPA3, else WPA2, else None)
+        hidden:
+          type: boolean
+          description: True when any member network is broadcast hidden
+        radiusProfile:
+          type: [string, 'null']
+          description: Stored RADIUS profile value, mirrored faithfully (may be vestigial on psk rows)
+        memberLogicalNetworks:
+          type: array
+          items: { type: string }
+          description: Logical network names (wlanSsids.name) sharing this broadcast SSID
+        credentialConfigured:
+          type: boolean
+          description: >-
+            True when a wlanSsidCredentials binding exists for this SSID and
+            it needs a credential (psk/eap-peap). Always false for eap-tls and
+            open groups — a stray binding on those never surfaces (ruling C8).
+        credentialType:
+          type: [string, 'null']
+          description: >-
+            Kind of the bound credential: 'psk' or 'peap'. Null for eap-tls
+            and open groups (no credential needed) and for unbound SSIDs
+            (ruling C8). Never the secret value itself (ruling C4).
+    WlanMobileconfigOptions:
+      type: object
+      required: [ssids, trustedServerNames]
+      properties:
+        ssids:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanMobileconfigSsid'
+        trustedServerNames:
+          type: array
+          items: { type: string }
+          description: >-
+            Always [] on discovery: RADIUS trust anchors resolve server-side
+            at generation time (POST /ca/wifi-certs/{serial}/mobileconfig), so
+            this route never hard-fails on trust resolution (ruling C3).
+
     # One plugin's monitoring snapshot for a device (a device can have several).
     PluginTelemetrySnapshot:
       type: object
@@ -19247,7 +19629,8 @@ components:
         kind: { type: string, enum: [backup, replicationSync, retentionSweep], description: "retentionSweep runs the file-repo retention sweep on demand (no additional fields)" }
         preset: { type: string, enum: [config, planned, all], description: "backup only (default config)" }
         sections: { type: array, items: { type: string }, description: "backup only — explicit section list overrides preset" }
-        destination: { type: string, enum: [local, repo], default: local, description: "backup only (v1 stores local)" }
+        destination: { type: string, enum: [local, repo], default: local, description: "backup only — 'local' (default) stores on the API-local volume; 'repo' stores on the selected file-repo instance (providerId required)" }
+        providerId: { type: string, maxLength: 128, description: "backup only, destination=repo — REQUIRED; registered file-repo plugin instance (strict binding, no fallback; a missing/blank id fails the run at fire time with an actionable error, predicted by dry-run)" }
         targetId: { type: string, description: "replicationSync only — replication_targets.id" }
 
     AutomationDraft:

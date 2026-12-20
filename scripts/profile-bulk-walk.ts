@@ -22,7 +22,7 @@ const SECRETS_API = process.env.SECRETS_API ?? 'http://localhost:4003';
 const PLUGIN_KEY = process.env.PLUGIN_API_KEY ?? 'dev-plugin-key';
 
 // --- targets (from the live DB) ---------------------------------------------
-const LCOS_TARGET = { host: '10.28.0.1', name: 'GW_Ralf', secretId: '11cfb7c0-2183-4468-a804-1ce1d616bd08' };
+const LCOS_TARGET = { host: '10.99.8.1', name: 'GW_Alex', secretId: '11cfb7c0-2183-4468-a804-1ce1d616bd08' };
 const SX_TARGET = { host: '10.28.10.1', name: 'Switch01', secretId: '11cfb7c0-2183-4468-a804-1ce1d616bd08' };
 
 const OIDS = lcosRequire('./dist/src/lcosOids.js');

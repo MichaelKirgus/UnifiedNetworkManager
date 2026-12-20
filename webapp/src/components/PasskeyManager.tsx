@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api/client';
-import { toCreationOptions } from '../utils/webauthn';
+import { toCreationOptions, toRegistrationResponseJSON } from '../utils/webauthn';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
@@ -40,7 +40,9 @@ export function PasskeyManager({ userId, username }: { userId: string; username:
           setError('No passkey was created. Try again.');
           return;
         }
-        await api.completePasskeyEnrollment(userId, { nonce, response: credential, label: label.trim() || undefined });
+        // Convert the native credential's ArrayBuffers to base64url strings —
+        // JSON.stringify would otherwise mangle them to {} (bug F1).
+        await api.completePasskeyEnrollment(userId, { nonce, response: toRegistrationResponseJSON(credential as PublicKeyCredential), label: label.trim() || undefined });
         queryClient.invalidateQueries({ queryKey: ['passkeys', userId] });
         queryClient.invalidateQueries({ queryKey: ['me'] });
         queryClient.invalidateQueries({ queryKey: ['users'] });

@@ -2661,6 +2661,23 @@ async function initDbSteps(): Promise<void> {
       PRIMARY KEY ("automationId", "triggerId", "stateKey")
     )`);
 
+  // SSID→secret credential bindings (plan 2026-12-18-wifi-mobileconfig, Task 4).
+  // ssidKey = the SSID rawName; secretId references secrets.id — the secret
+  // itself lives ONLY in the secrets-provider plugin (same pattern as
+  // radius_nas_clients.secretId: validated at write time, decrypted only at
+  // use time). The unique index keeps one binding per SSID (the PUT upsert
+  // target). CamelCase columns quoted, as everywhere else in this bootstrap.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS wlan_ssid_credentials (
+      id TEXT PRIMARY KEY,
+      "ssidKey" TEXT NOT NULL,
+      "secretId" TEXT NOT NULL,
+      "credentialType" TEXT NOT NULL,
+      "createdAt" TEXT NOT NULL,
+      "updatedAt" TEXT NOT NULL
+    )`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_wlan_ssid_credentials_ssid ON wlan_ssid_credentials ("ssidKey")`);
+
   const existingAdmin = await db.query.users.findFirst({
     where: (users, { eq }) => eq(users.username, 'admin'),
   });

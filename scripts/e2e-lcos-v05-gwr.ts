@@ -49,7 +49,7 @@ async function main(): Promise<void> {
     return;
   }
   const networks = (body.details?.networks ?? []) as Array<Record<string, unknown>>;
-  console.log(`GW_Ralf L3 networks (${networks.length}):`);
+  console.log(`GW_Alex L3 networks (${networks.length}):`);
   for (const n of networks) console.log(' ', JSON.stringify(n));
 
   // Cross-check: the SNMP walk must include the known production rows.

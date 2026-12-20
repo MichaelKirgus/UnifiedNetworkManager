@@ -2,7 +2,7 @@
  * wlan.wlc.read — RED→GREEN suite for the WLC WLAN configuration tables (phase 0).
  *
  * Provenance: every parser golden below is derived from the REAL device captures
- * committed under test/fixtures/wlc/ (WLC01 @ 10.25.0.20, LCOS 10.94.0376RU5,
+ * committed under test/fixtures/wlc/ (WLC_DEMO @ 10.99.0.20, LCOS 10.99.0000DEMO,
  * captured 2026-12-18 — see CAPTURE-NOTES.md). Never hand-write fixture content
  * from the manual; if a golden here disagrees with the fixture file, the fixture
  * wins and the golden must be regenerated.
@@ -110,7 +110,7 @@ describe('parseLcosDirATable — [N] header derivation + fixture quirks', () => 
 
   it('slices the short trailing row of RADIUS-Server-Profiles (284 of 314 chars)', () => {
     expect(radTable.rows).toHaveLength(5);
-    expect(radTable.rows[4][0]).toBe('RADIUS_UNM_HQ');
+    expect(radTable.rows[4][0]).toBe('RADIUS_CAMPUS');
     expect(radTable.rows[4][10]).toBe('RADIUS'); // Account-Protocol survives the short row
     expect(radTable.rows[4][11]).toBe(''); // Backup column past end of line → ''
   });
@@ -137,63 +137,63 @@ describe('parseWlcLogicalNetworks', () => {
   it('parses 12 networks keyed by profile Name (unique) with rawName = SSID', () => {
     expect(networks).toHaveLength(12);
     expect(networks.map((n) => n.name)).toEqual([
-      'INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2', 'INTRANET_5GHZ_WPA3', 'INTRANET_6GHZ',
-      'PRINTING_24GHZ', 'IOT_24GHZ', 'STREAMING_5GHZ', 'VOIP_5GHZ',
-      'OFFICE_6GHZ', 'OFFICE_5GHZ', 'GUEST_5GHZ', 'FREIFUNK_24GHZ',
+      'CORPNETS_24GHZ', 'CORPNETS_5GHZ_WPA2', 'CORPNETS_5GHZ_WPA3', 'CORPNETS_6GHZ',
+      'PRINTSRV_24GHZ', 'DEV_24GHZ', 'MEDIAFLOW_5GHZ', 'CALL_5GHZ',
+      'BRANCH_6GHZ', 'BRANCH_5GHZ', 'VISIT_5GHZ', 'CIVICNET_24GHZ',
     ]);
-    // SSIDs are NOT unique (KirgusNET appears on two profiles) — hence the
+    // SSIDs are NOT unique (SampleNET appears on two profiles) — hence the
     // name=Name / rawName=SSID split pinned in the task brief.
-    expect(networks.filter((n) => n.rawName === 'KirgusNET').map((n) => n.name))
-      .toEqual(['INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2']);
-    expect(networks.filter((n) => n.rawName === 'KirgusNET_Office')).toHaveLength(2);
+    expect(networks.filter((n) => n.rawName === 'SampleNET').map((n) => n.name))
+      .toEqual(['CORPNETS_24GHZ', 'CORPNETS_5GHZ_WPA2']);
+    expect(networks.filter((n) => n.rawName === 'SampleNET_Office')).toHaveLength(2);
   });
 
-  it('golden: INTRANET_24GHZ full row', () => {
-    const n = networks.find((x) => x.name === 'INTRANET_24GHZ')!;
+  it('golden: CORPNETS_24GHZ full row', () => {
+    const n = networks.find((x) => x.name === 'CORPNETS_24GHZ')!;
     expect(n).toMatchObject({
-      name: 'INTRANET_24GHZ',
+      name: 'CORPNETS_24GHZ',
       enabled: true, // Operating=Yes
       hidden: 'no', // SSID-Broadcast=Yes ⇒ not hidden
       bands: ['2.4'], // Radio-Band=2.4GHz
       vlanMode: 'tagged',
       vlanId: 20,
       tunnelMode: 'local', // Connect-SSID-to=LAN
-      security: 'enterprise', // Encryption-Profiles.INTRANET_24GHZ = 802.11i-WPA-802.1x
+      security: 'enterprise', // Encryption-Profiles.CORPNETS_24GHZ = 802.11i-WPA-802.1x
       wpaVersions: ['wpa3'],
-      radiusProfile: 'RADIUS_UNM_HQ',
+      radiusProfile: 'RADIUS_CAMPUS',
       clientIsolation: false, // Inter-Station-Traffic=Yes ⇒ stations may talk
       maxClients: 0, // LCOS reports 0 for "no limit" — passed through faithfully
       minRssi: 0,
       disassocRssi: 0,
       timeframe: null, // Timeframe='' ⇒ null
-      rawName: 'KirgusNET',
+      rawName: 'SampleNET',
     });
   });
 
-  it('golden: VOIP_5GHZ is disabled (Operating=No)', () => {
-    const n = networks.find((x) => x.name === 'VOIP_5GHZ')!;
+  it('golden: CALL_5GHZ is disabled (Operating=No)', () => {
+    const n = networks.find((x) => x.name === 'CALL_5GHZ')!;
     expect(n.enabled).toBe(false);
     expect(n.security).toBe('enterprise');
     expect(n.wpaVersions).toEqual(['wpa2']);
     expect(n.vlanId).toBe(35);
   });
 
-  it('golden: GUEST_5GHZ is open via Enhanced-Open-Transitional and isolated', () => {
-    const n = networks.find((x) => x.name === 'GUEST_5GHZ')!;
+  it('golden: VISIT_5GHZ is open via Enhanced-Open-Transitional and isolated', () => {
+    const n = networks.find((x) => x.name === 'VISIT_5GHZ')!;
     expect(n.security).toBe('open');
     expect(n.wpaVersions).toEqual(['wpa2']); // the open profile still carries WPA2
     expect(n.clientIsolation).toBe(true); // Inter-Station-Traffic=No
-    expect(n.rawName).toBe('KirgusNET_Gast');
+    expect(n.rawName).toBe('SampleNET_Gast');
   });
 
-  it('golden: combo WPA2/3 normalizes to [wpa2, wpa3] (INTRANET_5GHZ_WPA2)', () => {
-    const n = networks.find((x) => x.name === 'INTRANET_5GHZ_WPA2')!;
+  it('golden: combo WPA2/3 normalizes to [wpa2, wpa3] (CORPNETS_5GHZ_WPA2)', () => {
+    const n = networks.find((x) => x.name === 'CORPNETS_5GHZ_WPA2')!;
     expect(n.wpaVersions).toEqual(['wpa2', 'wpa3']);
   });
 
-  it('golden: FREIFUNK_24GHZ keeps the case-sensitive public SSID verbatim', () => {
-    const n = networks.find((x) => x.name === 'FREIFUNK_24GHZ')!;
-    expect(n.rawName).toBe('karlsruhe.freifunk.net');
+  it('golden: CIVICNET_24GHZ keeps the case-sensitive public SSID verbatim', () => {
+    const n = networks.find((x) => x.name === 'CIVICNET_24GHZ')!;
+    expect(n.rawName).toBe('mustertown.example.net');
     expect(n.vlanId).toBe(55);
     expect(n.security).toBe('open');
   });
@@ -206,11 +206,11 @@ describe('parseWlcLogicalNetworks', () => {
       expect(n.vendorExt).not.toHaveProperty('Encryption-Profile');
     }
     // 46 columns − 15 canonically mapped − Key (secret) = 30 vendor entries.
-    const n = networks.find((x) => x.name === 'INTRANET_24GHZ')!;
+    const n = networks.find((x) => x.name === 'CORPNETS_24GHZ')!;
     expect(Object.keys(n.vendorExt)).toHaveLength(30);
     expect(n.vendorExt['STBC-activated']).toBe('Yes');
     expect(n.vendorExt['LDPC-activated']).toBe('Yes');
-    expect(n.vendorExt['IEEE802.11u-Network-Profile']).toBe('KIRGUS_PRIVATE');
+    expect(n.vendorExt['IEEE802.11u-Network-Profile']).toBe('SAMPLE_PRIVATE');
     expect(n.vendorExt['Convert-to-Unicast']).toBe('DHCP,Multicast');
     expect(n.vendorExt['MLO-Mode']).toBe('Auto');
   });
@@ -265,25 +265,25 @@ describe('parseWlcAssignments', () => {
     expect(assignments.every((a) => a.targetType === 'ap')).toBe(true);
   });
 
-  it('golden: AP_Wohnzimmer joins through KIRGUS_WLAN_24_5_6GHZ (11 SSID refs)', () => {
+  it('golden: AP_Wohnzimmer joins through SAMPLE_WLAN_24_5_6GHZ (11 SSID refs)', () => {
     const a = assignments.find((x) => x.targetLabel === 'AP_Wohnzimmer')!;
-    expect(a.targetRef).toBe('00a0577f7e51');
-    expect(a.profileName).toBe('KIRGUS_WLAN_24_5_6GHZ');
+    expect(a.targetRef).toBe('001122334455');
+    expect(a.profileName).toBe('SAMPLE_WLAN_24_5_6GHZ');
     expect(a.radioProfileName).toBe('PHY_WIFI6');
     expect(a.apActive).toBe(true);
     expect(a.ssidRefs).toEqual([
-      'INTRANET_24GHZ', 'INTRANET_5GHZ_WPA2', 'INTRANET_5GHZ_WPA3', 'INTRANET_6GHZ',
-      'IOT_24GHZ', 'STREAMING_5GHZ', 'VOIP_5GHZ', 'OFFICE_6GHZ', 'OFFICE_5GHZ',
-      'GUEST_5GHZ', 'FREIFUNK_24GHZ',
+      'CORPNETS_24GHZ', 'CORPNETS_5GHZ_WPA2', 'CORPNETS_5GHZ_WPA3', 'CORPNETS_6GHZ',
+      'DEV_24GHZ', 'MEDIAFLOW_5GHZ', 'CALL_5GHZ', 'BRANCH_6GHZ', 'BRANCH_5GHZ',
+      'VISIT_5GHZ', 'CIVICNET_24GHZ',
     ]);
   });
 
   it('splits the comma-space Networks list (NOGUEST profile ⇒ 8 refs, no GUEST)', () => {
-    const a = assignments.find((x) => x.targetLabel === 'AP_Ralf')!;
-    expect(a.profileName).toBe('KIRGUS_WLAN_24_5GHZ_NOGUEST');
+    const a = assignments.find((x) => x.targetLabel === 'AP_Alex')!;
+    expect(a.profileName).toBe('SAMPLE_WLAN_24_5GHZ_NOGUEST');
     expect(a.ssidRefs).toHaveLength(8);
-    expect(a.ssidRefs).not.toContain('GUEST_5GHZ');
-    expect(a.ssidRefs).not.toContain('FREIFUNK_24GHZ');
+    expect(a.ssidRefs).not.toContain('VISIT_5GHZ');
+    expect(a.ssidRefs).not.toContain('CIVICNET_24GHZ');
   });
 
   it('every AP row resolves through Commonprofiles to PHY_WIFI6 and is active', () => {
@@ -335,7 +335,7 @@ function ctxWithSsh(): ActionContext {
   const sshCreds = { username: 'root', password: 'fixture-test' };
   const creds = { slots: { ssh: sshCreds } };
   return {
-    address: '10.25.0.20',
+    address: '10.99.0.20',
     sshPort: 22,
     credentials: creds,
     terminalPool: {},
@@ -384,8 +384,8 @@ describe('wlan.wlc.read — handler', () => {
       'Account-IP', 'Account-Port', 'Account-Loopback', 'Account-Protocol', 'Backup',
     ]);
     expect(details.radiusProfiles[1]).toEqual([
-      'RADIUS_HQ', '10.25.0.15', '1812', 'NET_MANAGEMENT', 'RADIUS',
-      '0.0.0.0', '1813', '', 'RADIUS', 'RADIUS_HQ_RALF',
+      'RADIUS_DC', '10.99.0.15', '1812', 'NET_MANAGEMENT', 'RADIUS',
+      '0.0.0.0', '1813', '', 'RADIUS', 'RADIUS_DC_ALEX',
     ]);
     // Encryption join reached through the handler too.
     expect(details.logicalNetworks[0].security).toBe('enterprise');
@@ -400,7 +400,7 @@ describe('wlan.wlc.read — handler', () => {
     expect(commands[1]).toBe('dir -a');
     expect(commands[14]).toBe('cd /Setup/WLAN-Management/RADIUS-Server-Profiles');
     expect(commands[15]).toBe('dir -a');
-    expect(opts).toMatchObject({ host: '10.25.0.20', port: 22 });
+    expect(opts).toMatchObject({ host: '10.99.0.20', port: 22 });
     // Wide PTY: the widest table (Accesspoints) is 1967 chars on one line in the
     // fixtures — the session must request enough width to keep rows un-wrapped.
     expect(opts.cols as number).toBeGreaterThanOrEqual(1967);
@@ -432,7 +432,7 @@ describe('wlan.wlc.read — handler', () => {
   });
 
   it('missing ssh slot → NO_SSH_SLOT_ERROR, no CLI call', async () => {
-    const ctx = { address: '10.25.0.20', credentials: {} } as unknown as ActionContext;
+    const ctx = { address: '10.99.0.20', credentials: {} } as unknown as ActionContext;
     const result = await wlanWlcRead.execute(ctx, {});
     expect(result.success).toBe(false);
     expect(result.error).toBe(NO_SSH_SLOT_ERROR);

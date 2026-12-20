@@ -127,7 +127,7 @@ Test cases (name → key assertions; write each as `it(...)`):
 
 1. `normalizeClientMac: colon form lowercased` — `'AA:BB:CC:DD:EE:FF'` → `'aa:bb:cc:dd:ee:ff'`.
 2. `normalizeClientMac: dash form converted` — `'aa-bb-cc-dd-ee-ff'` → `'aa:bb:cc:dd:ee:ff'`.
-3. `normalizeClientMac: SSID suffix stripped` — `'aa:bb:cc:dd:ee:ff:KIRGUSNET'` → `'aa:bb:cc:dd:ee:ff'`.
+3. `normalizeClientMac: SSID suffix stripped` — `'aa:bb:cc:dd:ee:ff:SAMPLENET'` → `'aa:bb:cc:dd:ee:ff'`.
 4. `normalizeClientMac: garbage/null rejected` — `'hello'`, `null`, `undefined`, `'aa:bb:cc:dd:ee'` (10 hex) → all `null`.
 5. `documented host wins over live host and cert` — ALL(); row `{username: 'someone', calledStationId: '10.99.0.1', callingStationId: 'AA:BB:CC:DD:EE:01'}` → `{clientName: 'kiris-laptop', clientKind: 'documented-host', clientDetail: 'Work laptop · Site: Office · work', nasName: 'Lobby-AP', site: 'Office'}`.
 6. `documented host without friendlyName falls back to first dnsName` — DOC with `friendlyName: null` → `clientName === 'laptop.lan'`.

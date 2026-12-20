@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
-const HOST = process.argv[2] ?? '10.25.0.20';
+const HOST = process.argv[2] ?? '10.99.0.20';
 const SECRET_ID = process.env.LCOS_WEB_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 
 const sdkRequire = createRequire(path.resolve(process.cwd(), 'packages', 'plugin-sdk', 'package.json'));
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
 
   // Candidate grammars for the L3 row (name PROBE_L3, vlan 99).
   const attempts: Array<{ label: string; line: string }> = [
-    { label: 'A: 9 cols (GW_Ralf form)', line: `add "PROBE_L3" 10.99.0.2 255.255.255.0 99 LAN-1 loose Intranet 0 ""` },
+    { label: 'A: 9 cols (GW_Alex form)', line: `add "PROBE_L3" 10.99.0.2 255.255.255.0 99 LAN-1 loose Intranet 0 ""` },
     { label: 'B: 8 cols (no comment)', line: `add "PROBE_L3" 10.99.0.2 255.255.255.0 99 LAN-1 loose Intranet 0` },
     { label: 'C: 7 cols (no rtg-tag+comment)', line: `add "PROBE_L3" 10.99.0.2 255.255.255.0 99 LAN-1 loose Intranet` },
     { label: 'D: CIDR in ip col', line: `add "PROBE_L3" 10.99.0.2/24 255.255.255.0 99 LAN-1 loose Intranet 0 ""` },
