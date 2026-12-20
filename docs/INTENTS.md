@@ -178,15 +178,15 @@ router selection — it does **NOT** mark the backend unreachable and does
 
 | Field | Type / constraint | Meaning | Supported by |
 |---|---|---|---|
-| `vendorRuleId` | string, required, 1..256 | Deployment identity from the read model (LiteLLM `model_info.id`). Read/write identity must agree: the value the read model emits is the value the toggle targets. 1..256 (not the firewall's 1..128) because LiteLLM deployment ids can be namespaced strings. | litellm (planned, phase 1) |
-| `enabled` | boolean, required | New enabled state — `false` = block, `true` = unblock. | litellm (planned, phase 1) |
+| `vendorRuleId` | string, required, 1..256 | Deployment identity from the read model (LiteLLM `model_info.id`). Read/write identity must agree: the value the read model emits is the value the toggle targets. 1..256 (not the firewall's 1..128) because LiteLLM deployment ids can be namespaced strings. | litellm |
+| `enabled` | boolean, required | New enabled state — `false` = block, `true` = unblock. | litellm |
 
 **`llm.test_connection`** — proxy-originated backend connectivity probe.
 LiteLLM mapping: `POST /health/test_connection`.
 
 | Field | Type / constraint | Meaning | Supported by |
 |---|---|---|---|
-| `model` | string, required, 1..256 | LiteLLM model/deployment name to probe from the proxy. | litellm (planned, phase 1) |
+| `model` | string, required, 1..256 | LiteLLM model/deployment name to probe from the proxy. | litellm |
 
 ## `l2.topology.read` — result contract
 
@@ -208,7 +208,7 @@ it.
 | mikrotik-swos | ✅ `'N'` write (**L2-only**) | ✅ `'N'` write | ✅ `1` read | yes | — | — | `vlanId` required; L3 inputs reported `l3Skipped`; delete accepts optional `vlanId` |
 | generic-ssh | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | iproute2 over SSH + best-effort ifupdown hook persistence |
 | ix-truenas | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | `interface.assign` upsert (full property set); no DHCP/SSID surface |
-| litellm | — | — | — | no | 🔜 planned (phase 1) | 🔜 planned (phase 1) | LiteLLM proxy gateway; deployment block/unblock + `/health/test_connection` — see field contract above |
+| litellm | — | — | — | no | ✅ | ✅ | LiteLLM proxy gateway; deployment block/unblock + `/health/test_connection` — see field contract above |
 
 All seven plugins register a preflight resolver for `network.create`
 (`PREFLIGHT_RESOLVERS` in each plugin's `index.ts`).

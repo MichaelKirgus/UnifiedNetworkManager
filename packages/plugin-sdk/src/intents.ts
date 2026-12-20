@@ -506,13 +506,13 @@ export const FIREWALL_APPLY_SCHEMA: InputSchema = {};
 // ---------------------------------------------------------------------------
 /** Canonical input schema for `llm.deployment.toggle`. */
 export const LLM_DEPLOYMENT_TOGGLE_SCHEMA: InputSchema = {
-  vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'Deployment identity from the read model (LiteLLM model_info.id)' },
+  vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'Gateway deployment identity from the read model' },
   enabled: { type: 'boolean', required: true, description: 'New enabled state (false = block, true = unblock)' },
 };
 
 /** Canonical input schema for `llm.test_connection`. */
 export const LLM_TEST_CONNECTION_SCHEMA: InputSchema = {
-  model: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'LiteLLM model/deployment name to probe from the proxy' },
+  model: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'Gateway model/deployment name to probe from the proxy' },
 };
 
 /** Canonical intent → input schema lookup (the superset contract). */

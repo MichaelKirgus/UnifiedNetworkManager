@@ -391,7 +391,7 @@ function LlmDeviceSection({
       <DataTable
         columns={deploymentColumns}
         rows={deployments}
-        rowKey={(r) => r.litellmModelId}
+        rowKey={(r) => r.vendorRuleId}
         storageKey={`llm-deployments-${device.id}`}
         emptyMessage="No deployments reported."
         isFetching={monitoringQuery.isFetching}

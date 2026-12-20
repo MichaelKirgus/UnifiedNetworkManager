@@ -232,7 +232,10 @@ describe('llm.deployment.toggle', () => {
   it('absent flag stays undefined: a live-shape row with NO blocked flag never verifies', async () => {
     // Contract pin: undefined means "flag absent" so pollUntil keeps
     // probing — the fix must NEVER collapse absent to false, or an
-    // unparseable payload would read as a confirmed unblock.
+    // unparseable payload would read as a confirmed unblock. Asking to
+    // UNBLOCK (enabled:true → newState=false) is what makes an
+    // absent→false collapse verify; previousState:null pins the
+    // pre-read against a collapse in either direction.
     const client: LiteLLMActionClient = {
       async getJson<T>(): Promise<T> {
         return { data: [{ model_info: { id: 'dep-live' } }] } as T; // no blocked anywhere
@@ -243,12 +246,12 @@ describe('llm.deployment.toggle', () => {
     };
     const action = litellmActions.getAction(INTENT_LLM_DEPLOYMENT_TOGGLE)!;
 
-    const result = await action.execute(ctxFor(client), { vendorRuleId: 'dep-live', enabled: false });
+    const result = await action.execute(ctxFor(client), { vendorRuleId: 'dep-live', enabled: true });
 
     expect(result.success).toBe(true);
     expect(result.applied).toBe(true);
     expect(result.verified).toBe(false);
-    expect(result.details).toMatchObject({ reason: expect.stringContaining('re-read mismatch') });
+    expect(result.details).toMatchObject({ previousState: null, reason: expect.stringContaining('re-read mismatch') });
   }, 15_000); // pays pollUntil's 5×1s budget — jest's 5s default would flake.
 });
 

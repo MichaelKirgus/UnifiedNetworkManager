@@ -89,6 +89,9 @@ function blockedFlagOf(rows: unknown, vendorRuleId: string): boolean | undefined
   for (const row of list) {
     const r = row as LiteLLMModelInfoRow;
     if (r?.model_info?.id === vendorRuleId) {
+      // Precedence: the first boolean found wins — a top-level `blocked`
+      // beats `model_info.blocked` on disagreement (intentionally differs
+      // from monitoring.ts's rowBlocked, which ORs the two).
       if (typeof r.blocked === 'boolean') return r.blocked;
       if (typeof r.model_info?.blocked === 'boolean') return r.model_info.blocked;
       return undefined;
