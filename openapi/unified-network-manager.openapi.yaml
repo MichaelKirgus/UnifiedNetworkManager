@@ -19224,7 +19224,7 @@ components:
         preset: { type: string, enum: [config, planned, all], description: Preset bundle; ignored when sections is given }
         sections:
           type: array
-          items: { type: string, enum: [identity, settings, devices, documented, plans, automations, secrets, liveInventory] }
+          items: { type: string, enum: [identity, settings, devices, documented, plans, automations, radius, secrets, liveInventory] }
         destination: { type: string, enum: [local, repo] }
         providerId: { type: string, description: File-repo plugin instance id (required for destination=repo) }
         passphrase:
