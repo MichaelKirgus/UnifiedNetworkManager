@@ -14,12 +14,19 @@
     "./ssh": {
       "types": "./dist/ssh.d.ts",
       "default": "./dist/ssh.js"
+    },
+    "./winrm": {
+      "types": "./dist/winrm/index.d.ts",
+      "default": "./dist/winrm/index.js"
     }
   },
   "typesVersions": {
     "*": {
       "ssh": [
         "dist/ssh.d.ts"
+      ],
+      "winrm": [
+        "dist/winrm/index.d.ts"
       ]
     }
   },
