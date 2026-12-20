@@ -4639,7 +4639,7 @@ paths:
         - name: x-file-provider
           in: header
           required: false
-          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default.
+          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default; an unknown instance id is rejected with 400 (no silent fallback).
           schema: { type: string }
         - name: x-file-tags
           in: header
@@ -4665,7 +4665,7 @@ paths:
                     $ref: '#/components/schemas/RepoFileEntry'
                   deduplicated: { type: boolean }
         '400':
-          description: Missing x-file-name header or JSON body sent instead of octet-stream
+          description: Missing x-file-name header, JSON body sent instead of octet-stream, or an `x-file-provider` naming an id that is not a registered file-repo plugin (hard 400 — no silent fallback)
         '401':
           description: Authentication required (requires files:write)
 
@@ -4678,9 +4678,14 @@ paths:
         state, plus `defaultProviderId` — the effective default repository for new
         uploads (system setting `fileRepoDefaultProviderId`, else env baseline,
         else auto-resolved; null = no provider available). Files are stored by a
-        plugin; the API keeps all metadata in Postgres. Requires permission
-        `files:read`. Feeds a multi-repo picker — uploads can target a specific
-        backend via the optional `x-file-provider` header on POST /files.
+        plugin; the API keeps all metadata in Postgres. Reachable by any
+        authenticated session (no files:read required): the webapp action-form
+        and rule-builder pickers render for plugins:read-level users, and the
+        payload is plugin-registration metadata only (id, name, endpoint, online
+        state, default — no file names, sizes or paths), the same visibility
+        class GET /plugins returns under plugins:read. Feeds a multi-repo picker
+        — uploads can target a specific backend via the optional
+        `x-file-provider` header on POST /files.
       responses:
         '200':
           description: File-repo backends (online first)
@@ -4704,7 +4709,7 @@ paths:
                     nullable: true
                     description: Effective default repository for new uploads (null = no provider available)
         '401':
-          description: Authentication required (requires files:read)
+          description: Authentication required
 
   /files/retention-policies:
     get:
@@ -19624,7 +19629,8 @@ components:
         kind: { type: string, enum: [backup, replicationSync, retentionSweep], description: "retentionSweep runs the file-repo retention sweep on demand (no additional fields)" }
         preset: { type: string, enum: [config, planned, all], description: "backup only (default config)" }
         sections: { type: array, items: { type: string }, description: "backup only — explicit section list overrides preset" }
-        destination: { type: string, enum: [local, repo], default: local, description: "backup only (v1 stores local)" }
+        destination: { type: string, enum: [local, repo], default: local, description: "backup only — 'local' (default) stores on the API-local volume; 'repo' stores on the selected file-repo instance (providerId required)" }
+        providerId: { type: string, maxLength: 128, description: "backup only, destination=repo — REQUIRED; registered file-repo plugin instance (strict binding, no fallback; a missing/blank id fails the run at fire time with an actionable error, predicted by dry-run)" }
         targetId: { type: string, description: "replicationSync only — replication_targets.id" }
 
     AutomationDraft:

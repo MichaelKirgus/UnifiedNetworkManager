@@ -4230,6 +4230,9 @@ export interface InputSchemaProperty {
   min?: number;
   max?: number;
   enum?: (string | number)[];
+  /** Marker for inputs whose options come from a live endpoint instead of
+   * `enum` (e.g. 'fileRepoProviders' → GET /files/providers). */
+  dynamicOptions?: 'fileRepoProviders';
   items?: InputSchemaProperty;
   properties?: Record<string, InputSchemaProperty>;
 }
@@ -4967,6 +4970,8 @@ export interface AutomationInternalAction {
   preset?: BackupPresetValue;
   sections?: string[];
   destination?: 'local' | 'repo';
+  /** backup + destination 'repo': file-repo instance id — REQUIRED by the API for repo backups. */
+  providerId?: string;
   targetId?: string;
 }
 
