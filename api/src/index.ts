@@ -81,6 +81,7 @@ import { startAppAutoSeedWorker } from './workers/appAutoSeed';
 import { startAppObservabilityWorker } from './workers/appObservability';
 import { startAppLogIngestWorker } from './appLogs/ingest';
 import { startAppLogCollectWorker } from './appLogs/collect';
+import { startAppMetricCollectWorker } from './workers/appMetricCollect';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
 import { startMapBasemapWorker } from './workers/mapBasemap';
@@ -552,6 +553,10 @@ async function main(): Promise<void> {
     // profiled application (15s cadence) into the ingest queue, with durable
     // per-source watermarks in app_log_cursors (rotation-aware file reads).
     void runAsLeader(LEADER_KEYS.appLogCollect, 'appLogCollect', () => startAppLogCollectWorker()).then((stop) => workerStops.push(stop));
+
+    // App-metric collect — scrape profile-declared metric endpoints/commands
+    // (60s cadence) into app_metric_samples, hourly retention sweep.
+    void runAsLeader(LEADER_KEYS.appMetricCollect, 'appMetricCollect', () => startAppMetricCollectWorker()).then((stop) => workerStops.push(stop));
 
     // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
     // cadence from mapBasemapRefreshDays).

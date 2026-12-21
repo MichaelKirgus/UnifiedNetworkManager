@@ -727,6 +727,19 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'How many days of raw application log lines are kept. Older daily partitions are dropped instantly by the app-log ingest worker.',
   },
   {
+    key: 'appMetricRetentionDays',
+    label: 'Application metric retention',
+    type: 'integer',
+    category: 'Retention',
+    unit: 'days',
+    min: 1,
+    max: 365,
+    default: 30,
+    envVar: 'APP_METRIC_RETENTION_DAYS',
+    help:
+      'How many days of collected application metric samples are kept. Swept in batches by the app-metric collect worker.',
+  },
+  {
     key: 'appLogAgg5mRetentionDays',
     label: 'Application log 5-min aggregate retention',
     type: 'integer',

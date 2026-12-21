@@ -70,6 +70,7 @@ export const LEADER_KEYS = {
   appObservability: 9035,
   appLogIngest: 9036,
   appLogCollect: 9037,
+  appMetricCollect: 9038,
 } as const;
 
 /**
