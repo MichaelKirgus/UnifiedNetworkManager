@@ -2844,6 +2844,10 @@ export interface SerializedApplication {
   deviceName: string | null;
   sourceKind: string;
   status: string;
+  /** Parsed health reasons (server parses the text column defensively —
+   *  malformed data degrades to []). Field-for-field parity with
+   *  api/src/applications/rows.ts SerializedApplication. */
+  healthReasons: { severity: 'warning' | 'critical'; message: string }[];
   image: string | null;
   lastSeenAt: string | null;
   staleSince: string | null;

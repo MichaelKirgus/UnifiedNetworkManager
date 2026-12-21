@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import type { HealthReason } from '@unm/plugin-sdk';
 import type { AppProfile } from './catalog';
 
 // A durable application identity (spec §6.1). Unlike the ephemeral `containers`/
@@ -85,9 +86,35 @@ export interface SerializedApplication {
   deviceName: string | null;
   sourceKind: string;
   status: string;
+  // Parsed from the healthReasons text column (defensive — malformed data
+  // degrades to []). Plan 2 Task 8; written by the appObservability worker.
+  healthReasons: HealthReason[];
   image: string | null;
   lastSeenAt: string | null;
   staleSince: string | null;
+}
+
+/**
+ * Defensive parse of the healthReasons text column: non-array or malformed
+ * payloads → []; entries that aren't {severity: warning|critical, message:
+ * string} are dropped individually.
+ */
+function parseHealthReasons(raw: string | null | undefined): HealthReason[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter((r): r is HealthReason => {
+    if (!r || typeof r !== 'object') return false;
+    const e = r as Record<string, unknown>;
+    return (
+      (e.severity === 'warning' || e.severity === 'critical') && typeof e.message === 'string'
+    );
+  });
 }
 
 /** Map a row to the API/webapp shape, joining display names resolved by the caller. */
@@ -103,6 +130,7 @@ export function serializeApplication(
     deviceName: opts.deviceName ?? null,
     sourceKind: row.sourceKind,
     status: row.status,
+    healthReasons: parseHealthReasons(row.healthReasons),
     image: row.image,
     lastSeenAt: row.lastSeenAt,
     staleSince: row.staleSince,
