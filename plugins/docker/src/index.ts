@@ -44,7 +44,7 @@ import {
 import { DOCKER_DEVICE_SUPPORT } from './deviceSupport';
 import path from 'node:path';
 
-import { DockerClientOptions, DockerTlsMaterial, containerExecCreate, containerExecInspect, containerExecStartRaw, demuxDockerStreamSplit, dockerGet, engineVersion, listContainers, listImages } from './client';
+import { DockerClientOptions, DockerTlsMaterial, containerExecCreate, containerExecInspect, containerExecStartRaw, containerLogsRaw, demuxDockerStreamSplit, dockerGet, engineVersion, listContainers, listImages } from './client';
 import { buildContainerRows, buildImageRows, ComposeProjectSummary, ContainerRow as UnmContainerRow, DockerContainerRaw, DockerImageRaw, ImageRow, summarizeComposeProjects } from './inventory';
 import { registry as actionRegistry, sshPool, DockerActionContext } from './actions';
 import { buildPlan, PlanningError } from './plan';
@@ -128,15 +128,20 @@ const identity = resolvePluginIdentity({
   // and stderr demuxed separately, each tail-capped at 64 KB, caller timeoutMs
   // default 10 s). logs/files advertise false — they land in Plan 3. No app
   // image is modified: Engine-API/volume-side observation only.
-  version: '0.13.0',
+  // 0.14.0 — Plan 3 (app log tier-2): POST /workload/logs — container stdout
+  // stderr via Engine API GET /containers/{name}/logs (raw stream demuxed with
+  // demuxDockerStreamSplit), tail default 200 / cap 1000, sinceMs cursor →
+  // absolute Engine `since`. files stays false (SD4: the Engine API has no
+  // host-file read; the SSH slot is optional and lands in Plan 3 Task 7 only).
+  version: '0.14.0',
   vendors: ['generic'],
   capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'probe', 'workloadAccess'],
-  // Workload-access descriptor: resolve + exec served through the Engine API
-  // (read paths — no plan/2FA; exec is READ-ONLY by contract, gated by the
-  // API's appExecHealthEnabled setting). logs/files stay false — they land in
-  // Plan 3 (the Engine API can't read host files, and this plugin has no
-  // default SSH path for them).
-  workloadAccess: { resolve: true, logs: false, files: false, exec: true },
+  // Workload-access descriptor: resolve + exec + logs served through the
+  // Engine API (read paths — no plan/2FA; exec is READ-ONLY by contract, gated
+  // by the API's appExecHealthEnabled setting). files stays false — the Engine
+  // API can't read host files (SD4); the optional SSH slot is a Plan 3 concern
+  // of the SSH-capable plugins, not this one.
+  workloadAccess: { resolve: true, logs: true, files: false, exec: true },
 });
 
 // --- Options --------------------------------------------------------------------
@@ -781,14 +786,16 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
 }, 'docker-plugin'));
 
 // ---------------------------------------------------------------------------
-// POST /workload/resolve + POST /workload/exec — workload access (capability
-// 'workloadAccess', app observability). The API's deviceWorkload broker
-// forwards here with fresh credentials + injected settings; these are READ
-// paths (no plan/2FA). resolve maps a container's Engine inspect document to
-// the health engine's inputs via the shared SDK parser; exec runs a READ-ONLY
-// argv command inside the workload's network/mount context (Engine API exec,
-// Tty=false, stdout+stderr demuxed separately, each tail-capped). Unknown
-// locator → 404; bad body → 400; daemon/mapper failure → 502.
+// POST /workload/resolve + POST /workload/exec + POST /workload/logs — workload
+// access (capability 'workloadAccess', app observability). The API's
+// deviceWorkload broker forwards here with fresh credentials + injected
+// settings; these are READ paths (no plan/2FA). resolve maps a container's
+// Engine inspect document to the health engine's inputs via the shared SDK
+// parser; exec runs a READ-ONLY argv command inside the workload's
+// network/mount context (Engine API exec, Tty=false, stdout+stderr demuxed
+// separately, each tail-capped); logs tails the container's stdout/stderr via
+// the Engine logs endpoint (raw stream demuxed + merged, tail-capped).
+// Unknown locator → 404; bad body → 400; daemon/mapper failure → 502.
 // ---------------------------------------------------------------------------
 
 /** Output ceiling per exec stream — tail-preserving via the SDK capOutput. */
@@ -877,6 +884,54 @@ app.post('/workload/exec', async (req, res) => {
   const outCap = capOutput(stdout, EXEC_OUTPUT_CAP_BYTES);
   const errCap = capOutput(stderr, EXEC_OUTPUT_CAP_BYTES);
   res.json({ exitCode, stdout: outCap.text, stderr: errCap.text, truncated: outCap.truncated || errCap.truncated });
+});
+
+/** Logs tail defaults/ceiling (lines) + merged-payload byte ceiling. */
+const LOGS_DEFAULT_TAIL = 200;
+const LOGS_MAX_TAIL = 1000;
+const LOGS_OUTPUT_CAP_BYTES = 256 * 1024;
+
+app.post('/workload/logs', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  if (!locator) {
+    res.status(400).json({ error: 'locator (container name) is required' });
+    return;
+  }
+  const tailRaw = typeof body.tail === 'number' && Number.isFinite(body.tail)
+    ? Math.floor(body.tail)
+    : LOGS_DEFAULT_TAIL;
+  const tail = Math.min(LOGS_MAX_TAIL, Math.max(1, tailRaw));
+  // The broker's sinceMs is an epoch-ms cursor from app_log_cursors; the
+  // Engine `since` parameter takes an absolute unix-seconds timestamp.
+  const sinceSeconds = typeof body.sinceMs === 'number' && Number.isFinite(body.sinceMs)
+    ? Math.max(0, Math.floor(body.sinceMs / 1000))
+    : undefined;
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const opts = clientOptsFrom(req, settings);
+
+  // 1. Raw byte stream from the daemon (stdout+stderr multiplexed). A 404
+  //    means the locator is unknown (the Engine validates it).
+  const result = await containerLogsRaw(
+    opts,
+    locator,
+    sinceSeconds !== undefined ? { tail, sinceSeconds } : { tail },
+  );
+  if (!result.ok) {
+    res.status(result.status === 404 ? 404 : 502).json({ error: result.error || `Engine API HTTP ${result.status}` });
+    return;
+  }
+
+  // 2. Demux the multiplexed frames, merge both streams (the SDK contract is
+  //    a single lines[] array), tail-cap the merged payload.
+  const { stdout, stderr } = demuxDockerStreamSplit(result.data);
+  const needsSeparator = stdout.length > 0 && !stdout.endsWith('\n');
+  const combined = stderr ? stdout + (needsSeparator ? '\n' : '') + stderr : stdout;
+  const capped = capOutput(combined, LOGS_OUTPUT_CAP_BYTES);
+  const lines = capped.text.split('\n').filter((line) => line.length > 0);
+  res.json({ lines, truncated: capped.truncated });
 });
 
 // listen() binds the conventional plugin port (4080 by default; override with
