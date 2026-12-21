@@ -2853,6 +2853,34 @@ export interface SerializedApplication {
   staleSince: string | null;
 }
 
+// --- Collected app logs (Plan 3 — tier-2 log viewer) --------------------------
+
+/** One collected app-log row (GET /applications/:id/logs over app_log_micro). */
+export interface AppLogRow {
+  id: string;
+  tsMs: number;
+  applicationId: string;
+  deviceId: string | null;
+  pluginId: string | null;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  srcIp: string | null;
+  user: string | null;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  bytes: number | null;
+  message: string;
+  extra: string;
+}
+
+/** One page of app logs. Keyset pagination: pass the previous page's
+ *  `nextBefore` as `before` to walk further back in time. */
+export interface AppLogPage {
+  rows: AppLogRow[];
+  nextBefore: number | null;
+  hasMore: boolean;
+}
+
 // --- Device time (cross-device clock overview, Time page) -------------------
 
 /** One device's reported clock from GET /device-time.
@@ -5720,6 +5748,23 @@ export const api = {
   applications: () => apiFetch<SerializedApplication[]>('/applications'),
   /** One durable application identity (Plan 2 Task 9 — detail view). */
   application: (id: string) => apiFetch<SerializedApplication>(`/applications/${encodeURIComponent(id)}`),
+  /** Collected app-log page (Plan 3 Task 10 read API, gated applogs:read).
+   *  `before` is the previous page's `nextBefore` keyset cursor; `from`/`to`
+   *  are epoch-ms bounds (the viewer's range selector sends `from`). */
+  appLogs: (
+    id: string,
+    params?: { from?: number; to?: number; before?: number; level?: string; q?: string; limit?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.from !== undefined) qs.set('from', String(params.from));
+    if (params?.to !== undefined) qs.set('to', String(params.to));
+    if (params?.before !== undefined) qs.set('before', String(params.before));
+    if (params?.level) qs.set('level', params.level);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<AppLogPage>(`/applications/${encodeURIComponent(id)}/logs${suffix}`);
+  },
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
     const qs = new URLSearchParams();
