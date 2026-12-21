@@ -39,6 +39,21 @@ export interface WorkloadExecResult {
   truncated: boolean;
 }
 
+/** The logs result a plugin returns — mirrored from @unm/plugin-sdk types. */
+export interface WorkloadLogsResult {
+  lines: string[];
+  truncated: boolean;
+}
+
+/** The files result a plugin returns — mirrored from @unm/plugin-sdk types. */
+export interface WorkloadFilesResult {
+  content: string;
+  truncated: boolean;
+  inode?: number;
+  size?: number;
+  nextOffset?: number;
+}
+
 /** Error carrying an HTTP status so routes/worker can map it directly. */
 export class DeviceWorkloadError extends Error {
   status: number;
@@ -57,6 +72,9 @@ const EXEC_TIMEOUT_CAP_MS = 60_000;
 /** Default exec timeout when the caller doesn't supply one (mirrors the
  *  plugins' default). */
 const EXEC_DEFAULT_TIMEOUT_MS = 10_000;
+/** Logs/files transport timeout (Plan 3 Task 5) — one tail/read per call, so
+ *  a fixed ceiling beats the exec headroom formula. */
+const LOGS_FILES_TIMEOUT_MS = 15_000;
 
 /** Shape-validation for the resolve response (content stays the plugin's). */
 function validateResolve(data: unknown): WorkloadResolveResult {
@@ -81,15 +99,40 @@ function validateExec(data: unknown): WorkloadExecResult {
   return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated === true };
 }
 
+/** Shape-validation for the logs response. */
+function validateLogs(data: unknown): WorkloadLogsResult {
+  const r = data as Partial<WorkloadLogsResult> | null;
+  if (!r || typeof r !== 'object' || !Array.isArray(r.lines)) {
+    throw new DeviceWorkloadError(502, 'Malformed logs response from plugin');
+  }
+  return { lines: r.lines as string[], truncated: r.truncated === true };
+}
+
+/** Shape-validation for the files response (cursor fields optional). */
+function validateFiles(data: unknown): WorkloadFilesResult {
+  const r = data as Partial<WorkloadFilesResult> | null;
+  if (!r || typeof r !== 'object' || typeof r.content !== 'string') {
+    throw new DeviceWorkloadError(502, 'Malformed files response from plugin');
+  }
+  return {
+    content: r.content,
+    truncated: r.truncated === true,
+    ...(typeof r.inode === 'number' ? { inode: r.inode } : {}),
+    ...(typeof r.size === 'number' ? { size: r.size } : {}),
+    ...(typeof r.nextOffset === 'number' ? { nextOffset: r.nextOffset } : {}),
+  };
+}
+
 /**
  * Internal: resolve the (device, plugin) assignment, gather FRESH credentials,
  * and forward one workload call to the plugin's /workload/<op> route. Shared
- * by fetchWorkloadResolve / fetchWorkloadExec.
+ * by fetchWorkloadResolve / fetchWorkloadExec / fetchWorkloadLogs /
+ * fetchWorkloadFiles.
  */
 async function callWorkload<T>(
   deviceId: string,
   pluginId: string,
-  op: 'resolve' | 'exec',
+  op: 'resolve' | 'exec' | 'logs' | 'files',
   body: Record<string, unknown>,
 ): Promise<T> {
   const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
@@ -132,13 +175,15 @@ async function callWorkload<T>(
   const headers = await settingsHeaders(pluginId, deviceId).catch(() => ({}));
 
   // Timeouts: resolve 10 s; exec = the caller's timeoutMs + 5 s headroom,
-  // capped at 60 s for the transport.
+  // capped at 60 s for the transport; logs/files fixed 15 s.
   const timeoutMs = op === 'resolve'
     ? RESOLVE_TIMEOUT_MS
-    : Math.min(
-        EXEC_TIMEOUT_CAP_MS,
-        (typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) ? body.timeoutMs : EXEC_DEFAULT_TIMEOUT_MS) + EXEC_TIMEOUT_HEADROOM_MS,
-      );
+    : op === 'exec'
+      ? Math.min(
+          EXEC_TIMEOUT_CAP_MS,
+          (typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) ? body.timeoutMs : EXEC_DEFAULT_TIMEOUT_MS) + EXEC_TIMEOUT_HEADROOM_MS,
+        )
+      : LOGS_FILES_TIMEOUT_MS;
 
   let response;
   try {
@@ -207,6 +252,49 @@ export async function fetchWorkloadExec(
     ...(typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
   });
   return validateExec(data);
+}
+
+/**
+ * Reads a workload's recent log lines via the plugin's POST /workload/logs
+ * (Plan 3). `sinceMs` is the stdout time cursor the collector persists in
+ * app_log_cursors between polls — the plugin returns only newer lines when
+ * it can honor it. Transport timeout is fixed at 15 s.
+ */
+export async function fetchWorkloadLogs(
+  deviceId: string,
+  pluginId: string,
+  locator: string,
+  opts?: { tail?: number; sinceMs?: number },
+): Promise<WorkloadLogsResult> {
+  const data = await callWorkload<unknown>(deviceId, pluginId, 'logs', {
+    locator,
+    ...(typeof opts?.tail === 'number' && Number.isFinite(opts.tail) ? { tail: opts.tail } : {}),
+    ...(typeof opts?.sinceMs === 'number' && Number.isFinite(opts.sinceMs) ? { sinceMs: opts.sinceMs } : {}),
+  });
+  return validateLogs(data);
+}
+
+/**
+ * Reads a file from a workload's mount namespace via the plugin's
+ * POST /workload/files (Plan 3). `offset`/`inode` continue a previous read;
+ * a plugin that detects rotation (inode mismatch) restarts from the beginning
+ * and reports the new inode so the collector can reset its cursor.
+ */
+export async function fetchWorkloadFiles(
+  deviceId: string,
+  pluginId: string,
+  locator: string,
+  path: string,
+  opts?: { offset?: number; inode?: number; maxBytes?: number },
+): Promise<WorkloadFilesResult> {
+  const data = await callWorkload<unknown>(deviceId, pluginId, 'files', {
+    locator,
+    path,
+    ...(typeof opts?.offset === 'number' && Number.isFinite(opts.offset) ? { offset: opts.offset } : {}),
+    ...(typeof opts?.inode === 'number' && Number.isFinite(opts.inode) ? { inode: opts.inode } : {}),
+    ...(typeof opts?.maxBytes === 'number' && Number.isFinite(opts.maxBytes) ? { maxBytes: opts.maxBytes } : {}),
+  });
+  return validateFiles(data);
 }
 
 /**

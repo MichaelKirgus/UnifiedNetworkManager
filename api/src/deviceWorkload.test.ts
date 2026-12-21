@@ -44,6 +44,8 @@ import { getSecretFresh } from './secretsProvider';
 import {
   DeviceWorkloadError,
   fetchWorkloadExec,
+  fetchWorkloadFiles,
+  fetchWorkloadLogs,
   fetchWorkloadResolve,
   resolveWorkloadForApplication,
 } from './deviceWorkload';
@@ -233,5 +235,106 @@ describe('resolveWorkloadForApplication', () => {
       expect((err as DeviceWorkloadError).status).toBe(410);
       expect((err as DeviceWorkloadError).message).toBe('application host is gone');
     }
+  });
+});
+
+// --- fetchWorkloadLogs / fetchWorkloadFiles (Plan 3 Task 5) ----------------------
+
+describe('fetchWorkloadLogs', () => {
+  it('forwards locator + tail + sinceMs; transport timeout 15 s', async () => {
+    setup();
+    postMock.mockResolvedValue({ data: { lines: ['a', 'b'], truncated: false } });
+
+    const result = await fetchWorkloadLogs('d1', 'docker', 'web', { tail: 500, sinceMs: 1797880899000 });
+
+    expect(result).toEqual({ lines: ['a', 'b'], truncated: false });
+    const [path, body, config] = postMock.mock.calls[0] as [string, Record<string, unknown>, { timeout: number }];
+    expect(path).toBe('/workload/logs');
+    expect(body).toMatchObject({ locator: 'web', tail: 500, sinceMs: 1797880899000 });
+    expect(config.timeout).toBe(15_000);
+  });
+
+  it('omits undefined tail/sinceMs from the request body', async () => {
+    setup();
+    postMock.mockResolvedValue({ data: { lines: [], truncated: false } });
+    await fetchWorkloadLogs('d1', 'docker', 'web');
+    const [, body] = postMock.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body).not.toHaveProperty('tail');
+    expect(body).not.toHaveProperty('sinceMs');
+  });
+
+  it('malformed logs result → 502', async () => {
+    setup();
+    postMock.mockResolvedValue({ data: { lines: 'not-an-array', truncated: false } });
+    expect(await expectStatus(fetchWorkloadLogs('d1', 'docker', 'web'))).toBe(502);
+  });
+
+  it('capability gate applies to logs too → 501, no HTTP call', async () => {
+    setup({ plugin: { id: 'docker', endpoint: 'http://127.0.0.1:4080', capabilities: JSON.stringify(['monitoring']) } });
+    expect(await expectStatus(fetchWorkloadLogs('d1', 'docker', 'web'))).toBe(501);
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it('plugin 404 with JSON error body → 404 passthrough', async () => {
+    setup();
+    postMock.mockRejectedValue({ response: { status: 404, data: { error: 'No such container: web' } } });
+    expect(await expectStatus(fetchWorkloadLogs('d1', 'docker', 'web'))).toBe(404);
+  });
+});
+
+describe('fetchWorkloadFiles', () => {
+  it('forwards locator + path + cursor fields; transport timeout 15 s', async () => {
+    setup();
+    postMock.mockResolvedValue({
+      data: { content: 'x', truncated: false, inode: 12345, size: 8192, nextOffset: 4096 },
+    });
+
+    const result = await fetchWorkloadFiles('d1', 'docker', 'web', '/var/log/app.log', {
+      offset: 4096,
+      inode: 12345,
+      maxBytes: 65536,
+    });
+
+    expect(result).toEqual({ content: 'x', truncated: false, inode: 12345, size: 8192, nextOffset: 4096 });
+    const [path, body, config] = postMock.mock.calls[0] as [string, Record<string, unknown>, { timeout: number }];
+    expect(path).toBe('/workload/files');
+    expect(body).toMatchObject({
+      locator: 'web',
+      path: '/var/log/app.log',
+      offset: 4096,
+      inode: 12345,
+      maxBytes: 65536,
+    });
+    expect(config.timeout).toBe(15_000);
+  });
+
+  it('omits undefined cursor fields from the request body', async () => {
+    setup();
+    postMock.mockResolvedValue({ data: { content: '', truncated: false } });
+    await fetchWorkloadFiles('d1', 'docker', 'web', '/var/log/app.log');
+    const [, body] = postMock.mock.calls[0] as [string, Record<string, unknown>];
+    expect(body).not.toHaveProperty('offset');
+    expect(body).not.toHaveProperty('inode');
+    expect(body).not.toHaveProperty('maxBytes');
+  });
+
+  it('optional result fields survive validation; missing ones stay absent', async () => {
+    setup();
+    postMock.mockResolvedValue({ data: { content: 'abc', truncated: true } });
+    const result = await fetchWorkloadFiles('d1', 'docker', 'web', '/p');
+    expect(result).toEqual({ content: 'abc', truncated: true });
+    expect(result).not.toHaveProperty('inode');
+  });
+
+  it('malformed files result → 502', async () => {
+    setup();
+    postMock.mockResolvedValue({ data: { content: 42, truncated: false } });
+    expect(await expectStatus(fetchWorkloadFiles('d1', 'docker', 'web', '/p'))).toBe(502);
+  });
+
+  it('capability gate applies to files too → 501, no HTTP call', async () => {
+    setup({ plugin: { id: 'docker', endpoint: 'http://127.0.0.1:4080', capabilities: JSON.stringify([]) } });
+    expect(await expectStatus(fetchWorkloadFiles('d1', 'docker', 'web', '/p'))).toBe(501);
+    expect(postMock).not.toHaveBeenCalled();
   });
 });
