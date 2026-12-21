@@ -2516,6 +2516,36 @@ export const appLogCursors = pgTable(
   },
 );
 
+// Per-application metric samples (Plan 3b / SD1). Low-volume core table —
+// apps x collection-interval snapshots, NOT log-scale, so no tier-2
+// partitioning (the migration path stays open if volume ever demands it).
+// `metrics` is a JSON object of name -> number produced by the declared
+// collector (app_profiles.metrics); malformed values are dropped upstream,
+// so readers can JSON.parse defensively but never expect garbage.
+export const appMetricSamples = pgTable(
+  'app_metric_samples',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    // ISO-8601 UTC collection timestamp (matches the telemetry table's
+    // convention); text sorts correctly at this fixed width.
+    collectedAt: text('collectedAt').notNull(),
+    // JSON object: metric name -> numeric value.
+    metrics: text('metrics').notNull().default('{}'),
+  },
+  (table) => {
+    return {
+      // Newest-first reads per application (read API + retention sweeps).
+      idxAppMetricSamplesAppCollected: index('idx_app_metric_samples_app_collected').on(
+        table.applicationId,
+        table.collectedAt,
+      ),
+    };
+  },
+);
+
 // Per-application plugin bindings + credentials (spec §6.2). Mirrors
 // device_plugins but keyed to an application: which app-plugin (e.g.
 // nginxproxymanager) attaches to which application and which secret supplies its
