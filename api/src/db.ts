@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import { Pool } from 'pg';
 import { ensureSecurityEventsPartitioning } from './db/securityEventsPartitioning';
+import { ensureAppLogPartitioning } from './db/appLogPartitioning';
 import { FLOW_TIER_DDL } from './db/tier2Ddl';
 import { TIER2_INDEX_DDL } from './db/tier2Indexes';
 import { resolveTelemetrySplit } from './db/telemetrySplit';
@@ -84,6 +85,9 @@ export async function initDbTelemetry(): Promise<void> {
     console.log('[db] telemetry split active — bootstrapping tier-2 DDL (flow tier + security_events)…');
     for (const ddl of FLOW_TIER_DDL) await poolTelemetry.query(ddl);
     await ensureSecurityEventsPartitioning(poolTelemetry);
+    // App-log tier (spec §6.2) — same statements the core path runs, so the
+    // two instances can never drift (db/tier2Ddl.ts + db/appLogPartitioning.ts).
+    await ensureAppLogPartitioning(poolTelemetry);
     // pg_trgm backs idx_plugin_logs_message_trgm (the core pool creates it just
     // before that index in initDbSteps); extensions are per-database.
     await poolTelemetry.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
@@ -2047,6 +2051,11 @@ async function initDbSteps(): Promise<void> {
   // lives in db/securityEventsPartitioning.ts; initDbTelemetry() runs the
   // SAME function against the tier-2 pool.
   await ensureSecurityEventsPartitioning(pool);
+
+  // App-log tier (spec §6.2) — partitioned app_log_micro + agg rollups.
+  // Shared with the telemetry-split bootstrap: initDbTelemetry() runs the
+  // SAME function against the tier-2 pool (db/appLogPartitioning.ts).
+  await ensureAppLogPartitioning(pool);
 
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
