@@ -63,6 +63,7 @@ import { PREFLIGHT_RESOLVERS } from './actions/networkIntents';
 import type { ActionContext } from './actions/types';
 import { buildGenericSshState } from './state';
 import { registerDiagnosticsRoutes } from './diagnostics/routes';
+import { registerWorkloadRoutes } from './workload/routes';
 
 // Base UUID + shared state store live in ./stateStore so the monitoring path and
 // the security actions both bind to the SAME instance-scoped effective uuid.
@@ -128,7 +129,13 @@ const identity = resolvePluginIdentity({
   // refused) 502, validation/credential problems 400 before any SSH call.
   // Capture writes a device temp pcap, fetches it over SFTP, and always deletes
   // it — the pcap only leaves as the internal, capped `pcapBase64` field.
-  version: '0.6.0',
+  // 0.7.0 — workload access (app observability, capability 'workloadAccess'):
+  // POST /workload/resolve (`docker inspect <locator>` over the pooled SSH
+  // session → the shared SDK parseDockerInspect mapper) and POST
+  // /workload/exec (READ-ONLY `docker exec <locator> <argv…>`, shell-quoted,
+  // non-TTY, per-stream tail-cap 64 KB, caller timeoutMs default 10 s).
+  // logs/files advertise false — they land in Plan 3. No app image modified.
+  version: '0.7.0',
   vendors: ['linux'],
   // monitoring + inventory: two-tier cadence collection over SSH (live metrics
   // every poll; interfaces/ARP/routes/filesystems/disks at the 15-min interval).
@@ -147,12 +154,17 @@ const identity = resolvePluginIdentity({
   //              (ping / port-check / traceroute / DNS check / route lookup /
   //              packet capture); the device is the vantage point, results are
   //              typed SDK shapes.
-  capabilities: ['monitoring', 'inventory', 'ssh', 'filesystem', 'probe', 'sshConsole', 'configuration', 'planning', 'updates', 'securityChecks', 'diagnostics'],
+  capabilities: ['monitoring', 'inventory', 'ssh', 'filesystem', 'probe', 'sshConsole', 'configuration', 'planning', 'updates', 'securityChecks', 'diagnostics', 'workloadAccess'],
   // Diagnostics descriptor (capability 'diagnostics'): which test types this
   // plugin serves + the limits the API validates against. Limits are pure
   // defaults — the API may override them per its own config; the plugin's
   // runtime re-enforces the capture caps regardless (Task 3).
   diagnostics: { types: ['ping', 'port-check', 'traceroute', 'dns-check', 'route-lookup', 'capture'] },
+  // Workload-access descriptor: resolve + exec served over the pooled SSH
+  // session (read paths — no plan/2FA; exec is READ-ONLY by contract, gated
+  // by the API's appExecHealthEnabled setting). logs/files stay false — they
+  // land in Plan 3.
+  workloadAccess: { resolve: true, logs: false, files: false, exec: true },
 });
 
 // Persistent file-integrity baselines live in UNM's database (plugin state store),
@@ -1084,6 +1096,17 @@ registerDiagnosticsRoutes(app, {
       hostKeyVerifier: dynamicSshHostVerifier(host, port),
     });
   },
+});
+
+// ---------------------------------------------------------------------------
+// POST /workload/resolve + POST /workload/exec — workload access (capability
+// 'workloadAccess'). The API's deviceWorkload broker forwards here with fresh
+// credentials; resolve/exec run over the pooled SSH session (READ paths — no
+// plan/2FA; exec is READ-ONLY by contract, gated by appExecHealthEnabled).
+// ---------------------------------------------------------------------------
+registerWorkloadRoutes(app, {
+  backendFor: (host, port, credentials, settings) => backendFor(host, port, credentials, settings),
+  settingsFor: (req) => readSettings(req, PLUGIN_OPTIONS),
 });
 
 // --- Startup --------------------------------------------------------------------
