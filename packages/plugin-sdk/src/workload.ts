@@ -95,3 +95,98 @@ export interface WorkloadFilesResult {
   content: string;
   truncated: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Helpers — shared by the host plugins. The Engine API's
+// GET /containers/{name}/json and SSH `docker inspect` return the SAME
+// inspect document, and exec output needs one tail-preserving cap — so both
+// live here (spec §7: extraction justified at docker + ix-truenas). Pure
+// functions, unit-tested in workload.test.ts.
+// ---------------------------------------------------------------------------
+
+/**
+ * Maps a docker-inspect document to the health engine's WorkloadResolveResult.
+ * Throws on malformed input (plugin routes map the throw to 404/502); absent
+ * or wrongly-shaped Networks/Ports/Mounts are tolerated (→ empty arrays).
+ *
+ * Emit forms, pinned by the unit tests:
+ * - ips: legacy NetworkSettings.IPAddress + each Networks[*].IPAddress +
+ *   each Networks[*].IPAMConfig.IPv4Address/IPv6Address — non-empty only,
+ *   deduped, first-seen order.
+ * - ports: published HostPort strings only ("8080" — plain port, no IP or
+ *   protocol suffix); empty/unpublished entries skipped, deduped.
+ * - volumeMounts: Mounts[] → { source, destination, mode? }; entries with
+ *   empty/non-string Source or Destination skipped; mode omitted when empty.
+ */
+export function parseDockerInspect(json: unknown): WorkloadResolveResult {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    throw new Error('docker inspect: expected a JSON object');
+  }
+  const doc = json as Record<string, unknown>;
+  if (typeof doc.Id !== 'string' || doc.Id === '') {
+    throw new Error('docker inspect: missing container Id');
+  }
+
+  const asRecord = (v: unknown): Record<string, unknown> =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+
+  // IPs: legacy + per-network + IPAM statics, deduped, first-seen order.
+  const ips: string[] = [];
+  const pushIp = (v: unknown): void => {
+    if (typeof v === 'string' && v !== '' && !ips.includes(v)) ips.push(v);
+  };
+  const ns = asRecord(doc.NetworkSettings);
+  pushIp(ns.IPAddress);
+  for (const net of Object.values(asRecord(ns.Networks))) {
+    const n = asRecord(net);
+    pushIp(n.IPAddress);
+    const ipam = asRecord(n.IPAMConfig);
+    pushIp(ipam.IPv4Address);
+    pushIp(ipam.IPv6Address);
+  }
+
+  // Ports: published HostPort strings only — unpublished entries carry an
+  // empty HostPort and are skipped (the health engine probes host-published
+  // ports from its own vantage point).
+  const ports: string[] = [];
+  for (const bindings of Object.values(asRecord(ns.Ports))) {
+    if (!Array.isArray(bindings)) continue;
+    for (const b of bindings) {
+      const hp = asRecord(b).HostPort;
+      if (typeof hp === 'string' && hp !== '' && !ports.includes(hp)) ports.push(hp);
+    }
+  }
+
+  // Mounts: host source → in-workload destination (+ mode when reported).
+  const volumeMounts: WorkloadResolveResult['volumeMounts'] = [];
+  if (Array.isArray(doc.Mounts)) {
+    for (const m of doc.Mounts) {
+      const mount = asRecord(m);
+      const source = typeof mount.Source === 'string' ? mount.Source : '';
+      const destination = typeof mount.Destination === 'string' ? mount.Destination : '';
+      if (source === '' || destination === '') continue;
+      const entry: { source: string; destination: string; mode?: string } = { source, destination };
+      if (typeof mount.Mode === 'string' && mount.Mode !== '') entry.mode = mount.Mode;
+      volumeMounts.push(entry);
+    }
+  }
+
+  return { ips, ports, volumeMounts, containerId: doc.Id };
+}
+
+/**
+ * Tail-preserving output cap: keeps the LAST `maxBytes` bytes of `text` (the
+ * tail of command output — recent log lines / the final error — is the
+ * useful part). Byte-exact on UTF-8; a multi-byte char split at the cut
+ * boundary decodes to a leading U+FFFD, which is stripped. Non-positive or
+ * non-finite caps clamp to empty output.
+ */
+export function capOutput(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (text === '') return { text: '', truncated: false };
+  const cap = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : 0;
+  const bytes = Buffer.from(text, 'utf8');
+  if (bytes.length <= cap) return { text, truncated: false };
+  let out = bytes.subarray(bytes.length - cap).toString('utf8');
+  if (out.charCodeAt(0) === 0xfffd) out = out.slice(1); // split multi-byte char at the boundary
+  return { text: out, truncated: true };
+}

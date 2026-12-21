@@ -9,6 +9,7 @@ export * from './types';
 export { resolvePluginIdentity, DEFAULT_PLUGIN_PORT } from './identity';
 export type { PluginIdentity, PluginIdentityInput } from './identity';
 export type { WorkloadAccessDescriptor, WorkloadResolveRequestBody, WorkloadResolveResult, WorkloadExecRequestBody, WorkloadExecResult, WorkloadLogsRequestBody, WorkloadLogsResult, WorkloadFilesRequestBody, WorkloadFilesResult } from './workload';
+export { parseDockerInspect, capOutput } from './workload';
 export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler } from './server';
 export type { TlsEnrollHandle } from './server';
 export type { PluginServerOptions, PluginServer, DiscoveryExtras } from './server';
