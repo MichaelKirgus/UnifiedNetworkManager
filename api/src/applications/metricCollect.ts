@@ -22,6 +22,12 @@ export interface MetricCandidate {
   applicationId: string;
   /** Already parsed via parseMetricDecls — guaranteed non-empty, well-formed. */
   decls: AppMetricDecl[];
+  /**
+   * Exec seam bound to THIS app's workload (locator captured at selection
+   * time) — house pattern: HealthEvalCandidate.execGate. The worker builds
+   * one per candidate; a candidate without a host gets a disabled gate.
+   */
+  execGate: MetricExecGate;
 }
 
 export interface MetricSample {
@@ -65,7 +71,6 @@ export const defaultMetricHttpGet: MetricHttpGet = async (url, timeoutMs) => {
 export async function collectAppMetrics(input: {
   candidates: MetricCandidate[];
   httpGet: MetricHttpGet;
-  execGate: MetricExecGate;
   nowMs: number;
 }): Promise<MetricSample[]> {
   const collectedAt = new Date(input.nowMs).toISOString();
@@ -79,8 +84,8 @@ export async function collectAppMetrics(input: {
           const body = await input.httpGet(decl.url, timeoutMs);
           Object.assign(metrics, extractMetrics(body, decl.fields));
         } else {
-          if (!input.execGate.enabled) continue; // SD3: exec is opt-in
-          const result = await input.execGate.run(decl.command, timeoutMs);
+          if (!candidate.execGate.enabled) continue; // SD3: exec is opt-in
+          const result = await candidate.execGate.run(decl.command, timeoutMs);
           if (result.exitCode !== 0) continue; // failed command → no fields
           Object.assign(metrics, extractMetrics(result.stdout, decl.fields));
         }

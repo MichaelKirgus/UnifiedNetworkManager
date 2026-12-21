@@ -46,12 +46,12 @@ describe('collectAppMetrics (Plan 3b Task 3)', () => {
           httpDecl('http://x/a', [{ name: 'up', jsonPath: 'up' }]),
           httpDecl('http://x/b', [{ name: 'conns', jsonPath: 'conns' }]),
         ],
+        execGate: makeGate({ stdout: '', exitCode: 0 }),
       },
     ];
     const samples = await collectAppMetrics({
       candidates,
       httpGet,
-      execGate: makeGate({ stdout: '', exitCode: 0 }),
       nowMs: NOW_MS,
     });
     expect(samples).toHaveLength(1);
@@ -71,13 +71,13 @@ describe('collectAppMetrics (Plan 3b Task 3)', () => {
           { type: 'exec', command: ['uptime'], fields: [{ name: 'load', regex: 'load (\\d+\\.\\d+)' }] },
           { type: 'exec', command: ['x'], fields: [{ name: 'n', regex: 'nothing(\\d+)' }], timeoutMs: 1234 },
         ],
+        execGate: gate,
       },
     ];
     // The second decl's regex misses on 'load 0.52' → only the first field lands.
     const samples = await collectAppMetrics({
       candidates,
       httpGet: jest.fn(async () => ''),
-      execGate: gate,
       nowMs: NOW_MS,
     });
     expect(samples).toHaveLength(1);
@@ -91,10 +91,13 @@ describe('collectAppMetrics (Plan 3b Task 3)', () => {
     const gate = makeGate({ stdout: 'x', exitCode: 0 }, false);
     const samples = await collectAppMetrics({
       candidates: [
-        { applicationId: 'app-1', decls: [{ type: 'exec', command: ['c'], fields: [{ name: 'a', regex: '\\d' }] }] },
+        {
+          applicationId: 'app-1',
+          decls: [{ type: 'exec', command: ['c'], fields: [{ name: 'a', regex: '\\d' }] }],
+          execGate: gate,
+        },
       ],
       httpGet: jest.fn(async () => ''),
-      execGate: gate,
       nowMs: NOW_MS,
     });
     expect(samples).toEqual([]);
@@ -109,11 +112,18 @@ describe('collectAppMetrics (Plan 3b Task 3)', () => {
     });
     const samples = await collectAppMetrics({
       candidates: [
-        { applicationId: 'app-bad', decls: [httpDecl('http://bad/x', [{ name: 'a', jsonPath: 'a' }])] },
-        { applicationId: 'app-good', decls: [httpDecl('http://good/x', [{ name: 'ok', jsonPath: 'ok' }])] },
+        {
+          applicationId: 'app-bad',
+          decls: [httpDecl('http://bad/x', [{ name: 'a', jsonPath: 'a' }])],
+          execGate: makeGate({ stdout: '', exitCode: 0 }),
+        },
+        {
+          applicationId: 'app-good',
+          decls: [httpDecl('http://good/x', [{ name: 'ok', jsonPath: 'ok' }])],
+          execGate: makeGate({ stdout: '', exitCode: 0 }),
+        },
       ],
       httpGet,
-      execGate: makeGate({ stdout: '', exitCode: 0 }),
       nowMs: NOW_MS,
     });
     expect(samples).toHaveLength(1);
@@ -127,11 +137,18 @@ describe('collectAppMetrics (Plan 3b Task 3)', () => {
     const gate = makeGate({ stdout: 'nothing numeric', exitCode: 1 });
     const samples = await collectAppMetrics({
       candidates: [
-        { applicationId: 'app-1', decls: [{ type: 'exec', command: ['c'], fields: [{ name: 'a', regex: '\\d+' }] }] },
-        { applicationId: 'app-2', decls: [httpDecl('http://x', [{ name: 'a', jsonPath: 'missing' }])] },
+        {
+          applicationId: 'app-1',
+          decls: [{ type: 'exec', command: ['c'], fields: [{ name: 'a', regex: '\\d+' }] }],
+          execGate: gate,
+        },
+        {
+          applicationId: 'app-2',
+          decls: [httpDecl('http://x', [{ name: 'a', jsonPath: 'missing' }])],
+          execGate: makeGate({ stdout: '', exitCode: 0 }),
+        },
       ],
       httpGet: jest.fn(async () => JSON.stringify({ other: 1 })),
-      execGate: gate,
       nowMs: NOW_MS,
     });
     expect(samples).toEqual([]);
@@ -151,10 +168,10 @@ describe('collectAppMetrics (Plan 3b Task 3)', () => {
             httpDecl('http://bad/x', [{ name: 'a', jsonPath: 'a' }]),
             httpDecl('http://good/x', [{ name: 'ok', jsonPath: 'ok' }]),
           ],
+          execGate: makeGate({ stdout: '', exitCode: 0 }),
         },
       ],
       httpGet,
-      execGate: makeGate({ stdout: '', exitCode: 0 }),
       nowMs: NOW_MS,
     });
     expect(samples).toHaveLength(1);
@@ -164,11 +181,18 @@ describe('collectAppMetrics (Plan 3b Task 3)', () => {
   it('propagates nowMs to every sample collectedAt', async () => {
     const samples = await collectAppMetrics({
       candidates: [
-        { applicationId: 'a1', decls: [httpDecl('http://x/1', [{ name: 'n', jsonPath: 'n' }])] },
-        { applicationId: 'a2', decls: [httpDecl('http://x/2', [{ name: 'n', jsonPath: 'n' }])] },
+        {
+          applicationId: 'a1',
+          decls: [httpDecl('http://x/1', [{ name: 'n', jsonPath: 'n' }])],
+          execGate: makeGate({ stdout: '', exitCode: 0 }),
+        },
+        {
+          applicationId: 'a2',
+          decls: [httpDecl('http://x/2', [{ name: 'n', jsonPath: 'n' }])],
+          execGate: makeGate({ stdout: '', exitCode: 0 }),
+        },
       ],
       httpGet: jest.fn(async () => JSON.stringify({ n: 1 })),
-      execGate: makeGate({ stdout: '', exitCode: 0 }),
       nowMs: NOW_MS,
     });
     expect(samples.map((s) => s.collectedAt)).toEqual([NOW_ISO, NOW_ISO]);
