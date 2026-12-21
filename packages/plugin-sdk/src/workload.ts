@@ -76,6 +76,9 @@ export interface WorkloadLogsRequestBody {
   container: string;
   /** Max lines requested; plugins clamp. */
   tail?: number;
+  /** Only return lines newer than this epoch-ms cursor (stdout time cursor;
+   *  the collector persists it in app_log_cursors between polls). */
+  sinceMs?: number;
 }
 
 export interface WorkloadLogsResult {
@@ -89,11 +92,23 @@ export interface WorkloadFilesRequestBody {
   /** Path inside the container's mount namespace (broker-allowlisted). */
   path: string;
   maxBytes?: number;
+  /** Read from this byte offset instead of the start (cursor continuation). */
+  offset?: number;
+  /** Inode the caller's offset was recorded against — a mismatch (rotation)
+   *  makes the plugin restart from the beginning and report the new inode. */
+  inode?: number;
 }
 
 export interface WorkloadFilesResult {
   content: string;
   truncated: boolean;
+  /** Inode of the file the content came from (rotation detector). */
+  inode?: number;
+  /** Current file size in bytes (for the cursor bookkeeping). */
+  size?: number;
+  /** Byte offset to pass as `offset` on the next request (content.length from
+   *  the read start, absolute within the file). */
+  nextOffset?: number;
 }
 
 // ---------------------------------------------------------------------------

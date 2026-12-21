@@ -8,6 +8,55 @@
  * wire. Pure functions — fixtures only, no HTTP, no SSH.
  */
 import { parseDockerInspect, capOutput } from './workload';
+import type {
+  WorkloadLogsRequestBody,
+  WorkloadLogsResult,
+  WorkloadFilesRequestBody,
+  WorkloadFilesResult,
+} from './workload';
+
+describe('workload logs/files wire-shape extensions (Plan 3 Task 4)', () => {
+  it('logs request carries the stdout time cursor sinceMs', () => {
+    const body: WorkloadLogsRequestBody = { container: 'nextcloud', tail: 500, sinceMs: 1797880899000 };
+    expect(body.sinceMs).toBe(1797880899000);
+  });
+  it('logs result shape is unchanged (lines + truncated)', () => {
+    const result: WorkloadLogsResult = { lines: ['a', 'b'], truncated: false };
+    expect(result.lines).toHaveLength(2);
+  });
+  it('files request carries cursor continuation offset/inode', () => {
+    const body: WorkloadFilesRequestBody = {
+      container: 'nextcloud',
+      path: '/var/log/nginx/access.log',
+      maxBytes: 65536,
+      offset: 4096,
+      inode: 12345,
+    };
+    expect(body.offset).toBe(4096);
+    expect(body.inode).toBe(12345);
+  });
+  it('files result carries inode/size/nextOffset for cursor continuation', () => {
+    const result: WorkloadFilesResult = {
+      content: 'x',
+      truncated: true,
+      inode: 12345,
+      size: 8192,
+      nextOffset: 4096,
+    };
+    expect(result.inode).toBe(12345);
+    expect(result.size).toBe(8192);
+    expect(result.nextOffset).toBe(4096);
+  });
+  it('all new fields are optional — old payloads still typecheck', () => {
+    const logs: WorkloadLogsRequestBody = { container: 'c' };
+    const files: WorkloadFilesRequestBody = { container: 'c', path: '/p' };
+    const filesResult: WorkloadFilesResult = { content: '', truncated: false };
+    expect(logs.sinceMs).toBeUndefined();
+    expect(files.offset).toBeUndefined();
+    expect(files.inode).toBeUndefined();
+    expect(filesResult.inode).toBeUndefined();
+  });
+});
 
 describe('parseDockerInspect', () => {
   const FULL_INSPECT = {
