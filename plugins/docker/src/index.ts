@@ -23,6 +23,7 @@ import {
   StateItem,
   StateRequestBody,
   StateSection,
+  capOutput,
   clampInt,
   isTransientTransportError,
   collectGpuRows,
@@ -31,6 +32,7 @@ import {
   createPluginServer,
   errorDescriptor,
   gaugeMetric,
+  parseDockerInspect,
   probeHandler,
   readSettings,
   resolvePluginIdentity,
@@ -42,7 +44,7 @@ import {
 import { DOCKER_DEVICE_SUPPORT } from './deviceSupport';
 import path from 'node:path';
 
-import { DockerClientOptions, DockerTlsMaterial, engineVersion, listContainers, listImages } from './client';
+import { DockerClientOptions, DockerTlsMaterial, containerExecCreate, containerExecInspect, containerExecStartRaw, demuxDockerStreamSplit, dockerGet, engineVersion, listContainers, listImages } from './client';
 import { buildContainerRows, buildImageRows, ComposeProjectSummary, ContainerRow as UnmContainerRow, DockerContainerRaw, DockerImageRaw, ImageRow, summarizeComposeProjects } from './inventory';
 import { registry as actionRegistry, sshPool, DockerActionContext } from './actions';
 import { buildPlan, PlanningError } from './plan';
@@ -119,9 +121,22 @@ const identity = resolvePluginIdentity({
   // CVE tracker's fleet-wide matching without any SSH slot. TTL-cached per
   // container id (6 h), deadline-capped inside the ~10 s poll budget; gated by
   // the new `collectContainerPackages` option (default ON).
-  version: '0.12.1',
+  // 0.13.0 — workload access (app observability, capability 'workloadAccess'):
+  // POST /workload/resolve (Engine API GET /containers/{name}/json → the shared
+  // SDK parseDockerInspect mapper: ips/ports/volumeMounts/containerId) and
+  // POST /workload/exec (READ-ONLY Engine API exec — argv, no shell — stdout
+  // and stderr demuxed separately, each tail-capped at 64 KB, caller timeoutMs
+  // default 10 s). logs/files advertise false — they land in Plan 3. No app
+  // image is modified: Engine-API/volume-side observation only.
+  version: '0.13.0',
   vendors: ['generic'],
-  capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'probe'],
+  capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'probe', 'workloadAccess'],
+  // Workload-access descriptor: resolve + exec served through the Engine API
+  // (read paths — no plan/2FA; exec is READ-ONLY by contract, gated by the
+  // API's appExecHealthEnabled setting). logs/files stay false — they land in
+  // Plan 3 (the Engine API can't read host files, and this plugin has no
+  // default SSH path for them).
+  workloadAccess: { resolve: true, logs: false, files: false, exec: true },
 });
 
 // --- Options --------------------------------------------------------------------
@@ -764,6 +779,105 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
 
   return { collectedAt: new Date().toISOString(), metrics };
 }, 'docker-plugin'));
+
+// ---------------------------------------------------------------------------
+// POST /workload/resolve + POST /workload/exec — workload access (capability
+// 'workloadAccess', app observability). The API's deviceWorkload broker
+// forwards here with fresh credentials + injected settings; these are READ
+// paths (no plan/2FA). resolve maps a container's Engine inspect document to
+// the health engine's inputs via the shared SDK parser; exec runs a READ-ONLY
+// argv command inside the workload's network/mount context (Engine API exec,
+// Tty=false, stdout+stderr demuxed separately, each tail-capped). Unknown
+// locator → 404; bad body → 400; daemon/mapper failure → 502.
+// ---------------------------------------------------------------------------
+
+/** Output ceiling per exec stream — tail-preserving via the SDK capOutput. */
+const EXEC_OUTPUT_CAP_BYTES = 64 * 1024;
+/** Default + ceiling for the caller's timeoutMs (the broker's budget is 15 s). */
+const EXEC_DEFAULT_TIMEOUT_MS = 10_000;
+const EXEC_MAX_TIMEOUT_MS = 30_000;
+/** Total command-length ceiling (defense in depth — the broker caps too). */
+const EXEC_MAX_COMMAND_CHARS = 4096;
+
+app.post('/workload/resolve', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  if (!locator) {
+    res.status(400).json({ error: 'locator (container name) is required' });
+    return;
+  }
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const opts = clientOptsFrom(req, settings);
+  const result = await dockerGet<unknown>(opts, `/containers/${encodeURIComponent(locator)}/json`);
+  if (!result.ok) {
+    res.status(result.status === 404 ? 404 : 502).json({ error: result.error || `Engine API HTTP ${result.status}` });
+    return;
+  }
+  try {
+    res.json(parseDockerInspect(result.data));
+  } catch (err) {
+    res.status(502).json({ error: `Malformed inspect document: ${err instanceof Error ? err.message : String(err)}` });
+  }
+});
+
+app.post('/workload/exec', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  const command = Array.isArray(body.command)
+    ? body.command.filter((c): c is string => typeof c === 'string' && c.length > 0)
+    : [];
+  if (!locator) {
+    res.status(400).json({ error: 'locator (container name) is required' });
+    return;
+  }
+  if (command.length === 0) {
+    res.status(400).json({ error: 'command (non-empty argv) is required' });
+    return;
+  }
+  if (command.join(' ').length > EXEC_MAX_COMMAND_CHARS) {
+    res.status(400).json({ error: `command exceeds the ${EXEC_MAX_COMMAND_CHARS}-char ceiling` });
+    return;
+  }
+  const timeoutRaw = typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
+    ? Math.floor(body.timeoutMs)
+    : EXEC_DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1_000, timeoutRaw));
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const opts = clientOptsFrom(req, settings);
+
+  // 1. Create the exec instance (argv — no shell; stdout AND stderr attached;
+  //    Tty=false so the daemon multiplexes frames we demux per stream). A 404
+  //    here means the locator is unknown (the Engine validates it on create).
+  const created = await containerExecCreate(opts, locator, command, { stderr: true });
+  if (!created.ok || typeof created.data?.Id !== 'string' || !created.data.Id) {
+    res.status(created.status === 404 ? 404 : 502).json({ error: created.error || 'Exec create failed' });
+    return;
+  }
+  const execId = created.data.Id;
+
+  // 2. Start + collect the multiplexed stream, bounded by the caller's timeout.
+  const started = await containerExecStartRaw(opts, execId, { timeoutMs });
+
+  // 3. Exit code from the daemon's exec state (best-effort — a failed inspect
+  //    yields 0 rather than failing an otherwise-good probe).
+  let exitCode = 0;
+  const execState = await containerExecInspect(opts, execId);
+  if (execState.ok && typeof execState.data?.ExitCode === 'number') exitCode = execState.data.ExitCode;
+
+  if (!started.ok) {
+    res.status(502).json({ error: started.error || 'Exec start failed' });
+    return;
+  }
+
+  // 4. Demux per stream + tail-cap each at the ceiling.
+  const { stdout, stderr } = demuxDockerStreamSplit(started.data);
+  const outCap = capOutput(stdout, EXEC_OUTPUT_CAP_BYTES);
+  const errCap = capOutput(stderr, EXEC_OUTPUT_CAP_BYTES);
+  res.json({ exitCode, stdout: outCap.text, stderr: errCap.text, truncated: outCap.truncated || errCap.truncated });
+});
 
 // listen() binds the conventional plugin port (4080 by default; override with
 // the PORT env var) and starts mDNS advertising — both handled by the SDK.

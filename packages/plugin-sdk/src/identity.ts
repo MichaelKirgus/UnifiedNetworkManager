@@ -68,6 +68,8 @@ export interface PluginIdentityInput {
   authType?: string;
   /** Diagnostics descriptor to advertise in /discover (see PluginIdentity.diagnostics). */
   diagnostics?: PluginDiagnosticsDescriptor;
+  /** Workload-access descriptor to advertise in /discover (see PluginIdentity.workloadAccess). */
+  workloadAccess?: WorkloadAccessDescriptor;
 }
 
 /** Resolves the effective identity from env + declared constants. */
@@ -90,5 +92,6 @@ export function resolvePluginIdentity(input: PluginIdentityInput): PluginIdentit
     endpoint: process.env.ADVERTISED_ENDPOINT ?? `http://localhost:${port}`,
     buildTag: process.env.UNM_BUILD_TAG?.trim() ?? '',
     ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
+    ...(input.workloadAccess ? { workloadAccess: input.workloadAccess } : {}),
   };
 }
