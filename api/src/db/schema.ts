@@ -466,6 +466,12 @@ export const plugins = pgTable('plugins', {
   // route-lookup, capture) the plugin can run on its devices and with which
   // per-type limits. NULL = plugin advertises no diagnostics capability.
   diagnosticsDescriptor: text('diagnosticsDescriptor'),
+  // Workload-access descriptor (capability 'workloadAccess') — which app-
+  // observability primitives (resolve/logs/files/exec) the host plugin can
+  // serve for containerized workloads on its devices. JSON of
+  // WorkloadAccessDescriptor, cached verbatim from /discover. NULL = plugin
+  // advertises no workloadAccess capability.
+  workloadAccessDescriptor: text('workloadAccessDescriptor'),
   // Option descriptors declared by the plugin in /discover (JSON array of
   // PluginOptionDescriptor). The API persists user-set values for these in
   // `plugin_settings` and validates them; the webapp renders a generic form.

@@ -155,6 +155,13 @@ export const CAPABILITIES = [
   // slots (e.g. 'ssh') — a diagnostics run needs the same device access as an
   // interactive session, nothing new. See diagnostics.ts.
   'diagnostics',
+  // Host workload access (app observability): the plugin can resolve a
+  // containerized workload's IPs/ports/volume mounts and (optionally) run
+  // READ-ONLY probes inside its network/mount context — /workload/resolve,
+  // /workload/logs, /workload/files, /workload/exec. Containers only in v1;
+  // observation is volume/host/sidecar-side only — app images are never
+  // modified. See workload.ts for the descriptor + contract types.
+  'workloadAccess',
 ] as const;
 export type PluginCapability = (typeof CAPABILITIES)[number];
 

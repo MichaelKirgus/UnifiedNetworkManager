@@ -18,6 +18,7 @@
 
 import { PluginCapability } from './types';
 import { PluginDiagnosticsDescriptor } from './diagnostics';
+import { WorkloadAccessDescriptor } from './workload';
 
 export interface PluginIdentity {
   /** Base UUID declared by the plugin (stable across instances). */
@@ -45,6 +46,12 @@ export interface PluginIdentity {
    * `diagnostics` block of /discover so the API can validate requests before
    * forwarding. Absent when the plugin doesn't serve diagnostics. */
   diagnostics?: PluginDiagnosticsDescriptor;
+  /** Workload-access descriptor (capability 'workloadAccess'): which app-
+   * observability primitives (resolve/logs/files/exec) this host plugin can
+   * serve for containerized workloads on its devices, advertised in the
+   * `workloadAccess` block of /discover. Absent when the plugin doesn't serve
+   * workload access. */
+  workloadAccess?: WorkloadAccessDescriptor;
 }
 
 /** The conventional internal port every UNM plugin listens on. */

@@ -13,7 +13,7 @@ import type {
   SupportIntentGrant,
 } from '../types/deviceSupport';
 import { CredentialSlotDescriptor, normalizeCredentialSlots } from '../types/credentialSlots';
-import type { PluginDiagnosticsDescriptor } from '@unm/plugin-sdk';
+import type { PluginDiagnosticsDescriptor, WorkloadAccessDescriptor } from '@unm/plugin-sdk';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
 import { setWorkerSchedule, trackBeat } from '../workers/stats';
@@ -44,6 +44,11 @@ export interface PluginIdentity {
    * which device-originated tests it can run and with which per-type limits
    * (cached verbatim in plugins.diagnosticsDescriptor). */
   diagnostics?: PluginDiagnosticsDescriptor;
+  /** Workload-access descriptor declared by a capability-'workloadAccess'
+   * plugin — which app-observability primitives (resolve/logs/files/exec) it
+   * can serve for containerized workloads (cached verbatim in
+   * plugins.workloadAccessDescriptor). */
+  workloadAccess?: WorkloadAccessDescriptor;
   /** Option descriptors declared by the plugin (drives the settings form + API-side persistence/validation). */
   options?: PluginOptionDescriptor[];
   /** Action catalog declared by the plugin (drives plan creation in the webapp). */
@@ -524,6 +529,10 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
   // source actually carries one (the mDNS TXT path does not), so a
   // diagnostics-less upsert never wipes the cached descriptor.
   const diagnosticsDescriptor = identity.diagnostics ? JSON.stringify(identity.diagnostics) : null;
+  // Workload-access descriptor: same guard — only overwrite when this
+  // discovery source actually carries one (the mDNS TXT path does not), so
+  // a workloadAccess-less upsert never wipes the cached descriptor.
+  const workloadAccessDescriptor = identity.workloadAccess ? JSON.stringify(identity.workloadAccess) : null;
   const hasOptions = Array.isArray(identity.options) && identity.options.length > 0;
   const optionDescriptors = hasOptions ? JSON.stringify(identity.options) : null;
   // Same guard: only overwrite the stored catalog when this discovery source
@@ -580,6 +589,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
         authType: identity.authType,
         ...(hasMetrics ? { metricDescriptors } : {}),
         ...(identity.diagnostics ? { diagnosticsDescriptor } : {}),
+        ...(identity.workloadAccess ? { workloadAccessDescriptor } : {}),
         ...(hasOptions ? { optionDescriptors } : {}),
         ...(hasActions ? { actionDescriptors } : {}),
         ...(hasQuickActions ? { quickActions: quickActionsJson } : {}),
@@ -606,6 +616,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       authType: identity.authType,
       metricDescriptors,
       diagnosticsDescriptor,
+      workloadAccessDescriptor,
       optionDescriptors,
       actionDescriptors,
       quickActions: quickActionsJson,

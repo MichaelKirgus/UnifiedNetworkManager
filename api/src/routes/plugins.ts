@@ -80,6 +80,19 @@ function serializePlugin(row: any) {
         return null;
       }
     })(),
+    // Workload-access descriptor (capability 'workloadAccess') — cached
+    // verbatim from /discover; tells the webapp which app-observability
+    // primitives (resolve/logs/files/exec) the plugin can serve for
+    // containerized workloads. Null for plugins without the capability.
+    workloadAccessDescriptor: (() => {
+      if (typeof row.workloadAccessDescriptor !== 'string' || row.workloadAccessDescriptor.length === 0) return null;
+      try {
+        const parsed = JSON.parse(row.workloadAccessDescriptor);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    })(),
     // Notification channel catalog (capability 'notificationSender') — the webapp's
     // channel-creation form renders fields from it. Null for non-sender plugins.
     notificationChannels: (() => {

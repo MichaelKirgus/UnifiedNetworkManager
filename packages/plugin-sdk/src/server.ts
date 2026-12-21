@@ -144,6 +144,11 @@ export function buildDiscoverPayload(identity: PluginIdentity, extras?: Discover
     // test types the plugin supports + its hard limits; the API validates request
     // params against these before forwarding. Absent when not served.
     ...(identity.diagnostics ? { diagnostics: identity.diagnostics } : {}),
+    // Workload-access descriptor (capability 'workloadAccess') — which app-
+    // observability primitives (resolve/logs/files/exec) the plugin can serve
+    // for containerized workloads; the API gates + validates against these.
+    // Absent when not served.
+    ...(identity.workloadAccess ? { workloadAccess: identity.workloadAccess } : {}),
     ...(e.requiredSecretType !== undefined ? { requiredSecretType: e.requiredSecretType } : {}),
     ...(Array.isArray(e.requiredSecretTypes) && e.requiredSecretTypes.length > 0 ? { requiredSecretTypes: e.requiredSecretTypes } : {}),
     ...(e.metrics !== undefined ? { metrics: e.metrics } : {}),
