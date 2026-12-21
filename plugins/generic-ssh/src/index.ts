@@ -134,8 +134,11 @@ const identity = resolvePluginIdentity({
   // session → the shared SDK parseDockerInspect mapper) and POST
   // /workload/exec (READ-ONLY `docker exec <locator> <argv…>`, shell-quoted,
   // non-TTY, per-stream tail-cap 64 KB, caller timeoutMs default 10 s).
-  // logs/files advertise false — they land in Plan 3. No app image modified.
-  version: '0.7.0',
+  // 0.8.0 — Plan 3 (app log tier-2): POST /workload/logs (`docker logs --tail
+  // N [--since ts]`, merged streams, 256 KB tail-cap) and POST /workload/files
+  // (rotation-aware stat+read inside the container namespace via docker exec
+  // `sh -c`; inode reported for cursor bookkeeping). No app image modified.
+  version: '0.8.0',
   vendors: ['linux'],
   // monitoring + inventory: two-tier cadence collection over SSH (live metrics
   // every poll; interfaces/ARP/routes/filesystems/disks at the 15-min interval).
@@ -160,11 +163,11 @@ const identity = resolvePluginIdentity({
   // defaults — the API may override them per its own config; the plugin's
   // runtime re-enforces the capture caps regardless (Task 3).
   diagnostics: { types: ['ping', 'port-check', 'traceroute', 'dns-check', 'route-lookup', 'capture'] },
-  // Workload-access descriptor: resolve + exec served over the pooled SSH
-  // session (read paths — no plan/2FA; exec is READ-ONLY by contract, gated
-  // by the API's appExecHealthEnabled setting). logs/files stay false — they
-  // land in Plan 3.
-  workloadAccess: { resolve: true, logs: false, files: false, exec: true },
+  // Workload-access descriptor: resolve + exec + logs + files served over the
+  // pooled SSH session (read paths — no plan/2FA; exec is READ-ONLY by
+  // contract, gated by the API's appExecHealthEnabled setting; files reads are
+  // confined to the container's own mount namespace by docker exec).
+  workloadAccess: { resolve: true, logs: true, files: true, exec: true },
 });
 
 // Persistent file-integrity baselines live in UNM's database (plugin state store),

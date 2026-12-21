@@ -350,17 +350,20 @@ const identity = resolvePluginIdentity({
   // POST /workload/resolve (`docker inspect <locator>` over the bound SSH slot
   // → the shared SDK parseDockerInspect mapper) and POST /workload/exec
   // (READ-ONLY `docker exec <locator> <argv…>`, shell-quoted, non-TTY,
-  // per-stream tail-cap 64 KB, caller timeoutMs default 10 s). logs/files
-  // advertise false — they land in Plan 3. No app image is modified:
+  // per-stream tail-cap 64 KB, caller timeoutMs default 10 s).
+  // 0.33.0 — Plan 3 (app log tier-2): POST /workload/logs (`docker logs --tail
+  // N [--since ts]`, merged streams, 256 KB tail-cap) and POST /workload/files
+  // (rotation-aware stat+read inside the container namespace via docker exec
+  // `sh -c`; inode reported for cursor bookkeeping). No app image is modified:
   // SSH/volume-side observation only.
-  version: '0.32.0',
+  version: '0.33.0',
   vendors: ['truenas'],
   capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions', 'workloadAccess'],
-  // Workload-access descriptor: resolve + exec served over the appliance's
-  // bound SSH slot (read paths — no plan/2FA; exec is READ-ONLY by contract,
-  // gated by the API's appExecHealthEnabled setting). logs/files stay false —
-  // they land in Plan 3.
-  workloadAccess: { resolve: true, logs: false, files: false, exec: true },
+  // Workload-access descriptor: resolve + exec + logs + files served over the
+  // appliance's bound SSH slot (read paths — no plan/2FA; exec is READ-ONLY by
+  // contract, gated by the API's appExecHealthEnabled setting; files reads are
+  // confined to the container's own mount namespace by docker exec).
+  workloadAccess: { resolve: true, logs: true, files: true, exec: true },
 });
 
 // Instance-scoped state store (SDK, DB-backed) — file-tail cursors + throttle
@@ -3994,6 +3997,180 @@ app.post('/workload/exec', async (req, res) => {
   } catch (e) {
     // SSH/transport/pin failures (including exec timeouts — the SDK retries a
     // timed-out exec once, then throws) are upstream failures → 502.
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /workload/logs + POST /workload/files — Plan 3 (app log tier-2). Same
+// contract as generic-ssh's workload routes (the SSH twin): logs = bounded
+// `docker logs --tail N [--since ts]` over the bound SSH slot (merged streams,
+// 256 KB tail-cap); files = rotation-aware stat+read INSIDE the container's
+// mount namespace via `docker exec <locator> sh -c '…'` (busybox-safe ls/wc/
+// tail/head; inode reported for the collector's cursor bookkeeping; an inode
+// mismatch restarts from byte 0). Unknown container/file → 404; bad
+// body/locator/path → 400; SSH/pin/daemon failure → 502. READ paths — no
+// plan/2FA; no app image modified.
+// ---------------------------------------------------------------------------
+
+/** Logs tail defaults/ceiling (lines) + merged-payload byte ceiling + budget
+ *  (kept under the broker's 15 s transport timeout). */
+const WORKLOAD_LOGS_DEFAULT_TAIL = 200;
+const WORKLOAD_LOGS_MAX_TAIL = 1000;
+const WORKLOAD_LOGS_CAP_BYTES = 256 * 1024;
+const WORKLOAD_LOGS_TIMEOUT_MS = 10_000;
+/** File-read defaults: window size (default/ceiling) + per-command budget. */
+const WORKLOAD_FILES_DEFAULT_MAX_BYTES = 256 * 1024;
+const WORKLOAD_FILES_MAX_BYTES = 1024 * 1024;
+const WORKLOAD_FILES_TIMEOUT_MS = 10_000;
+/** Absolute, control-char-free file path inside the container's mount
+ *  namespace (the SSH slot's allowlist — spec §8 "container-namespace paths").
+ *  docker exec confines the read to the container's own filesystem, so an
+ *  absolute path here can never escape to the host. */
+const FILE_PATH_RE = /^\/[^\x00-\x1f]*$/;
+
+app.post('/workload/logs', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  const tailRaw = typeof body.tail === 'number' && Number.isFinite(body.tail)
+    ? Math.floor(body.tail)
+    : WORKLOAD_LOGS_DEFAULT_TAIL;
+  const tail = Math.min(WORKLOAD_LOGS_MAX_TAIL, Math.max(1, tailRaw));
+  // The broker's sinceMs is an epoch-ms cursor from app_log_cursors; docker
+  // logs --since takes an absolute unix-seconds timestamp.
+  const sinceSeconds = typeof body.sinceMs === 'number' && Number.isFinite(body.sinceMs)
+    ? Math.max(0, Math.floor(body.sinceMs / 1000))
+    : undefined;
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+    const cmd = `docker logs --tail ${tail}${sinceSeconds !== undefined ? ` --since ${sinceSeconds}` : ''} ${locator}`;
+    const r = await client.exec(cmd, sshCreds, WORKLOAD_LOGS_TIMEOUT_MS);
+    const errText = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+    if (workloadNotFound(errText)) {
+      res.status(404).json({ error: (r.stderr ?? '').trim() || `No such container: ${locator}` });
+      return;
+    }
+    if (r.code !== 0) {
+      res.status(502).json({ error: (r.stderr ?? '').trim() || `docker logs exited ${r.code}` });
+      return;
+    }
+    // Merge both streams (the SDK contract is a single lines[] array), then
+    // tail-cap the merged payload.
+    const stdout = r.stdout ?? '';
+    const stderr = r.stderr ?? '';
+    const needsSeparator = stdout.length > 0 && !stdout.endsWith('\n');
+    const combined = stderr ? stdout + (needsSeparator ? '\n' : '') + stderr : stdout;
+    const capped = capOutput(combined, WORKLOAD_LOGS_CAP_BYTES);
+    const lines = capped.text.split('\n').filter((line) => line.length > 0);
+    res.json({ lines, truncated: capped.truncated });
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post('/workload/files', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  const path = typeof body.path === 'string' ? body.path.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  if (!path || !FILE_PATH_RE.test(path)) {
+    res.status(400).json({ error: 'path must be an absolute path inside the container namespace' });
+    return;
+  }
+  const maxBytesRaw = typeof body.maxBytes === 'number' && Number.isFinite(body.maxBytes)
+    ? Math.floor(body.maxBytes)
+    : WORKLOAD_FILES_DEFAULT_MAX_BYTES;
+  const maxBytes = Math.min(WORKLOAD_FILES_MAX_BYTES, Math.max(1, maxBytesRaw));
+  const offset = typeof body.offset === 'number' && Number.isFinite(body.offset)
+    ? Math.max(0, Math.floor(body.offset))
+    : 0;
+  const callerInode = typeof body.inode === 'number' && Number.isFinite(body.inode)
+    ? Math.floor(body.inode)
+    : undefined;
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+
+    // 1. Stat: inode + size in one exec (ls -di + wc -c — both busybox-safe).
+    //    Inside `sh -c` the path is single-quoted by shQuote; the outer script
+    //    is quoted as one docker-exec argv element.
+    const statScript = `ls -di ${shQuote(path)} | cut -d" " -f1; wc -c < ${shQuote(path)}`;
+    const stat = await client.exec(
+      `docker exec ${locator} sh -c ${shQuote(statScript)}`,
+      sshCreds,
+      WORKLOAD_FILES_TIMEOUT_MS,
+    );
+    const statErr = `${stat.stderr ?? ''}\n${stat.stdout ?? ''}`;
+    if (workloadNotFound(statErr) || /no such file/i.test(stat.stderr ?? '')) {
+      res.status(404).json({ error: (stat.stderr ?? '').trim() || `No such file: ${path}` });
+      return;
+    }
+    if (stat.code !== 0) {
+      res.status(502).json({ error: (stat.stderr ?? '').trim() || `stat exited ${stat.code}` });
+      return;
+    }
+    const statLines = (stat.stdout ?? '').split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+    const inode = Number.parseInt(statLines[0] ?? '', 10);
+    const size = Number.parseInt(statLines[1] ?? '', 10);
+    if (!Number.isFinite(inode) || !Number.isFinite(size)) {
+      res.status(502).json({ error: 'Malformed stat output (expected inode and size lines)' });
+      return;
+    }
+
+    // 2. Rotation: the caller's inode no longer matches → the file was
+    //    rotated/replaced; restart from byte 0 and report the new inode so the
+    //    collector resets its cursor.
+    const effectiveOffset = callerInode !== undefined && callerInode !== inode ? 0 : offset;
+
+    // 3. Read the window: tail -c is 1-based; head -c bounds the payload.
+    const readScript = `tail -c +${effectiveOffset + 1} ${shQuote(path)} | head -c ${maxBytes}`;
+    const read = await client.exec(
+      `docker exec ${locator} sh -c ${shQuote(readScript)}`,
+      sshCreds,
+      WORKLOAD_FILES_TIMEOUT_MS,
+    );
+    const readErr = `${read.stderr ?? ''}\n${read.stdout ?? ''}`;
+    if (workloadNotFound(readErr) || /no such file/i.test(read.stderr ?? '')) {
+      res.status(404).json({ error: (read.stderr ?? '').trim() || `No such file: ${path}` });
+      return;
+    }
+    if (read.code !== 0) {
+      res.status(502).json({ error: (read.stderr ?? '').trim() || `read exited ${read.code}` });
+      return;
+    }
+    const content = read.stdout ?? '';
+    // truncated when the file has more bytes beyond the read window (size is
+    // the stat-time size; growth between stat and read only makes this
+    // conservative). nextOffset is content-based — no gaps, no duplicates.
+    const truncated = size > effectiveOffset + content.length;
+    res.json({ content, truncated, inode, size, nextOffset: effectiveOffset + content.length });
+  } catch (e) {
     res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
   }
 });

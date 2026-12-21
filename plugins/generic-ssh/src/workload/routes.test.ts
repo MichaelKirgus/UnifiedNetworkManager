@@ -9,7 +9,13 @@
  * chain is exercised without a live device.
  */
 import { SshError, type ExecResult } from '@unm/plugin-sdk';
-import { handleWorkloadExec, handleWorkloadResolve, type WorkloadRouteDeps } from './routes';
+import {
+  handleWorkloadExec,
+  handleWorkloadFiles,
+  handleWorkloadLogs,
+  handleWorkloadResolve,
+  type WorkloadRouteDeps,
+} from './routes';
 
 const ENVELOPE = { managementAddress: '192.168.1.10', credentials: { username: 'admin', password: 'secret' } };
 
@@ -234,6 +240,176 @@ describe('handleWorkloadExec', () => {
       { match: /^docker exec/, result: new SshError('exec timed out') },
     ]);
     const out = await handleWorkloadExec({ ...ENVELOPE, locator: 'web', command: ['slow'] }, depsFor(backend));
+    expect(out.status).toBe(502);
+  });
+});
+
+// --- /workload/logs (Plan 3 Task 7) ----------------------------------------------
+
+describe('handleWorkloadLogs', () => {
+  it('tails with the default 200 lines and merges both streams', async () => {
+    const backend = fakeBackend([
+      { match: /^docker logs/, result: { code: 0, stdout: 'line1\nline2\n', stderr: 'warn1\n' } },
+    ]);
+    const out = await handleWorkloadLogs({ ...ENVELOPE, locator: 'web' }, depsFor(backend));
+    expect(out.status).toBe(200);
+    expect(out.body).toEqual({ lines: ['line1', 'line2', 'warn1'], truncated: false });
+    expect(backend.calls[0]?.cmd).toBe('docker logs --tail 200 web');
+  });
+
+  it('sinceMs becomes an absolute --since unix-seconds value', async () => {
+    const backend = fakeBackend([
+      { match: /^docker logs/, result: { code: 0, stdout: '', stderr: '' } },
+    ]);
+    await handleWorkloadLogs({ ...ENVELOPE, locator: 'web', sinceMs: 1797880899123 }, depsFor(backend));
+    expect(backend.calls[0]?.cmd).toBe('docker logs --tail 200 --since 1797880899 web');
+  });
+
+  it('clamps tail to the 1000-line ceiling and floors fractional values', async () => {
+    const backend = fakeBackend([
+      { match: /^docker logs/, result: { code: 0, stdout: '', stderr: '' } },
+    ]);
+    await handleWorkloadLogs({ ...ENVELOPE, locator: 'web', tail: 99999 }, depsFor(backend));
+    expect(backend.calls[0]?.cmd).toContain('--tail 1000');
+    await handleWorkloadLogs({ ...ENVELOPE, locator: 'web', tail: 12.7 }, depsFor(backend));
+    expect(backend.calls[1]?.cmd).toContain('--tail 12');
+  });
+
+  it('bad locator → 400, no SSH call', async () => {
+    const backend = fakeBackend();
+    const out = await handleWorkloadLogs({ ...ENVELOPE, locator: 'web; rm -rf /' }, depsFor(backend));
+    expect(out.status).toBe(400);
+    expect(backend.exec).not.toHaveBeenCalled();
+  });
+
+  it('unknown container → 404', async () => {
+    const backend = fakeBackend([
+      { match: /^docker logs/, result: { code: 1, stdout: '', stderr: 'Error: No such container: web' } },
+    ]);
+    const out = await handleWorkloadLogs({ ...ENVELOPE, locator: 'web' }, depsFor(backend));
+    expect(out.status).toBe(404);
+  });
+
+  it('other docker failure → 502', async () => {
+    const backend = fakeBackend([
+      { match: /^docker logs/, result: { code: 1, stdout: '', stderr: 'permission denied' } },
+    ]);
+    const out = await handleWorkloadLogs({ ...ENVELOPE, locator: 'web' }, depsFor(backend));
+    expect(out.status).toBe(502);
+  });
+
+  it('caps the merged payload tail-preserving', async () => {
+    const big = 'x'.repeat(300 * 1024);
+    const backend = fakeBackend([
+      { match: /^docker logs/, result: { code: 0, stdout: big, stderr: '' } },
+    ]);
+    const out = await handleWorkloadLogs({ ...ENVELOPE, locator: 'web' }, depsFor(backend));
+    expect(out.status).toBe(200);
+    const body = out.body as { lines: string[]; truncated: boolean };
+    expect(body.truncated).toBe(true);
+    // capOutput keeps the raw tail bytes: one unterminated "line" of exactly
+    // the 256 KB ceiling survives (the oldest bytes are dropped).
+    expect(body.lines).toHaveLength(1);
+    expect(body.lines[0]).toHaveLength(262144);
+  });
+});
+
+// --- /workload/files (Plan 3 Task 7) ----------------------------------------------
+
+const FILES_STAT_STDOUT = '123456\n4096\n';
+
+describe('handleWorkloadFiles', () => {
+  it('stats then reads from the start; reports inode/size/nextOffset', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 0, stdout: '123456\n11\n', stderr: '' } },
+      { match: /tail -c/, result: { code: 0, stdout: 'hello world', stderr: '' } },
+    ]);
+    const out = await handleWorkloadFiles({ ...ENVELOPE, locator: 'web', path: '/var/log/app.log' }, depsFor(backend));
+    expect(out.status).toBe(200);
+    expect(out.body).toEqual({ content: 'hello world', truncated: false, inode: 123456, size: 11, nextOffset: 11 });
+    // read starts at byte 1 (tail -c is 1-based)
+    expect(backend.calls[1]?.cmd).toContain('tail -c +1');
+    expect(backend.calls[1]?.cmd).toContain('head -c 262144');
+  });
+
+  it('honors an offset continuation on the same inode', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 0, stdout: FILES_STAT_STDOUT, stderr: '' } },
+      { match: /tail -c/, result: { code: 0, stdout: 'rest', stderr: '' } },
+    ]);
+    const out = await handleWorkloadFiles(
+      { ...ENVELOPE, locator: 'web', path: '/var/log/app.log', offset: 100, inode: 123456 },
+      depsFor(backend),
+    );
+    expect(out.status).toBe(200);
+    expect(out.body).toMatchObject({ inode: 123456, nextOffset: 104 });
+    expect(backend.calls[1]?.cmd).toContain('tail -c +101');
+  });
+
+  it('inode mismatch (rotation) restarts from byte 0 and reports the new inode', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 0, stdout: '999\n5\n', stderr: '' } },
+      { match: /tail -c/, result: { code: 0, stdout: 'fresh', stderr: '' } },
+    ]);
+    const out = await handleWorkloadFiles(
+      { ...ENVELOPE, locator: 'web', path: '/var/log/app.log', offset: 5000, inode: 123456 },
+      depsFor(backend),
+    );
+    expect(out.status).toBe(200);
+    expect(out.body).toEqual({ content: 'fresh', truncated: false, inode: 999, size: 5, nextOffset: 5 });
+    expect(backend.calls[1]?.cmd).toContain('tail -c +1');
+  });
+
+  it('missing file → 404', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 1, stdout: '', stderr: 'ls: /var/log/app.log: No such file or directory' } },
+    ]);
+    const out = await handleWorkloadFiles({ ...ENVELOPE, locator: 'web', path: '/var/log/app.log' }, depsFor(backend));
+    expect(out.status).toBe(404);
+  });
+
+  it('unknown container → 404', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 1, stdout: '', stderr: 'Error: No such container: web' } },
+    ]);
+    const out = await handleWorkloadFiles({ ...ENVELOPE, locator: 'web', path: '/var/log/app.log' }, depsFor(backend));
+    expect(out.status).toBe(404);
+  });
+
+  it('relative path → 400, no SSH call', async () => {
+    const backend = fakeBackend();
+    const out = await handleWorkloadFiles({ ...ENVELOPE, locator: 'web', path: 'var/log/app.log' }, depsFor(backend));
+    expect(out.status).toBe(400);
+    expect(backend.exec).not.toHaveBeenCalled();
+  });
+
+  it('clamps maxBytes to the 1 MB ceiling', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 0, stdout: FILES_STAT_STDOUT, stderr: '' } },
+      { match: /tail -c/, result: { code: 0, stdout: '', stderr: '' } },
+    ]);
+    await handleWorkloadFiles({ ...ENVELOPE, locator: 'web', path: '/p', maxBytes: 5 * 1024 * 1024 }, depsFor(backend));
+    expect(backend.calls[1]?.cmd).toContain('head -c 1048576');
+  });
+
+  it('truncated when the file has more bytes beyond the read window', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 0, stdout: '1\n100000\n', stderr: '' } },
+      { match: /tail -c/, result: { code: 0, stdout: 'x'.repeat(100), stderr: '' } },
+    ]);
+    const out = await handleWorkloadFiles(
+      { ...ENVELOPE, locator: 'web', path: '/p', maxBytes: 100 },
+      depsFor(backend),
+    );
+    expect(out.status).toBe(200);
+    expect(out.body).toMatchObject({ truncated: true, nextOffset: 100 });
+  });
+
+  it('stat read failure (non-404) → 502', async () => {
+    const backend = fakeBackend([
+      { match: /ls -di/, result: { code: 126, stdout: '', stderr: 'sh: not found' } },
+    ]);
+    const out = await handleWorkloadFiles({ ...ENVELOPE, locator: 'web', path: '/p' }, depsFor(backend));
     expect(out.status).toBe(502);
   });
 });

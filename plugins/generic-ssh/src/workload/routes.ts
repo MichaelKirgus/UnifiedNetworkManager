@@ -209,7 +209,160 @@ export async function handleWorkloadExec(
   }
 }
 
-/** Mounts POST /workload/resolve + POST /workload/exec. */
+/** Logs tail defaults/ceiling (lines) + merged-payload byte ceiling + budget
+ *  (kept under the broker's 15 s transport timeout). */
+const WORKLOAD_LOGS_DEFAULT_TAIL = 200;
+const WORKLOAD_LOGS_MAX_TAIL = 1000;
+const WORKLOAD_LOGS_CAP_BYTES = 256 * 1024;
+const WORKLOAD_LOGS_TIMEOUT_MS = 10_000;
+/** File-read defaults: window size (default/ceiling) + per-command budget. */
+const WORKLOAD_FILES_DEFAULT_MAX_BYTES = 256 * 1024;
+const WORKLOAD_FILES_MAX_BYTES = 1024 * 1024;
+const WORKLOAD_FILES_TIMEOUT_MS = 10_000;
+/** Absolute, control-char-free file path inside the container's mount
+ *  namespace (the SSH slot's allowlist — spec §8 "container-namespace paths").
+ *  docker exec confines the read to the container's own filesystem, so an
+ *  absolute path here can never escape to the host. */
+const FILE_PATH_RE = /^\/[^\x00-\x1f]*$/;
+
+/** Pure request → outcome pipeline; the express handler below is thin glue. */
+export async function handleWorkloadLogs(
+  body: unknown,
+  deps: WorkloadRouteDeps,
+  settings?: Record<string, unknown>,
+): Promise<HandlerOutcome> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { error: 'logs: request body must be a JSON object' } };
+  }
+  const envelope = body as Record<string, unknown>;
+  const locator = typeof envelope.locator === 'string' ? envelope.locator.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    return { status: 400, body: { error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' } };
+  }
+  const tailRaw = typeof envelope.tail === 'number' && Number.isFinite(envelope.tail)
+    ? Math.floor(envelope.tail)
+    : WORKLOAD_LOGS_DEFAULT_TAIL;
+  const tail = Math.min(WORKLOAD_LOGS_MAX_TAIL, Math.max(1, tailRaw));
+  // The broker's sinceMs is an epoch-ms cursor from app_log_cursors; docker
+  // logs --since takes an absolute unix-seconds timestamp.
+  const sinceSeconds = typeof envelope.sinceMs === 'number' && Number.isFinite(envelope.sinceMs)
+    ? Math.max(0, Math.floor(envelope.sinceMs / 1000))
+    : undefined;
+
+  const resolved = await resolveBackend(envelope, deps, settings);
+  if ('error' in resolved) return resolved.error;
+
+  try {
+    const cmd = `docker logs --tail ${tail}${sinceSeconds !== undefined ? ` --since ${sinceSeconds}` : ''} ${locator}`;
+    const r = await resolved.backend.exec(cmd, WORKLOAD_LOGS_TIMEOUT_MS);
+    const errText = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+    if (workloadNotFound(errText)) {
+      return { status: 404, body: { error: (r.stderr ?? '').trim() || `No such container: ${locator}` } };
+    }
+    if (r.code !== 0) {
+      return { status: 502, body: { error: (r.stderr ?? '').trim() || `docker logs exited ${r.code}` } };
+    }
+    // Merge both streams (the SDK contract is a single lines[] array), then
+    // tail-cap the merged payload.
+    const stdout = r.stdout ?? '';
+    const stderr = r.stderr ?? '';
+    const needsSeparator = stdout.length > 0 && !stdout.endsWith('\n');
+    const combined = stderr ? stdout + (needsSeparator ? '\n' : '') + stderr : stdout;
+    const capped = capOutput(combined, WORKLOAD_LOGS_CAP_BYTES);
+    const lines = capped.text.split('\n').filter((line) => line.length > 0);
+    return { status: 200, body: { lines, truncated: capped.truncated } };
+  } catch (err) {
+    return { status: 502, body: { error: err instanceof Error ? err.message : String(err) } };
+  }
+}
+
+/** Pure request → outcome pipeline; the express handler below is thin glue. */
+export async function handleWorkloadFiles(
+  body: unknown,
+  deps: WorkloadRouteDeps,
+  settings?: Record<string, unknown>,
+): Promise<HandlerOutcome> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { error: 'files: request body must be a JSON object' } };
+  }
+  const envelope = body as Record<string, unknown>;
+  const locator = typeof envelope.locator === 'string' ? envelope.locator.trim() : '';
+  const path = typeof envelope.path === 'string' ? envelope.path.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    return { status: 400, body: { error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' } };
+  }
+  if (!path || !FILE_PATH_RE.test(path)) {
+    return { status: 400, body: { error: 'path must be an absolute path inside the container namespace' } };
+  }
+  const maxBytesRaw = typeof envelope.maxBytes === 'number' && Number.isFinite(envelope.maxBytes)
+    ? Math.floor(envelope.maxBytes)
+    : WORKLOAD_FILES_DEFAULT_MAX_BYTES;
+  const maxBytes = Math.min(WORKLOAD_FILES_MAX_BYTES, Math.max(1, maxBytesRaw));
+  const offset = typeof envelope.offset === 'number' && Number.isFinite(envelope.offset)
+    ? Math.max(0, Math.floor(envelope.offset))
+    : 0;
+  const callerInode = typeof envelope.inode === 'number' && Number.isFinite(envelope.inode)
+    ? Math.floor(envelope.inode)
+    : undefined;
+
+  const resolved = await resolveBackend(envelope, deps, settings);
+  if ('error' in resolved) return resolved.error;
+
+  try {
+    // 1. Stat: inode + size in one exec (ls -di + wc -c — both busybox-safe).
+    //    Inside `sh -c` the path is single-quoted by shQuote; the outer script
+    //    is quoted as one docker-exec argv element.
+    const statScript = `ls -di ${shQuote(path)} | cut -d" " -f1; wc -c < ${shQuote(path)}`;
+    const stat = await resolved.backend.exec(
+      `docker exec ${locator} sh -c ${shQuote(statScript)}`,
+      WORKLOAD_FILES_TIMEOUT_MS,
+    );
+    const statErr = `${stat.stderr ?? ''}\n${stat.stdout ?? ''}`;
+    if (workloadNotFound(statErr) || /no such file/i.test(stat.stderr ?? '')) {
+      return { status: 404, body: { error: (stat.stderr ?? '').trim() || `No such file: ${path}` } };
+    }
+    if (stat.code !== 0) {
+      return { status: 502, body: { error: (stat.stderr ?? '').trim() || `stat exited ${stat.code}` } };
+    }
+    const statLines = (stat.stdout ?? '').split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+    const inode = Number.parseInt(statLines[0] ?? '', 10);
+    const size = Number.parseInt(statLines[1] ?? '', 10);
+    if (!Number.isFinite(inode) || !Number.isFinite(size)) {
+      return { status: 502, body: { error: 'Malformed stat output (expected inode and size lines)' } };
+    }
+    // 2. Rotation: the caller's inode no longer matches → the file was
+    //    rotated/replaced; restart from byte 0 and report the new inode so the
+    //    collector resets its cursor.
+    const effectiveOffset = callerInode !== undefined && callerInode !== inode ? 0 : offset;
+    // 3. Read the window: tail -c is 1-based; head -c bounds the payload.
+    const readScript = `tail -c +${effectiveOffset + 1} ${shQuote(path)} | head -c ${maxBytes}`;
+    const read = await resolved.backend.exec(
+      `docker exec ${locator} sh -c ${shQuote(readScript)}`,
+      WORKLOAD_FILES_TIMEOUT_MS,
+    );
+    const readErr = `${read.stderr ?? ''}\n${read.stdout ?? ''}`;
+    if (workloadNotFound(readErr) || /no such file/i.test(read.stderr ?? '')) {
+      return { status: 404, body: { error: (read.stderr ?? '').trim() || `No such file: ${path}` } };
+    }
+    if (read.code !== 0) {
+      return { status: 502, body: { error: (read.stderr ?? '').trim() || `read exited ${read.code}` } };
+    }
+    const content = read.stdout ?? '';
+    // truncated when the file has more bytes beyond the read window (size is
+    // the stat-time size; growth between stat and read only makes this
+    // conservative). nextOffset is content-based — no gaps, no duplicates.
+    const truncated = size > effectiveOffset + content.length;
+    return {
+      status: 200,
+      body: { content, truncated, inode, size, nextOffset: effectiveOffset + content.length },
+    };
+  } catch (err) {
+    return { status: 502, body: { error: err instanceof Error ? err.message : String(err) } };
+  }
+}
+
+/** Mounts POST /workload/resolve + POST /workload/exec + POST /workload/logs
+ *  + POST /workload/files. */
 export function registerWorkloadRoutes(app: Express, deps: WorkloadRouteDeps): void {
   app.post('/workload/resolve', (req, res) => {
     const settings = deps.settingsFor ? deps.settingsFor(req) : undefined;
@@ -229,6 +382,32 @@ export function registerWorkloadRoutes(app: Express, deps: WorkloadRouteDeps): v
   app.post('/workload/exec', (req, res) => {
     const settings = deps.settingsFor ? deps.settingsFor(req) : undefined;
     handleWorkloadExec(req.body, deps, settings)
+      .then((outcome) => {
+        res.status(outcome.status).json(outcome.body);
+      })
+      .catch((err) => {
+        if (!res.headersSent) {
+          res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+        }
+      });
+  });
+
+  app.post('/workload/logs', (req, res) => {
+    const settings = deps.settingsFor ? deps.settingsFor(req) : undefined;
+    handleWorkloadLogs(req.body, deps, settings)
+      .then((outcome) => {
+        res.status(outcome.status).json(outcome.body);
+      })
+      .catch((err) => {
+        if (!res.headersSent) {
+          res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+        }
+      });
+  });
+
+  app.post('/workload/files', (req, res) => {
+    const settings = deps.settingsFor ? deps.settingsFor(req) : undefined;
+    handleWorkloadFiles(req.body, deps, settings)
       .then((outcome) => {
         res.status(outcome.status).json(outcome.body);
       })
