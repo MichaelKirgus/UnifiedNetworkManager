@@ -204,6 +204,99 @@ export async function getApplicationLogs(req: Request, res: Response): Promise<v
   }
 }
 
+// ---------------------------------------------------------------------------
+// Metric samples read (Plan 3b Task 5)
+// ---------------------------------------------------------------------------
+
+const APP_METRICS_DEFAULT_LIMIT = 120; // ~2h of 60s samples — the chart window
+const APP_METRICS_MAX_LIMIT = 1000;
+
+/**
+ * Parse a timestamp query param into a normalized ISO-8601 UTC string.
+ * app_metric_samples.collectedAt is TEXT (fixed-width ISO sorts correctly),
+ * so range filters compare as ISO strings, not epoch ms.
+ */
+function parseIsoParam(v: unknown): string | null {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (Number.isFinite(n)) return new Date(Math.floor(n)).toISOString();
+  const t = Date.parse(String(v));
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+export interface AppMetricRow {
+  collectedAt: string;
+  metrics: Record<string, number>;
+}
+
+/**
+ * GET /applications/:id/metrics — newest-first metric samples for one app.
+ * Bound-parameter SQL against the CORE pool (app_metric_samples is a core
+ * Drizzle table — SD1, never tier-2). Malformed metrics JSON in a row skips
+ * that row instead of failing the page.
+ */
+export async function getApplicationMetrics(req: Request, res: Response): Promise<void> {
+  const id = String(req.params.id ?? '');
+  const app = await db.query.applications.findFirst({
+    where: (applications, { eq }) => eq(applications.id, id),
+  });
+  if (!app) {
+    res.status(404).json({ error: 'Application not found' });
+    return;
+  }
+
+  const query = req.query ?? {};
+  const from = parseIsoParam(query.from);
+  const to = parseIsoParam(query.to);
+  const limitRaw = Number(query.limit);
+  const limit =
+    Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.min(Math.floor(limitRaw), APP_METRICS_MAX_LIMIT)
+      : APP_METRICS_DEFAULT_LIMIT;
+
+  const conditions: string[] = ['"applicationId" = $1'];
+  const params: unknown[] = [id];
+  let p = 2;
+  if (from !== null) {
+    conditions.push(`"collectedAt" >= $${p}`);
+    params.push(from);
+    p += 1;
+  }
+  if (to !== null) {
+    conditions.push(`"collectedAt" <= $${p}`);
+    params.push(to);
+    p += 1;
+  }
+
+  const sql =
+    `SELECT "collectedAt", metrics FROM app_metric_samples ` +
+    `WHERE ${conditions.join(' AND ')} ` +
+    `ORDER BY "collectedAt" DESC LIMIT $${p}`;
+  params.push(limit + 1); // probe row → hasMore
+
+  try {
+    const result = await pool.query(sql, params);
+    const rawRows = result.rows as Array<Record<string, unknown>>;
+    const hasMore = rawRows.length > limit;
+    const page = hasMore ? rawRows.slice(0, limit) : rawRows;
+    const rows: AppMetricRow[] = [];
+    for (const r of page) {
+      let metrics: unknown;
+      try {
+        metrics = JSON.parse(String(r.metrics ?? '{}'));
+      } catch {
+        continue; // malformed row — skip, never fail the page
+      }
+      if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) continue;
+      rows.push({ collectedAt: String(r.collectedAt), metrics: metrics as Record<string, number> });
+    }
+    res.json({ rows, hasMore });
+  } catch (error) {
+    console.error('Error reading application metrics:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}
+
 const router = Router();
 // Full resource paths + root mount (the dominant convention: devices/plugins/
 // flows) so the URLs are exactly /applications, /applications/:id and
@@ -213,6 +306,14 @@ router.get('/applications/:id', requireAuth, requirePermission('apps:read'), get
 // Log reads gate on the dedicated applogs:read permission (Plan 3) — distinct
 // from apps:read so log access can be granted without workload-management UI.
 router.get('/applications/:id/logs', requireAuth, requirePermission('applogs:read'), getApplicationLogs);
+// Metric reads gate on the dedicated appmetrics:read permission (Plan 3b),
+// mirroring applogs:read.
+router.get(
+  '/applications/:id/metrics',
+  requireAuth,
+  requirePermission('appmetrics:read'),
+  getApplicationMetrics,
+);
 router.get('/app-profiles', requireAuth, requirePermission('apps:read'), listAppProfiles);
 
 export default router;

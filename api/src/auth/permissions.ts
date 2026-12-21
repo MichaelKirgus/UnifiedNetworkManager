@@ -80,6 +80,9 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'apps:read': 'View the Applications page (app workloads with health, profiles and logs)',
   'apps:write': 'Create, edit and remove app profiles and per-app settings (plan-workflow write)',
   'applogs:read': 'View collected application logs (per-app access/error logs)',
+  // appmetrics:read gates the per-app metric sample viewer (added with the
+  // metric tier — Plan 3b), mirroring applogs:read.
+  'appmetrics:read': 'View collected application metrics (per-app metric samples)',
   // Central file repository — device-independent store of ISOs, firmware images,
   // config backups and scripts. Files live on a volume only the API mounts;
   // metadata + usage audit trail in Postgres. Plugins access it through the

@@ -25,7 +25,7 @@ jest.mock('../db', () => ({
   isTelemetrySplit: false,
 }));
 
-import { listApplications, getApplication, listAppProfiles, getApplicationLogs } from './applications';
+import { listApplications, getApplication, listAppProfiles, getApplicationLogs, getApplicationMetrics } from './applications';
 
 const NOW = '2026-12-21T00:00:00.000Z';
 
@@ -338,5 +338,94 @@ describe('getApplicationLogs (Plan 3 Task 10)', () => {
     expect(res.body.rows).toHaveLength(1);
     expect(res.body.hasMore).toBe(false);
     expect(res.body.nextBefore).toBe(1797880899000);
+  });
+});
+
+describe('getApplicationMetrics (Plan 3b Task 5)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const metricRow = (over: Record<string, unknown> = {}) => ({
+    collectedAt: '2026-12-21T12:00:00.000Z',
+    metrics: '{"up":1,"load":0.52}',
+    ...over,
+  });
+
+  it('404s for an unknown application and never queries the metrics table', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(undefined);
+    const res = fakeRes();
+    await getApplicationMetrics(fakeReq({ params: { id: 'nope' }, query: {} }), res);
+    expect(res.statusCode).toBe(404);
+    expect(mockPool.query).not.toHaveBeenCalled();
+  });
+
+  it('queries app_metric_samples collectedAt DESC on the core pool with bound params', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPool.query.mockResolvedValue({ rows: [metricRow()] });
+    const res = fakeRes();
+    await getApplicationMetrics(fakeReq({ params: { id: 'a1' }, query: {} }), res);
+    expect(res.statusCode).toBe(200);
+    const [sql, params] = mockPool.query.mock.calls[0]!;
+    expect(sql).toContain('FROM app_metric_samples');
+    expect(sql).toContain('ORDER BY "collectedAt" DESC');
+    expect(params[0]).toBe('a1');
+    // Default limit 120 → probe row limit+1 = 121 as the final param.
+    expect(params[params.length - 1]).toBe(121);
+    expect(res.body.rows).toEqual([{ collectedAt: '2026-12-21T12:00:00.000Z', metrics: { up: 1, load: 0.52 } }]);
+    expect(res.body.hasMore).toBe(false);
+  });
+
+  it('caps limit at 1000 and honors explicit limits', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPool.query.mockResolvedValue({ rows: [] });
+    await getApplicationMetrics(fakeReq({ params: { id: 'a1' }, query: { limit: '5000' } }), fakeRes());
+    expect(mockPool.query.mock.calls[0]![1].slice(-1)[0]).toBe(1001);
+    await getApplicationMetrics(fakeReq({ params: { id: 'a1' }, query: { limit: '50' } }), fakeRes());
+    expect(mockPool.query.mock.calls[1]![1].slice(-1)[0]).toBe(51);
+  });
+
+  it('normalizes from/to into ISO strings and ignores invalid ones', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPool.query.mockResolvedValue({ rows: [] });
+    await getApplicationMetrics(
+      fakeReq({ params: { id: 'a1' }, query: { from: '2026-12-21T00:00:00Z', to: 'garbage' } }),
+      fakeRes(),
+    );
+    const [sql, params] = mockPool.query.mock.calls[0]!;
+    expect(sql).toContain('"collectedAt" >= $2');
+    expect(sql).not.toContain('"collectedAt" <=');
+    expect(params).toContain('2026-12-21T00:00:00.000Z');
+    expect(params).not.toContain('garbage');
+  });
+
+  it('skips rows with malformed metrics JSON instead of failing the page', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPool.query.mockResolvedValue({
+      rows: [metricRow(), metricRow({ metrics: 'not json' }), metricRow({ metrics: '[1,2]' })],
+    });
+    const res = fakeRes();
+    await getApplicationMetrics(fakeReq({ params: { id: 'a1' }, query: {} }), res);
+    expect(res.body.rows).toHaveLength(1);
+    expect(res.body.rows[0].metrics).toEqual({ up: 1, load: 0.52 });
+  });
+
+  it('empty result → rows [], hasMore false', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPool.query.mockResolvedValue({ rows: [] });
+    const res = fakeRes();
+    await getApplicationMetrics(fakeReq({ params: { id: 'a1' }, query: {} }), res);
+    expect(res.body).toEqual({ rows: [], hasMore: false });
+  });
+
+  it('probe row beyond the limit reports hasMore true and trims the page', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPool.query.mockResolvedValue({
+      rows: [metricRow({ collectedAt: '2026-12-21T12:02:00.000Z' }), metricRow({ collectedAt: '2026-12-21T12:01:00.000Z' })],
+    });
+    const res = fakeRes();
+    await getApplicationMetrics(fakeReq({ params: { id: 'a1' }, query: { limit: '1' } }), res);
+    expect(res.body.rows).toHaveLength(1);
+    expect(res.body.hasMore).toBe(true);
   });
 });
