@@ -117,6 +117,8 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/containers', permission: 'containers:read' },
   // Full-page "Create app" wizard — same read perm as the Containers page it lives on.
   { path: '/containers/create-app', permission: 'containers:read' },
+  // Applications — durable app/workload identity layer (read API + page).
+  { path: '/applications', permission: 'apps:read' },
   // Cross-device clock overview — each device's local time + drift vs UNM.
   { path: '/time', permission: 'time:read' },
   { path: '/vms', permission: 'vms:read' },
