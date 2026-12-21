@@ -42,6 +42,8 @@ import {
   CertificateRow,
   buildDeviceTimeInfo,
   collectGpuRows,
+  capOutput,
+  parseDockerInspect,
   isUpdateAvailable,
   type GpuRow,
   type SshCredentials,
@@ -344,9 +346,21 @@ const identity = resolvePluginIdentity({
   // tracker. Gated by the new `collectContainerPackages` option (default ON);
   // OFF = no SSH probe traffic + previously collected container package rows
   // are cleared.
-  version: '0.31.0',
+  // 0.32.0 — workload access (app observability, capability 'workloadAccess'):
+  // POST /workload/resolve (`docker inspect <locator>` over the bound SSH slot
+  // → the shared SDK parseDockerInspect mapper) and POST /workload/exec
+  // (READ-ONLY `docker exec <locator> <argv…>`, shell-quoted, non-TTY,
+  // per-stream tail-cap 64 KB, caller timeoutMs default 10 s). logs/files
+  // advertise false — they land in Plan 3. No app image is modified:
+  // SSH/volume-side observation only.
+  version: '0.32.0',
   vendors: ['truenas'],
-  capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions'],
+  capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions', 'workloadAccess'],
+  // Workload-access descriptor: resolve + exec served over the appliance's
+  // bound SSH slot (read paths — no plan/2FA; exec is READ-ONLY by contract,
+  // gated by the API's appExecHealthEnabled setting). logs/files stay false —
+  // they land in Plan 3.
+  workloadAccess: { resolve: true, logs: false, files: false, exec: true },
 });
 
 // Instance-scoped state store (SDK, DB-backed) — file-tail cursors + throttle
@@ -3843,6 +3857,144 @@ app.post('/plan', async (req, res) => {
     const message = errMsg(err);
     logger.error(`Planning ${planReq.intent.actionId} failed unexpectedly: ${message}`, { context: { actionId: planReq.intent.actionId, deviceCount: planReq.devices.length } });
     res.status(500).json({ error: message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /workload/resolve + POST /workload/exec — workload access (capability
+// 'workloadAccess', app observability). Served over the appliance's bound SSH
+// slot (the same pooled session enrichment/BOM use — sequential execs, no
+// PTY): resolve = `docker inspect <locator>` → the shared SDK parseDockerInspect
+// mapper; exec = READ-ONLY `docker exec <locator> <argv…>` (shell-quoted args,
+// non-TTY), each stream tail-capped. The API's deviceWorkload broker forwards
+// here with fresh credentials; these are READ paths (no plan/2FA). Unknown
+// container → 404; bad body/locator → 400; SSH/pin/daemon failure → 502.
+// ---------------------------------------------------------------------------
+
+/** Budget for `docker inspect` (one JSON document — fast even on a loaded box). */
+const WORKLOAD_RESOLVE_TIMEOUT_MS = 10_000;
+/** Output ceiling per exec stream — tail-preserving via the SDK capOutput. */
+const WORKLOAD_EXEC_CAP_BYTES = 64 * 1024;
+/** Default + ceiling for the caller's timeoutMs (the broker's budget is 15 s). */
+const WORKLOAD_EXEC_DEFAULT_TIMEOUT_MS = 10_000;
+const WORKLOAD_EXEC_MAX_TIMEOUT_MS = 30_000;
+/** Total command-length ceiling (defense in depth — the broker caps too). */
+const WORKLOAD_EXEC_MAX_COMMAND_CHARS = 4096;
+/** Docker container-name charset ([a-zA-Z0-9][a-zA-Z0-9_.-]*) — anything else
+ *  is refused before it ever reaches a shell (injection-safe by construction). */
+const CONTAINER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+
+/** Single-quote an argv element for the appliance shell (POSIX-safe: embedded
+ *  quotes close, escape, reopen). */
+function shQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A `docker inspect`/`exec` failure is a 404 only when the daemon says the
+ *  object/container doesn't exist — anything else is a real failure (502). */
+function workloadNotFound(errText: string): boolean {
+  return /no such (object|container)/i.test(errText);
+}
+
+app.post('/workload/resolve', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  // Only the bound ssh slot counts — the primary username/password must NOT be reused.
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  // Register the configured SSH port for this host (plugin option, default 22).
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    // Certificate pinning — the request transmits SSH credentials; verify first.
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+    const r = await client.exec(`docker inspect ${locator}`, sshCreds, WORKLOAD_RESOLVE_TIMEOUT_MS);
+    if (r.code !== 0) {
+      const errText = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+      res.status(workloadNotFound(errText) ? 404 : 502).json({
+        error: (r.stderr ?? '').trim() || (r.stdout ?? '').trim() || `docker inspect exited ${r.code}`,
+      });
+      return;
+    }
+    // `docker inspect` prints a JSON ARRAY (even for one container); the Engine
+    // API's /containers/{name}/json returns the single object — unwrap here so
+    // the shared SDK mapper sees the same document shape from both paths.
+    let doc: unknown;
+    try {
+      doc = JSON.parse(r.stdout);
+    } catch {
+      res.status(502).json({ error: 'Malformed docker inspect output (not JSON)' });
+      return;
+    }
+    res.json(parseDockerInspect(Array.isArray(doc) ? doc[0] : doc));
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post('/workload/exec', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  const command = Array.isArray(body.command)
+    ? body.command.filter((c): c is string => typeof c === 'string' && c.length > 0)
+    : [];
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  if (command.length === 0) {
+    res.status(400).json({ error: 'command (non-empty argv) is required' });
+    return;
+  }
+  if (command.join(' ').length > WORKLOAD_EXEC_MAX_COMMAND_CHARS) {
+    res.status(400).json({ error: `command exceeds the ${WORKLOAD_EXEC_MAX_COMMAND_CHARS}-char ceiling` });
+    return;
+  }
+  const timeoutRaw = typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
+    ? Math.floor(body.timeoutMs)
+    : WORKLOAD_EXEC_DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.min(WORKLOAD_EXEC_MAX_TIMEOUT_MS, Math.max(1_000, timeoutRaw));
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+    // READ-ONLY probe: argv (each element shell-quoted), non-TTY — no PTY
+    // artifacts, clean exit code + both streams.
+    const cmd = `docker exec ${locator} ${command.map(shQuote).join(' ')}`;
+    const r = await client.exec(cmd, sshCreds, timeoutMs);
+    const errText = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+    if (workloadNotFound(errText)) {
+      res.status(404).json({ error: (r.stderr ?? '').trim() || `No such container: ${locator}` });
+      return;
+    }
+    // A non-zero exit that is NOT "no such container" is a valid probe result
+    // (the health engine judges by exit code + output — e.g. a stopped
+    // container's "is not running" or a failing `nginx -t`).
+    const outCap = capOutput(r.stdout ?? '', WORKLOAD_EXEC_CAP_BYTES);
+    const errCap = capOutput(r.stderr ?? '', WORKLOAD_EXEC_CAP_BYTES);
+    res.json({ exitCode: r.code, stdout: outCap.text, stderr: errCap.text, truncated: outCap.truncated || errCap.truncated });
+  } catch (e) {
+    // SSH/transport/pin failures (including exec timeouts — the SDK retries a
+    // timed-out exec once, then throws) are upstream failures → 502.
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
   }
 });
 
