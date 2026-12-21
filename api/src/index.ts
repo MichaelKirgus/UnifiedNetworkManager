@@ -78,6 +78,7 @@ import { startFileRepoRetentionWorker } from './workers/fileRepoRetention';
 import { startPluginMetricsWorker } from './workers/pluginMetrics';
 import { startNtpReferencesWorker } from './workers/ntpReferences';
 import { startAppAutoSeedWorker } from './workers/appAutoSeed';
+import { startAppObservabilityWorker } from './workers/appObservability';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
 import { startMapBasemapWorker } from './workers/mapBasemap';
@@ -533,6 +534,12 @@ async function main(): Promise<void> {
     // inventory: catalog-matched workloads become durable application rows
     // (rename/move = new row + STALE old; absent = STALE, never deleted).
     void runAsLeader(LEADER_KEYS.appAutoSeed, 'appAutoSeed', () => startAppAutoSeedWorker()).then((stop) => workerStops.push(stop));
+
+    // App observability — evaluate each application's profile health checks
+    // (http/tcp against the container inventory; exec only when the
+    // appExecHealthEnabled setting is on) and persist status/healthReasons on
+    // the application row, write-only-on-change.
+    void runAsLeader(LEADER_KEYS.appObservability, 'appObservability', () => startAppObservabilityWorker()).then((stop) => workerStops.push(stop));
 
     // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
     // cadence from mapBasemapRefreshDays).

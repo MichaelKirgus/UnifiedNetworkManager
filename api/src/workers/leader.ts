@@ -67,6 +67,7 @@ export const LEADER_KEYS = {
   flowSilence: 9032,
   diagnosticsRetention: 9033,
   appAutoSeed: 9034,
+  appObservability: 9035,
 } as const;
 
 /**

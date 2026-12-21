@@ -153,7 +153,7 @@ async function syncApplications(): Promise<void> {
       name: p.name,
       kind: p.kind,
       imageMatchers: JSON.stringify(p.imageMatchers),
-      healthChecks: '[]',
+      healthChecks: JSON.stringify(p.healthChecks),
       logSources: '[]',
       metrics: '[]',
       credentialSchema: '[]',

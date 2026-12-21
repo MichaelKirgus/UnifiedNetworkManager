@@ -159,6 +159,16 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'Which sections the scheduled backup archives. config = identity+settings+devices+automations, planned = documented networks/hosts + plans, all = everything including live inventory.',
   },
+  // App health worker exec gate (leader-gated; see api/src/workers/appObservability.ts).
+  {
+    key: 'appExecHealthEnabled',
+    label: 'Application exec health checks',
+    type: 'boolean',
+    category: 'Applications',
+    default: false,
+    help:
+      'When on, the app health worker may run read-only exec health checks inside application workloads (through the assigned plugin\'s workload exec), in addition to the http/tcp checks. Off by default — exec is opt-in and read-only.',
+  },
   {
     key: 'autoBackupDestination',
     label: 'Auto-backup destination',
