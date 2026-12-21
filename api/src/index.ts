@@ -79,6 +79,7 @@ import { startPluginMetricsWorker } from './workers/pluginMetrics';
 import { startNtpReferencesWorker } from './workers/ntpReferences';
 import { startAppAutoSeedWorker } from './workers/appAutoSeed';
 import { startAppObservabilityWorker } from './workers/appObservability';
+import { startAppLogIngestWorker } from './appLogs/ingest';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
 import { startMapBasemapWorker } from './workers/mapBasemap';
@@ -540,6 +541,11 @@ async function main(): Promise<void> {
     // appExecHealthEnabled setting is on) and persist status/healthReasons on
     // the application row, write-only-on-change.
     void runAsLeader(LEADER_KEYS.appObservability, 'appObservability', () => startAppObservabilityWorker()).then((stop) => workerStops.push(stop));
+
+    // App-log ingest — drain the log queue (1s), roll up 5m/1h aggregates
+    // (60s), and maintain partitions + retention for app_log_micro/agg_5m/
+    // agg_1h (hourly). Enqueue side: workload log collection + push ingest.
+    void runAsLeader(LEADER_KEYS.appLogIngest, 'appLogIngest', () => startAppLogIngestWorker()).then((stop) => workerStops.push(stop));
 
     // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
     // cadence from mapBasemapRefreshDays).
