@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+/**
+ * Page-level test for the Applications page (Plan 1 Task 6): a list-only view
+ * over the durable app identities from GET /applications. Layout is mocked to a
+ * bare div (the app chrome needs router/auth context a page test doesn't), and
+ * the api client is mocked the way Groups.test.tsx does — importActual spread so
+ * the page's type-only imports keep resolving.
+ */
+import { type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import Applications from './Applications';
+import type { SerializedApplication } from '../api/client';
+
+vi.mock('../components/Layout', () => ({
+  Layout: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+
+vi.mock('../api/client', async () => {
+  const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
+  return {
+    ...actual,
+    api: {
+      applications: vi.fn(),
+      // DataTable reads the global page-size options via useQuery(['me']).
+      me: vi.fn().mockResolvedValue({}),
+    },
+    ApiError: actual.ApiError,
+  };
+});
+
+import { api } from '../api/client';
+
+const applicationsMock = api.applications as unknown as ReturnType<typeof vi.fn>;
+
+const nextcloud: SerializedApplication = {
+  id: 'app-1',
+  name: 'nextcloud-main',
+  profileId: 'nextcloud',
+  profileName: 'Nextcloud',
+  deviceName: 'KIRGUSBANDE',
+  sourceKind: 'container',
+  status: 'UNKNOWN',
+  image: 'nextcloud:28',
+  lastSeenAt: '2026-12-21T00:00:00.000Z',
+  staleSince: null,
+};
+
+function renderPage() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <Applications />
+    </QueryClientProvider>,
+  );
+}
+
+afterEach(() => cleanup());
+
+describe('Applications page', () => {
+  it('lists applications with profile, device and status from GET /applications', async () => {
+    applicationsMock.mockResolvedValue([nextcloud]);
+    renderPage();
+    expect(await screen.findByText('nextcloud-main')).toBeInTheDocument();
+    expect(screen.getByText('Nextcloud')).toBeInTheDocument();
+    expect(screen.getByText('KIRGUSBANDE')).toBeInTheDocument();
+    expect(screen.getByText('UNKNOWN')).toBeInTheDocument();
+  });
+});

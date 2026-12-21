@@ -2833,6 +2833,22 @@ export interface ContainersOverview {
   images: DockerImageRow[];
 }
 
+/** One durable application row from GET /applications — the app-observability
+ *  identity layer (auto-seeded from container inventory; STALE-not-delete).
+ *  Mirrors SerializedApplication in api/src/applications/rows.ts. */
+export interface SerializedApplication {
+  id: string;
+  name: string;
+  profileId: string | null;
+  profileName: string | null;
+  deviceName: string | null;
+  sourceKind: string;
+  status: string;
+  image: string | null;
+  lastSeenAt: string | null;
+  staleSince: string | null;
+}
+
 // --- Device time (cross-device clock overview, Time page) -------------------
 
 /** One device's reported clock from GET /device-time.
@@ -5696,6 +5712,8 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<ContainersOverview>(`/containers${suffix}`);
   },
+  /** Durable application identities (GET /applications returns a bare array). */
+  applications: () => apiFetch<SerializedApplication[]>('/applications'),
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
     const qs = new URLSearchParams();
