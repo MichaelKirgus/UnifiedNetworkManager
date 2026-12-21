@@ -2429,6 +2429,85 @@ export const appProfiles = pgTable('app_profiles', {
   updatedAt: text('updatedAt').notNull(),
 });
 
+// A durable application identity seeded from a host's container/VM inventory
+// (see applications/rows.ts). Keyed on the v1 locator (sourceDeviceId,
+// sourcePluginId, sourceLocator): a rename/move creates a new row and the old
+// one goes STALE — rows are NEVER delete-on-absent (unlike containers/vms), so
+// per-app credentials and history survive restarts. profileId/sourceDeviceId are
+// logical FKs (no Drizzle .references(), matching containers/devicePlugins — an
+// enforced FK would fight the STALE-not-delete lifecycle when a device is removed).
+export const applications = pgTable(
+  'applications',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    // Logical FK → app_profiles.id. NULL = no catalog match yet.
+    profileId: text('profileId'),
+    // container | vm | service
+    sourceKind: text('sourceKind').notNull(),
+    // Logical FK → devices.id. NULL = workload not tied to a managed device.
+    sourceDeviceId: text('sourceDeviceId'),
+    sourcePluginId: text('sourcePluginId').notNull(),
+    // Workload identity on its host (container name, VM name, …).
+    sourceLocator: text('sourceLocator').notNull(),
+    image: text('image'),
+    // UNKNOWN | HEALTHY | UNHEALTHY | STALE — health checks land in Plan 2.
+    status: text('status').notNull().default('UNKNOWN'),
+    // JSON array of human-readable health reasons.
+    healthReasons: text('healthReasons').notNull().default('[]'),
+    lastSeenAt: text('lastSeenAt'),
+    // Set when the workload disappears (STALE); cleared when it reappears.
+    staleSince: text('staleSince'),
+    extra: text('extra').notNull().default('{}'),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // v1 identity: one application per (device, plugin, locator).
+      uqApplicationsSource: uniqueIndex('uq_applications_source').on(
+        table.sourceDeviceId,
+        table.sourcePluginId,
+        table.sourceLocator,
+      ),
+      idxApplicationsDevice: index('idx_applications_device').on(table.sourceDeviceId),
+      idxApplicationsProfile: index('idx_applications_profile').on(table.profileId),
+      idxApplicationsStatus: index('idx_applications_status').on(table.status),
+    };
+  },
+);
+
+// Per-application plugin bindings + credentials (spec §6.2). Mirrors
+// device_plugins but keyed to an application: which app-plugin (e.g.
+// nginxproxymanager) attaches to which application and which secret supplies its
+// credentials. Schema-only in Plan 1; the per-app credential flow lands later.
+// applicationId cascades on delete (a binding cannot outlive its application).
+export const applicationPlugins = pgTable(
+  'application_plugins',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    pluginId: text('pluginId').notNull(),
+    // Credential source for THIS binding (NULL = called without credentials).
+    secretId: text('secretId'),
+    // Named credential slots (mirrors device_plugins.extraCredentials).
+    extraCredentials: text('extraCredentials').notNull().default('{}'),
+    isPrimary: boolean('isPrimary').notNull().default(false),
+    order: integer('order').notNull().default(0),
+    createdAt: text('createdAt').notNull(),
+  },
+  (table) => {
+    return {
+      uqApplicationPlugins: uniqueIndex('uq_application_plugins').on(
+        table.applicationId,
+        table.pluginId,
+      ),
+    };
+  },
+);
+
 // One row per App/container workload as reported by a plugin's `containers`
 // metric. Powers the cross-device Containers page (TrueNAS SCALE Apps today;
 // any plugin may emit the generic key). Same upsert-per-poll + delete-on-absent
