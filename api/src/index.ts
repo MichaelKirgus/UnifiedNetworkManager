@@ -23,6 +23,7 @@ import plansRouter from './routes/plans';
 import automationsRouter from './routes/automations';
 import networksRouter from './routes/networks';
 import flowsRouter from './routes/flows';
+import applicationsRouter from './routes/applications';
 import geoipRouter from './routes/geoip';
 import mailRouter from './routes/mail';
 import documentedHostsRouter from './routes/documentedHosts';
@@ -340,6 +341,7 @@ async function main(): Promise<void> {
   // Traffic visibility (Flows page): top talkers, internet egress, device
   // pairs, timeseries + collector stats. All aggregate-table reads only.
   api.use(flowsRouter);
+  api.use(applicationsRouter);
   // GeoIP database status + manual refresh (Settings page "GeoIP" category).
   api.use(geoipRouter);
   // Cross-device mail inventory (/mail/domains, /mail/mailboxes, /mail/aliases).
