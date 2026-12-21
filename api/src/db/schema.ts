@@ -2483,6 +2483,39 @@ export const applications = pgTable(
   },
 );
 
+// Durable per-source collection watermark for the app-log tier-2 (Plan 3
+// Task 8). One row per (application, declared log source); the appLogCollect
+// worker advances `offset`/`inode` (file channel, rotation-aware) or
+// `lastTsMs` (docker stdout channel) after each successful pull. Keyed on the
+// STABLE application identity — never on an ephemeral inventory row — so
+// watermarks survive container restarts and inventory churn. `id` is the
+// deterministic `${applicationId}\u0000${sourceKey}` (upsert target).
+// bigint(mode:'number') for inode/offset/lastTsMs: ms epochs and 64-bit
+// filesystem inodes both exceed 2^31.
+export const appLogCursors = pgTable(
+  'app_log_cursors',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId').notNull(),
+    // Stable per-source key within the profile's logSources: 'docker' for the
+    // stdout channel, `file:<path>` for file sources, 'push' for network push.
+    sourceKey: text('sourceKey').notNull(),
+    // File channel only: inode of the last-read file (rotation detector) and
+    // the byte offset the next read continues from.
+    inode: bigint('inode', { mode: 'number' }),
+    offset: bigint('offset', { mode: 'number' }),
+    // Highest log timestamp ingested for this source (docker channel cursor;
+    // also kept for file sources so the read API can bound re-reads).
+    lastTsMs: bigint('lastTsMs', { mode: 'number' }),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      idxAppLogCursorsApplication: index('idx_app_log_cursors_application').on(table.applicationId),
+    };
+  },
+);
+
 // Per-application plugin bindings + credentials (spec §6.2). Mirrors
 // device_plugins but keyed to an application: which app-plugin (e.g.
 // nginxproxymanager) attaches to which application and which secret supplies its

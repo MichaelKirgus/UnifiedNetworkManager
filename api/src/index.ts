@@ -80,6 +80,7 @@ import { startNtpReferencesWorker } from './workers/ntpReferences';
 import { startAppAutoSeedWorker } from './workers/appAutoSeed';
 import { startAppObservabilityWorker } from './workers/appObservability';
 import { startAppLogIngestWorker } from './appLogs/ingest';
+import { startAppLogCollectWorker } from './appLogs/collect';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
 import { startMapBasemapWorker } from './workers/mapBasemap';
@@ -546,6 +547,11 @@ async function main(): Promise<void> {
     // (60s), and maintain partitions + retention for app_log_micro/agg_5m/
     // agg_1h (hourly). Enqueue side: workload log collection + push ingest.
     void runAsLeader(LEADER_KEYS.appLogIngest, 'appLogIngest', () => startAppLogIngestWorker()).then((stop) => workerStops.push(stop));
+
+    // App-log collect — pull docker-stdout/file log sources for every
+    // profiled application (15s cadence) into the ingest queue, with durable
+    // per-source watermarks in app_log_cursors (rotation-aware file reads).
+    void runAsLeader(LEADER_KEYS.appLogCollect, 'appLogCollect', () => startAppLogCollectWorker()).then((stop) => workerStops.push(stop));
 
     // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
     // cadence from mapBasemapRefreshDays).

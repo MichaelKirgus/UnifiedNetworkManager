@@ -69,6 +69,7 @@ export const LEADER_KEYS = {
   appAutoSeed: 9034,
   appObservability: 9035,
   appLogIngest: 9036,
+  appLogCollect: 9037,
 } as const;
 
 /**
