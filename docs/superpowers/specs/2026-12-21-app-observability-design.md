@@ -176,7 +176,7 @@ gap; WinRM later).
 | `imageMatchers` | `text` default `'[]'` | JSON array of regex strings |
 | `healthChecks` | `text` default `'[]'` | JSON array of `{type: http\|exec\|tcp, …}` |
 | `logSources` | `text` default `'[]'` | JSON array of `{channel: docker\|file\|push, …, parser}` |
-| `metrics` | `text` default `'[]'` | JSON array of metric declarations |
+| `metrics` | `text` default `'[]'` | JSON array of metric declarations — shipped shape (Plan 3b): `{type: http\|exec, url?, command?, fields: [{name, jsonPath?, regex?, unit?}], timeoutMs?}`; malformed entries are dropped at parse time |
 | `credentialSchema` | `text` default `'[]'` | JSON array of `{slot, label, secret, required}` |
 | `builtin` | `boolean` default `false` | shipped presets vs user-created |
 | `extra` | `text` default `'{}'` | forward-compat |
@@ -268,6 +268,15 @@ watermark. This is the flow-tier pattern verbatim (`docs/TELEMETRY-DB-SPLIT.md`)
   health/metrics collectors via workload-access → `applications.status` +
   telemetry metrics; pulls log sources → parse → batch-insert `app_log_micro`
   (watermark); receives push ingest.
+- **`appLogCollect` / `appLogIngest`** (Plan 3) — leader-elected pair. Collect
+  pulls docker-stdout/file log sources for every profiled application into the
+  ingest queue (durable per-source watermarks in `app_log_cursors`,
+  rotation-aware); ingest parses → batch-inserts `app_log_micro`, rolls up
+  5m/1h aggregates in-process, sweeps retention by daily partition.
+- **`appMetricCollect`** (Plan 3b) — leader-elected. Scrapes profile-declared
+  metric endpoints/commands (http decls direct; exec decls behind
+  `appExecHealthEnabled`) → one `app_metric_samples` row per app per cycle;
+  hourly batched retention sweep (`appMetricRetentionDays`, default 30).
 - **`logRules` extension** (Plan 4) — scan `app_log_micro` (recent window,
   watermark) → Sigma findings → notifications. No parallel detector.
 
@@ -359,6 +368,7 @@ check — this feature spans independent subsystems, so it splits):
 | **1 — Foundation** (`2026-12-21-app-observability-foundation.md`) | Identity + catalog | `app_profiles` + presets, `applications` + `application_plugins`, image→profile matching, `appAutoSeed` worker, read API, Applications list page. Apps get stable identity + catalog match + a page. |
 | **2 — Workload-access + collectors** | Capability + engine | SDK `WorkloadAccess`, host-plugin routes (resolve/logs/files/exec), `appObservability` engine, declarative health/metrics collectors, app-detail health view. |
 | **3 — App-log tier-2 + collection** | Logs | `app_log_micro`/`agg` tables + partitioning/retention, file-tail/docker-logs/push-ingest collection, parsers, watermark ingest, log view. |
+| **3b — App metrics** (`2026-12-21-app-observability-metrics.md`) | Metrics | `app_profiles.metrics` declarations consumed by `appMetricCollect` → `app_metric_samples` (core, SD1), `GET /applications/:id/metrics` + `appmetrics:read`, Metrics section on Application Detail. |
 | **4 — Detection + vendor plugins** | Insight + actions | logRules extension to `app_log`, `nginxproxymanager` plugin (+ postgres/nextcloud as needed), canonical intents where justified, automation triggers. |
 
 ---
