@@ -32,6 +32,9 @@ describe('ensureAppLogPartitioning', () => {
     await ensureAppLogPartitioning(p as never);
     const joined = p.queries.join('\n');
     expect(joined).toContain('CREATE TABLE IF NOT EXISTS app_log_micro');
+    // id column: per-row uuid, required by the retention sweep's batchedDelete
+    // (WHERE id IN (SELECT id ...)) — not a primary key (partition-key rule).
+    expect(joined).toContain('id TEXT NOT NULL');
     expect(joined).toContain('PARTITION BY RANGE ("tsMs")');
     expect(joined).toContain('CREATE TABLE IF NOT EXISTS app_log_agg_5m');
     expect(joined).toContain('CREATE TABLE IF NOT EXISTS app_log_agg_1h');

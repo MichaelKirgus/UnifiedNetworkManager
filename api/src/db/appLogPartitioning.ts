@@ -29,8 +29,12 @@ import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './partitioning';
 export async function ensureAppLogPartitioning(p: Pool): Promise<void> {
   // Raw log rows. `level` is normalized to UNM levels (debug|info|warn|error)
   // by the parser registry; access-log fields stay NULL for non-access parsers.
+  // `id` is a per-row uuid (crypto.randomUUID at map time) — NOT a primary key
+  // (partitioned-table rule); it exists so the retention sweep's batchedDelete
+  // (WHERE id IN (SELECT id ...)) works like every other tier-2 table.
   await p.query(`
     CREATE TABLE IF NOT EXISTS app_log_micro (
+      id TEXT NOT NULL,
       "tsMs" BIGINT NOT NULL,
       "applicationId" TEXT NOT NULL,
       "deviceId" TEXT,
