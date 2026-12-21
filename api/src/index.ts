@@ -76,6 +76,7 @@ import { startDiagnosticRetentionWorker } from './workers/diagnosticRetention';
 import { startFileRepoRetentionWorker } from './workers/fileRepoRetention';
 import { startPluginMetricsWorker } from './workers/pluginMetrics';
 import { startNtpReferencesWorker } from './workers/ntpReferences';
+import { startAppAutoSeedWorker } from './workers/appAutoSeed';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
 import { startMapBasemapWorker } from './workers/mapBasemap';
@@ -525,6 +526,11 @@ async function main(): Promise<void> {
 
     // GeoIP database refresh (leader-gated; cadence from geoipFetchIntervalHours).
     void runAsLeader(LEADER_KEYS.geoip, 'geoip', () => startGeoIpWorker()).then((stop) => workerStops.push(stop));
+
+    // App auto-seed — reconcile the `applications` table against the container
+    // inventory: catalog-matched workloads become durable application rows
+    // (rename/move = new row + STALE old; absent = STALE, never deleted).
+    void runAsLeader(LEADER_KEYS.appAutoSeed, 'appAutoSeed', () => startAppAutoSeedWorker()).then((stop) => workerStops.push(stop));
 
     // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
     // cadence from mapBasemapRefreshDays).
