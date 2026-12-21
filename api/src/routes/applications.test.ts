@@ -7,6 +7,8 @@ jest.mock('uuid', () => ({ v4: () => '11111111-1111-4111-8111-111111111111' }));
 const mockAppQuery = { findMany: jest.fn(), findFirst: jest.fn() };
 const mockDeviceQuery = { findMany: jest.fn() };
 const mockProfileQuery = { findMany: jest.fn() };
+const mockPool = { query: jest.fn() };
+const mockPoolTelemetry = { query: jest.fn() };
 
 jest.mock('../db', () => ({
   db: {
@@ -16,12 +18,14 @@ jest.mock('../db', () => ({
       appProfiles: mockProfileQuery,
     },
   },
-  pool: {},
-  poolTelemetry: {},
-  isTelemetrySplit: () => false,
+  pool: mockPool,
+  poolTelemetry: mockPoolTelemetry,
+  // db.ts exports isTelemetrySplit as a module-level BOOLEAN constant — the
+  // mock must match (a function would always be truthy).
+  isTelemetrySplit: false,
 }));
 
-import { listApplications, getApplication, listAppProfiles } from './applications';
+import { listApplications, getApplication, listAppProfiles, getApplicationLogs } from './applications';
 
 const NOW = '2026-12-21T00:00:00.000Z';
 
@@ -195,5 +199,144 @@ describe('applications read routes', () => {
     const custom = res.body.find((p: any) => p.id === 'custom-app');
     expect(custom).toBeDefined();
     expect(custom.imageMatchers).toEqual(['^custom$']); // JSON text parsed to array
+  });
+});
+
+// --- Plan 3 Task 10: GET /applications/:id/logs ---------------------------------
+// Raw-SQL read over app_log_micro (raw DDL, not Drizzle) against the active
+// pool; keyset cursor on tsMs DESC; limit+1 fetch to determine hasMore.
+
+const logRow = {
+  id: 'row1',
+  tsMs: '1797880899000', // pg returns BIGINT as string — handler must coerce
+  applicationId: 'a1',
+  deviceId: null,
+  pluginId: null,
+  level: 'info',
+  srcIp: '10.0.0.1',
+  user: null,
+  method: 'GET',
+  path: '/index.html',
+  status: 200, // pg INT4 → number
+  bytes: '612', // BIGINT → string
+  message: '10.0.0.1 jsmith GET 200',
+  extra: '{}',
+};
+
+describe('getApplicationLogs (Plan 3 Task 10)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockAppQuery.findFirst.mockResolvedValue({ id: 'a1' });
+  });
+
+  it('404s for an unknown application and never queries the log table', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(undefined);
+    const res = fakeRes();
+    await getApplicationLogs(fakeReq({ params: { id: 'nope' }, query: {} }), res);
+    expect(res.statusCode).toBe(404);
+    expect(mockPool.query).not.toHaveBeenCalled();
+  });
+
+  it('queries app_log_micro tsMs DESC, fetches limit+1, trims and reports hasMore', async () => {
+    mockPool.query.mockResolvedValue({ rows: [logRow, logRow, logRow] });
+    const res = fakeRes();
+    await getApplicationLogs(fakeReq({ params: { id: 'a1' }, query: { limit: '2' } }), res);
+
+    expect(res.statusCode).toBe(200);
+    const call = mockPool.query.mock.calls[0]!;
+    const sql = call[0] as string;
+    expect(sql).toContain('FROM app_log_micro');
+    expect(sql).toContain('"applicationId" = $1');
+    expect(sql).toContain('ORDER BY "tsMs" DESC');
+    const params = call[1] as unknown[];
+    expect(params[0]).toBe('a1');
+    expect(params[params.length - 1]).toBe(3); // limit 2 + 1 probe row
+    expect(res.body.rows).toHaveLength(2);
+    expect(res.body.hasMore).toBe(true);
+    // BIGINT strings coerced to numbers in the emitted rows
+    expect(res.body.rows[0].tsMs).toBe(1797880899000);
+    expect(res.body.rows[0].bytes).toBe(612);
+    expect(res.body.nextBefore).toBe(1797880899000);
+  });
+
+  it('defaults limit to 100 and caps at 1000', async () => {
+    mockPool.query.mockResolvedValue({ rows: [] });
+    await getApplicationLogs(fakeReq({ params: { id: 'a1' }, query: {} }), fakeRes());
+    let params = mockPool.query.mock.calls[0]![1] as unknown[];
+    expect(params[params.length - 1]).toBe(101); // 100 + 1
+
+    mockPool.query.mockClear();
+    await getApplicationLogs(fakeReq({ params: { id: 'a1' }, query: { limit: '5000' } }), fakeRes());
+    params = mockPool.query.mock.calls[0]![1] as unknown[];
+    expect(params[params.length - 1]).toBe(1001); // capped at 1000 + 1
+  });
+
+  it('passes from/to/level/before filters through as bound params', async () => {
+    mockPool.query.mockResolvedValue({ rows: [] });
+    await getApplicationLogs(
+      fakeReq({
+        params: { id: 'a1' },
+        query: { from: '1797800000000', to: '1797900000000', level: 'error', before: '1797880899000' },
+      }),
+      fakeRes(),
+    );
+    const call = mockPool.query.mock.calls[0]!;
+    const sql = call[0] as string;
+    expect(sql).toContain('"tsMs" >= $2');
+    expect(sql).toContain('"tsMs" <= $3');
+    expect(sql).toContain('level = $4');
+    expect(sql).toContain('"tsMs" < $5');
+    const params = call[1] as unknown[];
+    expect(params).toEqual([
+      'a1',
+      1797800000000,
+      1797900000000,
+      'error',
+      1797880899000,
+      101, // default limit + 1
+    ]);
+  });
+
+  it('accepts ISO timestamps for from/to and ignores invalid levels', async () => {
+    mockPool.query.mockResolvedValue({ rows: [] });
+    await getApplicationLogs(
+      fakeReq({
+        params: { id: 'a1' },
+        query: { from: '2026-12-20T00:00:00.000Z', level: 'bogus-level' },
+      }),
+      fakeRes(),
+    );
+    const call = mockPool.query.mock.calls[0]!;
+    const sql = call[0] as string;
+    const params = call[1] as unknown[];
+    expect(sql).toContain('"tsMs" >= $2');
+    expect(sql).not.toContain('level = $'); // invalid level → ignored
+    expect(params[1]).toBe(Date.parse('2026-12-20T00:00:00.000Z'));
+  });
+
+  it('q becomes a parameterized, LIKE-escaped ILIKE pattern', async () => {
+    mockPool.query.mockResolvedValue({ rows: [] });
+    await getApplicationLogs(fakeReq({ params: { id: 'a1' }, query: { q: '100%_done' } }), fakeRes());
+    const call = mockPool.query.mock.calls[0]!;
+    expect(call[0] as string).toContain('message ILIKE $2');
+    const params = call[1] as unknown[];
+    expect(params[1]).toBe('%100\\%\\_done%');
+  });
+
+  it('empty result → rows [], nextBefore null, hasMore false', async () => {
+    mockPool.query.mockResolvedValue({ rows: [] });
+    const res = fakeRes();
+    await getApplicationLogs(fakeReq({ params: { id: 'a1' }, query: {} }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ rows: [], nextBefore: null, hasMore: false });
+  });
+
+  it('single page (no trim) reports hasMore false and nextBefore from the last row', async () => {
+    mockPool.query.mockResolvedValue({ rows: [logRow] });
+    const res = fakeRes();
+    await getApplicationLogs(fakeReq({ params: { id: 'a1' }, query: { limit: '1' } }), res);
+    expect(res.body.rows).toHaveLength(1);
+    expect(res.body.hasMore).toBe(false);
+    expect(res.body.nextBefore).toBe(1797880899000);
   });
 });
