@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { StatusBadge } from '../components/StatusBadge';
-import { api, type AppLogRow } from '../api/client';
+import { api, type AppLogRow, type AppMetricRow } from '../api/client';
 import { can } from '../auth/permissions';
 
 // Detail view for one durable application identity (Plan 2 Task 9): health
@@ -14,6 +14,10 @@ import { can } from '../auth/permissions';
 // Plan 3 Task 11 adds the Logs section: collected tier-2 app logs from
 // GET /applications/:id/logs, gated on applogs:read, with a time-range
 // selector and keyset (`before` cursor) load-more pagination.
+//
+// Plan 3b Task 6 adds the Metrics section: collected metric samples from
+// GET /applications/:id/metrics, gated on appmetrics:read — newest window
+// only (limit 120 ≈ 2h at the 60s collection cadence), no pagination in v1.
 
 /** ISO timestamp → local string; tolerates null/invalid (fresh rows have none). */
 function fmtSeen(iso: string | null): string {
@@ -53,6 +57,12 @@ interface LogViewState {
 }
 
 const EMPTY_LOG_STATE: LogViewState = { rows: [], cursor: null, hasMore: false };
+
+// --- Metrics section (Plan 3b Task 6) -----------------------------------------
+
+/** Newest-window fetch: 120 samples ≈ 2h at the 60s collection cadence. */
+const METRICS_PAGE_SIZE = 120;
+const METRICS_RANGE_MS = 2 * 60 * 60_000;
 
 export default function ApplicationDetail() {
   const { id = '' } = useParams();
@@ -112,6 +122,38 @@ export default function ApplicationDetail() {
     () => (rows.length > 0 ? new Date(rows[0]!.tsMs).toLocaleTimeString() : null),
     [rows],
   );
+
+  // -- metrics viewer state (Plan 3b Task 6) -----------------------------------
+  // Newest-window only in v1: last 2h, 120 samples, no pagination.
+  const canReadMetrics = can('appmetrics:read');
+  const [metricRows, setMetricRows] = useState<AppMetricRow[]>([]);
+  const [metricsLoading, setMetricsLoading] = useState(false);
+  const [metricsError, setMetricsError] = useState(false);
+  const [metricsReload, setMetricsReload] = useState(0);
+
+  useEffect(() => {
+    if (!canReadMetrics) return;
+    let cancelled = false;
+    setMetricsLoading(true);
+    setMetricsError(false);
+    api
+      .appMetrics(id, { from: Date.now() - METRICS_RANGE_MS, limit: METRICS_PAGE_SIZE })
+      .then((page) => {
+        if (!cancelled) setMetricRows(page.rows);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMetricRows([]);
+          setMetricsError(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMetricsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReadMetrics, id, metricsReload]);
 
   return (
     <Layout title="Application">
@@ -228,6 +270,53 @@ export default function ApplicationDetail() {
                     </button>
                   )}
                 </>
+              )}
+            </section>
+          )}
+
+          {canReadMetrics && (
+            <section className="mb-4" data-testid="app-metrics-section">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-medium uppercase tracking-wide text-secondary">
+                  Metrics
+                  <span className="ml-2 normal-case text-muted-foreground">
+                    last {METRICS_RANGE_MS / 3_600_000}h
+                  </span>
+                </h2>
+                <button
+                  type="button"
+                  className="text-sm text-secondary hover:underline disabled:opacity-50"
+                  onClick={() => setMetricsReload((n) => n + 1)}
+                  disabled={metricsLoading}
+                >
+                  {metricsLoading ? 'Loading…' : 'Refresh'}
+                </button>
+              </div>
+
+              {metricsLoading && metricRows.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Loading metrics…</p>
+              ) : metricsError ? (
+                <p className="text-sm text-danger-fg">Failed to load metrics.</p>
+              ) : metricRows.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No metrics collected yet — declare metric endpoints or commands on the application profile.
+                </p>
+              ) : (
+                <ul className="divide-y">
+                  {metricRows.map((row) => (
+                    <li key={row.collectedAt} className="flex flex-wrap items-start gap-2 py-1 text-sm">
+                      <span className="w-24 shrink-0 font-mono text-xs text-muted-foreground">
+                        {new Date(row.collectedAt).toLocaleTimeString()}
+                      </span>
+                      {Object.entries(row.metrics).map(([name, value]) => (
+                        <span key={name} className="font-mono text-xs whitespace-nowrap">
+                          <span className="text-muted-foreground">{name}</span>
+                          <span className="text-secondary"> {value}</span>
+                        </span>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
           )}

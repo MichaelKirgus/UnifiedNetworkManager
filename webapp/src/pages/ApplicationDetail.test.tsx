@@ -11,7 +11,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ApplicationDetail from './ApplicationDetail';
 import { api } from '../api/client';
-import type { SerializedApplication, AppLogRow } from '../api/client';
+import type { SerializedApplication, AppLogRow, AppMetricRow } from '../api/client';
 
 vi.mock('../components/Layout', () => ({
   Layout: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -25,12 +25,13 @@ vi.mock('../auth/permissions', () => ({ can: (p: string) => permState.perms.has(
 
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
-  return { ...actual, api: { application: vi.fn(), appLogs: vi.fn() }, ApiError: actual.ApiError };
+  return { ...actual, api: { application: vi.fn(), appLogs: vi.fn(), appMetrics: vi.fn() }, ApiError: actual.ApiError };
 });
 
 const apiMock = api as unknown as {
   application: ReturnType<typeof vi.fn>;
   appLogs: ReturnType<typeof vi.fn>;
+  appMetrics: ReturnType<typeof vi.fn>;
 };
 
 const UNHEALTHY: SerializedApplication = {
@@ -68,6 +69,7 @@ describe('ApplicationDetail page', () => {
   beforeEach(() => {
     apiMock.application.mockReset();
     apiMock.appLogs.mockReset();
+    apiMock.appMetrics.mockReset();
     permState.perms.clear();
   });
 
@@ -219,5 +221,82 @@ describe('ApplicationDetail logs section (Plan 3 Task 11)', () => {
     renderPage();
 
     expect(await screen.findByText('Failed to load logs.')).toBeInTheDocument();
+  });
+});
+
+// --- Plan 3b Task 6: Metrics section (gated appmetrics:read) -------------------
+
+const METRIC_ROW: AppMetricRow = {
+  collectedAt: '2026-12-21T12:00:00.000Z',
+  metrics: { up: 1, load: 0.52 },
+};
+
+const METRIC_ROW_2: AppMetricRow = {
+  collectedAt: '2026-12-21T11:59:00.000Z',
+  metrics: { up: 1, load: 0.61 },
+};
+
+describe('ApplicationDetail metrics section (Plan 3b Task 6)', () => {
+  beforeEach(() => {
+    apiMock.application.mockReset();
+    apiMock.appLogs.mockReset();
+    apiMock.appMetrics.mockReset();
+    permState.perms.clear();
+    apiMock.application.mockResolvedValue(UNHEALTHY);
+  });
+
+  afterEach(() => cleanup());
+
+  it('is hidden without the appmetrics:read permission (and never calls appMetrics)', async () => {
+    renderPage();
+    expect(await screen.findByText('nextcloud-main')).toBeInTheDocument();
+    expect(screen.queryByTestId('app-metrics-section')).not.toBeInTheDocument();
+    expect(apiMock.appMetrics).not.toHaveBeenCalled();
+  });
+
+  it('renders samples with time + name/value pairs and queries with from/limit', async () => {
+    permState.perms.add('appmetrics:read');
+    apiMock.appMetrics.mockResolvedValue({ rows: [METRIC_ROW, METRIC_ROW_2], hasMore: false });
+    renderPage();
+
+    expect(await screen.findByTestId('app-metrics-section')).toBeInTheDocument();
+    expect(screen.getAllByText('up')).toHaveLength(2);
+    expect(screen.getAllByText('1')).toHaveLength(2);
+    expect(screen.getAllByText('load')).toHaveLength(2);
+    expect(screen.getByText('0.52')).toBeInTheDocument();
+    expect(screen.getByText('0.61')).toBeInTheDocument();
+    expect(apiMock.appMetrics).toHaveBeenCalledWith('app-1', {
+      from: expect.any(Number),
+      limit: 120,
+    });
+  });
+
+  it('shows the empty state when no samples exist', async () => {
+    permState.perms.add('appmetrics:read');
+    apiMock.appMetrics.mockResolvedValue({ rows: [], hasMore: false });
+    renderPage();
+
+    expect(
+      await screen.findByText('No metrics collected yet — declare metric endpoints or commands on the application profile.'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the error state when the metric fetch fails', async () => {
+    permState.perms.add('appmetrics:read');
+    apiMock.appMetrics.mockRejectedValue(new Error('boom'));
+    renderPage();
+
+    expect(await screen.findByText('Failed to load metrics.')).toBeInTheDocument();
+  });
+
+  it('logs and metrics sections are independent (one permission does not unlock the other)', async () => {
+    permState.perms.add('applogs:read');
+    apiMock.appLogs.mockResolvedValue({ rows: [], nextBefore: null, hasMore: false });
+    apiMock.appMetrics.mockResolvedValue({ rows: [], hasMore: false });
+    renderPage();
+
+    expect(await screen.findByTestId('app-logs-section')).toBeInTheDocument();
+    expect(screen.queryByTestId('app-metrics-section')).not.toBeInTheDocument();
+    expect(apiMock.appMetrics).not.toHaveBeenCalled();
   });
 });

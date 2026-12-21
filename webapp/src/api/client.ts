@@ -2881,6 +2881,22 @@ export interface AppLogPage {
   hasMore: boolean;
 }
 
+// --- Collected app metrics (Plan 3b — metric sample viewer) -------------------
+
+/** One collected metric sample (GET /applications/:id/metrics over
+ *  app_metric_samples — one row per application per collection cycle). */
+export interface AppMetricRow {
+  collectedAt: string;
+  metrics: Record<string, number>;
+}
+
+/** One page of metric samples. Limit-based (no keyset cursor in v1 — the
+ *  viewer shows the newest window; `hasMore` reports older samples exist). */
+export interface AppMetricPage {
+  rows: AppMetricRow[];
+  hasMore: boolean;
+}
+
 // --- Device time (cross-device clock overview, Time page) -------------------
 
 /** One device's reported clock from GET /device-time.
@@ -5764,6 +5780,17 @@ export const api = {
     if (params?.limit !== undefined) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<AppLogPage>(`/applications/${encodeURIComponent(id)}/logs${suffix}`);
+  },
+  /** Collected app metric samples (Plan 3b Task 5 read API, gated
+   *  appmetrics:read). `from`/`to` are epoch-ms bounds (the API normalizes
+   *  them to ISO strings for the text-ISO collectedAt column). */
+  appMetrics: (id: string, params?: { from?: number; to?: number; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.from !== undefined) qs.set('from', String(params.from));
+    if (params?.to !== undefined) qs.set('to', String(params.to));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<AppMetricPage>(`/applications/${encodeURIComponent(id)}/metrics${suffix}`);
   },
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
