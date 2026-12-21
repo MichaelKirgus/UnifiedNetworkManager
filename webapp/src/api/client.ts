@@ -5716,8 +5716,10 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<ContainersOverview>(`/containers${suffix}`);
   },
-  /** Durable application identities (GET /applications returns a bare array). */
+  // Durable application identities (GET /applications returns a bare array).
   applications: () => apiFetch<SerializedApplication[]>('/applications'),
+  /** One durable application identity (Plan 2 Task 9 — detail view). */
+  application: (id: string) => apiFetch<SerializedApplication>(`/applications/${encodeURIComponent(id)}`),
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
     const qs = new URLSearchParams();

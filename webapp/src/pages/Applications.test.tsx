@@ -9,6 +9,7 @@
 import { type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Applications from './Applications';
 import type { SerializedApplication } from '../api/client';
@@ -52,7 +53,11 @@ function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <Applications />
+      {/* The name cell links to the detail view (Plan 2 Task 9) — Link needs
+          router context. */}
+      <MemoryRouter>
+        <Applications />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -67,5 +72,15 @@ describe('Applications page', () => {
     expect(screen.getByText('Nextcloud')).toBeInTheDocument();
     expect(screen.getByText('KIRGUSBANDE')).toBeInTheDocument();
     expect(screen.getByText('UNKNOWN')).toBeInTheDocument();
+  });
+
+  // Plan 2 Task 9: the name cell links to the detail view.
+  it('links each application name to its detail view', async () => {
+    applicationsMock.mockResolvedValue([nextcloud]);
+    renderPage();
+    const name = await screen.findByText('nextcloud-main');
+    const link = name.closest('a');
+    expect(link).not.toBeNull();
+    expect(link).toHaveAttribute('href', '/applications/app-1');
   });
 });

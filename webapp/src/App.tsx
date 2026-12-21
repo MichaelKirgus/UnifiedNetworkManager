@@ -40,6 +40,7 @@ import Shares from './pages/Shares';
 import Containers from './pages/Containers';
 import CreateAppPage from './pages/CreateAppPage';
 import Applications from './pages/Applications';
+import ApplicationDetail from './pages/ApplicationDetail';
 import Time from './pages/Time';
 import ContainerLogsPage from './pages/ContainerLogsPage';
 import ConsolePage from './pages/ConsolePage';
@@ -251,10 +252,11 @@ export default function App() {
       <Route path="/containers" element={<Page permission="containers:read"><Containers /></Page>} />
       {/* Full-page create-app wizard (replaces the old dialog) — same read perm as /containers. */}
       <Route path="/containers/create-app" element={<Page permission="containers:read"><CreateAppPage /></Page>} />
-      {/* Durable application identities (app-observability foundation) — list-only in v1;
-          health/detail views land in Plan 2. Route wiring deferred here from Task 5 because
-          the page component is created by Task 6 (T5→T6 ledger ruling). */}
+      {/* Durable application identities (app-observability foundation) — list +
+          detail view with the health panel (Plan 2 Task 9); log access lands in
+          Plan 3. */}
       <Route path="/applications" element={<Page permission="apps:read"><Applications /></Page>} />
+      <Route path="/applications/:id" element={<Page permission="apps:read"><ApplicationDetail /></Page>} />
       <Route path="/time" element={<Page permission="time:read"><Time /></Page>} />
       {/* Standalone SSH console window — popped out of the ConsoleDialog; needs devices:write
           because minting a console ticket is gated on it server-side. */}
