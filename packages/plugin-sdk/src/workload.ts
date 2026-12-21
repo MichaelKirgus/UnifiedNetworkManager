@@ -28,23 +28,26 @@ export interface WorkloadAccessDescriptor {
   exec: boolean;
 }
 
-/** Resolve request body. The locator is the v1 identity triple, already
- *  resolved to plugin-side names by the API broker. */
+/** Resolve request body. `locator` is the plugin-side portion of the v1
+ *  identity locator (device, pluginId, container name): the container name
+ *  on the plugin's host. The API broker resolves the triple to the right
+ *  plugin before forwarding. */
 export interface WorkloadResolveRequestBody {
   /** Container name (docker) / workload name on the host. */
-  container: string;
+  locator: string;
 }
 
 /** What resolve returns — the health engine's inputs, nothing else. */
 export interface WorkloadResolveResult {
   /** IP addresses the workload holds (any family). */
   ips: string[];
-  /** Published/listening ports (host-side or container-side per plugin). */
-  ports: number[];
-  /** Bind mounts visible to the workload (source → destination hints). */
-  volumeMounts: string[];
-  /** Docker container id (docker plugin); null when the transport has none. */
-  containerId: string | null;
+  /** Published host ports (string form — the exact emit form is pinned by
+   *  the SDK parser tests + the plugin route tests). */
+  ports: string[];
+  /** Mounts visible to the workload (host source → in-workload destination). */
+  volumeMounts: Array<{ source: string; destination: string; mode?: string }>;
+  /** Docker container id when the transport has one (docker: inspect `Id`). */
+  containerId?: string;
 }
 
 /** Exec request body — READ-ONLY probes only. `command` is an argv (not a
@@ -52,7 +55,8 @@ export interface WorkloadResolveResult {
  *  API's Cmd array. The broker caps command length; plugins enforce their
  *  own ceiling. */
 export interface WorkloadExecRequestBody {
-  container: string;
+  /** Container name (the plugin-side locator; see WorkloadResolveRequestBody). */
+  locator: string;
   /** Command argv — e.g. ['wget', '-qO-', 'http://localhost/health']. */
   command: string[];
   /** Hard timeout (ms); plugins clamp to their own ceiling. */

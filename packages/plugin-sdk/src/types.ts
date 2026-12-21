@@ -160,7 +160,10 @@ export const CAPABILITIES = [
   // READ-ONLY probes inside its network/mount context — /workload/resolve,
   // /workload/logs, /workload/files, /workload/exec. Containers only in v1;
   // observation is volume/host/sidecar-side only — app images are never
-  // modified. See workload.ts for the descriptor + contract types.
+  // modified. Network-first: read-only observation served directly over
+  // plugin HTTP (no plan/2FA); the only command-running primitive (exec) is
+  // READ-ONLY by contract and gated by the API's appExecHealthEnabled
+  // setting. See workload.ts for the descriptor + contract types.
   'workloadAccess',
 ] as const;
 export type PluginCapability = (typeof CAPABILITIES)[number];

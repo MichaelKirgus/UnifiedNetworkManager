@@ -13,6 +13,7 @@ import type {
   SupportIntentGrant,
 } from '../types/deviceSupport';
 import { CredentialSlotDescriptor, normalizeCredentialSlots } from '../types/credentialSlots';
+import { normalizeWorkloadAccessDescriptor } from '../types/workloadAccess';
 import type { PluginDiagnosticsDescriptor, WorkloadAccessDescriptor } from '@unm/plugin-sdk';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
@@ -531,8 +532,11 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
   const diagnosticsDescriptor = identity.diagnostics ? JSON.stringify(identity.diagnostics) : null;
   // Workload-access descriptor: same guard — only overwrite when this
   // discovery source actually carries one (the mDNS TXT path does not), so
-  // a workloadAccess-less upsert never wipes the cached descriptor.
-  const workloadAccessDescriptor = identity.workloadAccess ? JSON.stringify(identity.workloadAccess) : null;
+  // a workloadAccess-less upsert never wipes the cached descriptor. The
+  // descriptor is normalized first: a malformed advertisement (non-boolean
+  // primitive) normalizes to null → nothing cached, nothing overwritten.
+  const normalizedWorkloadAccess = identity.workloadAccess ? normalizeWorkloadAccessDescriptor(identity.workloadAccess) : null;
+  const workloadAccessDescriptor = normalizedWorkloadAccess ? JSON.stringify(normalizedWorkloadAccess) : null;
   const hasOptions = Array.isArray(identity.options) && identity.options.length > 0;
   const optionDescriptors = hasOptions ? JSON.stringify(identity.options) : null;
   // Same guard: only overwrite the stored catalog when this discovery source
@@ -589,7 +593,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
         authType: identity.authType,
         ...(hasMetrics ? { metricDescriptors } : {}),
         ...(identity.diagnostics ? { diagnosticsDescriptor } : {}),
-        ...(identity.workloadAccess ? { workloadAccessDescriptor } : {}),
+        ...(normalizedWorkloadAccess ? { workloadAccessDescriptor } : {}),
         ...(hasOptions ? { optionDescriptors } : {}),
         ...(hasActions ? { actionDescriptors } : {}),
         ...(hasQuickActions ? { quickActions: quickActionsJson } : {}),
