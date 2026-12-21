@@ -2404,6 +2404,31 @@ export const shareSessions = pgTable(
   }
 );
 
+// App-profile catalog: image matchers → declared capabilities (health checks,
+// log sources, metrics, credential schema). DATA, not code — the observability
+// engine (Plan 2) interprets these declarations. Seeded from BUILTIN_PROFILES
+// idempotently (insert-if-absent, so user edits to existing rows are never
+// clobbered) and user-editable. Capability columns are JSON arrays stored as
+// text per the repo convention. See spec §6.1.
+export const appProfiles = pgTable('app_profiles', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  // container | vm | service
+  kind: text('kind').notNull().default('container'),
+  // JSON array of regex source strings, matched against the normalized image
+  // ref and its basename (see applications/catalog.ts matchProfile).
+  imageMatchers: text('imageMatchers').notNull().default('[]'),
+  healthChecks: text('healthChecks').notNull().default('[]'),
+  logSources: text('logSources').notNull().default('[]'),
+  metrics: text('metrics').notNull().default('[]'),
+  credentialSchema: text('credentialSchema').notNull().default('[]'),
+  // True for shipped builtin presets; false for user-created/edited profiles.
+  builtin: boolean('builtin').notNull().default(false),
+  extra: text('extra').notNull().default('{}'),
+  createdAt: text('createdAt').notNull(),
+  updatedAt: text('updatedAt').notNull(),
+});
+
 // One row per App/container workload as reported by a plugin's `containers`
 // metric. Powers the cross-device Containers page (TrueNAS SCALE Apps today;
 // any plugin may emit the generic key). Same upsert-per-poll + delete-on-absent
