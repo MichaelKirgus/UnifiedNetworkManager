@@ -17,7 +17,7 @@ import { newId } from '../utils/uuid';
 import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCls, helpCls, labelCls } from '../components/styles';
 
 /** {{…}} tokens available in webhook/notification templates (see engine renderTemplate). */
-const TEMPLATE_TOKENS = '{{automation.name}}, {{trigger.type}}, {{run.at}}, {{device.name}}, {{device.address}}, {{metric.key}}, {{metric.value}}, {{log.message}}';
+const TEMPLATE_TOKENS = '{{automation.name}}, {{trigger.type}}, {{run.at}}, {{device.name}}, {{device.address}}, {{metric.key}}, {{metric.value}}, {{log.message}}, {{log.application}}';
 
 // ── Block factories ───────────────────────────────────────────────────────────
 
@@ -431,10 +431,11 @@ function LogTriggerEditor({ block, onChange, plugins }: { block: Extract<Automat
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <span className={labelCls}>Source</span>
-        <select className={fieldCls} value={block.source} onChange={(e) => { const source = e.target.value as 'plugin' | 'firewall' | 'security'; setTestResult(null); onChange({ ...block, source, pluginId: source === 'plugin' ? block.pluginId : undefined }); }}>
+        <select className={fieldCls} value={block.source} onChange={(e) => { const source = e.target.value as 'plugin' | 'firewall' | 'security' | 'app'; setTestResult(null); onChange({ ...block, source, pluginId: source === 'plugin' ? block.pluginId : undefined }); }}>
           <option value="plugin">Plugin logs</option>
           <option value="firewall">Firewall events</option>
           <option value="security">Security events (syslog)</option>
+          <option value="app">Application log</option>
         </select>
       </div>
       {block.source === 'plugin' && (
