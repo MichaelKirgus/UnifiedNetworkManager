@@ -479,6 +479,8 @@ export interface LogMatch {
   message: string;
   /** The time-axis value of the row (ISO for plugin logs, epoch ms for firewall). */
   axisValue: string | number;
+  /** Application id — set for 'app'-source matches (app_log_micro rows). */
+  applicationId?: string | null;
 }
 
 /** Reads a log trigger's watermark from automation_state. */
@@ -548,6 +550,36 @@ export async function scanLogMatches(t: LogTrigger, watermark: string | null): P
       if (!newWatermark || r.emittedAt > newWatermark) newWatermark = r.emittedAt;
       try {
         if (new RegExp(t.pattern).test(r.message)) matches.push({ deviceId: r.deviceId, message: r.message, axisValue: r.emittedAt });
+      } catch { /* invalid pattern — validation should have caught it at write time */ }
+    }
+    return { matches, newWatermark };
+  }
+
+  if (t.source === 'app') {
+    // app_log_micro — tier-2, tsMs epoch-ms axis; rows carry a normalized level
+    // column, so the levels filter applies here too (same as 'security').
+    const firstRunFloor = Date.now() - 24 * 3600_000;
+    const since = watermark !== null ? Number(watermark) : firstRunFloor;
+    let n3 = 1;
+    const conds3: string[] = [`"tsMs" > $${n3++}`];
+    const params3: unknown[] = [since];
+    if (t.pluginId) { conds3.push(`"pluginId" = $${n3++}`); params3.push(t.pluginId); }
+    if (levels) { conds3.push(`level = ANY($${n3})`); params3.push(levels); }
+    const { rows } = await poolTelemetry.query<{ deviceId: string | null; message: string; tsMs: number | null; applicationId: string | null }>(
+      `SELECT "deviceId", message, "tsMs", "applicationId"
+         FROM app_log_micro
+        WHERE ${conds3.join(' AND ')}
+        ORDER BY "tsMs" ASC
+        LIMIT ${LOG_SCAN_LIMIT}`,
+      params3
+    );
+    const matches: LogMatch[] = [];
+    let newWatermark: number | null = watermark !== null ? Number(watermark) : null;
+    for (const r of rows) {
+      if (r.tsMs === null) continue; // unparseable ts — no axis position to advance past
+      if (newWatermark === null || r.tsMs > newWatermark) newWatermark = r.tsMs;
+      try {
+        if (new RegExp(t.pattern).test(r.message)) matches.push({ deviceId: r.deviceId, message: r.message, axisValue: r.tsMs, applicationId: r.applicationId });
       } catch { /* invalid pattern — validation should have caught it at write time */ }
     }
     return { matches, newWatermark };
@@ -624,14 +656,30 @@ async function evaluateLogTriggers(rules: Automation[], nowMs: number): Promise<
         if (inScope.length === 0) continue;
         const newest = inScope[inScope.length - 1]; // scan is ordered by time ASC
         const dev = newest.deviceId ? devicesById.get(newest.deviceId) : undefined;
+        // App-source matches carry the application's identity — batch-resolve
+        // names once per trigger scan (CORE pool; never in the tier-2 statement)
+        // and pass the newest match's name as the {{log.application}} token.
+        let applicationId: string | null = null;
+        let applicationName: string | null = null;
+        if (t.source === 'app' && newest.applicationId) {
+          applicationId = newest.applicationId;
+          const appIds = [...new Set(inScope.map((m) => m.applicationId).filter((x): x is string => Boolean(x)))];
+          const appNamesRes = await pool.query<{ id: string; name: string }>(
+            `SELECT id, name FROM applications WHERE id = ANY($1)`,
+            [appIds]
+          );
+          const appNames = new Map(appNamesRes.rows.map((r) => [String(r.id), String(r.name)]));
+          applicationName = appNames.get(newest.applicationId) ?? null;
+        }
         await fireRule(
           rule,
           t,
-          { kind: 'log', source: t.source, deviceId: newest.deviceId, message: newest.message.slice(0, 500), matchCount: inScope.length },
+          { kind: 'log', source: t.source, deviceId: newest.deviceId, message: newest.message.slice(0, 500), matchCount: inScope.length, applicationId, applicationName },
           {
             trigger: t,
             device: dev ? { id: dev.id, name: dev.name, address: dev.managementAddress ?? null } : null,
             logMessage: newest.message,
+            logApplication: applicationName,
           }
         );
       } catch (err) {

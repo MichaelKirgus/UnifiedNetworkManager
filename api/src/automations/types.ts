@@ -365,6 +365,8 @@ export interface TriggerContext {
   metric?: { key: string; value: number | string | boolean | null } | null;
   /** Log message, for log triggers (and container-log triggers). */
   logMessage?: string | null;
+  /** Application name for app-source log triggers ({{log.application}} token). */
+  logApplication?: string | null;
   /** Flow tuple + measured bytes, for flow triggers. */
   flow?: { ip: string; estBytes: number; windowSec: number; direction: string } | null;
   /** Finding snapshot at firing time, for securityFinding triggers ({{finding.*}} tokens). */

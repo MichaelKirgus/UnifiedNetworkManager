@@ -483,6 +483,15 @@ describe('renderTemplate / templateVarsFor', () => {
     expect(renderTemplate('{{log.message}}', vars)).toBe('auth failure from 10.0.0.5');
   });
 
+  it('renders log.application tokens for app-source log triggers', () => {
+    const vars = templateVarsFor('X', { triggerType: 'log', logMessage: 'x', logApplication: 'Nextcloud', firedAtIso: 't' });
+    expect(renderTemplate('{{log.application}}', vars)).toBe('Nextcloud');
+
+    const without = templateVarsFor('X', { triggerType: 'log', logMessage: 'x', firedAtIso: 't' });
+    expect(without['log.application']).toBeUndefined();
+    expect(renderTemplate('{{log.application}}', without)).toBe('{{log.application}}');
+  });
+
   it('returns empty string for non-string templates and never throws', () => {
     expect(renderTemplate(undefined as never, {})).toBe('');
     expect(renderTemplate('', {})).toBe('');
