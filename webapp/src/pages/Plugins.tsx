@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Check, ExternalLink, RefreshCw, Settings } from 'lucide-react';
 import { Layout } from '../components/Layout';
@@ -6,8 +6,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { OptionForm } from '../components/OptionForm';
 import { Markdown } from '../components/Markdown';
 import { DialogShell } from '../components/DialogShell';
-import { api, DeviceSupportProfile, Plugin, PluginSelfMetricsSample, SupportCondition } from '../api/client';
-import { formatMs } from '../components/formatMetric';
+import { api, DeviceSupportProfile, Plugin, SupportCondition } from '../api/client';
 import { can } from '../auth/permissions';
 import { btnIconCls, chipNeutralCls } from '../components/styles';
 
@@ -37,82 +36,9 @@ function formatUptime(seconds: number | null): string {
   return `${Math.floor(seconds)}s`;
 }
 
-/** Minimal inline SVG sparkline — no chart lib needed for a single series. */
-function Sparkline({ values, width = 120, height = 28 }: { values: number[]; width?: number; height?: number }) {
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const stepX = width / (values.length - 1);
-  const points = values
-    .map((v, i) => `${(i * stepX).toFixed(1)},${(height - 2 - ((v - min) / span) * (height - 4)).toFixed(1)}`)
-    .join(' ');
-  return (
-    <svg width={width} height={height} className="block" aria-hidden="true">
-      {/* Sparkline hue — centralized accent token (indigo). */}
-      <polyline points={points} fill="none" stroke="rgb(var(--accent-solid))" strokeWidth="1.5" strokeLinejoin="round" />
-    </svg>
-  );
-}
 
-/**
- * Compact self-metrics strip rendered under each plugin row: runtime health of
- * the plugin process (CPU/memory/lag/poll stats), sampled by the API every 30s.
- * Fetches its own data lazily per row; refreshes while mounted.
- */
-function PluginMetricsRow({ plugin }: { plugin: Plugin }) {
-  const query = useQuery({
-    queryKey: ['pluginSelfMetrics', plugin.id],
-    queryFn: () => api.pluginSelfMetrics(plugin.id),
-    refetchInterval: 30_000,
-  });
 
-  const latest = query.data?.latest ?? null;
 
-  // History is newest-first — reverse for chronological sparklines, drop nulls.
-  const series = (pick: (s: PluginSelfMetricsSample) => number | null): number[] =>
-    ((query.data?.history ?? []).slice().reverse() as PluginSelfMetricsSample[])
-      .map(pick)
-      .filter((v): v is number => v !== null && Number.isFinite(v));
-
-  if (!latest) {
-    return (
-      <span className="text-faint">
-        {query.isLoading ? 'Loading self-metrics…' : 'No self-metrics yet — plugin offline or predates the /metrics endpoint.'}
-      </span>
-    );
-  }
-
-  const stat = (label: string, value: string, spark?: number[]): ReactNode => (
-    <span className="inline-flex items-center gap-1.5">
-      <span className="text-faint">{label}</span>
-      <span className="font-mono font-medium text-foreground">{value}</span>
-      {spark && spark.length > 1 && <Sparkline values={spark} width={72} height={16} />}
-    </span>
-  );
-
-  return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-      {stat('CPU', latest.cpuPercent !== null ? `${latest.cpuPercent}%` : '—', series((s) => s.cpuPercent))}
-      {stat('Heap', formatBytes(latest.heapUsedBytes), series((s) => s.heapUsedBytes))}
-      {stat('RSS', formatBytes(latest.rssBytes), series((s) => s.rssBytes))}
-      {stat('Lag', latest.eventLoopLagMs !== null ? `${latest.eventLoopLagMs} ms` : '—')}
-      {stat('In-flight', latest.inFlight !== null ? String(latest.inFlight) : '—')}
-      {stat('Last poll', formatMs(latest.lastPollMs), series((s) => s.lastPollMs))}
-      {stat('Errors (20)', latest.errorRatePercent !== null ? `${latest.errorRatePercent}%` : '—')}
-      {stat(
-        'Metrics/poll',
-        latest.emittedMetricsCount !== null
-          ? plugin.declaredMetricCount != null
-            ? `${latest.emittedMetricsCount}/${plugin.declaredMetricCount}`
-            : String(latest.emittedMetricsCount)
-          : '—'
-      )}
-      {stat('Log queue', latest.logQueueDepth !== null ? String(latest.logQueueDepth) : 'n/a')}
-      {stat('Uptime', formatUptime(latest.uptimeSeconds))}
-    </div>
-  );
-}
 
 /** Human-readable label for one support-matrix profile row. */
 function profileLabel(p: DeviceSupportProfile): string {
@@ -457,8 +383,6 @@ export default function Plugins() {
           rowKey={(row) => row.id}
           storageKey="plugins"
           emptyMessage="No plugins discovered yet."
-          // Runtime health of each plugin process, shown directly under its row.
-          renderRowDetail={(row) => <PluginMetricsRow plugin={row} />}
         />
       )}
 

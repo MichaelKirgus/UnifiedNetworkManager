@@ -12,7 +12,7 @@
  */
 import { type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Plugins from './Plugins';
@@ -73,18 +73,62 @@ const offlinePlugin: Plugin = {
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const utils = render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
         <Plugins />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...utils, qc };
 }
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+/** A full self-metrics sample (every field non-null) for strip/column rendering. */
+const fullSample = {
+  id: 'sample-1',
+  pluginId: 'npm-plugin',
+  uptimeSeconds: 7325,
+  heapUsedBytes: 45 * 1024 * 1024,
+  heapTotalBytes: 128 * 1024 * 1024,
+  rssBytes: 96 * 1024 * 1024,
+  cpuPercent: 42,
+  eventLoopLagMs: 3,
+  inFlight: 2,
+  lastPollMs: 120,
+  errorRatePercent: 1.5,
+  emittedMetricsCount: 4,
+  logQueueDepth: 0,
+  sampledAt: '2026-12-22T20:00:00.000Z',
+};
+
+describe('Plugins page — self-metrics strip removed (Task 2)', () => {
+  it('renders no per-row metrics strip (no strip labels, no empty-state sub-row)', async () => {
+    pluginsMock.mockResolvedValue([onlinePlugin, offlinePlugin]);
+    selfMetricsMock.mockResolvedValue({ pluginId: 'npm-plugin', latest: fullSample, history: [fullSample] });
+
+    const { qc } = renderPage();
+
+    // Data-dependent first wait (rule 4).
+    await screen.findByText('NPM Plugin');
+    // Wait until EVERY query has settled (plugins list + per-row metrics).
+    // Asserting absence before the metrics query resolves would pass vacuously
+    // while the strip still shows its loading state — the race this waits out.
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    expect(screen.getByText('Old Plugin')).toBeInTheDocument();
+
+    // The strip's signature labels must not render anywhere (they lived in the
+    // full-width detail row under each plugin row).
+    expect(screen.queryByText('Log queue')).not.toBeInTheDocument();
+    expect(screen.queryByText('In-flight')).not.toBeInTheDocument();
+    expect(screen.queryByText('Metrics/poll')).not.toBeInTheDocument();
+    // The strip's empty state must not render either.
+    expect(screen.queryByText(/No self-metrics yet/)).not.toBeInTheDocument();
+  });
 });
 
 describe('Plugins page (scaffolding)', () => {
