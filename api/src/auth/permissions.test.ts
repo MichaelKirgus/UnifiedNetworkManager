@@ -1,21 +1,61 @@
-/**
- * Permission registry tests (Plan 4c Task 6) — the nginxproxymanager plugin's
- * domain gate permission must be registered so it shows up in the permission
- * picker and is granted to the admin role (ADMIN_PERMISSIONS = ALL_PERMISSIONS).
- */
-import { ALL_PERMISSIONS, ADMIN_PERMISSIONS, PERMISSION_DESCRIPTIONS } from './permissions';
+import {
+  extractRequiredPermission,
+  collectDeclaredPermissions,
+  PERMISSION_DESCRIPTIONS,
+  ALL_PERMISSIONS,
+} from './permissions';
 
-describe('npm:write permission (Plan 4c Task 6)', () => {
-  test('is a registered permission with a description', () => {
-    expect(PERMISSION_DESCRIPTIONS['npm:write']).toBeTruthy();
-    expect(typeof PERMISSION_DESCRIPTIONS['npm:write']).toBe('string');
+// Ruling C8 (2026-12-22): vendor plugins declare the permissions their actions
+// require IN THEIR /discover CATALOG (ActionDescriptor.requiredPermission); the
+// API enforces them generically from the persisted catalog. The core catalog in
+// permissions.ts must stay vendor-agnostic — these tests pin both halves.
+
+describe('plugin-declared permission parsing (pure catalog helpers)', () => {
+  const descriptors = JSON.stringify([
+    { id: 'npm.proxyhost.list', riskLevel: 'read' },
+    { id: 'npm.proxyhost.create', riskLevel: 'write', requiredPermission: 'npm:write' },
+    { id: 'npm.proxyhost.delete', riskLevel: 'dangerous', requiredPermission: 'npm:write' },
+    { id: 'other.action', riskLevel: 'write', requiredPermission: 'other:perm' },
+  ]);
+
+  test('extractRequiredPermission returns the declared permission for a matching action', () => {
+    expect(extractRequiredPermission(descriptors, 'npm.proxyhost.create')).toBe('npm:write');
   });
 
-  test('appears in ALL_PERMISSIONS (stable order — appended after firewall family)', () => {
-    expect(ALL_PERMISSIONS).toContain('npm:write');
+  test('extractRequiredPermission returns null for read actions and unknown ids', () => {
+    expect(extractRequiredPermission(descriptors, 'npm.proxyhost.list')).toBeNull();
+    expect(extractRequiredPermission(descriptors, 'nope.nope')).toBeNull();
   });
 
-  test('is granted to the built-in admin role', () => {
-    expect(ADMIN_PERMISSIONS).toContain('npm:write');
+  test('extractRequiredPermission survives malformed catalog JSON', () => {
+    expect(extractRequiredPermission('{not json', 'npm.proxyhost.create')).toBeNull();
+    expect(extractRequiredPermission('', 'npm.proxyhost.create')).toBeNull();
+  });
+
+  test('extractRequiredPermission ignores non-string declarations', () => {
+    const bad = JSON.stringify([{ id: 'x.y', requiredPermission: 42 }]);
+    expect(extractRequiredPermission(bad, 'x.y')).toBeNull();
+  });
+
+  test('collectDeclaredPermissions dedupes across entries, stable order', () => {
+    expect(collectDeclaredPermissions(descriptors)).toEqual(['npm:write', 'other:perm']);
+  });
+
+  test('collectDeclaredPermissions ignores entries without declarations and bad JSON', () => {
+    expect(collectDeclaredPermissions('[]')).toEqual([]);
+    expect(collectDeclaredPermissions('garbage')).toEqual([]);
+    expect(collectDeclaredPermissions(JSON.stringify([null, 5, 'str', { id: 'a.b' }]))).toEqual([]);
+  });
+});
+
+describe('core catalog stays vendor-agnostic', () => {
+  test('no vendor-plugin permission id is registered in API core', () => {
+    // Vendor permissions (npm:write, mailcow:* …) come from plugin catalogs,
+    // never from this file — guard the layering boundary (user ruling 2026-12-22).
+    expect(ALL_PERMISSIONS).not.toContain('npm:write');
+    expect(PERMISSION_DESCRIPTIONS['npm:write']).toBeUndefined();
+    for (const id of ALL_PERMISSIONS) {
+      expect(id).not.toMatch(/^npm:/);
+    }
   });
 });

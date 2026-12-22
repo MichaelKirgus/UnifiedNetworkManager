@@ -57,10 +57,6 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // Editing/enabling/disabling/deleting firewall rules (and the apply step that
   // commits staged changes) is a plan-workflow write — gated separately from reading.
   'firewall:write': 'Edit, enable/disable and delete firewall rules (plan-workflow write)',
-  // Nginx Proxy Manager proxy-host management (create/update/delete/enable/
-  // disable) is a plan-workflow write, gated like the firewall domain. Reads
-  // (proxy-host list) ride the plugin catalog; no separate npm:read in v1.
-  'npm:write': 'Manage Nginx Proxy Manager proxy hosts through plans (plan-workflow write)',
   'certificates:read': 'View the Certificates page (TLS certs + SSH host keys across devices)',
   // Accepting a CHANGED certificate/host key re-pins it for strict pinning — a
   // security-relevant action, so it is gated separately from reading.
@@ -206,3 +202,39 @@ export const KNOWN_ROLES: string[] = ['admin'];
 
 /** Username of the initial seeded admin — protected from deletion/demotion. */
 export const INITIAL_ADMIN_USERNAME = 'admin';
+
+// --- Plugin-declared permissions (ruling C8, 2026-12-22) -----------------------
+// Vendor plugins declare the permissions their mutating actions require in their
+// /discover catalog (`ActionDescriptor.requiredPermission`); the API enforces
+// them generically from the persisted `plugins.actionDescriptors` column (see
+// db.ts: getEffectivePermissions / resolveActionRequiredPermission). The core
+// catalog above therefore NEVER hardcodes vendor permission ids — these pure
+// parsers are the only bridge, kept DB-free so they stay trivially testable.
+
+/** Parse a persisted actionDescriptors JSON blob; tolerate garbage (returns []). */
+function parseDescriptors(json: string): Array<Record<string, unknown>> {
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && !Array.isArray(e));
+  } catch {
+    return [];
+  }
+}
+
+/** The permission an action declares in the catalog (null when absent/unknown/malformed). */
+export function extractRequiredPermission(actionDescriptorsJson: string, actionId: string): string | null {
+  const entry = parseDescriptors(actionDescriptorsJson).find((e) => e.id === actionId);
+  const rp = entry?.requiredPermission;
+  return typeof rp === 'string' && rp.length > 0 ? rp : null;
+}
+
+/** Distinct permission ids declared across one plugin's catalog (deduped, stable order). */
+export function collectDeclaredPermissions(actionDescriptorsJson: string): string[] {
+  const out: string[] = [];
+  for (const entry of parseDescriptors(actionDescriptorsJson)) {
+    const rp = entry.requiredPermission;
+    if (typeof rp === 'string' && rp.length > 0 && !out.includes(rp)) out.push(rp);
+  }
+  return out;
+}
