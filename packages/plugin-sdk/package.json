@@ -41,7 +41,7 @@
     "express": "^5.3.0"
   },
   "peerDependencies": {
-    "ssh2": "^1.16.0",
+    "ssh2": "^2.0.0",
     "ws": "^8.23.4"
   },
   "peerDependenciesMeta": {
@@ -61,7 +61,7 @@
     "@types/ws": "^8.18.2",
     "@typescript/typescript6": "^6.0.2",
     "jest": "^30.5.2",
-    "ssh2": "^1.16.0",
+    "ssh2": "^2.0.0",
     "ts-jest": "^29.4.14",
     "typescript": "^7.1.2",
     "ws": "^8.23.4"
