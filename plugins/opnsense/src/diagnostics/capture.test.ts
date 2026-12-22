@@ -325,7 +325,7 @@ describe('runCapture — happy path', () => {
     expect(setBody(dev)).toEqual({
       packetcapture: {
         settings: {
-          interface: ['wan'],
+          interface: 'wan',
           fam: 'any',
           promiscuous: 0,
           protocol: 'any',
@@ -384,7 +384,7 @@ describe('runCapture — happy path', () => {
     expect(setBody(dev)).toEqual({
       packetcapture: {
         settings: {
-          interface: ['wan'],
+          interface: 'wan',
           fam: 'ip6',
           promiscuous: 0,
           protocol: 'any',
