@@ -441,6 +441,13 @@ export interface CatalogEntry {
   deviceCount: number | 'N';
   /** Per-action timeout override (ms) for long-running ops. */
   timeoutMs?: number;
+  /**
+   * Permission id the API's plans gate requires to author/execute this action
+   * (checked against the caller's effective permissions, on top of the plans
+   * baseline). Plugins declare it HERE — the API core stays vendor-agnostic and
+   * enforces whatever the persisted catalog says. Absent = no extra permission.
+   */
+  requiredPermission?: string;
   /** Only executable on Business Edition (OPNsense-specific flag). */
   beOnly?: boolean;
   /**

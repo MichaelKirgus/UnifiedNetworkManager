@@ -116,6 +116,12 @@ export interface ActionDescriptor<Context = unknown> {
   /** Per-action timeout override (ms) for long-running ops. */
   timeoutMs?: number;
   /**
+   * Permission id the API's plans gate requires for this action (declared by
+   * the plugin, enforced from the persisted catalog — the API core never
+   * hardcodes vendor permissions). Absent = no extra permission.
+   */
+  requiredPermission?: string;
+  /**
    * When false, the plan executor never re-dispatches this action after a failed
    * attempt (flapping guard for power / firmware-flash / config-restore actions).
    * Absent/true = normal retry policy applies.
@@ -153,6 +159,7 @@ export function createRegistry<Context = unknown>(actions: ActionDescriptor<Cont
         // the plan API enforces exact counts only for numeric values.
         deviceCount: a.deviceCount,
         timeoutMs: a.timeoutMs,
+        requiredPermission: a.requiredPermission,
         retryOnDispatchFailure: a.retryOnDispatchFailure,
         inputSchema: a.inputSchema,
       })),

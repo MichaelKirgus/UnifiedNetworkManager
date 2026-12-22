@@ -117,6 +117,7 @@ const enableAction: ActionDescriptor<NpmActionContext> = {
   description: 'Enables the given proxy host (POST /{hostID}/enable). Idempotent.',
   module: MODULE,
   riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
   deviceCount: 1 as const,
   inputSchema: hostIdSchema,
   execute: async (ctx, input) => {
@@ -145,6 +146,7 @@ const disableAction: ActionDescriptor<NpmActionContext> = {
   description: 'Disables the given proxy host (POST /{hostID}/disable). Idempotent.',
   module: MODULE,
   riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
   deviceCount: 1 as const,
   inputSchema: hostIdSchema,
   execute: async (ctx, input) => {
@@ -231,6 +233,7 @@ const createAction: ActionDescriptor<NpmActionContext> = {
   description: 'Creates a new proxy host (POST /api/nginx/proxy-hosts). Idempotent on the domain set.',
   module: MODULE,
   riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
   deviceCount: 1 as const,
   inputSchema: createSchema,
   execute: async (ctx, input) => {
@@ -298,6 +301,7 @@ const updateAction: ActionDescriptor<NpmActionContext> = {
   description: 'Updates the given proxy host (PUT /{hostID}) — only the provided fields change.',
   module: MODULE,
   riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
   deviceCount: 1 as const,
   inputSchema: updateSchema,
   execute: async (ctx, input) => {
@@ -356,6 +360,7 @@ const deleteAction: ActionDescriptor<NpmActionContext> = {
   description: 'Deletes the given proxy host (DELETE /{hostID}). Idempotent — already-absent is a no-op.',
   module: MODULE,
   riskLevel: 'dangerous' as const,
+  requiredPermission: 'npm:write',
   deviceCount: 1 as const,
   inputSchema: hostIdSchema,
   execute: async (ctx, input) => {

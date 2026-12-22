@@ -276,3 +276,27 @@ describe('NPM action execute semantics (Plan 4c Task 3)', () => {
     expect(result.error).toMatch(/401/);
   });
 });
+// --- Catalog permission declarations (ruling C8) -----------------------------------
+// Plugins declare which permission their mutating actions require IN THE CATALOG;
+// the API enforces whatever the catalog says — no vendor strings in API core.
+
+describe('catalog requiredPermission declarations', () => {
+  test('every write/dangerous action declares npm:write', () => {
+    for (const action of NPM_REGISTRY.listActions()) {
+      if (action.riskLevel === 'read') continue;
+      expect(action.requiredPermission).toBe('npm:write');
+    }
+  });
+
+  test('the read action declares no additional permission', () => {
+    expect(NPM_REGISTRY.getAction('npm.proxyhost.list')!.requiredPermission).toBeUndefined();
+  });
+
+  test('the /discover catalog carries requiredPermission through', () => {
+    const catalog = NPM_REGISTRY.listCatalog();
+    const create = catalog.find((c) => c.id === 'npm.proxyhost.create');
+    const list = catalog.find((c) => c.id === 'npm.proxyhost.list');
+    expect(create?.requiredPermission).toBe('npm:write');
+    expect(list?.requiredPermission).toBeUndefined();
+  });
+});
