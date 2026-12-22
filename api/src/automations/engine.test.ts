@@ -124,6 +124,20 @@ describe('validateAutomationDraft', () => {
     expect(good).toEqual([]);
   });
 
+  it('accepts log trigger source "app" and names the full source set in rejections', () => {
+    const good = validateAutomationDraft({
+      ...validDraft,
+      triggers: [{ id: 't1', type: 'log', source: 'app', pattern: 'failed' } as never],
+    });
+    expect(good).toEqual([]);
+
+    const bad = validateAutomationDraft({
+      ...validDraft,
+      triggers: [{ id: 't1', type: 'log', source: 'bogus', pattern: 'failed' } as never],
+    });
+    expect(bad.some((e) => e.includes('source must be "plugin", "firewall", "security" or "app"'))).toBe(true);
+  });
+
   it('validates action blocks per type', () => {
     const badWebhook = validateAutomationDraft({
       ...validDraft,
