@@ -17,7 +17,7 @@ import { newId } from '../utils/uuid';
 import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCls, helpCls, labelCls } from '../components/styles';
 
 /** {{…}} tokens available in webhook/notification templates (see engine renderTemplate). */
-const TEMPLATE_TOKENS = '{{automation.name}}, {{trigger.type}}, {{run.at}}, {{device.name}}, {{device.address}}, {{metric.key}}, {{metric.value}}, {{log.message}}, {{log.application}}';
+const TEMPLATE_TOKENS = '{{automation.name}}, {{trigger.type}}, {{run.at}}, {{device.name}}, {{device.address}}, {{metric.key}}, {{metric.value}}, {{metric.application}}, {{log.message}}, {{log.application}}';
 
 // ── Block factories ───────────────────────────────────────────────────────────
 
@@ -346,20 +346,44 @@ function ScheduleTriggerEditor({ block, onChange }: { block: Extract<AutomationT
 }
 
 function MetricTriggerEditor({ block, onChange, plugins }: { block: Extract<AutomationTriggerBlock, { type: 'metric' }>; onChange: (b: AutomationTriggerBlock) => void; plugins: Plugin[] }) {
+  // Applications picker (Plan 4b) — best-effort: users without apps:read get a
+  // 403 and the select simply stays at the default option (containers precedent).
+  const appsQuery = useQuery({ queryKey: ['applications'], queryFn: () => api.applications(), retry: false });
+  const apps = useMemo(() => appsQuery.data ?? [], [appsQuery.data]);
+  const appScoped = Boolean(block.applicationId);
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
-        <span className={labelCls}>Metric key</span>
-        <input className={fieldCls} value={block.metricKey} placeholder="e.g. ping.latency, cpu.load" onChange={(e) => onChange({ ...block, metricKey: e.target.value })} />
-        <p className={helpCls}>Dot-notation key as it appears in the device's telemetry metrics.</p>
+        <span className={labelCls}>Application</span>
+        <select
+          className={fieldCls}
+          value={block.applicationId ?? ''}
+          onChange={(e) => {
+            const value = e.target.value;
+            // App-scoped mode evaluates the application's newest app_metric_samples
+            // row — plugin/scope are ignored, so they are cleared on switch.
+            onChange({ ...block, applicationId: value || undefined, pluginId: undefined, scope: undefined });
+          }}
+        >
+          <option value="">Device telemetry (no application)</option>
+          {apps.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+        <p className={helpCls}>Scope this trigger to one application's newest metric sample instead of device telemetry.</p>
       </div>
       <div>
-        <span className={labelCls}>Plugin (optional)</span>
-        <select className={fieldCls} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined })}>
-          <option value="">Any plugin</option>
-          {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
+        <span className={labelCls}>Metric key</span>
+        <input className={fieldCls} value={block.metricKey} placeholder="e.g. ping.latency, cpu.load" onChange={(e) => onChange({ ...block, metricKey: e.target.value })} />
+        <p className={helpCls}>{appScoped ? 'Metric name as declared in the application profile.' : "Dot-notation key as it appears in the device's telemetry metrics."}</p>
       </div>
+      {!appScoped && (
+        <div>
+          <span className={labelCls}>Plugin (optional)</span>
+          <select className={fieldCls} value={block.pluginId ?? ''} onChange={(e) => onChange({ ...block, pluginId: e.target.value || undefined })}>
+            <option value="">Any plugin</option>
+            {plugins.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </div>
+      )}
       <div>
         <span className={labelCls}>Mode</span>
         <select className={fieldCls} value={block.mode} onChange={(e) => onChange({ ...block, mode: e.target.value as 'compare' | 'regex' })}>
@@ -391,7 +415,7 @@ function MetricTriggerEditor({ block, onChange, plugins }: { block: Extract<Auto
         <input type="number" min={0} className={fieldCls} value={block.durationSec ?? 0} onChange={(e) => onChange({ ...block, durationSec: Math.max(0, Number(e.target.value) || 0) })} />
         <p className={helpCls}>0 = fire immediately; &gt;0 requires the condition to hold continuously for that long.</p>
       </div>
-      <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />
+      {!appScoped && <ScopeEditor scope={block.scope} onChange={(scope) => onChange({ ...block, scope: Object.keys(scope).length ? scope : undefined })} />}
     </div>
   );
 }
