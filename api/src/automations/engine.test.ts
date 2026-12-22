@@ -500,6 +500,15 @@ describe('renderTemplate / templateVarsFor', () => {
     expect(renderTemplate('{{log.application}}', without)).toBe('{{log.application}}');
   });
 
+  it('renders metric.application tokens for app-scoped metric triggers', () => {
+    const vars = templateVarsFor('X', { triggerType: 'metric', metricKey: 'cpu.usage', metricValue: 95, applicationName: 'Nextcloud', firedAtIso: 't' });
+    expect(renderTemplate('{{metric.application}}', vars)).toBe('Nextcloud');
+
+    const without = templateVarsFor('X', { triggerType: 'metric', metricKey: 'cpu.usage', metricValue: 95, firedAtIso: 't' });
+    expect(without['metric.application']).toBeUndefined();
+    expect(renderTemplate('{{metric.application}}', without)).toBe('{{metric.application}}');
+  });
+
   it('returns empty string for non-string templates and never throws', () => {
     expect(renderTemplate(undefined as never, {})).toBe('');
     expect(renderTemplate('', {})).toBe('');
