@@ -9,6 +9,7 @@
  * or regex (capture group 1, else the whole match); non-finite results are
  * skipped, never emitted as NaN.
  */
+import { substitutePlaceholders } from './placeholders';
 
 export interface MetricField {
   /** Output key stored in the sample's metrics object. */
@@ -96,6 +97,35 @@ export function parseMetricDecls(raw: string): AppMetricDecl[] {
       out.push(decl);
     }
     // unknown type → dropped
+  }
+  return out;
+}
+
+/**
+ * Expand declarations for collection (app-metrics-support Task 1): substitute
+ * `{ip}`/`{port}` in http urls from the workload's resolved network target.
+ * A declaration whose REFERENCED placeholders have no target value is DROPPED
+ * (one console.warn per dropped decl — the Tier-1b "config not applied /
+ * inventory missing" case stays graceful); static-url http decls and all exec
+ * decls pass through untouched.
+ */
+export function expandMetricDecls(
+  decls: AppMetricDecl[],
+  target: { ips: string[]; ports: string[] } | null,
+): AppMetricDecl[] {
+  const out: AppMetricDecl[] = [];
+  for (const decl of decls) {
+    if (decl.type === 'exec') {
+      out.push(decl); // target-agnostic — runs via the workload broker
+      continue;
+    }
+    const url = substitutePlaceholders(decl.url, target?.ips ?? [], target?.ports ?? []);
+    if (url === null) {
+      // eslint-disable-next-line no-console
+      console.warn(`[app-metrics] metric decl dropped: no target for placeholders in ${decl.url}`);
+      continue;
+    }
+    out.push(url === decl.url ? decl : { ...decl, url });
   }
   return out;
 }

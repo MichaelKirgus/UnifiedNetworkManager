@@ -6,6 +6,7 @@
 import {
   parseMetricDecls,
   extractMetrics,
+  expandMetricDecls,
   DEFAULT_METRIC_TIMEOUT_MS,
   type AppMetricDecl,
   type MetricField,
@@ -150,6 +151,65 @@ describe('extractMetrics (Plan 3b Task 2)', () => {
 describe('DEFAULT_METRIC_TIMEOUT_MS', () => {
   it('mirrors the health-check default (5s)', () => {
     expect(DEFAULT_METRIC_TIMEOUT_MS).toBe(5_000);
+  });
+});
+
+describe('expandMetricDecls (Task 1 — {ip}/{port} target substitution)', () => {
+  const httpDecl = (url: string): AppMetricDecl => ({
+    type: 'http',
+    url,
+    fields: [{ name: 'm', jsonPath: 'm' }],
+  });
+  const execDecl: AppMetricDecl = {
+    type: 'exec',
+    command: ['redis-cli', 'INFO'],
+    fields: [{ name: 'n', regex: '(\\d+)' }],
+  };
+
+  it('substitutes {ip}/{port} in http urls from the target', () => {
+    const out = expandMetricDecls([httpDecl('http://{ip}:{port}/metrics')], {
+      ips: ['10.0.0.5'],
+      ports: ['9090'],
+    });
+    expect(out).toEqual([
+      { type: 'http', url: 'http://10.0.0.5:9090/metrics', fields: [{ name: 'm', jsonPath: 'm' }] },
+    ]);
+  });
+
+  it('drops placeholder decls when the target is null, warning once per dropped decl', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const out = expandMetricDecls([httpDecl('http://{ip}:{port}/metrics')], null);
+      expect(out).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps static-url http decls when the target is null (no substitution needed)', () => {
+    const out = expandMetricDecls([httpDecl('http://static-host:8080/m')], null);
+    expect(out).toHaveLength(1);
+    expect((out[0] as Extract<AppMetricDecl, { type: 'http' }>).url).toBe('http://static-host:8080/m');
+  });
+
+  it('passes exec decls through untouched (target-agnostic)', () => {
+    expect(expandMetricDecls([execDecl], null)).toEqual([execDecl]);
+    expect(expandMetricDecls([execDecl], { ips: ['1.2.3.4'], ports: ['80'] })).toEqual([execDecl]);
+  });
+
+  it('drops only the placeholder decls — static and exec siblings survive (target null)', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const out = expandMetricDecls(
+        [httpDecl('http://{ip}/m'), httpDecl('http://static/m'), execDecl],
+        null,
+      );
+      expect(out).toHaveLength(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
