@@ -35,15 +35,88 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   ]),
   profile('postgres', 'PostgreSQL', ['^postgres$'], [
     { type: 'tcp', port: 5432 },
+  ], [
+    {
+      type: 'exec',
+      command: [
+        'psql',
+        '-U',
+        'postgres',
+        '-Atc',
+        "SELECT json_build_object('xact_commit', sum(xact_commit), 'xact_rollback', sum(xact_rollback), 'tuples_fetched', sum(tuples_fetched), 'blks_hit', sum(blks_hit), 'blks_read', sum(blks_read)) FROM pg_stat_database",
+      ],
+      // psql -Atc → single-row JSON (json_build_object keeps the field shape
+      // declarative). Local connections in the official image are
+      // trust-authenticated for the postgres superuser — no credentials
+      // leave the container. Gate: appExecHealthEnabled.
+      fields: [
+        { name: 'xact_commit', jsonPath: 'xact_commit' },
+        { name: 'xact_rollback', jsonPath: 'xact_rollback' },
+        { name: 'tuples_fetched', jsonPath: 'tuples_fetched' },
+        { name: 'blks_hit', jsonPath: 'blks_hit' },
+        { name: 'blks_read', jsonPath: 'blks_read' },
+      ],
+    },
   ]),
   profile('mysql', 'MySQL', ['^mysql$'], [
     { type: 'tcp', port: 3306 },
+  ], [
+    {
+      type: 'exec',
+      command: [
+        'sh',
+        '-c',
+        'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -Nse "SELECT JSON_OBJECT(\'threads_connected\', MAX(CASE WHEN variable_name=\'Threads_connected\' THEN VARIABLE_VALUE END), \'threads_running\', MAX(CASE WHEN variable_name=\'Threads_running\' THEN VARIABLE_VALUE END), \'questions\', MAX(CASE WHEN variable_name=\'Questions\' THEN VARIABLE_VALUE END), \'uptime\', MAX(CASE WHEN variable_name=\'Uptime\' THEN VARIABLE_VALUE END)) FROM performance_schema.global_status"',
+      ],
+      // sh -c expands $MYSQL_ROOT_PASSWORD INSIDE the container — the secret
+      // never leaves it. JSON_OBJECT values are strings; the engine coerces
+      // them to numbers. Gate: appExecHealthEnabled.
+      fields: [
+        { name: 'threads_connected', jsonPath: 'threads_connected' },
+        { name: 'threads_running', jsonPath: 'threads_running' },
+        { name: 'questions', jsonPath: 'questions' },
+        { name: 'uptime', jsonPath: 'uptime' },
+      ],
+    },
   ]),
   profile('mariadb', 'MariaDB', ['^mariadb$'], [
     { type: 'tcp', port: 3306 },
+  ], [
+    {
+      type: 'exec',
+      // Same command shape as mysql (performance_schema.global_status exists
+      // in MariaDB too). Gate: appExecHealthEnabled.
+      command: [
+        'sh',
+        '-c',
+        'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -Nse "SELECT JSON_OBJECT(\'threads_connected\', MAX(CASE WHEN variable_name=\'Threads_connected\' THEN VARIABLE_VALUE END), \'threads_running\', MAX(CASE WHEN variable_name=\'Threads_running\' THEN VARIABLE_VALUE END), \'questions\', MAX(CASE WHEN variable_name=\'Questions\' THEN VARIABLE_VALUE END), \'uptime\', MAX(CASE WHEN variable_name=\'Uptime\' THEN VARIABLE_VALUE END)) FROM performance_schema.global_status"',
+      ],
+      fields: [
+        { name: 'threads_connected', jsonPath: 'threads_connected' },
+        { name: 'threads_running', jsonPath: 'threads_running' },
+        { name: 'questions', jsonPath: 'questions' },
+        { name: 'uptime', jsonPath: 'uptime' },
+      ],
+    },
   ]),
   profile('redis', 'Redis', ['^redis$'], [
     { type: 'tcp', port: 6379 },
+  ], [
+    {
+      type: 'exec',
+      command: ['redis-cli', 'INFO'],
+      // redis-cli INFO → key:value text (regex fields, no JSON wrapper).
+      // `used_memory:` cannot leak into used_memory_rss/_peak (the literal
+      // requires the colon immediately after "used_memory"). Gate:
+      // appExecHealthEnabled (SD3 opt-in; read-only inside the container).
+      fields: [
+        { name: 'used_memory', regex: 'used_memory:([0-9]+)' },
+        { name: 'connected_clients', regex: 'connected_clients:([0-9]+)' },
+        { name: 'instantaneous_ops_per_sec', regex: 'instantaneous_ops_per_sec:([0-9]+)' },
+        { name: 'keyspace_hits', regex: 'keyspace_hits:([0-9]+)' },
+        { name: 'keyspace_misses', regex: 'keyspace_misses:([0-9]+)' },
+      ],
+    },
   ]),
   profile('nginx', 'nginx', ['^nginx$'], [
     { type: 'tcp', port: 80 },
@@ -197,6 +270,29 @@ export const BUILTIN_PROFILES: AppProfile[] = [
       fields: [
         { name: 'heap_used_percent', regex: '"heap_used_percent":\\s*([0-9.]+)' },
         { name: 'mem_used_percent', regex: '"used_percent":\\s*([0-9.]+)' },
+      ],
+    },
+  ]),
+  profile('mongo', 'MongoDB', ['^mongo$'], [
+    { type: 'tcp', port: 27017 },
+  ], [
+    {
+      type: 'exec',
+      command: [
+        'mongosh',
+        '--quiet',
+        '--eval',
+        'JSON.stringify({current_connections: db.serverStatus().connections.current, resident_mb: db.serverStatus().mem.resident, opcounters_insert: db.serverStatus().opcounters.insert, opcounters_query: db.serverStatus().opcounters.query, opcounters_delete: db.serverStatus().opcounters.delete})',
+      ],
+      // mongosh ships with the official mongo:6+ images; older images carry
+      // the legacy `mongo` shell — the command fails gracefully there
+      // (zero samples, worker unaffected). Gate: appExecHealthEnabled.
+      fields: [
+        { name: 'current_connections', jsonPath: 'current_connections' },
+        { name: 'resident_mb', jsonPath: 'resident_mb' },
+        { name: 'opcounters_insert', jsonPath: 'opcounters_insert' },
+        { name: 'opcounters_query', jsonPath: 'opcounters_query' },
+        { name: 'opcounters_delete', jsonPath: 'opcounters_delete' },
       ],
     },
   ]),

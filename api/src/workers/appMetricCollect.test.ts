@@ -302,3 +302,102 @@ describe('expanded decls reach the scraper (Task 1 composition)', () => {
     }
   });
 });
+
+describe('tier-2 preset shapes vs the exec gate (app-metrics-support Task 4)', () => {
+  it('exec-only candidates from the real tier-2 profiles: zero samples with the gate off, real samples with it on', async () => {
+    const { BUILTIN_PROFILES } = await import('../applications/presets');
+    const tier2 = ['redis', 'postgres', 'mysql', 'mariadb', 'mongo'];
+    const profiles: MetricProfileInput[] = BUILTIN_PROFILES
+      .filter((p) => tier2.includes(p.id))
+      .map((p) => ({ id: p.id, metrics: JSON.stringify(p.metrics) }));
+    const apps: MetricAppInput[] = tier2.map((id) =>
+      app({
+        id: `app-${id}`,
+        profileId: id,
+        status: 'ACTIVE',
+        sourceDeviceId: 'dev-1',
+        sourcePluginId: 'docker',
+        sourceLocator: `${id}-0`,
+      }),
+    );
+    const selected = selectMetricCandidates({ apps, profiles });
+    expect(selected.map((c) => c.applicationId)).toEqual(tier2.map((id) => `app-${id}`));
+    // every tier-2 candidate is exec-only — the gate is the ONLY thing that
+    // can make them produce samples
+    for (const c of selected) expect(c.decls.every((d) => d.type === 'exec')).toBe(true);
+
+    const httpGet = jest.fn(async () => '');
+    const nowMs = Date.parse('2026-12-22T00:00:00.000Z');
+
+    const gateOffRun = jest.fn(async () => ({ stdout: '', exitCode: 0 }));
+    const off = await collectAppMetrics({
+      candidates: selected.map((c) => ({
+        applicationId: c.applicationId,
+        decls: c.decls,
+        execGate: { enabled: false, run: gateOffRun },
+      })),
+      httpGet,
+      nowMs,
+    });
+    expect(off).toEqual([]);
+    expect(gateOffRun).not.toHaveBeenCalled();
+    expect(httpGet).not.toHaveBeenCalled();
+
+    // gate on: the exec seam receives each profile's verbatim command; the
+    // fake dispatches on argv[0] (mysql/mariadb share a command — same stdout)
+    const stdoutFor = (command: string[]): string => {
+      if (command[0] === 'redis-cli') {
+        return 'used_memory:1000\nconnected_clients:2\ninstantaneous_ops_per_sec:5\nkeyspace_hits:7\nkeyspace_misses:9\n';
+      }
+      if (command[0] === 'psql') {
+        return '{"xact_commit":1,"xact_rollback":2,"tuples_fetched":3,"blks_hit":4,"blks_read":5}';
+      }
+      if (command[0] === 'mongosh') {
+        return '{"current_connections":1,"resident_mb":2.5,"opcounters_insert":3,"opcounters_query":4,"opcounters_delete":5}';
+      }
+      if (command[0] === 'sh') {
+        return '{"threads_connected":"1","threads_running":"2","questions":"3","uptime":"4"}';
+      }
+      throw new Error(`unexpected command: ${command.join(' ')}`);
+    };
+    const gateOnRun = jest.fn(async (command: string[]) => ({
+      stdout: stdoutFor(command),
+      exitCode: 0,
+    }));
+    const on = await collectAppMetrics({
+      candidates: selected.map((c) => ({
+        applicationId: c.applicationId,
+        decls: c.decls,
+        execGate: { enabled: true, run: gateOnRun },
+      })),
+      httpGet,
+      nowMs,
+    });
+    expect(on.map((s) => s.applicationId)).toEqual(tier2.map((id) => `app-${id}`));
+    expect(on[0]!.metrics).toEqual({
+      used_memory: 1000,
+      connected_clients: 2,
+      instantaneous_ops_per_sec: 5,
+      keyspace_hits: 7,
+      keyspace_misses: 9,
+    });
+    expect(on[1]!.metrics).toEqual({
+      xact_commit: 1,
+      xact_rollback: 2,
+      tuples_fetched: 3,
+      blks_hit: 4,
+      blks_read: 5,
+    });
+    expect(on[2]!.metrics).toEqual({ threads_connected: 1, threads_running: 2, questions: 3, uptime: 4 });
+    expect(on[3]!.metrics).toEqual({ threads_connected: 1, threads_running: 2, questions: 3, uptime: 4 });
+    expect(on[4]!.metrics).toEqual({
+      current_connections: 1,
+      resident_mb: 2.5,
+      opcounters_insert: 3,
+      opcounters_query: 4,
+      opcounters_delete: 5,
+    });
+    expect(gateOnRun).toHaveBeenCalledTimes(5);
+    expect(httpGet).not.toHaveBeenCalled();
+  });
+});

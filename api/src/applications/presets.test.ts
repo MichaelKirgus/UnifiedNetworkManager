@@ -272,3 +272,158 @@ describe('elasticsearch _nodes/stats fixture (field names verified against the o
     });
   });
 });
+
+describe('tier-2 exec declarations (app-metrics-support Task 4)', () => {
+  const TIER2 = ['redis', 'postgres', 'mysql', 'mariadb', 'mongo'];
+
+  const execDeclOf = (id: string): Extract<AppMetricDecl, { type: 'exec' }> => {
+    const decls = byId(id)!.metrics as AppMetricDecl[];
+    expect(decls).toHaveLength(1);
+    expect(decls[0]!.type).toBe('exec');
+    return decls[0] as Extract<AppMetricDecl, { type: 'exec' }>;
+  };
+
+  const execFieldsOf = (id: string): MetricField[] => execDeclOf(id).fields;
+
+  it('ships the mongo profile (matcher ^mongo$) with a health check', () => {
+    expect(byId('mongo')).toBeDefined();
+    expect(matchProfile('mongo:7', BUILTIN_PROFILES)?.id).toBe('mongo');
+    expect(matchProfile('mongo', BUILTIN_PROFILES)?.id).toBe('mongo');
+    expect(byId('mongo')!.healthChecks.length).toBeGreaterThan(0);
+  });
+
+  it('all five tier-2 profiles round-trip through parseMetricDecls without drops', () => {
+    for (const id of TIER2) {
+      const p = byId(id)!;
+      expect(p.metrics.length).toBeGreaterThan(0);
+      expect(parseMetricDecls(JSON.stringify(p.metrics))).toEqual(p.metrics);
+    }
+  });
+
+  it('redis uses regex fields on INFO key:value text; the DBs use jsonPath fields on JSON output', () => {
+    expect(execFieldsOf('redis').map((f) => f.name)).toEqual([
+      'used_memory',
+      'connected_clients',
+      'instantaneous_ops_per_sec',
+      'keyspace_hits',
+      'keyspace_misses',
+    ]);
+    expect(execFieldsOf('redis').every((f) => f.regex && !f.jsonPath)).toBe(true);
+    expect(execFieldsOf('postgres').map((f) => f.jsonPath)).toEqual([
+      'xact_commit',
+      'xact_rollback',
+      'tuples_fetched',
+      'blks_hit',
+      'blks_read',
+    ]);
+    for (const id of ['mysql', 'mariadb']) {
+      expect(execFieldsOf(id).map((f) => f.jsonPath)).toEqual([
+        'threads_connected',
+        'threads_running',
+        'questions',
+        'uptime',
+      ]);
+    }
+    expect(execFieldsOf('mongo').map((f) => f.jsonPath)).toEqual([
+      'current_connections',
+      'resident_mb',
+      'opcounters_insert',
+      'opcounters_query',
+      'opcounters_delete',
+    ]);
+  });
+
+  it('commands are verbatim from the plan matrix (read-only by construction)', () => {
+    expect(execDeclOf('redis').command).toEqual(['redis-cli', 'INFO']);
+    expect(execDeclOf('postgres').command).toEqual([
+      'psql',
+      '-U',
+      'postgres',
+      '-Atc',
+      "SELECT json_build_object('xact_commit', sum(xact_commit), 'xact_rollback', sum(xact_rollback), 'tuples_fetched', sum(tuples_fetched), 'blks_hit', sum(blks_hit), 'blks_read', sum(blks_read)) FROM pg_stat_database",
+    ]);
+    const mysqlCmd =
+      'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -Nse "SELECT JSON_OBJECT(\'threads_connected\', MAX(CASE WHEN variable_name=\'Threads_connected\' THEN VARIABLE_VALUE END), \'threads_running\', MAX(CASE WHEN variable_name=\'Threads_running\' THEN VARIABLE_VALUE END), \'questions\', MAX(CASE WHEN variable_name=\'Questions\' THEN VARIABLE_VALUE END), \'uptime\', MAX(CASE WHEN variable_name=\'Uptime\' THEN VARIABLE_VALUE END)) FROM performance_schema.global_status"';
+    expect(execDeclOf('mysql').command).toEqual(['sh', '-c', mysqlCmd]);
+    // mariadb reuses the mysql command shape verbatim
+    expect(execDeclOf('mariadb').command).toEqual(['sh', '-c', mysqlCmd]);
+    expect(execDeclOf('mongo').command).toEqual([
+      'mongosh',
+      '--quiet',
+      '--eval',
+      'JSON.stringify({current_connections: db.serverStatus().connections.current, resident_mb: db.serverStatus().mem.resident, opcounters_insert: db.serverStatus().opcounters.insert, opcounters_query: db.serverStatus().opcounters.query, opcounters_delete: db.serverStatus().opcounters.delete})',
+    ]);
+  });
+});
+
+describe('redis INFO fixture (key:value text; used_memory must not leak from used_memory_rss/_peak)', () => {
+  const body = [
+    '# Server',
+    'redis_version:7.2.4',
+    '# Clients',
+    'connected_clients:2',
+    '# Stats',
+    'instantaneous_ops_per_sec:15',
+    'keyspace_hits:12345',
+    'keyspace_misses:678',
+    '# Memory',
+    'used_memory:1234568',
+    'used_memory_rss:2345678',
+    'used_memory_peak:1200000',
+  ].join('\n');
+
+  it('extracts the five declared fields without neighbouring-series leakage', () => {
+    const ex = (BUILTIN_PROFILES.find((p) => p.id === 'redis')!.metrics as AppMetricDecl[])[0] as Extract<AppMetricDecl, { type: 'exec' }>;
+    expect(extractMetrics(body, ex.fields)).toEqual({
+      used_memory: 1234568,
+      connected_clients: 2,
+      instantaneous_ops_per_sec: 15,
+      keyspace_hits: 12345,
+      keyspace_misses: 678,
+    });
+  });
+});
+
+describe('postgres json_build_object fixture (psql -Atc single-row JSON)', () => {
+  const body = '{"xact_commit":123,"xact_rollback":2,"tuples_fetched":456,"blks_hit":789,"blks_read":10}';
+
+  it('extracts all five jsonPath fields', () => {
+    const ex = (BUILTIN_PROFILES.find((p) => p.id === 'postgres')!.metrics as AppMetricDecl[])[0] as Extract<AppMetricDecl, { type: 'exec' }>;
+    expect(extractMetrics(body, ex.fields)).toEqual({
+      xact_commit: 123,
+      xact_rollback: 2,
+      tuples_fetched: 456,
+      blks_hit: 789,
+      blks_read: 10,
+    });
+  });
+});
+
+describe('mysql JSON_OBJECT fixture (JSON_OBJECT values are strings — coerced to numbers)', () => {
+  const body = '{"threads_connected":"5","threads_running":"1","questions":"999","uptime":"3600"}';
+
+  it('coerces the string-valued JSON_OBJECT fields', () => {
+    const ex = (BUILTIN_PROFILES.find((p) => p.id === 'mysql')!.metrics as AppMetricDecl[])[0] as Extract<AppMetricDecl, { type: 'exec' }>;
+    expect(extractMetrics(body, ex.fields)).toEqual({
+      threads_connected: 5,
+      threads_running: 1,
+      questions: 999,
+      uptime: 3600,
+    });
+  });
+});
+
+describe('mongo JSON.stringify fixture (mongosh --eval)', () => {
+  const body = '{"current_connections":3,"resident_mb":64.5,"opcounters_insert":10,"opcounters_query":200,"opcounters_delete":1}';
+
+  it('extracts all five fields incl. the float resident_mb', () => {
+    const ex = (BUILTIN_PROFILES.find((p) => p.id === 'mongo')!.metrics as AppMetricDecl[])[0] as Extract<AppMetricDecl, { type: 'exec' }>;
+    expect(extractMetrics(body, ex.fields)).toEqual({
+      current_connections: 3,
+      resident_mb: 64.5,
+      opcounters_insert: 10,
+      opcounters_query: 200,
+      opcounters_delete: 1,
+    });
+  });
+});

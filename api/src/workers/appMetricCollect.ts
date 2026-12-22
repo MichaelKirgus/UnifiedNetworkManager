@@ -122,8 +122,8 @@ export interface MetricContainerInput {
  * (deviceId/pluginId/name; appObservability.ts precedent). Host-less apps
  * (execTarget null) and apps without a live inventory row get null —
  * placeholder decls then drop at expansion (expandMetricDecls); static-url
- * decls are unaffected. First row wins on duplicate locators (map semantics,
- * appObservability precedent).
+ * decls are unaffected. Last row wins on duplicate locators (bare Map.set
+ * semantics — pinned in appMetricCollect.test.ts).
  */
 export function resolveMetricTargets(
   selected: MetricCollectCandidate[],

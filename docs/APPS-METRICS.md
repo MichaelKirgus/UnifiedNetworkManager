@@ -103,6 +103,42 @@ the admin API is token-gated (http decls cannot authenticate). The profile
 deliberately ships `metrics: []` — do not "complete" it with fabricated
 declarations. See Tier-3 below.
 
+## Tier-2: exec declarations (opt-in gate)
+
+The five database profiles (redis, postgres, mysql, mariadb, mongo) have no
+network metrics surface reachable without credentials or a client — their
+declarations run commands **inside the container** through the workload-exec
+seam. They are gated behind `appExecHealthEnabled` (SD3): with the gate **off**
+the exec decls never run (zero samples — byte-identical to http-only
+collection; pinned in `appMetricCollect.test.ts` against the real preset
+shapes), with the gate **on** each command runs read-only with a 5 s default
+timeout.
+
+| App | Command (verbatim, read-only by construction) | Fields |
+|---|---|---|
+| redis | `redis-cli INFO` | used_memory, connected_clients, instantaneous_ops_per_sec, keyspace_hits, keyspace_misses |
+| postgres | `psql -U postgres -Atc "SELECT json_build_object(...) FROM pg_stat_database"` | xact_commit, xact_rollback, tuples_fetched, blks_hit, blks_read |
+| mysql / mariadb | `sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -Nse "SELECT JSON_OBJECT(...) FROM performance_schema.global_status"'` | threads_connected, threads_running, questions, uptime |
+| mongo | `mongosh --quiet --eval "JSON.stringify({db.serverStatus()...})"` | current_connections, resident_mb, opcounters_insert, opcounters_query, opcounters_delete |
+
+Guarantees and notes:
+
+- **Read-only by construction** — every command is a SELECT / INFO /
+  serverStatus read; no write verb appears in any command (pinned verbatim in
+  `presets.test.ts`).
+- **Secrets never leave the container** — the mysql/mariadb commands expand
+  `$MYSQL_ROOT_PASSWORD` via `sh -c` inside the container; postgres uses the
+  official image's local trust authentication for the postgres superuser.
+- **mongo** — `mongosh` ships with the official mongo:6+ images; older images
+  (legacy `mongo` shell) fail gracefully (zero samples, worker unaffected).
+- MySQL/MariaDB `JSON_OBJECT` values are strings — the engine coerces them to
+  numbers before storing.
+- These commands were designed against the stock official images but have not
+  been exercised against live containers in this environment (no Docker
+  daemon available during implementation) — first scrape on a real deployment
+  is the sanity check; a failing command degrades to zero samples, never a
+  worker error.
+
 ## Tier-3 options (deliberately not declared)
 
 **Vaultwarden metrics** — two viable routes, both outside the declarative
