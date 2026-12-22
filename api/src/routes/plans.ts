@@ -584,6 +584,16 @@ function requireFirewallWrite(req: Request, res: Response): boolean {
   return true;
 }
 
+/** Domain gate helper — an NPM proxy-host plan needs npm:write (mirror of the firewall gate). */
+function requireNpmWrite(req: Request, res: Response): boolean {
+  const perms = req.user?.permissions ?? [];
+  if (!perms.includes('npm:write')) {
+    res.status(403).json({ error: 'Missing required permission: npm:write' });
+    return false;
+  }
+  return true;
+}
+
 // POST /plans — plan an intent across devices via the plugin's /plan endpoint,
 // fulfil its provisionRequests (secrets are created NOW), persist everything.
 // Authoring is open to any `configs:apply` holder (incl. long-lived API tokens
@@ -614,6 +624,10 @@ router.post(
     }
     // Firewall plans need firewall:write on top of configs:apply (authoring).
     if (intentActionId.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
+      return;
+    }
+    // NPM proxy-host plans need npm:write on top of configs:apply (authoring).
+    if (intentActionId.startsWith('npm.') && !requireNpmWrite(req, res)) {
       return;
     }
     if (devicesRaw.length === 0) {
@@ -1326,6 +1340,10 @@ router.post(
     // Firewall plans re-check firewall:write at execution time (authoring can
     // be done ahead of time, the mutation itself must still pass the gate).
     if (plan.intentActionId?.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
+      return;
+    }
+    // NPM plans re-check npm:write at execution time (same reasoning as firewall).
+    if (plan.intentActionId?.startsWith('npm.') && !requireNpmWrite(req, res)) {
       return;
     }
     // Device-level access control — executing applies changes to every step's device.

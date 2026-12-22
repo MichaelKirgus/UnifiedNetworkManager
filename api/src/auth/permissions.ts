@@ -57,6 +57,10 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // Editing/enabling/disabling/deleting firewall rules (and the apply step that
   // commits staged changes) is a plan-workflow write — gated separately from reading.
   'firewall:write': 'Edit, enable/disable and delete firewall rules (plan-workflow write)',
+  // Nginx Proxy Manager proxy-host management (create/update/delete/enable/
+  // disable) is a plan-workflow write, gated like the firewall domain. Reads
+  // (proxy-host list) ride the plugin catalog; no separate npm:read in v1.
+  'npm:write': 'Manage Nginx Proxy Manager proxy hosts through plans (plan-workflow write)',
   'certificates:read': 'View the Certificates page (TLS certs + SSH host keys across devices)',
   // Accepting a CHANGED certificate/host key re-pins it for strict pinning — a
   // security-relevant action, so it is gated separately from reading.
