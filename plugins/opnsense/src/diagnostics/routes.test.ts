@@ -494,7 +494,7 @@ describe('handleDiagnosticsRequest — happy paths', () => {
       body: {
         packetcapture: {
           settings: {
-            interface: ['wan'],
+            interface: 'wan',
             fam: 'any',
             promiscuous: 0,
             protocol: 'tcp',
