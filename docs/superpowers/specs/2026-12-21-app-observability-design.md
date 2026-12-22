@@ -291,8 +291,20 @@ watermark. This is the flow-tier pattern verbatim (`docs/TELEMETRY-DB-SPLIT.md`)
 - **`postgres`** — *optional, graduate only.* Simple "DB size" stays a
   declarative collector; a dedicated plugin is justified only for rich monitoring
   (per-table sizes, replication lag, bloat, slow queries) with a real PG client.
+  **Graduation trigger** (app-metrics-support, 2026-12-22): the tier-2 exec
+  declaration (`psql … pg_stat_database` — commit/rollback/tuples/blks stats)
+  covers simple DB stats declaratively and ships as a builtin profile;
+  graduate to a real PG client plugin only when per-table sizes, replication
+  lag, bloat, or slow queries are actually demanded.
 - **`nextcloud` deep** — *optional.* occ-based user/share management only if the
-  declarative path is insufficient.
+  declarative path is insufficient. **Trigger:** occ-based management only when
+  demanded; no metrics ship yet — the profile's `status.php` health probe is
+  also the natural declarative target if nextcloud metrics are ever requested.
+- **Nginx Proxy Manager metrics** — never a catalog declaration: the NPM REST
+  API requires JWT auth and http decls cannot authenticate (D3 read boundary
+  unchanged). If NPM app metrics are demanded they graduate as a **read action
+  on the `nginxproxymanager` plugin**; until then NPM apps ship health only
+  (the plugin's API-auth health probe covers liveness).
 
 ---
 
