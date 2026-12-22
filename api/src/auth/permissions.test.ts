@@ -1,6 +1,7 @@
 import {
   extractRequiredPermission,
   collectDeclaredPermissions,
+  diffDeclaredPermissions,
   PERMISSION_DESCRIPTIONS,
   ALL_PERMISSIONS,
 } from './permissions';
@@ -57,5 +58,36 @@ describe('core catalog stays vendor-agnostic', () => {
     for (const id of ALL_PERMISSIONS) {
       expect(id).not.toMatch(/^npm:/);
     }
+  });
+});
+
+describe('discovery-time permission diff (ruling C8 addendum)', () => {
+  const oldCatalog = JSON.stringify([
+    { id: 'npm.proxyhost.list', requiredPermission: 'npm:write' },
+  ]);
+  const newCatalog = JSON.stringify([
+    { id: 'npm.proxyhost.list', requiredPermission: 'npm:write' },
+    { id: 'npm.proxyhost.create', requiredPermission: 'npm:extra:write' },
+  ]);
+
+  test('returns ids newly declared by the updated catalog', () => {
+    expect(diffDeclaredPermissions(oldCatalog, newCatalog)).toEqual(['npm:extra:write']);
+  });
+
+  test('empty diff for unchanged catalogs (routine polls never resync)', () => {
+    expect(diffDeclaredPermissions(oldCatalog, oldCatalog)).toEqual([]);
+  });
+
+  test('new plugin (old null) → every declared permission is new', () => {
+    expect(diffDeclaredPermissions(null, newCatalog)).toEqual(['npm:write', 'npm:extra:write']);
+  });
+
+  test('catalog-less upsert (new null) never triggers a resync', () => {
+    expect(diffDeclaredPermissions(oldCatalog, null)).toEqual([]);
+  });
+
+  test('garbage JSON on either side is tolerated', () => {
+    expect(diffDeclaredPermissions('{bad', newCatalog)).toEqual(['npm:write', 'npm:extra:write']);
+    expect(diffDeclaredPermissions(oldCatalog, 'nope')).toEqual([]);
   });
 });

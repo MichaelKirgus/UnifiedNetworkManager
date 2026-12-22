@@ -1,7 +1,8 @@
 import { Bonjour } from 'bonjour-service';
 import { eq } from 'drizzle-orm';
-import { db } from '../db';
+import { db, backfillAdminRole, backfillAdminPermissions } from '../db';
 import * as schema from '../db/schema';
+import { diffDeclaredPermissions } from '../auth/permissions';
 import { probePluginEndpoint, removePluginTransport, setPluginTransport } from '../utils/pluginHttp';
 import type { PluginOptionDescriptor } from '../types/pluginOptions';
 import type { DeviceModelEntry } from '../types/deviceModels';
@@ -635,6 +636,25 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       createdAt: now,
       lastSeenAt: now,
     });
+  }
+
+  // Discovery-time admin resync (ruling C8 addendum): when this upsert's action
+  // catalog NEWLY declares permission ids, flow them into the built-in admin
+  // role/user right now — no API restart needed. Guarded by the diff so routine
+  // polls (unchanged catalog) never touch the roles/users tables. Best-effort:
+  // a DB hiccup here must never fail discovery; the startup backfills remain
+  // the safety net for anything this misses.
+  const newlyDeclared = diffDeclaredPermissions(existing?.actionDescriptors ?? null, actionDescriptors);
+  if (newlyDeclared.length > 0) {
+    try {
+      await backfillAdminRole();
+      await backfillAdminPermissions();
+      // eslint-disable-next-line no-console
+      console.log(`[discovery] admin resync: ${newlyDeclared.length} new permission(s) flowed into the admin role/user`);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[discovery] admin resync failed (startup backfill will catch up):', err);
+    }
   }
 
   // eslint-disable-next-line no-console

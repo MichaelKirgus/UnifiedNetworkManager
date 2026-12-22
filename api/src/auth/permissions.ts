@@ -238,3 +238,19 @@ export function collectDeclaredPermissions(actionDescriptorsJson: string): strin
   }
   return out;
 }
+
+/**
+ * Permission ids a plugin's catalog NEWLY declares after a /discover upsert
+ * (present in the new catalog, absent from the previously stored one). Drives
+ * the discovery-time admin resync (ruling C8 addendum, 2026-12-22): new
+ * declarations flow into the built-in admin role/user immediately instead of
+ * waiting for an API restart. Routine polls with unchanged catalogs diff to
+ * empty, so the hot path never touches the roles/users tables.
+ */
+export function diffDeclaredPermissions(
+  oldDescriptorsJson: string | null,
+  newDescriptorsJson: string | null,
+): string[] {
+  const before = new Set(collectDeclaredPermissions(oldDescriptorsJson ?? ''));
+  return collectDeclaredPermissions(newDescriptorsJson ?? '').filter((p) => !before.has(p));
+}
