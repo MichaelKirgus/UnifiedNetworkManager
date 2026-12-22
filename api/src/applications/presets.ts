@@ -14,6 +14,7 @@ function profile(
   name: string,
   imageMatchers: string[],
   healthChecks: AppHealthCheck[] = [],
+  metrics: unknown[] = [],
 ): AppProfile {
   return {
     id,
@@ -22,7 +23,7 @@ function profile(
     imageMatchers,
     healthChecks,
     logSources: [],
-    metrics: [],
+    metrics,
     credentialSchema: [],
     builtin: true,
   };
@@ -62,5 +63,44 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   ]),
   profile('minio', 'MinIO', ['^minio/minio$', '^minio$'], [
     { type: 'tcp', port: 9000 },
+  ]),
+  // ── app-metrics-support Task 2: tier-1 metric declarations ──────────────
+  // Native, unauthenticated /metrics surfaces — zero-config on stock images.
+  // Regexes pinned against the captured-body fixtures in presets.test.ts.
+  profile('prometheus', 'Prometheus', ['^prometheus$'], [
+    { type: 'http', url: 'http://{ip}:9090/-/healthy', expectStatus: 200 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:9090/metrics',
+      fields: [
+        { name: 'prometheus_tsdb_head_series', regex: 'prometheus_tsdb_head_series\\s+([0-9.e+]+)' },
+        { name: 'prometheus_tsdb_head_chunks', regex: 'prometheus_tsdb_head_chunks\\s+([0-9.e+]+)' },
+        { name: 'prometheus_engine_queries', regex: 'prometheus_engine_queries\\s+([0-9.e+]+)' },
+      ],
+    },
+  ]),
+  profile('grafana', 'Grafana', ['^grafana/grafana$', '^grafana$'], [
+    { type: 'http', url: 'http://{ip}:3000/api/health', expectStatus: 200 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:3000/metrics',
+      // Runtime-stable series only (grafana_api_* names churn between
+      // versions — see the plan matrix; the fixture test pins these).
+      fields: [
+        { name: 'go_goroutines', regex: 'go_goroutines\\s+([0-9.e+]+)' },
+        { name: 'process_open_fds', regex: 'process_open_fds\\s+([0-9.e+]+)' },
+      ],
+    },
+  ]),
+  profile('vaultwarden', 'Vaultwarden (Bitwarden)', ['^vaultwarden/server$', '^vaultwarden$'], [
+    { type: 'http', url: 'http://{ip}:{port}/alive', expectStatus: 200 },
+    // metrics intentionally EMPTY: no native metrics surface (verified
+    // against upstream main 2026-12 — no prometheus/metrics code, alpine
+    // image ships no sqlite3, admin API token-gated and http decls cannot
+    // auth). Tier-3 options are documented in docs/APPS-METRICS.md: sidecar
+    // SQL exporter on the shared /data volume, or plugin graduation via the
+    // admin API. Do NOT "complete" this with fabricated declarations.
   ]),
 ];
