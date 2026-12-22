@@ -419,6 +419,21 @@ updates:
         update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"
+    directory: "/plugins/nginxproxymanager"
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 5
+    ignore:
+      # major tooling bumps are deliberate repo decisions - see header
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      dependencies:
+        # no dependency-type → groups production AND development deps together
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "npm"
     directory: "/plugins/openwrt"
     schedule: { interval: weekly }
     open-pull-requests-limit: 5
