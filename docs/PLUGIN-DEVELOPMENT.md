@@ -9,6 +9,10 @@ and implements the device-specific logic.
 
 Start from `plugins/_template/` — a complete, minimal monitoring plugin.
 
+Building a vendor adapter for a specific **application** (LiteLLM, Nginx Proxy Manager, …)?
+See [APP-PLUGINS.md](APP-PLUGINS.md) for the app-plugin guide — auth flows, the credential
+model, write actions, graduation triggers — plus a copy-paste template.
+
 ---
 
 ## 1. The port model (read this first)

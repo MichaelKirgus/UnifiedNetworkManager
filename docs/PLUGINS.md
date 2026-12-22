@@ -1,6 +1,6 @@
 # Plugin catalog — supported vendors & devices
 
-UNM ships **33 plugins** as independent microservices (one directory each under `plugins/`, plus `_template/` as the scaffold for new ones). Every plugin speaks one common contract and self-registers with the API on boot, so adding a device family never means touching the core — see [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) for how to build your own.
+UNM ships **35 plugins** as independent microservices (one directory each under `plugins/`, plus `_template/` as the scaffold for new ones). Every plugin speaks one common contract and self-registers with the API on boot, so adding a device family never means touching the core — see [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) for how to build your own.
 
 A device can carry **multiple plugins at once** (e.g. generic SNMP + a vendor plugin), each with its own credentials; exactly one is *primary*. Every plugin also supports multi-instance deployments (`PLUGIN_INSTANCE_ID`) for remote sites.
 
@@ -27,6 +27,7 @@ A device can carry **multiple plugins at once** (e.g. generic SNMP + a vendor pl
 | Home Assistant Plugin | `plugins/homeassistant/` | Home Assistant | Any Home Assistant instance over its REST API — entities are user-created (lights, switches, sensors, `update.*` entities), no hardware model list | monitoring (entity states, firmware versions), updates (HA `update.*` entities → UNM update rows, one-click install), configuration (entity bind/list, on/off/toggle, generic service, update install/skip), planning (fan-out update installs with settle-wait + inventory refresh), quickActions (open HA web UI, on/off/toggle) |
 | Nginx Proxy Manager Plugin | `plugins/nginxproxymanager/` | Nginx Proxy Manager | Any NPM instance over its REST API (`POST /api/tokens` JWT auth against the device's bound login) — proxy-host management | monitoring (API auth health + proxy-host count), configuration (proxy-host list/enable/disable/create/update/delete), planning (`npm:write`-gated plan workflow; 2FA-protected accounts are refused — use a dedicated non-2FA API account) |
 | Gigaset DECT Plugin | `plugins/gigaset-dect/` | Gigaset | DECT base stations — Nx70 systems (N610/N530/N670/N770/N870) over SNMPv3 authPriv (ein2MIB `bsStatistics`); SIP account registration is a phase-2 roadmap item | monitoring (per-base-station statistics, call/sync/LAN-drop counters, health verdicts) |
+| LiteLLM Plugin | `plugins/litellm/` | LiteLLM | Any LiteLLM proxy (management API — never the upstream backends) | monitoring (proxy health, deployments, virtual keys, model groups), planning (deployment block/unblock, connection test) |
 
 ## Generic & platform adapters
 
