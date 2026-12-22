@@ -10,7 +10,7 @@ For people working on UNM itself (or extending it): what lives where, how to run
 | `webapp/` | React 19 + Vite + Tailwind SPA (login, devices, plans, networks, hosts, routes, tunnels, Wi-Fi, flows, logs, plugins, secrets, sites, users, roles, tokens) |
 | `packages/plugin-sdk/` | Shared TypeScript SDK for plugins (`@unm/plugin-sdk`): HTTP server scaffolding (incl. auto-mounted self-metrics `/metrics`), settings reading, API client, structured logger |
 | `packages/snmp-client/` | Shared net-snmp CLI wrapper used by the SNMP + LANCOM plugins |
-| `plugins/` | One microservice per vendor adapter — 33 plugins in total. The full list with supported vendors & devices lives in [PLUGINS.md](PLUGINS.md); `_template/` is the scaffold for new plugins |
+| `plugins/` | One microservice per vendor adapter — 35 plugins in total. The full list with supported vendors & devices lives in [PLUGINS.md](PLUGINS.md); `_template/` is the scaffold for new plugins |
 | `plugins/basic-auth/` | Identity provider plugin — local users + TOTP verification on behalf of the API (swappable via `AUTH_PLUGIN_ID`) |
 | `plugins/secrets-provider/` | Secrets provider plugin — encryption at rest (owns `MASTER_KEY`) + key/cert generation (swappable via `SECRETS_PLUGIN_ID`) |
 | `mcp/` | MCP server exposing the OpenAPI operations as tools (+ read-only SQL & plugin probes on a gated debug endpoint) — see [MCP.md](MCP.md) |
@@ -56,6 +56,9 @@ On first boot the API seeds an **admin** user (password `admin`) — see [First 
 | `TELEMETRY_RETENTION_DAYS` | `7` | Raw telemetry snapshot retention — older rows are deleted by the hourly retention sweep (the fastest-growing table in the system) |
 | `TELEMETRY_POLL_INTERVAL_MS` | `30000` | Telemetry poll beat. Raise for very large fleets, or lower `TELEMETRY_MAX_CONCURRENCY` instead |
 | `TELEMETRY_MAX_CONCURRENCY` | `64` | Max in-flight `/monitoring` calls per poll cycle — keeps the per-beat burst flat regardless of fleet size |
+| `APP_HEALTH_INTERVAL_MS` | `60000` | App health/observability beat — app-profile health checks + workload inventory refresh |
+| `APP_METRIC_INTERVAL_MS` | `60000` | App metric collection beat — http/exec metric declarations for app profiles (see [APPS-METRICS.md](APPS-METRICS.md)) |
+| `APP_LOG_COLLECT_INTERVAL_MS` | `15000` | App log collection beat — per-app log tailing into the app-logs store |
 | `SECRET_CACHE_TTL_MS` | `60000` | How long decrypted secrets are cached for the poll path (write paths always read fresh). Cuts secrets-provider load by orders of magnitude at scale; set `0` to disable |
 | `DATABASE_POOL_MAX` | `20` | Postgres pool size — raise if you see queued writes during poll beats on large fleets |
 | `PLUGIN_POLL_ENDPOINTS` | *(empty)* | Optional legacy discovery fallback: comma-separated endpoints to poll when a plugin cannot reach the API at all. Normal deployments leave this unset — plugins self-register instead (see [PLUGINS.md](PLUGINS.md)) |

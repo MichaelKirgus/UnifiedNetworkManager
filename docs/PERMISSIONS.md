@@ -64,6 +64,9 @@ permission.
 | `routes:read` | View the Routes page (static and dynamic routes across devices) |
 | `dns:read` | View the DNS page (static DNS entries across devices) — managed via the plan/config workflow |
 | `firewall:read` | View the Firewall page (filter + NAT rules across devices) |
+| `firewall:write` | Edit, enable/disable and delete firewall rules (plan-workflow write) — inline-checked in the plans route at authoring/execute time |
+| `groups:read` | View device groups (membership + HA source anchor) |
+| `groups:write` | Create, update and delete device groups; set the elected HA source member |
 | `certificates:read` | View the Certificates page (TLS certs + SSH host keys across devices) |
 | `certificates:write` | Accept changed certificates / SSH host keys (re-pin endpoints) — security-relevant, gated separately from reading |
 | `wifi:read` | View the WiFi page (SSIDs, spectrum and neighbors) |
@@ -73,6 +76,16 @@ permission.
 | `time:read` | View the Time page (device clocks, timezones and clock drift across devices) — managed via the plan/config workflow |
 | `containers:read` | View the Containers page (Apps/container workloads across devices) |
 | `vms:read` | View the VMs page (virtual machines and their NICs across devices) |
+| `dhcp:read` | View the DHCP page (server networks + static reservations across devices) |
+
+### Applications & app observability
+
+| Permission | Grants |
+|------------|--------|
+| `apps:read` | View the Applications page (app workloads with health, profiles and logs) |
+| `apps:write` | Create, edit and remove app profiles and per-app settings (plan-workflow write) — declared for app-profile writes; the Applications page is read-only today (no direct write routes yet) |
+| `applogs:read` | View collected application logs (per-app access/error logs) — separate from `apps:read` so log access can be granted without workload-management UI |
+| `appmetrics:read` | View collected application metrics (per-app metric samples) — mirrors `applogs:read` |
 
 ### Files, updates & traffic
 
@@ -90,6 +103,8 @@ permission.
 | `security:read` | View the Security page (cross-device security checks, CVE findings, syslog security events, threat-intel sources & recent hits) — own permission because findings can carry sensitive detail |
 | `topology:read` | View the Topology page (physical + logical network graph) |
 | `logs:read` | View plugin log entries (device and global) — separate from `devices:read` because logs can carry critical details |
+| `radius:read` | View the RADIUS page (server status, auth log, NAS clients, user profiles) |
+| `radius:write` | Add, edit or remove RADIUS NAS clients and user profiles — checked on plan creation AND execution (`systemActions` maps the radius profile actions) |
 
 ### Automation, plans & configuration
 
@@ -101,6 +116,7 @@ permission.
 | `sites:write` | Create, update and delete sites |
 | `plans:read` | View execution plans and their steps |
 | `configs:apply` | Submit configuration jobs to devices (**requires 2FA**) — gates *all* plan writes (create/patch/steps/execute/retry/cancel/schedule/delete) and config-job submission |
+| `llm:write` | Manage LLM gateway deployments, fallbacks and keys (plan-workflow write) — inline-checked in the plans route for `llm.*` plan actions (LiteLLM plugin) |
 
 ### Plugins & notifications
 
@@ -149,6 +165,7 @@ permission.
 | `ca:manage` | Manage the certificate authority (revoke/renew leaves; WiFi EAP-TLS enrollment invites) |
 | `ca:passwords:read` | Reveal stored .p12 import passwords for issued WiFi client certificates — every reveal requires a **fresh 2FA challenge** and is audit-logged (`ca_security_audit`) |
 | `instance:backup` | Back up, restore and replicate UNM's own configuration; also the gate for accepting inbound replication sync pushes (the presented token must carry it) |
+| `ca:certs:delete` | Delete revoked EAP-TLS client certificates and their stored private keys (irreversible; the serial stays revoked for RADIUS authentication) — own permission (like `ca:passwords:read`), not `ca:manage`; gates the CA client-delete plan action |
 
 ### Network diagnostics
 
@@ -239,6 +256,18 @@ read permission: `/networks(+suggestions)` → `networks:read`; `/hosts`,
   `mail:read`, `logs:read`; `/counts` is auth-only; `POST /flows/security/baseline/reset`
   → `system:write`).
 - Backups (all routes) → `instance:backup`.
+- Applications: GET /applications* → `apps:read`; /applications/:id/logs → `applogs:read`;
+  /applications/:id/metrics → `appmetrics:read`; GET /app-profiles → `apps:read`
+  (profile writes → `apps:write`, declared — no direct write routes yet).
+- DHCP: → `dhcp:read` (routes/networks.ts).
+- Device groups: GET /device-groups* → `groups:read`; writes → `groups:write`.
+- Firewall rule writes + LLM gateway actions: inline plan-workflow checks
+  (`perms.includes('firewall:write')` / `'llm:write'` in routes/plans.ts) on top of the
+  plan gate.
+- RADIUS: reads → `radius:read`; NAS/profile mutations → `radius:write` (plan creation +
+  execution check).
+- CA client-cert deletion (revoked EAP-TLS): → `ca:certs:delete` (plan action
+  `ACTION_CA_CLIENT_DELETE`; the webapp hides the Delete button without it).
 
 ### Plugin plane (`api/src/routes/internal.ts`)
 
