@@ -42,7 +42,7 @@
   },
   "peerDependencies": {
     "ssh2": "^1.16.0",
-    "ws": "^8.23.3"
+    "ws": "^8.23.4"
   },
   "peerDependenciesMeta": {
     "ssh2": {
@@ -63,8 +63,8 @@
     "jest": "^30.5.2",
     "ssh2": "^1.16.0",
     "ts-jest": "^29.4.14",
-    "typescript": "^7.0.2",
-    "ws": "^8.23.3"
+    "typescript": "^7.1.2",
+    "ws": "^8.23.4"
   },
   "overrides": {
     "cross-spawn": "^7.1.1"
