@@ -36,7 +36,9 @@ import {
   type MetricExecGate,
   type MetricSample,
 } from '../applications/metricCollect';
-import { parseMetricDecls, type AppMetricDecl } from '../applications/metrics';
+import { expandMetricDecls, parseMetricDecls, type AppMetricDecl } from '../applications/metrics';
+import { parseContainerExtra } from './appObservability';
+import type { HealthTarget } from '../applications/health';
 
 const BEAT_MS = 60_000;
 const RETENTION_INTERVAL_MS = 3_600_000; // hourly — a 60s sweep cadence would be pointless load
@@ -106,6 +108,45 @@ export function selectMetricCandidates(input: {
   return out;
 }
 
+/** A container-inventory row for target resolution (same shape the health worker selects). */
+export interface MetricContainerInput {
+  deviceId: string;
+  pluginId: string;
+  name: string;
+  extra: string; // JSON — parsed defensively by parseContainerExtra
+}
+
+/**
+ * Resolve each selected candidate's network target from the container
+ * inventory — same locator key + parse as the health worker
+ * (deviceId/pluginId/name; appObservability.ts precedent). Host-less apps
+ * (execTarget null) and apps without a live inventory row get null —
+ * placeholder decls then drop at expansion (expandMetricDecls); static-url
+ * decls are unaffected. Last row wins on duplicate locators (bare Map.set
+ * semantics — pinned in appMetricCollect.test.ts).
+ */
+export function resolveMetricTargets(
+  selected: MetricCollectCandidate[],
+  containers: MetricContainerInput[],
+): Map<string, HealthTarget | null> {
+  const containerByLocator = new Map<string, MetricContainerInput>();
+  for (const c of containers) {
+    containerByLocator.set(`${c.deviceId}\u0000${c.pluginId}\u0000${c.name}`, c);
+  }
+  const out = new Map<string, HealthTarget | null>();
+  for (const c of selected) {
+    if (c.execTarget === null) {
+      out.set(c.applicationId, null);
+      continue;
+    }
+    const container = containerByLocator.get(
+      `${c.execTarget.deviceId}\u0000${c.execTarget.pluginId}\u0000${c.execTarget.locator}`,
+    );
+    out.set(c.applicationId, container ? parseContainerExtra(container.extra) : null);
+  }
+  return out;
+}
+
 export interface MetricSampleRow {
   id: string;
   applicationId: string;
@@ -166,10 +207,19 @@ async function runAppMetricCycle(): Promise<void> {
     sourceLocator: a.sourceLocator,
   }));
   const profiles: MetricProfileInput[] = await db.query.appProfiles.findMany();
+  const containers: MetricContainerInput[] = (await db.query.containers.findMany()).map((c) => ({
+    deviceId: c.deviceId,
+    pluginId: c.pluginId,
+    name: c.name,
+    extra: c.extra,
+  }));
 
-  const candidates: MetricCandidate[] = selectMetricCandidates({ apps, profiles }).map((c) => ({
+  const selected = selectMetricCandidates({ apps, profiles });
+  const targets = resolveMetricTargets(selected, containers);
+
+  const candidates: MetricCandidate[] = selected.map((c) => ({
     applicationId: c.applicationId,
-    decls: c.decls,
+    decls: expandMetricDecls(c.decls, targets.get(c.applicationId) ?? null),
     execGate: {
       enabled: execEnabled && c.execTarget !== null,
       run: async (command: string[], timeoutMs: number) => {

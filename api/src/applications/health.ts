@@ -2,6 +2,7 @@ import axios from 'axios';
 import net from 'node:net';
 import type { HealthReason } from '@unm/plugin-sdk';
 import type { WorkloadExecResult } from '../deviceWorkload';
+import { substitutePlaceholders } from './placeholders';
 
 /**
  * Pure health-evaluation engine (app observability, Plan 2 Task 6).
@@ -137,22 +138,6 @@ function normalizeCheck(entry: unknown): AppHealthCheck | null {
   }
 }
 
-/** Substitute `{ip}`/`{port}`; null when a placeholder has no target value. */
-function substitutePlaceholders(template: string, target: HealthTarget): string | null {
-  let out = template;
-  if (out.includes('{ip}')) {
-    const ip = target.ips[0];
-    if (!ip) return null;
-    out = out.split('{ip}').join(ip);
-  }
-  if (out.includes('{port}')) {
-    const port = target.ports[0];
-    if (!port) return null;
-    out = out.split('{port}').join(port);
-  }
-  return out;
-}
-
 function shortUrl(url: string): string {
   return url.length > 80 ? `${url.slice(0, 77)}...` : url;
 }
@@ -181,7 +166,7 @@ export async function evaluateHealthChecks(
     const timeoutMs = check.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
 
     if (check.type === 'http') {
-      const url = substitutePlaceholders(check.url, target);
+      const url = substitutePlaceholders(check.url, target.ips, target.ports);
       if (url === null) {
         unrunnable = true;
         reasons.push({ severity: 'warning', message: 'http check skipped: target has no ip/port' });
@@ -202,7 +187,10 @@ export async function evaluateHealthChecks(
     }
 
     if (check.type === 'tcp') {
-      const host = check.host !== undefined ? substitutePlaceholders(check.host, target) : (target.ips[0] ?? null);
+      const host =
+        check.host !== undefined
+          ? substitutePlaceholders(check.host, target.ips, target.ports)
+          : (target.ips[0] ?? null);
       if (host === null) {
         unrunnable = true;
         reasons.push({ severity: 'warning', message: 'tcp check skipped: target has no ip' });

@@ -37,11 +37,16 @@ import {
   selectMetricCandidates,
   buildMetricSampleRows,
   sweepMetricRetention,
+  resolveMetricTargets,
   type MetricAppInput,
   type MetricProfileInput,
+  type MetricCollectCandidate,
+  type MetricContainerInput,
 } from './appMetricCollect';
 import { batchedDelete, DEFAULT_RETENTION_SWEEP_BATCH_ROWS } from './retentionSweep';
 import { pool } from '../db';
+import { expandMetricDecls } from '../applications/metrics';
+import { collectAppMetrics } from '../applications/metricCollect';
 
 const app = (over: Partial<MetricAppInput> = {}): MetricAppInput => ({
   id: 'a1',
@@ -176,5 +181,223 @@ describe('sweepMetricRetention (Plan 3b Task 4)', () => {
     await sweepMetricRetention(nowMs, 1);
     const cutoff = new Date(nowMs - 86_400_000).toISOString();
     expect((batchedDelete as jest.Mock).mock.calls[0]![2]).toEqual([cutoff]);
+  });
+});
+
+describe('resolveMetricTargets (Task 1 — container-inventory target resolution)', () => {
+  const container = (over: Partial<MetricContainerInput> = {}): MetricContainerInput => ({
+    deviceId: 'd1',
+    pluginId: 'ix-truenas',
+    name: 'nextcloud',
+    extra: JSON.stringify({ ips: ['10.0.0.5'], ports: [80, 443] }),
+    ...over,
+  });
+  const selected = (over: Partial<MetricCollectCandidate> = {}): MetricCollectCandidate => ({
+    applicationId: 'a1',
+    decls: [
+      { type: 'http', url: 'http://{ip}:{port}/status.php', fields: [{ name: 'execTime', jsonPath: 'timeserver' }] },
+    ],
+    execTarget: { deviceId: 'd1', pluginId: 'ix-truenas', locator: 'nextcloud' },
+    ...over,
+  });
+
+  it('resolves a target from the matching container row (numeric ports stringified)', () => {
+    const out = resolveMetricTargets([selected()], [container()]);
+    expect(out.get('a1')).toEqual({ ips: ['10.0.0.5'], ports: ['80', '443'] });
+  });
+
+  it('yields null when no container row matches the locator', () => {
+    const out = resolveMetricTargets([selected()], [container({ name: 'other' })]);
+    expect(out.get('a1')).toBeNull();
+  });
+
+  it('yields null for host-less apps (execTarget null)', () => {
+    const out = resolveMetricTargets([selected({ execTarget: null })], [container()]);
+    expect(out.get('a1')).toBeNull();
+  });
+
+  it('last container wins on duplicate locators (map semantics, appObservability precedent)', () => {
+    const out = resolveMetricTargets([selected()], [
+      container({ extra: JSON.stringify({ ips: ['1.1.1.1'], ports: [] }) }),
+      container({ extra: JSON.stringify({ ips: ['2.2.2.2'], ports: [] }) }),
+    ]);
+    expect(out.get('a1')).toEqual({ ips: ['2.2.2.2'], ports: [] });
+  });
+});
+
+describe('expanded decls reach the scraper (Task 1 composition)', () => {
+  it('scrapes the expanded url for a container-matched app; the sample carries extracted values', async () => {
+    const sel: MetricCollectCandidate[] = [
+      {
+        applicationId: 'a1',
+        decls: [
+          { type: 'http', url: 'http://{ip}:{port}/status.php', fields: [{ name: 'execTime', jsonPath: 'timeserver' }] },
+        ],
+        execTarget: { deviceId: 'd1', pluginId: 'ix-truenas', locator: 'nextcloud' },
+      },
+    ];
+    const targets = resolveMetricTargets(sel, [
+      { deviceId: 'd1', pluginId: 'ix-truenas', name: 'nextcloud', extra: JSON.stringify({ ips: ['10.0.0.5'], ports: [80] }) },
+    ]);
+    const decls = expandMetricDecls(sel[0]!.decls, targets.get('a1') ?? null);
+    const httpGet = jest.fn(async () => JSON.stringify({ timeserver: 42 }));
+    const samples = await collectAppMetrics({
+      candidates: [
+        {
+          applicationId: 'a1',
+          decls,
+          execGate: { enabled: false, run: async () => ({ stdout: '', exitCode: 0 }) },
+        },
+      ],
+      httpGet,
+      nowMs: Date.parse('2026-12-22T00:00:00.000Z'),
+    });
+    expect(httpGet).toHaveBeenCalledWith('http://10.0.0.5:80/status.php', 5000);
+    expect(samples).toEqual([
+      { applicationId: 'a1', collectedAt: '2026-12-22T00:00:00.000Z', metrics: { execTime: 42 } },
+    ]);
+  });
+
+  it('no container match: placeholder decl dropped (no http call); exec decl runs only with the gate on', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const sel: MetricCollectCandidate[] = [
+        {
+          applicationId: 'a2',
+          decls: [
+            { type: 'http', url: 'http://{ip}/m', fields: [{ name: 'a', jsonPath: 'a' }] },
+            { type: 'exec', command: ['c'], fields: [{ name: 'b', regex: '(\\d+)' }] },
+          ],
+          execTarget: { deviceId: 'd9', pluginId: 'p', locator: 'gone' }, // no container row
+        },
+      ];
+      const targets = resolveMetricTargets(sel, []);
+      const decls = expandMetricDecls(sel[0]!.decls, targets.get('a2') ?? null);
+      expect(decls).toHaveLength(1); // placeholder http dropped; exec survives
+
+      const httpGet = jest.fn(async () => 'x');
+      const gateOff = jest.fn(async () => ({ stdout: '7', exitCode: 0 }));
+      const s1 = await collectAppMetrics({
+        candidates: [{ applicationId: 'a2', decls, execGate: { enabled: false, run: gateOff } }],
+        httpGet,
+        nowMs: 1,
+      });
+      expect(s1).toEqual([]); // zero fields → no sample
+      expect(httpGet).not.toHaveBeenCalled();
+      expect(gateOff).not.toHaveBeenCalled();
+
+      const gateOn = jest.fn(async () => ({ stdout: '7', exitCode: 0 }));
+      const s2 = await collectAppMetrics({
+        candidates: [{ applicationId: 'a2', decls, execGate: { enabled: true, run: gateOn } }],
+        httpGet,
+        nowMs: 1,
+      });
+      expect(gateOn).toHaveBeenCalledWith(['c'], 5000);
+      expect(httpGet).not.toHaveBeenCalled();
+      expect(s2).toEqual([
+        { applicationId: 'a2', collectedAt: new Date(1).toISOString(), metrics: { b: 7 } },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('tier-2 preset shapes vs the exec gate (app-metrics-support Task 4)', () => {
+  it('exec-only candidates from the real tier-2 profiles: zero samples with the gate off, real samples with it on', async () => {
+    const { BUILTIN_PROFILES } = await import('../applications/presets');
+    const tier2 = ['redis', 'postgres', 'mysql', 'mariadb', 'mongo'];
+    const profiles: MetricProfileInput[] = BUILTIN_PROFILES
+      .filter((p) => tier2.includes(p.id))
+      .map((p) => ({ id: p.id, metrics: JSON.stringify(p.metrics) }));
+    const apps: MetricAppInput[] = tier2.map((id) =>
+      app({
+        id: `app-${id}`,
+        profileId: id,
+        status: 'ACTIVE',
+        sourceDeviceId: 'dev-1',
+        sourcePluginId: 'docker',
+        sourceLocator: `${id}-0`,
+      }),
+    );
+    const selected = selectMetricCandidates({ apps, profiles });
+    expect(selected.map((c) => c.applicationId)).toEqual(tier2.map((id) => `app-${id}`));
+    // every tier-2 candidate is exec-only — the gate is the ONLY thing that
+    // can make them produce samples
+    for (const c of selected) expect(c.decls.every((d) => d.type === 'exec')).toBe(true);
+
+    const httpGet = jest.fn(async () => '');
+    const nowMs = Date.parse('2026-12-22T00:00:00.000Z');
+
+    const gateOffRun = jest.fn(async () => ({ stdout: '', exitCode: 0 }));
+    const off = await collectAppMetrics({
+      candidates: selected.map((c) => ({
+        applicationId: c.applicationId,
+        decls: c.decls,
+        execGate: { enabled: false, run: gateOffRun },
+      })),
+      httpGet,
+      nowMs,
+    });
+    expect(off).toEqual([]);
+    expect(gateOffRun).not.toHaveBeenCalled();
+    expect(httpGet).not.toHaveBeenCalled();
+
+    // gate on: the exec seam receives each profile's verbatim command; the
+    // fake dispatches on argv[0] (mysql/mariadb share a command — same stdout)
+    const stdoutFor = (command: string[]): string => {
+      if (command[0] === 'redis-cli') {
+        return 'used_memory:1000\nconnected_clients:2\ninstantaneous_ops_per_sec:5\nkeyspace_hits:7\nkeyspace_misses:9\n';
+      }
+      if (command[0] === 'psql') {
+        return '{"xact_commit":1,"xact_rollback":2,"tuples_fetched":3,"blks_hit":4,"blks_read":5}';
+      }
+      if (command[0] === 'mongosh') {
+        return '{"current_connections":1,"resident_mb":2.5,"opcounters_insert":3,"opcounters_query":4,"opcounters_delete":5}';
+      }
+      if (command[0] === 'sh') {
+        return '{"threads_connected":"1","threads_running":"2","questions":"3","uptime":"4"}';
+      }
+      throw new Error(`unexpected command: ${command.join(' ')}`);
+    };
+    const gateOnRun = jest.fn(async (command: string[]) => ({
+      stdout: stdoutFor(command),
+      exitCode: 0,
+    }));
+    const on = await collectAppMetrics({
+      candidates: selected.map((c) => ({
+        applicationId: c.applicationId,
+        decls: c.decls,
+        execGate: { enabled: true, run: gateOnRun },
+      })),
+      httpGet,
+      nowMs,
+    });
+    expect(on.map((s) => s.applicationId)).toEqual(tier2.map((id) => `app-${id}`));
+    expect(on[0]!.metrics).toEqual({
+      used_memory: 1000,
+      connected_clients: 2,
+      instantaneous_ops_per_sec: 5,
+      keyspace_hits: 7,
+      keyspace_misses: 9,
+    });
+    expect(on[1]!.metrics).toEqual({
+      xact_commit: 1,
+      xact_rollback: 2,
+      tuples_fetched: 3,
+      blks_hit: 4,
+      blks_read: 5,
+    });
+    expect(on[2]!.metrics).toEqual({ threads_connected: 1, threads_running: 2, questions: 3, uptime: 4 });
+    expect(on[3]!.metrics).toEqual({ threads_connected: 1, threads_running: 2, questions: 3, uptime: 4 });
+    expect(on[4]!.metrics).toEqual({
+      current_connections: 1,
+      resident_mb: 2.5,
+      opcounters_insert: 3,
+      opcounters_query: 4,
+      opcounters_delete: 5,
+    });
+    expect(gateOnRun).toHaveBeenCalledTimes(5);
+    expect(httpGet).not.toHaveBeenCalled();
   });
 });

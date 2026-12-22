@@ -4,6 +4,8 @@ UNM ships **33 plugins** as independent microservices (one directory each under 
 
 A device can carry **multiple plugins at once** (e.g. generic SNMP + a vendor plugin), each with its own credentials; exactly one is *primary*. Every plugin also supports multi-instance deployments (`PLUGIN_INSTANCE_ID`) for remote sites.
 
+> **App-level observability is catalog-driven, not plugin-driven** — health, logs and metrics for dockerized apps (nginx, PostgreSQL, Grafana, RabbitMQ, Elasticsearch, …) ship as declarative metric/health declarations in the app-profile catalog; see [APPS-METRICS.md](APPS-METRICS.md) for the support matrix, required app config, and graduation rules.
+
 ## Vendor adapters
 
 | Plugin | Directory | Vendor(s) | Supported devices / models | Capabilities |
