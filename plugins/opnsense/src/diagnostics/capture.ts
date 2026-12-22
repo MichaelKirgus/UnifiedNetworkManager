@@ -105,8 +105,12 @@ function buildSettings(
   maxPackets: number,
 ): Record<string, unknown> {
   const settings: Record<string, unknown> = {
-    // Multiple field — the firmware's own form submits an array.
-    interface: [iface],
+    // Multiple field — but the firmware's own form serializes a multi-select
+    // to a comma-separated STRING (www/js/opnsense.js getFormData), and the
+    // model's BaseField::setNodes() throws "expected a single value" on an
+    // array for a non-structured leaf field (InterfaceField extends
+    // BaseListField, not IStructuredInput). Send the bare interface name.
+    interface: iface,
     fam: fields.fam ?? 'any',
     promiscuous: 0,
     protocol: fields.protocol ?? 'any',

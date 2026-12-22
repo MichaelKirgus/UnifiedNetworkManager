@@ -4,7 +4,7 @@ import { render, screen, cleanup, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WifiCertsPanel } from './Radius';
-import type { WifiClientCert } from '../api/client';
+import { ApiError, type Device, type WlanMobileconfigOptions, type WifiClientCert } from '../api/client';
 
 // WifiCertsPanel = the Radius page's EAP-TLS client-cert table (enroll form +
 // enrolled-certs DataTable). Exported for this test only — same pattern as
@@ -18,6 +18,8 @@ const apiMock = vi.hoisted(() => ({
   caClientCertTemplates: vi.fn(),
   devices: vi.fn(),
   documentedHosts: vi.fn(),
+  wlanMobileconfigOptions: vi.fn(),
+  caWifiMobileconfig: vi.fn(),
 }));
 
 vi.mock('../api/client', async (importOriginal) => {
@@ -50,6 +52,9 @@ vi.mock('../utils/time', async (importOriginal) => {
 beforeAll(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('MutationObserver', class { observe() {} unobserve() {} disconnect() {} });
+  // saveBlob() needs object URLs; jsdom implements neither static.
+  (URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(() => 'blob:mock');
+  (URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = vi.fn();
 });
 
 const ISSUED_ROW: WifiClientCert = {
@@ -138,5 +143,118 @@ describe('WifiCertsPanel — delete action for revoked certificates', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(execMock.createAndExecuteSystemPlan).not.toHaveBeenCalled();
     confirmSpy.mockRestore();
+  });
+});
+
+// --- Mobileconfig enrollment dialog (Task 7) ---------------------------------
+//
+// SSID hygiene: every SSID below is SYNTHETIC (ExampleSSID / ExampleGuest / …) —
+// never a real prod SSID name. credentialType is deliberately OMITTED on the
+// eap-tls/open/unbound rows: that is the real wire shape (the API handler sets
+// undefined and res.json drops the key — Task 6 Minor #2), and the credential
+// indicator must read 'absent' as 'no credential'.
+
+const MC_DEVICE: Device = {
+  id: 'dev-1', name: 'ExampleAP', vendor: 'Mikrotik',
+  deviceTypes: ['router'], tags: [], managementAddress: '192.0.2.10', status: 'online',
+};
+
+const MC_OPTIONS: WlanMobileconfigOptions = {
+  ssids: [
+    // eap-tls — no credentialType key on the wire (Minor #2).
+    { rawName: 'ExampleSSID', type: 'eap-tls', encryptionType: 'WPA2', hidden: false, radiusProfile: 'unm-radius', memberLogicalNetworks: ['ExampleCorp'], credentialConfigured: false },
+    // open — also no credentialType key.
+    { rawName: 'ExampleGuest', type: 'open', encryptionType: 'None', hidden: false, radiusProfile: null, memberLogicalNetworks: ['ExampleGuestNet'], credentialConfigured: false },
+    // psk with NO binding — needs a credential; credentialType absent.
+    { rawName: 'ExamplePSK', type: 'psk', encryptionType: 'WPA2', hidden: false, radiusProfile: null, memberLogicalNetworks: ['ExamplePSKNet'], credentialConfigured: false },
+    // psk WITH a binding — credentialType present.
+    { rawName: 'ExampleBound', type: 'psk', encryptionType: 'WPA3', hidden: false, radiusProfile: null, memberLogicalNetworks: ['ExampleBoundNet'], credentialConfigured: true, credentialType: 'psk' },
+  ],
+  trustedServerNames: [],
+};
+
+/** Render the panel, open the enrollment dialog for an issued row, wait for SSIDs. */
+async function openMobileconfigDialog(name = 'bob-laptop') {
+  const user = userEvent.setup();
+  renderPanel();
+  await waitFor(() => expect(screen.getByText(name)).toBeTruthy());
+  await user.click(screen.getByLabelText(`Enrollment profile for ${name}`));
+  // The options query fires for the first device; wait until SSIDs render.
+  await waitFor(() => expect(screen.getByText('ExampleSSID')).toBeTruthy());
+  return user;
+}
+
+describe('WifiCertsPanel — mobileconfig enrollment dialog', () => {
+  beforeEach(() => {
+    apiMock.devices.mockResolvedValue([MC_DEVICE]);
+    apiMock.wlanMobileconfigOptions.mockResolvedValue(MC_OPTIONS);
+    apiMock.caWifiMobileconfig.mockResolvedValue(new Blob(['<?xml version="1.0"?>'], { type: 'application/x-apple-asax-mobileconfig' }));
+  });
+
+  it('(a) lists the discovered SSIDs with type + credential indicator', async () => {
+    await openMobileconfigDialog();
+    // Every group the options route returned is rendered (no disabled filtering).
+    expect(screen.getByText('ExampleSSID')).toBeTruthy();
+    expect(screen.getByText('ExampleGuest')).toBeTruthy();
+    expect(screen.getByText('ExamplePSK')).toBeTruthy();
+    expect(screen.getByText('ExampleBound')).toBeTruthy();
+    // Detected type is shown per group.
+    expect(screen.getByText('eap-tls')).toBeTruthy();
+    expect(screen.getByText('open')).toBeTruthy();
+    // Credential indicators — metadata only, never secret values.
+    expect(screen.getAllByText('No credential needed.')).toHaveLength(2); // eap-tls + open
+    expect(screen.getByText('Credential needed')).toBeTruthy();           // unbound psk
+    expect(screen.getAllByText(/credential bound/i)).toHaveLength(1);     // bound psk
+  });
+
+  it('(b) Confirm POSTs the selected rawNames and downloads the profile', async () => {
+    const user = await openMobileconfigDialog();
+    // Capture the download filename instead of letting jsdom navigate.
+    let downloadedName = '';
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloadedName = this.download;
+    });
+    const blob = new Blob(['<?xml version="1.0"?>'], { type: 'application/x-apple-asax-mobileconfig' });
+    apiMock.caWifiMobileconfig.mockResolvedValue(blob);
+
+    await user.click(screen.getByRole('checkbox', { name: 'Include SSID ExampleSSID' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Include SSID ExampleBound' }));
+    await user.click(screen.getByRole('button', { name: /^confirm/i }));
+
+    // POST carries the cert serial + exactly the selected rawNames.
+    await waitFor(() =>
+      expect(apiMock.caWifiMobileconfig).toHaveBeenCalledWith('CD34', ['ExampleSSID', 'ExampleBound']),
+    );
+    // The returned Blob is saved as <cn>-wifi.mobileconfig.
+    await waitFor(() => expect(downloadedName).toBe('bob-wifi.mobileconfig'));
+    expect(URL.createObjectURL).toHaveBeenCalledWith(blob);
+    clickSpy.mockRestore();
+  });
+
+  it('(c) treats an ABSENT credentialType as no-credential (Task 6 Minor #2)', async () => {
+    await openMobileconfigDialog();
+    // eap-tls/open rows carry NO credentialType key on the wire →
+    // they must read "No credential needed.", never "Credential needed".
+    expect(screen.getAllByText('No credential needed.')).toHaveLength(2);
+    // A psk row with credentialConfigured:false and no credentialType →
+    // "Credential needed" (plus a configure-via-API note; no binding editor
+    // exists in the webapp).
+    expect(screen.getByText('Credential needed')).toBeTruthy();
+    expect(screen.getByText(/configure .* via the API/i)).toBeTruthy();
+  });
+
+  it('(d) surfaces a typed 409 error as a visible message', async () => {
+    apiMock.caWifiMobileconfig.mockRejectedValue(
+      new ApiError('This certificate has been revoked — profile generation is disabled', 409),
+    );
+    const user = await openMobileconfigDialog();
+    await user.click(screen.getByRole('checkbox', { name: 'Include SSID ExampleSSID' }));
+    await user.click(screen.getByRole('button', { name: /^confirm/i }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('This certificate has been revoked — profile generation is disabled'),
+      ).toBeTruthy(),
+    );
   });
 });

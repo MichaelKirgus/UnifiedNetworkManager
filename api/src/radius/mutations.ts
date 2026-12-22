@@ -15,6 +15,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db';
 import * as schema from '../db/schema';
+import { parseNasBssid } from './authEnrich';
 
 /** Re-renders the raddb files after a mutation. Best-effort — see module doc. */
 export async function rerenderRadiusConfig(): Promise<void> {
@@ -56,6 +57,7 @@ export async function createNasClient(input: Record<string, unknown>): Promise<{
   }
   const ip = input.ip.trim();
   const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 128) : null;
+  const bssid = parseNasBssid(input.bssid);
 
   const secretErr = await validateSecretRef(input.secretId);
   if (secretErr) throw new Error(secretErr);
@@ -69,6 +71,7 @@ export async function createNasClient(input: Record<string, unknown>): Promise<{
     id,
     name,
     ip,
+    bssid,
     secretId: typeof input.secretId === 'string' ? input.secretId.trim() : null,
     createdAt: new Date().toISOString(),
   });
@@ -88,6 +91,12 @@ export async function updateNasClient(id: string, patchInput: Record<string, unk
     if (patchInput.name === null || (typeof patchInput.name === 'string' && !patchInput.name.trim())) patch.name = null;
     else if (typeof patchInput.name !== 'string') throw new Error('"name" must be a string or null');
     else patch.name = patchInput.name.trim().slice(0, 128);
+  }
+
+  // bssid — same semantics as name: present means "set it", empty/null clears.
+  // parseNasBssid throws on malformed values (IPs, bare hex, wrong pair counts).
+  if ('bssid' in patchInput) {
+    patch.bssid = parseNasBssid(patchInput.bssid);
   }
 
   // ip — optional change; must stay unique.

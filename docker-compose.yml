@@ -631,6 +631,32 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/generic-ssh-plugin:${UNM_IMAGE_TAG:-dev}
+  generic-windows-plugin:
+    ports:
+      - 4033:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://generic-windows-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/generic-windows-plugin:${UNM_IMAGE_TAG:-dev}
   generic-http-plugin:
     ports:
       - 4016:4080
@@ -978,6 +1004,32 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/homeassistant-plugin:${UNM_IMAGE_TAG:-dev}
+  litellm-plugin:
+    ports:
+      - 4034:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://litellm-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/litellm-plugin:${UNM_IMAGE_TAG:-dev}
   freeradius-plugin:
     ports:
       - 4026:4080

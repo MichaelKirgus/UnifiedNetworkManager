@@ -1,6 +1,6 @@
 {
   "name": "unm-plugin-lancom-lcos",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "license": "EUPL-1.2",
   "private": true,
   "description": "UnifiedNetworkManager plugin: Lancom LCOS router monitoring (system, LAN/WAN throughput, VPN, firewall, temperature) + inventory propagation over the unified LCOS MIB, and config/plan actions via SNMP SET plus HTTP config backup through a web-UI credential slot.",
@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "ts-node-dev --respawn src/index.ts",
     "build": "tsc",
+    "test": "jest --passWithNoTests",
     "start": "node dist/src/index.js"
   },
   "dependencies": {
@@ -17,17 +18,20 @@
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
     "express": "^5.2.1",
-    "ws": "^8.23.1",
+    "ws": "^8.23.2",
     "ssh2": "^1.16.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.11",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.14",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^7.0.2"
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
   },
   "overrides": {
     "brace-expansion@1": "^1.1.21"

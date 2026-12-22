@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
-const HOST = process.argv[2] ?? '10.28.0.1'; // prod box — PRODUCTION, read-only!
+const HOST = process.argv[2] ?? '10.99.8.1'; // prod box — PRODUCTION, read-only!
 const SNMP_SECRET_ID = process.env.LCOS_SNMPV3_SECRET_ID ?? 'adeb8556-7245-43c4-b67e-20941bc8a10b';
 
 const apiRequire = createRequire(path.resolve(process.cwd(), 'api', 'package.json'));

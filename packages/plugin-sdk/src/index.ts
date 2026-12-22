@@ -35,6 +35,8 @@ export type { ValidationIssue, ActionDescriptor, ActionRegistry } from './action
 export { PlanningError, STEP_TOKEN_PATTERN, shiftStepTokens, finalizePlan, SYSTEM_STEP_WAIT, SYSTEM_STEP_INVENTORY_REFRESH, isSystemStepAction, appendSettleAndRefresh } from './planning';
 // Canonical fleet intents (cross-vendor network rollout contract). See intents.ts.
 export { INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, INTENT_DNS_SET, INTENT_DNS_DELETE, INTENT_DNS_RENAME, INTENT_CONTAINERS_IMAGE_SET, INTENT_FIREWALL_RULE_ADD, INTENT_FIREWALL_RULE_UPDATE, INTENT_FIREWALL_RULE_TOGGLE, INTENT_FIREWALL_RULE_DELETE, INTENT_FIREWALL_APPLY, CANONICAL_INTENTS, isCanonicalIntent, NETWORK_CREATE_SCHEMA, NETWORK_DELETE_SCHEMA, DNS_SET_SCHEMA, DNS_DELETE_SCHEMA, DNS_RENAME_SCHEMA, CONTAINER_IMAGE_SET_SCHEMA, FIREWALL_RULE_ADD_SCHEMA, FIREWALL_RULE_UPDATE_SCHEMA, FIREWALL_RULE_TOGGLE_SCHEMA, FIREWALL_RULE_DELETE_SCHEMA, FIREWALL_APPLY_SCHEMA, CANONICAL_INTENT_SCHEMAS } from './intents';
+// LLM gateway canonical intents (LiteLLM plugin, phase 1). See intents.ts.
+export { INTENT_LLM_DEPLOYMENT_TOGGLE, INTENT_LLM_TEST_CONNECTION, LLM_DEPLOYMENT_TOGGLE_SCHEMA, LLM_TEST_CONNECTION_SCHEMA } from './intents';
 export type { PreflightConfidence, PreflightValue, PreflightResult, PreflightRequest, PreflightPort, PreflightInterfaceOption, PreflightCapabilities } from './intents';
 // L2 topology abstraction (interface layering: ports → bundles/bridges). See intents.ts.
 export { INTENT_L2_TOPOLOGY_READ, suggestL2AttachPoint, suggestL2VlanPorts, portTrunkStatus } from './intents';
@@ -54,7 +56,7 @@ export { createApiClient, isNotFound, webFetchViaApi } from './apiClient';
 export type { ApiClientOptions, WebFetchViaApiOptions, WebFetchViaApiResult } from './apiClient';
 // Central file repository client (capability 'fileRepo'): the ONE implementation of
 // the API's /plugin/files/* contract — list/get/upload/remove/recordUse. See fileRepo.ts.
-export { createFileRepoClient } from './fileRepo';
+export { createFileRepoClient, FILE_REPO_PROVIDER_INPUT } from './fileRepo';
 export type { FileRepoEntry, FileRepoClient, FileRepoClientOptions } from './fileRepo';
 // Shared config-backup naming convention (all vendors store backups in the same
 // <device>__config-backup-<UTC-timestamp>.<ext> pattern). See configBackup.ts.

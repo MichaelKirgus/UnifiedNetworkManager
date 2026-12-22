@@ -47,14 +47,14 @@ describe('deviceIndex', () => {
   });
 
   it('resolves a registered device from its primary management address (case/whitespace-insensitive)', async () => {
-    seedInventory({ devices: [{ id: 'dev-1', name: 'Edge Router', managementAddress: '10.37.1.33' }] });
+    seedInventory({ devices: [{ id: 'dev-1', name: 'Edge Router', managementAddress: '10.99.7.33' }] });
     await invalidateDeviceIndex();
 
-    expect(resolveDeviceByAddress('10.37.1.33')).toBe('dev-1');
-    expect(resolveDeviceByAddress(' 10.37.1.33 ')).toBe('dev-1');
+    expect(resolveDeviceByAddress('10.99.7.33')).toBe('dev-1');
+    expect(resolveDeviceByAddress(' 10.99.7.33 ')).toBe('dev-1');
     // IPv4-mapped IPv6 as reported by dual-stack TCP sockets is normalized upstream;
     // the index itself must still be exact-match after that normalization.
-    expect(resolveDeviceByAddress('10.37.1.33:514')).toBeNull(); // ports are never part of an address mapping
+    expect(resolveDeviceByAddress('10.99.7.33:514')).toBeNull(); // ports are never part of an address mapping
   });
 
   it('resolves secondary device_ips addresses', async () => {

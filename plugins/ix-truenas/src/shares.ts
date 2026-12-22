@@ -352,7 +352,7 @@ function parseNfs3Clients(raw: unknown): ShareSessionRow[] {
     const ip = pickString(row, ['ip']);
     const exportStr = pickString(row, ['export']) ?? '';
     if (!ip && !exportStr) continue;
-    // "10.110.1.22:/mnt/DATA01/BACKUP" → "/mnt/DATA01/BACKUP"; v6 clients arrive
+    // "10.99.1.22:/mnt/DATA01/BACKUP" → "/mnt/DATA01/BACKUP"; v6 clients arrive
     // as "[::1]:/path" — the first ':' after an optional bracketed address is the split.
     let shareName = exportStr;
     const colon = shareName.indexOf(':');

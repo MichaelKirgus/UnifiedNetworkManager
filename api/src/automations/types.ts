@@ -312,6 +312,8 @@ export interface InternalAction {
   sections?: string[];
   /** backup only: 'local' (default) or 'repo'. */
   destination?: 'local' | 'repo';
+  /** backup only: file-repo instance id — REQUIRED when destination is 'repo'. */
+  providerId?: string;
   /** replicationSync only: replication_targets.id. */
   targetId?: string;
 }

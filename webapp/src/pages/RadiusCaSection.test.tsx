@@ -224,3 +224,56 @@ describe('CaSection — RADIUS server TLS identity card', () => {
     await waitFor(() => expect(screen.getByText(/CA unreachable/)).toBeTruthy());
   }, 15000);
 });
+
+describe('CaSection — server identity customization (CN + extra SANs)', () => {
+  it('prefills the identity fields from the rendered cert (CN + extra SANs beyond CN/localhost)', async () => {
+    apiMock.caRadiusServerCertStatus.mockResolvedValue({
+      present: true,
+      certPath: '/data/radius/server.crt',
+      keyPath: '/data/radius/server.key',
+      serial: 'CUST1',
+      subject: 'CN=radius-01,O=UnifiedNetworkManager',
+      issuer: 'O=Kirgus IT, CN=Kirgus IT Intermediate CA',
+      notBefore: '2026-12-16T18:00:00.000Z',
+      notAfter: '2029-12-15T18:00:00.000Z',
+      sanDns: ['radius-01', 'radius.lan', 'localhost'],
+      selfSigned: false,
+    });
+    renderSection();
+    // Wait for the status query to land, then the prefilled values appear.
+    await waitFor(() =>
+      expect((screen.getByLabelText(/display name \(CN\)/i) as HTMLInputElement).value).toBe('radius-01'),
+    );
+    expect((screen.getByLabelText(/extra SANs/i) as HTMLInputElement).value).toBe('radius.lan');
+  }, 15000);
+
+  it('sends the edited CN + comma-separated extra SANs in the POST body', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    // Default mock: self-signed fallback → CN prefills to unm-radius.
+    await waitFor(() =>
+      expect((screen.getByLabelText(/display name \(CN\)/i) as HTMLInputElement).value).toBe('unm-radius'),
+    );
+    await user.clear(screen.getByLabelText(/display name \(CN\)/i));
+    await user.type(screen.getByLabelText(/display name \(CN\)/i), 'radius-01');
+    await user.type(screen.getByLabelText(/extra SANs/i), 'radius.lan, radius-02.lan');
+    await user.click(screen.getByRole('button', { name: /issue from unm ca/i }));
+    await waitFor(() =>
+      expect(apiMock.caRadiusServerCertIssue).toHaveBeenCalledWith({
+        cn: 'radius-01',
+        sans: ['radius.lan', 'radius-02.lan'],
+      }),
+    );
+  }, 15000);
+
+  it('sends no body when both identity fields are empty (library defaults apply)', async () => {
+    const user = userEvent.setup();
+    renderSection();
+    await waitFor(() =>
+      expect((screen.getByLabelText(/display name \(CN\)/i) as HTMLInputElement).value).toBe('unm-radius'),
+    );
+    await user.clear(screen.getByLabelText(/display name \(CN\)/i));
+    await user.click(screen.getByRole('button', { name: /issue from unm ca/i }));
+    await waitFor(() => expect(apiMock.caRadiusServerCertIssue).toHaveBeenCalledWith(undefined));
+  }, 15000);
+});

@@ -67,6 +67,7 @@ previously hard-coded value.
 | `flowSecuritySeenSetTimeoutMs` | Flows | 120 s | 10 s–60 min | `UNM_FLOW_SECURITY_SEEN_SET_TIMEOUT_MS` |
 | `flowSecuritySeenSetBackfillDays` | Flows | 30 days | 1–365 days | `UNM_FLOW_SECURITY_SEEN_SET_BACKFILL_DAYS` |
 | `flowSecuritySeenSetBackfillChunkHours` | Flows | 48 h/chunk/beat | 1–168 h | `UNM_FLOW_SECURITY_SEEN_SET_BACKFILL_CHUNK_HOURS` |
+| `rdnsBackfillWindowDays` | Flows | 7 days | 1–365 days | `UNM_RDNS_BACKFILL_WINDOW_DAYS` |
 | `rdnsWriteBackTimeoutMs` | Flows | 300 s | 10 s–60 min | `UNM_RDNS_WRITE_BACK_TIMEOUT_MS` |
 | `securityEventsMaxRowsPerRequest` | Security | 5,000 rows/request | 50–10,000 | `UNM_SECURITY_EVENTS_MAX_ROWS_PER_REQUEST` |
 

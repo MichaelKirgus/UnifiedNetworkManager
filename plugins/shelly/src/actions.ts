@@ -23,7 +23,7 @@
  *     <Component>.SetConfig). Take a fresh backup first.
  */
 
-import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, type FileRepoClient } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT, type FileRepoClient } from '@unm/plugin-sdk';
 import { gen1Get, gen1Post, rpc, type ShellyAuth, type ShellyClientOptions } from './client';
 import type { DeviceProfile } from './detect';
 import { fetchConfig, restoreConfig } from './configBackup';
@@ -204,8 +204,13 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
   riskLevel: 'read' as const,
   deviceCount: 1,
   timeoutMs: 90_000,
-  inputSchema: {},
-  async execute(ctx: ShellyActionContext): Promise<ActionResult> {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+  },
+  async execute(ctx: ShellyActionContext, input: Record<string, unknown>): Promise<ActionResult> {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
     const source = ctx.profile.gen === 1 ? 'gen1-rest-settings' : 'gen2-rpc-shelly-get-config';
     const fetched = await fetchConfig(ctx.client, ctx.auth, ctx.profile);
     if (!fetched.ok) {
@@ -219,7 +224,7 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
       ext: 'json',
     });
     try {
-      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup' }, 120_000);
+      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup', providerId }, 120_000);
       void fileRepo().recordUse(entry.id, {
         deviceId: ctx.deviceId ?? undefined,
         note: `config backup of ${ctx.managementAddress ?? 'device'} (${source})`,
@@ -230,6 +235,7 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
         details: {
           fileName,
           repoFileId: entry.id,
+          repoProviderId: entry.providerId ?? null,
           sizeBytes,
           source,
           generatedAt: new Date().toISOString(),
@@ -237,6 +243,12 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
         },
       };
     } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
       // The repo is a convenience — a failed store must not fail the backup the
       // way a device error would, but it must be honest: report the failure
       // rather than base64 the config (which holds WiFi/MQTT credentials) into

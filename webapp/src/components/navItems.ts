@@ -3,6 +3,7 @@ import {
   Activity,
   AppWindow,
   BellRing,
+  BrainCircuit,
   Box,
   Boxes,
   Cable,
@@ -87,6 +88,10 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/services', label: 'Services', icon: Cog, requiresPermission: 'services:read' },
   // Cross-device mail inventory — domains, mailboxes and aliases (mailcow).
   { to: '/mail', label: 'Mail', icon: MailIcon, requiresPermission: 'mail:read' },
+  // Cross-device LLM gateway inventory — LiteLLM proxy health, deployments, keys
+  // and model groups with per-row Test + Block/Unblock actions. Phase-1 read gate
+  // is devices:read (spec §6); phase 2 switches this to a dedicated llm:read.
+  { to: '/llm', label: 'LLM', icon: BrainCircuit, requiresPermission: 'devices:read' },
   // Firewall rules across devices (filter + NAT kinds) — ShieldHalf reads as a
   // protective barrier and is distinct from the Roles (Shield) entry.
   { to: '/firewall', label: 'Firewall', icon: ShieldHalf, requiresPermission: 'firewall:read' },

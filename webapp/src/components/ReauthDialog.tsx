@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import clsx from 'clsx';
 import { api, ApiError, RevalidateChallenge, setAccessToken } from '../api/client';
-import { toRequestOptions } from '../utils/webauthn';
+import { toAuthenticationResponseJSON, toRequestOptions } from '../utils/webauthn';
 import { DialogShell } from './DialogShell';
 import { bannerDangerCls, btnSecondaryCls } from './styles';
 
@@ -99,7 +99,9 @@ export function ReauthDialog({ contextLabel, onClose, onSuccess }: ReauthDialogP
         setLoading(false);
         return;
       }
-      const res = await api.verifyRevalidateWebauthn({ challengeToken: challenge.challengeToken, response: assertion, nonce });
+      // Convert the native assertion's ArrayBuffers to base64url strings —
+      // JSON.stringify would otherwise mangle them to {} (bug F1).
+      const res = await api.verifyRevalidateWebauthn({ challengeToken: challenge.challengeToken, response: toAuthenticationResponseJSON(assertion as PublicKeyCredential), nonce });
       await complete(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

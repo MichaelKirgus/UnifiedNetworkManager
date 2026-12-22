@@ -8,11 +8,11 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
+import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, Device, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WlanMobileconfigSsid, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
-import { bannerDangerCls, bannerSuccessCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipNeutralCls, chipPrimaryCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls, fieldErrorCls, labelCls, labelStackedCls } from '../components/styles';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipNeutralCls, chipPrimaryCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls, fieldErrorCls, helpCls, labelCls, labelStackedCls } from '../components/styles';
 
 /**
  * Every mutation on this page (NAS clients, user profiles, EAP-TLS client-cert
@@ -271,6 +271,158 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
   );
 }
 
+/**
+ * Credential indicator for one SSID group (metadata only — never a secret
+ * value or id). An ABSENT credentialType reads as 'no credential' (Task 6
+ * Minor #2): eap-tls/open groups carry no credentialType key on the wire.
+ */
+function MobileconfigCredentialNote({ ssid }: { ssid: WlanMobileconfigSsid }) {
+  if (ssid.credentialConfigured) {
+    return (
+      <p className="text-xs text-success-fg">
+        Credential bound{ssid.credentialType ? ` (${ssid.credentialType})` : ''}
+      </p>
+    );
+  }
+  if (ssid.type === 'psk' || ssid.type === 'eap-peap') {
+    // No binding-creation UI exists in the webapp — point at the API instead
+    // of a dead link (Task 7 brief §3).
+    return (
+      <p className="text-xs text-warning-fg">
+        <span className="font-medium">Credential needed</span>
+        {' — '}
+        <span>configure a PSK secret via the API (wlanSsidCredentials binding); this UI has no binding editor.</span>
+      </p>
+    );
+  }
+  return <p className="text-xs text-faint">No credential needed.</p>;
+}
+
+/**
+ * SSID-selection dialog for the Apple .mobileconfig enrollment profile.
+ * Discovery is per-device (GET /wlan/mobileconfig-options?deviceId=), generation
+ * is per-cert (POST /ca/wifi-certs/:serial/mobileconfig). Every group the
+ * options route returns is listed — no disabled-SSID filtering (deferred).
+ */
+function WifiMobileconfigDialog({ row, devices, onClose }: { row: WifiClientCert; devices: Device[]; onClose: () => void }) {
+  // The options route is device-gated (the API 400s without a deviceId), so the
+  // dialog picks the SSID source device — defaulting to the first registered one.
+  const [deviceChoice, setDeviceChoice] = useState<string | null>(null);
+  const deviceId = deviceChoice ?? devices[0]?.id ?? '';
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const optionsQuery = useQuery({
+    queryKey: ['wlanMobileconfigOptions', deviceId],
+    queryFn: () => api.wlanMobileconfigOptions(deviceId),
+    enabled: deviceId !== '',
+  });
+  const ssids = optionsQuery.data?.ssids ?? [];
+
+  function toggleSsid(rawName: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(rawName)) next.delete(rawName);
+      else next.add(rawName);
+      return next;
+    });
+  }
+
+  async function generate() {
+    if (selected.size === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const blob = await api.caWifiMobileconfig(row.serial, Array.from(selected));
+      saveBlob(blob, `${row.cn}-wifi.mobileconfig`);
+      onClose();
+    } catch (err) {
+      // Typed errors (400/404/409, body { error, kind }) arrive as ApiError —
+      // surface the message; never fail silently.
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <DialogShell
+      title={`Enrollment profile — ${row.name}`}
+      subtitle={`${row.cn} · Apple .mobileconfig WiFi enrollment`}
+      icon={<Network className="h-4 w-4" />}
+      onClose={onClose}
+      maxWidth="max-w-lg"
+    >
+      <div className="space-y-3">
+        {devices.length > 0 ? (
+          <label className={labelStackedCls}>
+            SSID source device
+            <select
+              value={deviceId}
+              onChange={(e) => { setDeviceChoice(e.target.value); setSelected(new Set()); setError(null); }}
+              className={fieldCls}
+            >
+              {devices.map((d) => (
+                <option key={d.id} value={d.id}>{d.name}</option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="text-xs text-faint">No devices registered — SSID discovery needs at least one device with a WLAN plugin.</p>
+        )}
+
+        {optionsQuery.isLoading && <p className="text-xs text-faint">Discovering SSID groups…</p>}
+        {optionsQuery.isError && (
+          <div className="text-xs text-danger-fg">{(optionsQuery.error as Error).message}</div>
+        )}
+
+        {ssids.length > 0 && (
+          <ul className="space-y-1.5">
+            {ssids.map((s) => (
+              <li key={s.rawName} className="flex items-start gap-2 rounded border border-border px-2.5 py-2">
+                <input
+                  type="checkbox"
+                  aria-label={`Include SSID ${s.rawName}`}
+                  checked={selected.has(s.rawName)}
+                  onChange={() => toggleSsid(s.rawName)}
+                  disabled={busy}
+                  className="mt-0.5"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-xs font-semibold">{s.rawName}</span>
+                    <span className={chipNeutralCls}>{s.type}</span>
+                    <span className={chipNeutralCls}>{s.encryptionType}</span>
+                    {s.hidden && <span className={chipWarningCls}>hidden</span>}
+                  </div>
+                  <MobileconfigCredentialNote ssid={s} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {deviceId !== '' && ssids.length === 0 && !optionsQuery.isLoading && !optionsQuery.isError && (
+          <p className="text-xs text-faint">No SSID groups discovered for this device.</p>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void generate()}
+          disabled={busy || selected.size === 0 || deviceId === ''}
+          className={`w-full justify-center ${btnPrimaryCls}`}
+        >
+          <Download className={`h-3.5 w-3.5 ${busy ? 'animate-pulse' : ''}`} />
+          {busy ? 'Generating…' : `Confirm${selected.size > 0 ? ` & download (${selected.size})` : ''}`}
+        </button>
+
+        {error && <div className="text-xs text-danger-fg">{error}</div>}
+      </div>
+    </DialogShell>
+  );
+}
+
 /** Days until an ISO date (negative when already past). */
 function daysUntil(iso?: string | null): number | null {
   if (!iso) return null;
@@ -360,6 +512,8 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
 
   // Install dialog target (a full table row, or a minimal one right after enrollment).
   const [installRow, setInstallRow] = useState<WifiClientCert | null>(null);
+  // Mobileconfig enrollment dialog target (an issued row).
+  const [mobileconfigRow, setMobileconfigRow] = useState<WifiClientCert | null>(null);
 
   const statusQuery = useQuery({
     queryKey: ['caStatus'],
@@ -705,7 +859,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
           {
             header: 'Actions',
             key: 'actions',
-            width: 96,
+            width: 128,
             sortable: false,
             filterable: false,
             excludeFromExport: true,
@@ -730,6 +884,9 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
                     <div className="flex gap-1">
                       <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className={btnIconCls}>
                         <Download className="h-4 w-4" />
+                      </button>
+                      <button type="button" aria-label={`Enrollment profile for ${row.name}`} onClick={() => setMobileconfigRow(row)} title="Enrollment profile (.mobileconfig) — generate an Apple WiFi enrollment profile embedding this certificate and the selected SSIDs" className={btnIconCls}>
+                        <Network className="h-4 w-4" />
                       </button>
                       <button type="button" aria-label={`Revoke certificate ${row.name}`} onClick={() => void revokeWifi(row)} title="Revoke this certificate" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg">
                         <ShieldOff className="h-4 w-4" />
@@ -952,6 +1109,15 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
       {/* Install dialog — platform picker + P12 password. */}
       {installRow && <WifiInstallDialog row={installRow} onClose={() => setInstallRow(null)} />}
 
+      {/* Mobileconfig enrollment dialog — SSID picker + profile download. */}
+      {mobileconfigRow && (
+        <WifiMobileconfigDialog
+          row={mobileconfigRow}
+          devices={devicesQuery.data ?? []}
+          onClose={() => setMobileconfigRow(null)}
+        />
+      )}
+
       {/* Enrollment templates manager (metadata CRUD — not plan-gated). */}
       {templatesOpen && canManage && (
         <TemplatesDialog
@@ -1173,23 +1339,102 @@ const CLIENT_KIND_LABEL: Record<string, string> = {
 /**
  * Shared "Client" column for the auth-log and slave-events tables — both are
  * RadiusAuthLogRow, so one definition serves both. Shows the inventory name
- * (from read-time enrichment) with a kind badge and a detail tooltip; an
- * unmatched row renders a faint dash. Badge classes mirror the Result column's
- * chip pattern (muted/secondary tone — identity, not accept/reject).
+ * (from read-time enrichment) with a kind badge and a detail tooltip; the raw
+ * Calling-Station-Id (client MAC) renders beneath as a faint mono line, since
+ * for unknown clients the MAC is the only handle. A row with neither name nor
+ * MAC renders a faint dash. Badge classes mirror the Result column's chip
+ * pattern (muted/secondary tone — identity, not accept/reject).
  */
 const clientColumn: DataTableColumn<RadiusAuthLogRow> = {
   key: 'clientName',
   header: 'Client',
   width: 220,
-  render: (r) => r.clientName ? (
+  render: (r) => (
     <span title={r.clientDetail ?? undefined}>
-      {r.clientName}{' '}
-      <span className={chipNeutralCls}>
-        {CLIENT_KIND_LABEL[r.clientKind ?? ''] ?? r.clientKind ?? ''}
-      </span>
+      {r.clientName && (
+        <>
+          {r.clientName}{' '}
+          <span className={chipNeutralCls}>
+            {CLIENT_KIND_LABEL[r.clientKind ?? ''] ?? r.clientKind ?? ''}
+          </span>
+        </>
+      )}
+      {r.callingStationId && <span className="block font-mono text-xs text-faint">{r.callingStationId}</span>}
+      {!r.clientName && !r.callingStationId && <span className="text-faint">—</span>}
     </span>
-  ) : <span className="text-faint">—</span>,
-  exportValue: (r) => r.clientName ?? '',
+  ),
+  exportValue: (r) => [r.clientName, r.callingStationId].filter(Boolean).join(' / '),
+};
+
+/**
+ * Split a Called-Station-Id into BSSID / SSID parts for the auth-log columns.
+ * AP firmware reports it in whatever shape it likes — "BSSID:SSID" (dash or
+ * colon), Cisco dot notation (0212.3456.789a), bare 12-hex, SSID-only, an IP
+ * or a hostname. Only a LEADING MAC is split (anchored — no bogus mid-string
+ * splits); everything else yields nulls and the NAS column falls back to the
+ * raw value, so nothing a NAS reported is ever hidden. The BSSID comes back
+ * in the reported shape (copy/paste-comparable against the AP config), never
+ * normalized.
+ */
+export function parseCalledStationId(value: string | null | undefined): { bssid: string | null; ssid: string | null } {
+  if (!value) return { bssid: null, ssid: null };
+  const m = value.match(
+    /^(?:([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|([0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}|[0-9a-fA-F]{12}(?=[:.\-\s]|$))/,
+  );
+  if (!m) return { bssid: null, ssid: null };
+  const bssid = m[0];
+  const ssid = value.slice(bssid.length).replace(/^[:-]/, '');
+  return { bssid, ssid: ssid || null };
+}
+
+// BSSID / SSID / NAS-name split of Called-Station-Id — shared by the auth-log
+// and slave-events tables. Unparseable shapes (SSID-only, hostname, IP) show
+// a faint dash in the BSSID/SSID columns; the NAS column then renders the raw
+// Called-Station-Id instead, so unresolved identifiers stay visible.
+const bssidColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'bssid',
+  header: 'BSSID',
+  width: 150,
+  exportValue: (row) => parseCalledStationId(row.calledStationId).bssid ?? '',
+  render: (row) => {
+    const { bssid } = parseCalledStationId(row.calledStationId);
+    return bssid
+      ? <span className="font-mono text-xs text-secondary">{bssid}</span>
+      : <span className="text-faint">—</span>;
+  },
+};
+
+const ssidColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'ssid',
+  header: 'SSID',
+  width: 130,
+  exportValue: (row) => parseCalledStationId(row.calledStationId).ssid ?? '',
+  render: (row) => {
+    const { ssid } = parseCalledStationId(row.calledStationId);
+    return ssid
+      ? <span className="text-secondary">{ssid}</span>
+      : <span className="text-faint">—</span>;
+  },
+};
+
+const nasColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'nasName',
+  header: 'NAS name',
+  width: 160,
+  exportValue: (row) => row.nasName ?? row.calledStationId ?? '',
+  render: (row) =>
+    row.nasName ? (
+      <span className="font-medium">{row.nasName}</span>
+    ) : row.calledStationId ? (
+      <span
+        className="font-mono text-xs text-faint"
+        title="Not mapped to a NAS client — add its BSSID (or name/IP) under RADIUS → NAS clients"
+      >
+        {row.calledStationId}
+      </span>
+    ) : (
+      <span className="text-faint">—</span>
+    ),
 };
 
 /**
@@ -1274,20 +1519,9 @@ function RadiusStatusSection() {
         ),
     },
     clientColumn,
-    {
-      header: 'NAS / client',
-      key: 'calledStationId',
-      width: 240,
-      exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => (
-        <span className="font-mono text-xs text-secondary">
-          {row.calledStationId}
-          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
-          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
-          {!row.calledStationId && !row.callingStationId ? '—' : null}
-        </span>
-      ),
-    },
+    bssidColumn,
+    ssidColumn,
+    nasColumn,
   ];
 
   // Probe chip — ok is the expected steady state (Access-Reject IS healthy).
@@ -1474,20 +1708,9 @@ function RadiusSlavesSection() {
         ),
     },
     clientColumn,
-    {
-      header: 'NAS / client',
-      key: 'calledStationId',
-      width: 240,
-      exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => (
-        <span className="font-mono text-xs text-secondary">
-          {row.calledStationId}
-          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
-          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
-          {!row.calledStationId && !row.callingStationId ? '—' : null}
-        </span>
-      ),
-    },
+    bssidColumn,
+    ssidColumn,
+    nasColumn,
   ];
 
   return (
@@ -1630,6 +1853,7 @@ function RadiusNasClientsSection() {
   const clientColumns: DataTableColumn<RadiusNasClient>[] = [
     { header: 'Name', key: 'name', width: 180, exportValue: (row) => row.name ?? '', render: (row) => <span className="font-medium">{row.name || <span className="text-faint">—</span>}</span> },
     { header: 'IP address', key: 'ip', width: 160, render: (row) => <span className="font-mono text-xs">{row.ip}</span> },
+    { header: 'BSSID', key: 'bssid', width: 150, exportValue: (row) => row.bssid ?? '', render: (row) => row.bssid ? <span className="font-mono text-xs">{row.bssid}</span> : <span className="text-faint">—</span> },
     {
       header: 'Shared secret',
       key: 'secretLabel',
@@ -1822,6 +2046,7 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
   const isReadOnly = mode === 'readonly';
   const [name, setName] = useState(initial?.name ?? '');
   const [ip, setIp] = useState(initial?.ip ?? '');
+  const [bssid, setBssid] = useState(initial?.bssid ?? '');
   const [secretId, setSecretId] = useState(initial?.secretId ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1833,8 +2058,8 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
     setBusy(true);
     setError(null);
     const input: Record<string, unknown> = initial
-      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), secretId: secretId || null }
-      : { name: name.trim() || null, ip: ip.trim(), secretId: secretId || null };
+      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null }
+      : { name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null };
     const attempt = async () => {
       const planId = await createAndExecuteSystemPlan(initial ? 'radius.nas-client.update' : 'radius.nas-client.create', input, mode);
       if (isPlanMode) {
@@ -1912,6 +2137,14 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         <label className={labelStackedCls}>
           Name (optional)
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-ap-01" className={fieldCls} />
+        </label>
+        <label className={labelStackedCls}>
+          BSSID / radio MAC (optional)
+          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="02-12-34-56-78-9A" className={`${fieldCls} font-mono`} />
+          <span className={helpCls}>
+            The access point's wireless MAC. Shows the NAS name in the auth log and reject notifications when the AP identifies itself as
+            BSSID:SSID (e.g. "02-12-34-56-78-9A:SampleNET") instead of its IP address.
+          </span>
         </label>
         <label className={labelStackedCls}>
           Shared secret *
@@ -2632,6 +2865,13 @@ export function CaSection() {
   const [serverCertResult, setServerCertResult] = useState<
     (RadiusServerCertSummary & { ok: boolean }) | null
   >(null);
+  // Identity customization (CN + extra SANs) — prefilled from the currently
+  // rendered cert; empty fields = library defaults (unm-radius + localhost).
+  // The touched flag stops the prefill from clobbering user edits on status
+  // refetches.
+  const [serverCertCn, setServerCertCn] = useState('');
+  const [serverCertSans, setServerCertSans] = useState('');
+  const [serverCertIdentityTouched, setServerCertIdentityTouched] = useState(false);
   const pollDeadlineRef = useRef(0);
   /** When the current status watch started. GET /ca/import-status data with an
    *  older dataUpdatedAt predates the import POST and can still hold the
@@ -2786,6 +3026,18 @@ export function CaSection() {
     }
   }
 
+  // Prefill the identity fields from the rendered server cert (CN from the
+  // subject DN; extra SANs = everything beyond CN and localhost). Only while
+  // untouched, so a status refetch after issuing cannot clobber edits.
+  useEffect(() => {
+    if (serverCertIdentityTouched) return;
+    const d = serverCertQuery.data;
+    if (!d || !d.present || d.parseError) return;
+    const cn = /(?:^|,)\s*CN=([^,]+)/i.exec(d.subject ?? '')?.[1]?.trim() ?? '';
+    setServerCertCn(cn);
+    setServerCertSans((d.sanDns ?? []).filter((s: string) => s !== cn && s !== 'localhost').join(', '));
+  }, [serverCertQuery.data, serverCertIdentityTouched]);
+
   /** Issue/re-issue the RADIUS server certificate from UNM's CA. Additive and
    *  fail-safe (the route writes nothing on CA error — a broken CA can never
    *  take RADIUS auth down); on success the status query refetches so the card
@@ -2797,7 +3049,14 @@ export function CaSection() {
     setServerCertError(null);
     setServerCertResult(null);
     try {
-      const res = await api.caRadiusServerCertIssue();
+      // Empty fields = no override → no body → API/library defaults apply.
+      const cn = serverCertCn.trim();
+      const sans = serverCertSans.split(',').map((s: string) => s.trim()).filter(Boolean);
+      const body =
+        cn !== '' || sans.length > 0
+          ? { ...(cn !== '' ? { cn } : {}), ...(sans.length > 0 ? { sans } : {}) }
+          : undefined;
+      const res = await api.caRadiusServerCertIssue(body);
       setServerCertResult(res);
       void serverCertQuery.refetch();
     } catch (err) {
@@ -3163,59 +3422,101 @@ export function CaSection() {
         <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
           <div>
             <div className="text-xs font-semibold text-secondary">RADIUS server TLS identity</div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className={helpCls}>
               The certificate FreeRADIUS presents to EAP-TLS clients. Clients trust it only when it chains to the root they imported — the self-signed fallback (or a certificate from a previous CA generation) is rejected out of the box. Issuing is additive and fail-safe: on any CA error nothing is written and radius keeps its current certificate.
             </p>
           </div>
 
           {canRead && serverCertQuery.isLoading && (
-            <div className="text-[11px] text-muted-foreground">Loading server identity…</div>
+            <div className="text-xs text-muted-foreground">Loading server identity…</div>
           )}
           {canRead && serverCertQuery.data && (serverCertQuery.data.selfSigned || !serverCertQuery.data.present) && (
-            <div className="rounded border border-warning-border bg-warning/10 px-3 py-2 text-[11px] text-warning-fg">
+            <div className={bannerWarningCls}>
               Serving the self-signed fallback — clients that imported the UNM root will not trust it until a CA-issued certificate is rendered.
             </div>
           )}
           {canRead && serverCertQuery.data && serverCertQuery.data.present && !serverCertQuery.data.selfSigned && !serverCertQuery.data.parseError && (
-            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+            <div className={bannerSuccessCls}>
               CA-issued — issuer <span className="font-mono">{serverCertQuery.data.issuer}</span> · serial{' '}
               <span className="font-mono">{serverCertQuery.data.serial}</span> · valid to{' '}
               {formatDateTime(serverCertQuery.data.notAfter)}
             </div>
           )}
           {canRead && serverCertQuery.data?.parseError && (
-            <div className="rounded border border-warning-border bg-warning/10 px-3 py-2 text-[11px] text-warning-fg">
+            <div className={bannerWarningCls}>
               The rendered server certificate could not be parsed — check the API logs; issuing below replaces it.
             </div>
           )}
 
           {canManage && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isReadOnly || serverCertBusy}
-                onClick={() => void doIssueServerCert()}
-                className={btnPrimaryCls}
-              >
-                {serverCertBusy ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                )}
-                {serverCertBusy
-                  ? 'Issuing…'
-                  : serverCertQuery.data && serverCertQuery.data.present && !serverCertQuery.data.selfSigned
-                    ? 'Re-issue from UNM CA'
-                    : 'Issue from UNM CA'}
-              </button>
-              <span className="text-[10px] text-muted-foreground">
-                FreeRADIUS adopts the new certificate with a full restart (briefly interrupting EAP-TLS auth).
-              </span>
-            </div>
+            <>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="server-cert-cn">
+                    Display name (CN)
+                  </label>
+                  <input
+                    id="server-cert-cn"
+                    className={fieldCls}
+                    value={serverCertCn}
+                    onChange={(e) => {
+                      setServerCertCn(e.target.value);
+                      setServerCertIdentityTouched(true);
+                    }}
+                    placeholder="unm-radius"
+                    spellCheck={false}
+                  />
+                  <p className={helpCls}>
+                    Subject CN of the server certificate — what clients that name-match see. Always added to the SANs.
+                  </p>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="server-cert-sans">
+                    Extra SANs
+                  </label>
+                  <input
+                    id="server-cert-sans"
+                    className={fieldCls}
+                    value={serverCertSans}
+                    onChange={(e) => {
+                      setServerCertSans(e.target.value);
+                      setServerCertIdentityTouched(true);
+                    }}
+                    placeholder="radius.lan, radius-01.lan"
+                    spellCheck={false}
+                  />
+                  <p className={helpCls}>
+                    Comma-separated dNSNames added alongside the CN and localhost. Leave both fields empty for defaults.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isReadOnly || serverCertBusy}
+                  onClick={() => void doIssueServerCert()}
+                  className={btnPrimaryCls}
+                >
+                  {serverCertBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  )}
+                  {serverCertBusy
+                    ? 'Issuing…'
+                    : serverCertQuery.data && serverCertQuery.data.present && !serverCertQuery.data.selfSigned
+                      ? 'Re-issue from UNM CA'
+                      : 'Issue from UNM CA'}
+                </button>
+                <span className="text-xs text-muted-foreground">
+                  FreeRADIUS adopts the new certificate with a full restart (briefly interrupting EAP-TLS auth).
+                </span>
+              </div>
+            </>
           )}
 
           {serverCertResult && (
-            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+            <div className={bannerSuccessCls}>
               Server certificate issued — serial <span className="font-mono">{serverCertResult.serial}</span>, issuer{' '}
               <span className="font-mono">{serverCertResult.issuer}</span>, valid to{' '}
               {formatDateTime(serverCertResult.notAfter)}.
@@ -3223,7 +3524,7 @@ export function CaSection() {
             </div>
           )}
           {serverCertError && (
-            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-[11px] text-danger-fg">
+            <div className={bannerDangerCls}>
               {serverCertError}
             </div>
           )}

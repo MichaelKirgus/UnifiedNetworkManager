@@ -113,6 +113,9 @@ export interface AuthFlow {
   flow: string;
   /** True when the active provider supports passkey (WebAuthn) step-2. */
   supportsPasskey?: boolean;
+  /** True when the `passkeyLoginEnabled` setting makes passkey the PRIMARY
+   *  sign-in method: usernameless assertion first, password form as fallback. */
+  passkeyLogin?: boolean;
   /** Instance display name (global `instanceName` setting) for the window title. */
   instanceName?: string;
 }
@@ -2446,6 +2449,10 @@ export interface PostgresTableStat {
   longRunningTransactions: LongRunningTransaction[];
   /** Tables with highest dead tuple percentage (bloat candidates). */
   tableBloat: TableBloatStat[];
+  /** Second-pool (tier-2 telemetry) snapshot — absent in single-instance mode.
+   *  Mirrors the optional `telemetry` field that api/src/workers/stats.ts attaches
+   *  to the system-status payload when DATABASE_URL_TELEMETRY is set. */
+  telemetry?: PostgresStats;
 }
 
 /** Full system status payload (GET /system/status). */
@@ -2623,6 +2630,207 @@ export interface WifiOverview {
   ssids: WifiSsidGroup[];
   bands: WifiBandView[];
   neighbors: WifiNeighborRef[];
+}
+
+// --- WLAN (canonical wlan_* mirror — Managed WLAN tab, phase 0) ------------
+// Rows of the canonical wlan_* tables, mirrored from device controllers by the
+// read-only import service (POST /wlan/import). Phase 0 is read-only against
+// devices — device-side changes go through the plan/config workflow.
+
+/** One logical WLAN network (SSID profile) row from GET /wlan/overview. */
+export interface WlanSsidRecord {
+  id: string;
+  deviceId: string;
+  /** Vendor-stable id: `wlan:<plugin>:<objectType>:<vendorName>` (spec §5). */
+  vendorSsidId: string;
+  name: string;
+  enabled: boolean;
+  hidden?: string | null;
+  /** Bands the SSID is enabled on (e.g. 2.4 / 5 / 6). */
+  bands?: string[];
+  vlanMode?: string | null;
+  vlanId?: number | null;
+  tunnelMode?: string | null;
+  security?: string | null;
+  wpaVersions?: string[];
+  /** RADIUS profile name; null = none. */
+  radiusProfile?: string | null;
+  clientIsolation?: boolean | null;
+  maxClients?: number | null;
+  /** RSSI threshold; null = not configured. */
+  minRssi?: number | null;
+  disassocRssi?: number | null;
+  timeframe?: string | null;
+  /** Name as it appears in the vendor config (pre-normalization). */
+  rawName?: string | null;
+  /** Unmapped vendor columns; passphrase-like values never land here. */
+  vendorExt?: Record<string, string>;
+  /** Epoch ms — when an import last wrote this row. */
+  importedAt?: number;
+  /** Epoch ms — last change to this row. */
+  updatedAt?: number;
+}
+
+/** One physical WLAN parameter set (radio profile) row from GET /wlan/overview. */
+export interface WlanRadioProfileRecord {
+  id: string;
+  deviceId: string;
+  name: string;
+  country?: string | null;
+  channelProfile?: string | null;
+  mgmtVlanId?: number | null;
+  clientSteering?: string | null;
+  txPower?: string | null;
+  bandsEnabled?: string[];
+  rawName?: string | null;
+  vendorExt?: Record<string, string>;
+  /** Epoch ms — when an import last wrote this row. */
+  importedAt?: number;
+}
+
+/** One AP (or site default) → WLAN profile binding row from GET /wlan/overview. */
+export interface WlanAssignmentRecord {
+  id: string;
+  deviceId: string;
+  /** 'ap' = one Accesspoints row; 'default' = site-wide default. */
+  targetType: 'ap' | 'default';
+  /** AP MAC address, or the assignment-group name for 'default' rows. */
+  targetRef: string;
+  targetLabel?: string | null;
+  profileName: string;
+  /** Ordered logical-network vendorSsidIds referenced by the WLAN profile. */
+  ssidRefs?: string[];
+  radioProfileName?: string | null;
+  apActive?: boolean | null;
+  importedAt?: number;
+}
+
+/** One append-only drift event row from GET /wlan/drift (newest first). */
+export interface WlanDriftEvent {
+  id: string;
+  /** Epoch ms — when the drift was detected. */
+  tsMs: number;
+  deviceId: string;
+  /** wlan_imports row the drift was computed against. */
+  importId: string;
+  kind: 'added' | 'removed' | 'changed';
+  /** 'ssid' | 'radioProfile' | 'assignment'. */
+  objectType: string;
+  objectName: string;
+  /** For kind 'changed': the field that differs and its before/after values. */
+  field?: string | null;
+  before?: string | null;
+  after?: string | null;
+}
+
+/** Per-family row counts of one import; null on failed imports. */
+export interface WlanImportCounts {
+  ssids: number;
+  radioProfiles: number;
+  assignments: number;
+}
+
+/** One wlan_imports row as surfaced by GET /wlan/imports + WlanOverview.lastImport. */
+export interface WlanImportRow {
+  id: string;
+  /** Epoch ms — when the import ran. */
+  importedAt: number;
+  importedBy?: string | null;
+  status: 'ok' | 'failed';
+  counts?: WlanImportCounts | null;
+  /** Drift total vs. the previous import; null when the row has no drift. */
+  driftTotal?: number | null;
+  /** Sanitized failure text (class/ids only); null on success. */
+  error?: string | null;
+}
+
+/** Drift counts between two consecutive snapshots (WlanOverview.driftSummary). */
+export interface WlanDriftCounts {
+  added: number;
+  removed: number;
+  changed: number;
+  total: number;
+}
+
+/**
+ * Drift between two consecutive snapshots — the ARRAY shape stored in
+ * wlan_imports.drift (added[]/removed[]/changed[] + total), NOT the
+ * count-shaped WlanDriftSummary of the schema's TS type (Task 5 ruling).
+ */
+export interface WlanDriftDiff {
+  added: Array<{ id: string; name: string }>;
+  removed: Array<{ id: string; name: string }>;
+  changed: Array<{
+    objectType: string;
+    objectName: string;
+    field: string;
+    before: string | null;
+    after: string | null;
+  }>;
+  total: number;
+}
+
+/** Response of POST /wlan/import — the import service's summary (ids/counts only). */
+export interface WlanImportSummary {
+  importId: string;
+  status: 'ok' | 'failed';
+  counts: WlanImportCounts | null;
+  /** Drift vs. the previous successful import (ARRAY shape); null on failed imports. */
+  drift: WlanDriftDiff | null;
+  capturedAt: string | null;
+  /** Sanitized failure text (class/ids only); null on success. */
+  error: string | null;
+}
+
+/** Response of GET /wlan/overview — canonical rows + last import + drift summary. */
+export interface WlanOverview {
+  ssids: WlanSsidRecord[];
+  radioProfiles: WlanRadioProfileRecord[];
+  assignments: WlanAssignmentRecord[];
+  /** Latest import row (any status); null when the device has no imports. */
+  lastImport?: WlanImportRow | null;
+  /** Drift counts vs. the previous import (latest successful import); null when none. */
+  driftSummary?: WlanDriftCounts | null;
+}
+
+/**
+ * One broadcast SSID group from GET /wlan/mobileconfig-options — SSID discovery
+ * for the .mobileconfig generator. Metadata only: secret values and secret
+ * references NEVER appear here (ruling C4).
+ */
+export interface WlanMobileconfigSsid {
+  /** Broadcast SSID (exact case) — the selection key sent to
+   * POST /ca/wifi-certs/{serial}/mobileconfig. */
+  rawName: string;
+  /** Detected network type (psk wins over a vestigial RADIUS entry; a RADIUS
+   * profile means EAP — UNM's own → eap-tls, else eap-peap). */
+  type: 'eap-tls' | 'eap-peap' | 'psk' | 'open';
+  /** Union of the member networks' WPA versions (WPA3 → WPA3, else WPA2, else None). */
+  encryptionType: 'None' | 'WPA2' | 'WPA3' | 'Any';
+  /** True when any member network is broadcast hidden. */
+  hidden: boolean;
+  /** Stored RADIUS profile value, mirrored faithfully (may be vestigial on psk rows). */
+  radiusProfile: string | null;
+  /** Logical network names sharing this broadcast SSID. */
+  memberLogicalNetworks: string[];
+  /** True when a credential binding exists AND the group needs one (psk/eap-peap).
+   * Always false for eap-tls/open — a stray binding never surfaces (ruling C8). */
+  credentialConfigured: boolean;
+  /**
+   * Kind of the bound credential ('psk' | 'peap'). OPTIONAL on the wire: the
+   * key is OMITTED for eap-tls/open groups and for unbound SSIDs — treat
+   * 'absent' as 'no credential' (Task 6 carry-item, Minor #2). Never the
+   * secret value itself (ruling C4).
+   */
+  credentialType?: 'psk' | 'peap';
+}
+
+/** Response of GET /wlan/mobileconfig-options — SSID groups + credential metadata. */
+export interface WlanMobileconfigOptions {
+  ssids: WlanMobileconfigSsid[];
+  /** Always [] at discovery — RADIUS trust anchors resolve server-side at
+   * generation time, so this route never hard-fails on trust (ruling C3). */
+  trustedServerNames: string[];
 }
 
 // --- Storage (cross-device filesystems + physical disks) -------------------
@@ -3425,6 +3633,10 @@ export interface RadiusNasClient {
   id: string;
   name?: string | null;
   ip: string;
+  /** Optional radio BSSID (e.g. "02-12-34-56-78-9A") — resolves the NAS name
+   *  in the auth log / notifications when the AP reports BSSID:SSID instead
+   *  of its IP as Called-Station-Id. */
+  bssid?: string | null;
   /** Reference to secrets.id holding the shared secret; null = not configured. */
   secretId?: string | null;
   /** Display label of the referenced secret (metadata only). */
@@ -4086,6 +4298,9 @@ export interface InputSchemaProperty {
   min?: number;
   max?: number;
   enum?: (string | number)[];
+  /** Marker for inputs whose options come from a live endpoint instead of
+   * `enum` (e.g. 'fileRepoProviders' → GET /files/providers). */
+  dynamicOptions?: 'fileRepoProviders';
   items?: InputSchemaProperty;
   properties?: Record<string, InputSchemaProperty>;
 }
@@ -4826,6 +5041,8 @@ export interface AutomationInternalAction {
   preset?: BackupPresetValue;
   sections?: string[];
   destination?: 'local' | 'repo';
+  /** backup + destination 'repo': file-repo instance id — REQUIRED by the API for repo backups. */
+  providerId?: string;
   targetId?: string;
 }
 
@@ -5238,6 +5455,15 @@ export const api = {
     apiFetch<WebauthnAssertionOptions>(`/auth/webauthn/assertion-options?challengeToken=${encodeURIComponent(challengeToken)}`),
   verifyWebauthn: (body: { challengeToken: string; response: unknown; nonce: string }) =>
     apiFetch<VerifyResponse>('/auth/webauthn/verify', { method: 'POST', body: JSON.stringify(body) }),
+  // Usernameless passkey PRIMARY login (passkeyLoginEnabled setting): fetch
+  // discovery options, then verify the assertion. Verify resolves the session
+  // shape OR the 2FA arm ({ challengeToken, twoFactorRequired }) when the
+  // user's credential policy requires TOTP — discriminate with
+  // `'twoFactorRequired' in res`.
+  passkeyLoginOptions: () =>
+    apiFetch<{ options: Record<string, unknown>; nonce: string }>('/auth/passkey/login/options', { method: 'POST' }),
+  passkeyLoginVerify: (body: { response: Record<string, unknown>; nonce: string }) =>
+    apiFetch<VerifyResponse | LoginResponse>('/auth/passkey/login/verify', { method: 'POST', body: JSON.stringify(body) }),
   /** The caller's own profile (no users:read needed). */
   me: () => apiFetch<User & { effectivePermissions: string[]; deviceAccessUnrestricted?: boolean; instanceName?: string; /** Rows-per-page choices for server-paginated tables (global `tablePageSizeOptions` setting). */ tablePageSizeOptions?: number[] }>('/auth/me'),
   /** Server-computed session expiry + warning lead time (top-bar countdown chip). */
@@ -5742,6 +5968,29 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<WifiOverview>(`/wifi${suffix}`);
   },
+  /** Per-device WLAN configuration mirror (Managed WLAN tab; needs wifi:read). */
+  wlanOverview: (params: { deviceId: string }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    return apiFetch<WlanOverview>(`/wlan/overview?${qs.toString()}`);
+  },
+  /** WLAN import history for one device, newest first (needs wifi:read). */
+  wlanImports: (params: { deviceId: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    return apiFetch<WlanImportRow[]>(`/wlan/imports?${qs.toString()}`);
+  },
+  /** WLAN drift events for one device, newest first (needs wifi:read). */
+  wlanDrift: (params: { deviceId: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    return apiFetch<WlanDriftEvent[]>(`/wlan/drift?${qs.toString()}`);
+  },
+  /** Trigger a read-only WLAN config import from the device's controller (needs wifi:write). */
+  wlanImport: (body: { deviceId: string }) =>
+    apiFetch<WlanImportSummary>('/wlan/import', { method: 'POST', body: JSON.stringify(body) }),
   storage: (params?: { deviceId?: string; siteId?: string }) => {
     const qs = new URLSearchParams();
     if (params?.deviceId) qs.set('deviceId', params.deviceId);
@@ -6671,10 +6920,13 @@ export const api = {
    *  from UNM's CA, replacing the container's self-signed server.crt, and write
    *  the restart marker so FreeRADIUS adopts it (full restart). ADDITIVE and
    *  fail-safe: on any CA error nothing is written and radius keeps its current
-   *  certificate — a broken CA can never take RADIUS auth down. */
-  caRadiusServerCertIssue: () =>
+   *  certificate — a broken CA can never take RADIUS auth down. Optional body
+   *  customizes the identity: cn (subject CN, default unm-radius) and sans
+   *  (extra dNSNames beyond CN + localhost). */
+  caRadiusServerCertIssue: (body?: { cn?: string; sans?: string[] }) =>
     apiFetch<RadiusServerCertSummary & { ok: boolean }>('/ca/radius-server-cert', {
       method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
     }),
   // --- RADIUS NAS clients (unm-radius sidecar) -------------------------------
   // NOTE: there are deliberately NO direct mutation methods for NAS clients or
@@ -6718,6 +6970,34 @@ export const api = {
     const token = getToken();
     const res = await fetch(`${BASE}/ca/wifi-certs/${encodeURIComponent(serial)}/download`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `API error ${res.status}`;
+      try { const b = await res.json(); if (b?.error) message = b.error; } catch { /* keep generic */ }
+      throw new ApiError(message, res.status);
+    }
+    return res.blob();
+  },
+  /** SSID discovery for the .mobileconfig generator (metadata only — never
+   * secrets). deviceId is an access gate (the API 400s without it); the param
+   * is optional here so callers can omit it and surface the typed error. */
+  wlanMobileconfigOptions: (deviceId?: string) =>
+    apiFetch<WlanMobileconfigOptions>(`/wlan/mobileconfig-options${deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : ''}`),
+
+  /** Generate an Apple .mobileconfig enrollment profile for one WiFi client
+   * cert. Body carries ONLY the selected broadcast SSID rawNames (from
+   * GET /wlan/mobileconfig-options) — secrets resolve server-side from the
+   * wlanSsidCredentials bindings and are never accepted here. Typed assembler
+   * errors → 400/404/409 with { error, kind }; never a half-profile. */
+  caWifiMobileconfig: async (serial: string, ssids: string[]): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(`${BASE}/ca/wifi-certs/${encodeURIComponent(serial)}/mobileconfig`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ ssids }),
     });
     if (!res.ok) {
       let message = `API error ${res.status}`;

@@ -1,5 +1,6 @@
 import { pgTable, text, boolean, integer, bigint, doublePrecision, jsonb, timestamp, inet, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import type { WlanDriftDiff } from '../wlan/types';
 
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
@@ -294,6 +295,12 @@ export const radiusNasClients = pgTable(
     // A NAS has one address — unique inline constraint (matches the raw DDL's
     // `ip TEXT NOT NULL UNIQUE`, so drizzle-kit push never sees a drift).
     ip: text('ip').notNull().unique(),
+    // Optional radio BSSID (e.g. "02-12-34-56-78-9A"). APs that report
+    // Called-Station-Id as BSSID:SSID instead of their address can't be
+    // matched by ip/name — the auth-log/notification enrichment resolves the
+    // NAS name through this field (normalizeClientMac on both sides). Never
+    // feeds clients.conf (the allowlist stays IP-keyed).
+    bssid: text('bssid'),
     // Reference to secrets.id holding the shared secret. NULL = not configured
     // yet (the renderer skips such rows). Validated at write time (404 if the
     // referenced secret does not exist), like device_plugins.secretId.
@@ -3009,7 +3016,7 @@ export const webauthnCredentials = pgTable(
     publicKey: text('publicKey').notNull(),
     // Signature counter (clamped to 64-bit by WebAuthn); replay protection.
     counter: bigint('counter', { mode: 'number' }).notNull().default(0),
-    // User-assigned label, e.g. "Michael's MacBook" — display only.
+    // User-assigned label, e.g. "Martin's MacBook" — display only.
     label: text('label'),
     // JSON string array of transports (e.g. ["platform","hybrid"]).
     transports: text('transports'),
@@ -3804,6 +3811,214 @@ export const automationState = pgTable(
         name: 'automation_state_pkey',
         columns: [table.automationId, table.triggerId, table.stateKey],
       }),
+    };
+  }
+);
+
+// ── WLAN SSID surface (phase 0) ───────────────────────────────────────────────
+// Canonical WLAN configuration imported from LANCOM WLC controllers, shown
+// read-only in the UI. wlan_imports keeps the full canonical snapshot of every
+// import — that snapshot is the drift baseline; wlan_drift_events is the
+// append-only per-field diff log. Plain text ids, no FKs (house style — see
+// diagnosticRuns).
+
+export const wlanSsids = pgTable(
+  'wlan_ssids',
+  {
+    id: text('id').primaryKey(),
+    // Device the WLAN config was imported from — plain text, no FK.
+    deviceId: text('deviceId').notNull(),
+    // Vendor-stable id: wlan:lancom-lcos:logical-network:<name>.
+    vendorSsidId: text('vendorSsidId').notNull(),
+    name: text('name').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    hidden: text('hidden'),
+    bands: jsonb('bands').$type<string[]>(),
+    vlanMode: text('vlanMode'),
+    vlanId: integer('vlanId'),
+    tunnelMode: text('tunnelMode'),
+    security: text('security'),
+    wpaVersions: jsonb('wpaVersions').$type<string[]>(),
+    // RADIUS profile name; NULL = none.
+    radiusProfile: text('radiusProfile'),
+    clientIsolation: boolean('clientIsolation'),
+    maxClients: integer('maxClients'),
+    // RSSI thresholds; NULL = not configured.
+    minRssi: integer('minRssi'),
+    disassocRssi: integer('disassocRssi'),
+    timeframe: text('timeframe'),
+    // Name as it appears in the vendor config (pre-normalization).
+    rawName: text('rawName'),
+    // Unmapped vendor columns; passphrase-like values are stripped before
+    // storage and never land here.
+    vendorExt: jsonb('vendorExt').$type<Record<string, string>>(),
+    // Epoch ms — when an import last wrote this row.
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+    // Epoch ms — last change to this row.
+    updatedAt: bigint('updatedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      // Per-device WLAN views.
+      idxWlanSsidsDevice: index('idx_wlan_ssids_device').on(table.deviceId),
+      // One row per (device, vendor SSID).
+      uqWlanSsidsDeviceVendorSsid: uniqueIndex('uq_wlan_ssids_device_vendor_ssid').on(
+        table.deviceId,
+        table.vendorSsidId,
+      ),
+    };
+  }
+);
+
+// SSID→secret credential binding (plan 2026-12-18-wifi-mobileconfig, Task 4):
+// which secrets-provider secret backs each SSID. The secret itself lives ONLY
+// in the plugin secrets system (POST /secrets) — this table stores the binding
+// and nothing decryptable. Mirrors radius_nas_clients.secretId: validated at
+// write time (404 if the referenced secret does not exist), decrypted only at
+// use time. ssidKey references wlanSsids.rawName (the broadcast SSID,
+// case-sensitive). Plain text ids, no FKs (house style).
+export const wlanSsidCredentials = pgTable(
+  'wlan_ssid_credentials',
+  {
+    id: text('id').primaryKey(),
+    // The SSID rawName this binding applies to (wlanSsids.rawName).
+    ssidKey: text('ssidKey').notNull(),
+    // Reference to secrets.id (validated at write time; decrypted only at use).
+    secretId: text('secretId').notNull(),
+    // 'psk' | 'peap' — resolved to a secret type at assembly time (Task 5).
+    credentialType: text('credentialType').notNull(),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // One binding per SSID — the PUT upsert's conflict target.
+      uqWlanSsidCredentialsSsid: uniqueIndex('uq_wlan_ssid_credentials_ssid').on(table.ssidKey),
+    };
+  }
+);
+
+export const wlanRadioProfiles = pgTable(
+  'wlan_radio_profiles',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    name: text('name').notNull(),
+    country: text('country'),
+    channelProfile: text('channelProfile'),
+    mgmtVlanId: integer('mgmtVlanId'),
+    clientSteering: text('clientSteering'),
+    txPower: text('txPower'),
+    bandsEnabled: jsonb('bandsEnabled').$type<string[]>(),
+    rawName: text('rawName'),
+    vendorExt: jsonb('vendorExt').$type<Record<string, string>>(),
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      idxWlanRadioProfilesDevice: index('idx_wlan_radio_profiles_device').on(table.deviceId),
+      // One row per (device, profile name).
+      uqWlanRadioProfilesDeviceName: uniqueIndex('uq_wlan_radio_profiles_device_name').on(
+        table.deviceId,
+        table.name,
+      ),
+    };
+  }
+);
+
+export const wlanAssignments = pgTable(
+  'wlan_assignments',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    // 'ap' | 'default'.
+    targetType: text('targetType').notNull(),
+    // AP MAC address, or 'default' when targetType is 'default'.
+    targetRef: text('targetRef').notNull(),
+    targetLabel: text('targetLabel'),
+    profileName: text('profileName').notNull(),
+    ssidRefs: jsonb('ssidRefs').$type<string[]>(),
+    radioProfileName: text('radioProfileName'),
+    apActive: boolean('apActive'),
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      idxWlanAssignmentsDevice: index('idx_wlan_assignments_device').on(table.deviceId),
+      // One row per (device, target).
+      uqWlanAssignmentsDeviceTargetTypeRef: uniqueIndex(
+        'uq_wlan_assignments_device_target_type_ref',
+      ).on(table.deviceId, table.targetType, table.targetRef),
+    };
+  }
+);
+
+// wlan_imports.drift stores the WlanDriftDiff shape (added[]/removed[]/
+// changed[] object arrays + total) from ../wlan/types — the drift engine's
+// output, stored as-is. (Task 5 brief ruling; the former count-shaped
+// WlanDriftSummary alias was a mislabel — corrected in the final review.)
+
+export const wlanImports = pgTable(
+  'wlan_imports',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    // Epoch ms — when the import ran.
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+    // Who triggered the import.
+    importedBy: text('importedBy'),
+    // 'ok' | 'failed'.
+    status: text('status').notNull(),
+    counts: jsonb('counts').$type<Record<string, unknown>>(),
+    // Full canonical payload of this import — the drift baseline that
+    // consecutive snapshots are compared against.
+    snapshot: jsonb('snapshot').$type<Record<string, unknown>>(),
+    // Drift vs. the previous snapshot: WlanDriftDiff — added[]/removed[]
+    // (object identities), changed[] (field-level), total. First import
+    // (no baseline) lists everything under added.
+    drift: jsonb('drift').$type<WlanDriftDiff>(),
+    // Error message for status 'failed'; NULL otherwise.
+    error: text('error'),
+  },
+  (table) => {
+    return {
+      // Per-device import history, newest first.
+      idxWlanImportsDeviceImportedAt: index('idx_wlan_imports_device_imported_at').on(
+        table.deviceId,
+        table.importedAt.desc(),
+      ),
+    };
+  }
+);
+
+// Append-only drift log — a row is written once per detected change (added or
+// removed object, or changed field) and never updated.
+export const wlanDriftEvents = pgTable(
+  'wlan_drift_events',
+  {
+    id: text('id').primaryKey(),
+    // Epoch ms — when the drift was detected.
+    tsMs: bigint('tsMs', { mode: 'number' }).notNull(),
+    deviceId: text('deviceId').notNull(),
+    // wlan_imports row the drift was computed against — plain text, no FK.
+    importId: text('importId').notNull(),
+    // 'added' | 'removed' | 'changed'.
+    kind: text('kind').notNull(),
+    // 'ssid' | 'radioProfile' | 'assignment'.
+    objectType: text('objectType').notNull(),
+    objectName: text('objectName').notNull(),
+    // For kind 'changed': the field that differs and its before/after values.
+    field: text('field'),
+    before: text('before'),
+    after: text('after'),
+  },
+  (table) => {
+    return {
+      // Per-device drift timeline, newest first.
+      idxWlanDriftEventsDeviceTsMs: index('idx_wlan_drift_events_device_ts_ms').on(
+        table.deviceId,
+        table.tsMs.desc(),
+      ),
     };
   }
 );

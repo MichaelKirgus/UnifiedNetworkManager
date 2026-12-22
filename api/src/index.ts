@@ -22,6 +22,7 @@ import { internalRouter } from './routes/internal';
 import plansRouter from './routes/plans';
 import automationsRouter from './routes/automations';
 import networksRouter from './routes/networks';
+import wlanRouter from './routes/wlan';
 import flowsRouter from './routes/flows';
 import applicationsRouter from './routes/applications';
 import geoipRouter from './routes/geoip';
@@ -342,6 +343,10 @@ async function main(): Promise<void> {
   api.use(tokensRouter);
   // Cross-device inventory views (/networks, /hosts) — self-defining paths.
   api.use(networksRouter);
+  // WLAN configuration mirror (Managed WLAN tab): per-device reads of the
+  // canonical wlan_* tables + the read-only import trigger. Gated on
+  // wifi:read (reads) / wifi:write (import); no 2FA in phase 0.
+  api.use(wlanRouter);
   // Traffic visibility (Flows page): top talkers, internet egress, device
   // pairs, timeseries + collector stats. All aggregate-table reads only.
   api.use(flowsRouter);

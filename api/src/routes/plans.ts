@@ -601,6 +601,16 @@ async function requirePluginActionPermission(req: Request, res: Response, plugin
   return false;
 }
 
+/** Domain gate helper — an LLM gateway plan needs llm:write on top of configs:apply + 2FA. */
+export function requireLlmWrite(req: Request, res: Response): boolean {
+  const perms = req.user?.permissions ?? [];
+  if (!perms.includes('llm:write')) {
+    res.status(403).json({ error: 'Missing required permission: llm:write' });
+    return false;
+  }
+  return true;
+}
+
 // POST /plans — plan an intent across devices via the plugin's /plan endpoint,
 // fulfil its provisionRequests (secrets are created NOW), persist everything.
 // Authoring is open to any `configs:apply` holder (incl. long-lived API tokens
@@ -631,6 +641,10 @@ router.post(
     }
     // Firewall plans need firewall:write on top of configs:apply (authoring).
     if (intentActionId.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
+      return;
+    }
+    // LLM gateway plans need llm:write on top of configs:apply (authoring).
+    if (intentActionId.startsWith('llm.') && !requireLlmWrite(req, res)) {
       return;
     }
     // Plugin actions gate on the permission they declare in their /discover
@@ -1348,6 +1362,11 @@ router.post(
     // Firewall plans re-check firewall:write at execution time (authoring can
     // be done ahead of time, the mutation itself must still pass the gate).
     if (plan.intentActionId?.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
+      return;
+    }
+    // LLM gateway plans re-check llm:write at execution time (authoring can
+    // be done ahead of time, the mutation itself must still pass the gate).
+    if (plan.intentActionId?.startsWith('llm.') && !requireLlmWrite(req, res)) {
       return;
     }
     // Plugin actions re-check their catalog-declared permission at execution time.

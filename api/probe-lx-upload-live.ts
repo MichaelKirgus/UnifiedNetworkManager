@@ -28,7 +28,7 @@ const TLS_DIR = '/data/tls';
 setApiMtlsIdentity({ keyPem: fs.readFileSync(`${TLS_DIR}/tls.key`, 'utf8'), certChainPem: fs.readFileSync(`${TLS_DIR}/tls.crt`, 'utf8'), caBundlePem: fs.readFileSync(`${TLS_DIR}/ca-bundle.pem`, 'utf8') });
 setPluginTransports([{ endpoint: 'http://secrets-provider-plugin:4080', tlsLive: true }]);
 
-const AP = process.env.LX_AP ?? '10.25.1.2';
+const AP = process.env.LX_AP ?? '10.99.1.2';
 const SECRET_ID = process.env.LX_WEB_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 const REAL_FILE = '/tmp/fw-real.upx';
 
