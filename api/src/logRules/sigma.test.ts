@@ -4,7 +4,8 @@
  * list = OR), selection AND / condition boolean grammar (and/or/not + parens),
  * field allow-list rejections with named errors, level mapping, logsource
  * scoping, the unm.threshold extension validation, multi-document handling and
- * the import batch semantics.
+ * the import batch semantics. The `level` row field (app-log severity) is
+ * pinned in the matchers + scoping describes below.
  */
 
 import { BUILTIN_LOG_RULES } from './builtin';
@@ -82,6 +83,24 @@ describe('sigma parser — matchers', () => {
     const r = rule(`title: t\ndetection:\n  s:\n    srcIp: '10.0.0.5'\ncondition: s`);
     expect(r.evaluate(ROW({ message: 'x' }))).toBe(false); // srcIp null
     expect(r.evaluate(ROW({ srcIp: '10.0.0.5', message: 'x' }))).toBe(true);
+  });
+
+  it('level matcher: app-log severity equality; null/absent never match', () => {
+    const r = rule(`title: t\ndetection:\n  s:\n    level: 'error'\ncondition: s`);
+    expect(r.evaluate(ROW({ message: 'x', level: 'error' }))).toBe(true);
+    expect(r.evaluate(ROW({ message: 'x', level: 'ERROR' }))).toBe(true); // case-insensitive eq
+    expect(r.evaluate(ROW({ message: 'x', level: 'info' }))).toBe(false);
+    expect(r.evaluate(ROW({ message: 'x', level: null }))).toBe(false); // explicit null
+    expect(r.evaluate(ROW({ message: 'x' }))).toBe(false); // field absent (security_events rows)
+  });
+
+  it('logsource scope beats the level matcher: wrong appname never matches', () => {
+    const r = rule(
+      `title: t\nlogsource:\n  service: nextcloud\ndetection:\n  s:\n    level: 'error'\ncondition: s`
+    );
+    expect(r.evaluate(ROW({ appname: 'nextcloud', message: 'x', level: 'error' }))).toBe(true);
+    expect(r.evaluate(ROW({ appname: 'apache2', message: 'x', level: 'error' }))).toBe(false);
+    expect(r.evaluate(ROW({ message: 'x', level: 'error' }))).toBe(false); // NULL appname
   });
 
   it('numeric values are stringified for comparison', () => {
