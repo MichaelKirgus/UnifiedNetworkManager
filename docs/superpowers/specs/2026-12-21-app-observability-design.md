@@ -369,7 +369,9 @@ check — this feature spans independent subsystems, so it splits):
 | **2 — Workload-access + collectors** | Capability + engine | SDK `WorkloadAccess`, host-plugin routes (resolve/logs/files/exec), `appObservability` engine, declarative health/metrics collectors, app-detail health view. |
 | **3 — App-log tier-2 + collection** | Logs | `app_log_micro`/`agg` tables + partitioning/retention, file-tail/docker-logs/push-ingest collection, parsers, watermark ingest, log view. |
 | **3b — App metrics** (`2026-12-21-app-observability-metrics.md`) | Metrics | `app_profiles.metrics` declarations consumed by `appMetricCollect` → `app_metric_samples` (core, SD1), `GET /applications/:id/metrics` + `appmetrics:read`, Metrics section on Application Detail. |
-| **4 — Detection + vendor plugins** | Insight + actions | logRules extension to `app_log`, `nginxproxymanager` plugin (+ postgres/nextcloud as needed), canonical intents where justified, automation triggers. |
+| **4a — App-log detection + triggers** (`2026-12-21-app-observability-detection.md`) | Insight | logRules scan of `app_log_micro` (Sigma `level` field, app-context findings), automation `LogTrigger` source `'app'` + `{{log.application}}` token. |
+| **4b — App-metric triggers** | Insight | metric-driven automation triggers over `app_metric_samples` (app-scoped comparator trigger). |
+| **4c — Vendor plugins** | Actions | `nginxproxymanager` plugin; postgres/nextcloud graduation deferred; canonical intents none justified (documented). |
 
 ---
 
