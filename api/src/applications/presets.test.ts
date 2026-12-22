@@ -124,3 +124,151 @@ describe('vaultwarden (Bitwarden) — health-only, no fabricated metrics', () =>
     expect(parseMetricDecls(JSON.stringify(p.metrics))).toEqual([]);
   });
 });
+
+describe('tier-1b profiles + declarations (app-metrics-support Task 3)', () => {
+  it('ships caddy, rabbitmq and elasticsearch profiles and matches their images', () => {
+    expect(byId('caddy')).toBeDefined();
+    expect(byId('rabbitmq')).toBeDefined();
+    expect(byId('elasticsearch')).toBeDefined();
+    expect(matchProfile('caddy:2.8', BUILTIN_PROFILES)?.id).toBe('caddy');
+    expect(matchProfile('rabbitmq:3.13-management', BUILTIN_PROFILES)?.id).toBe('rabbitmq');
+    expect(matchProfile('elasticsearch:8.15.0', BUILTIN_PROFILES)?.id).toBe('elasticsearch');
+    expect(matchProfile('opensearchproject/opensearch:2.15', BUILTIN_PROFILES)?.id).toBe('elasticsearch');
+  });
+
+  it('tier-1b declarations round-trip through parseMetricDecls without drops', () => {
+    for (const id of ['traefik', 'nginx', 'apache', 'caddy', 'rabbitmq', 'elasticsearch']) {
+      const p = byId(id)!;
+      expect(p.metrics.length).toBeGreaterThan(0);
+      expect(parseMetricDecls(JSON.stringify(p.metrics))).toEqual(p.metrics);
+    }
+  });
+
+  it('existing profiles keep their original health checks (metrics added alongside)', () => {
+    expect(byId('nginx')!.healthChecks).toEqual([{ type: 'tcp', port: 80 }]);
+    expect(byId('apache')!.healthChecks).toEqual([{ type: 'tcp', port: 80 }]);
+    expect(byId('traefik')!.healthChecks).toEqual([{ type: 'tcp', port: 80 }]);
+  });
+
+  it('new profiles satisfy the builtin invariant (>=1 health check)', () => {
+    expect(byId('caddy')!.healthChecks.length).toBeGreaterThan(0);
+    expect(byId('rabbitmq')!.healthChecks.length).toBeGreaterThan(0);
+    expect(byId('elasticsearch')!.healthChecks.length).toBeGreaterThan(0);
+  });
+});
+
+describe('nginx stub_status fixture (format verified against ngx_http_stub_status_module.c)', () => {
+  const body = [
+    'Active connections: 291 ',
+    'server accepts handled requests',
+    ' 7588258 7588258 12110796 ',
+    'Reading: 0 Writing: 4 Waiting: 287 ',
+  ].join('\n');
+
+  it('extracts all seven stub_status numbers', () => {
+    expect(extractMetrics(body, fieldsOf('nginx'))).toEqual({
+      active_connections: 291,
+      accepts: 7588258,
+      handled: 7588258,
+      requests: 12110796,
+      reading: 0,
+      writing: 4,
+      waiting: 287,
+    });
+  });
+});
+
+describe('apache mod_status ?auto fixture (format verified against modules/generators/mod_status.c)', () => {
+  const body = [
+    'ServerVersion: Apache/2.4.62 (Debian)',
+    'ServerMPM:     event',
+    'ThreadsPerChild: 25',
+    'BusyWorkers: 1',
+    'GracefulWorkers: 0',
+    'IdleWorkers: 24',
+    'Total Accesses: 7588258',
+    'Total kBytes: 789012',
+    'CPULoad: .123456',
+    'Uptime: 3600',
+    'ReqPerSec: 3.21',
+    'BytesPerSec: 45678.9',
+    'BytesPerReq: 14231.1',
+  ].join('\n');
+
+  it('extracts busy/idle workers and request rate (ReqPerSec, not requests_per_sec)', () => {
+    expect(extractMetrics(body, fieldsOf('apache'))).toEqual({
+      busy_workers: 1,
+      idle_workers: 24,
+      req_per_sec: 3.21,
+    });
+  });
+});
+
+describe('traefik /metrics fixture (label-free series only — names verified against doc.traefik.io)', () => {
+  const body = [
+    '# HELP traefik_config_reloads_total Number of configuration reloads.',
+    '# TYPE traefik_config_reloads_total counter',
+    'traefik_config_reloads_total 7',
+    '# TYPE traefik_open_connections gauge',
+    'traefik_open_connections{entrypoint="web",protocol="http"} 3',
+    'traefik_entrypoint_requests_total{code="200",entrypoint="web",method="GET",protocol="http"} 42',
+  ].join('\n');
+
+  it('extracts only the label-free counter (labelled series cannot be aggregated by the one-value model)', () => {
+    expect(extractMetrics(body, fieldsOf('traefik'))).toEqual({
+      traefik_config_reloads_total: 7,
+    });
+  });
+});
+
+describe('caddy /metrics fixture (metric verified against caddyserver.com/docs/metrics)', () => {
+  const body = [
+    '# TYPE caddy_http_requests_in_flight gauge',
+    'caddy_http_requests_in_flight{server="srv0"} 2',
+    'caddy_http_requests_total{handler="file_server",server="srv0"} 148',
+  ].join('\n');
+
+  it('extracts the in-flight gauge (first server series — single-server homelab = honest)', () => {
+    expect(extractMetrics(body, fieldsOf('caddy'))).toEqual({
+      caddy_http_requests_in_flight: 2,
+    });
+  });
+});
+
+describe('rabbitmq /metrics fixture (names verified against rabbitmq-server deps/rabbitmq_prometheus/metrics.md)', () => {
+  const body = [
+    '# TYPE rabbitmq_queue_messages gauge',
+    'rabbitmq_queue_messages{queue="orders",vhost="/"} 12',
+    'rabbitmq_queue_messages_ready{queue="orders",vhost="/"} 8',
+    'rabbitmq_queue_messages_unacked{queue="orders",vhost="/"} 4',
+    'rabbitmq_queue_messages{queue="invoices",vhost="/"} 3',
+  ].join('\n');
+
+  it('extracts the queue trio (first match per series — per-queue caveat documented)', () => {
+    expect(extractMetrics(body, fieldsOf('rabbitmq'))).toEqual({
+      rabbitmq_queue_messages: 12,
+      rabbitmq_queue_messages_ready: 8,
+      rabbitmq_queue_messages_unacked: 4,
+    });
+  });
+});
+
+describe('elasticsearch _nodes/stats fixture (field names verified against the official 8.x reference)', () => {
+  const body = JSON.stringify({
+    _nodes: { total: 1, successful: 1, failed: 0 },
+    nodes: {
+      abc123: {
+        name: 'es01',
+        os: { mem: { total_in_bytes: 1073741824, free_in_bytes: 536870912, used_percent: 50.0 } },
+        jvm: { mem: { heap_used_in_bytes: 268435456, heap_used_percent: 45, heap_committed_in_bytes: 536870912 } },
+      },
+    },
+  });
+
+  it('extracts heap + os memory percentages (quote-anchored regexes never cross-match heap_used_percent)', () => {
+    expect(extractMetrics(body, fieldsOf('elasticsearch'))).toEqual({
+      heap_used_percent: 45,
+      mem_used_percent: 50,
+    });
+  });
+});

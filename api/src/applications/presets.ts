@@ -47,9 +47,39 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   ]),
   profile('nginx', 'nginx', ['^nginx$'], [
     { type: 'tcp', port: 80 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:80/status',
+      // stub_status text format (verified against
+      // ngx_http_stub_status_module.c). The accepts/handled/requests number
+      // line follows the header line — \s+ spans the newline.
+      fields: [
+        { name: 'active_connections', regex: 'Active connections:\\s*([0-9]+)' },
+        { name: 'accepts', regex: 'server accepts handled requests\\s+([0-9]+)' },
+        { name: 'handled', regex: 'server accepts handled requests\\s+[0-9]+\\s+([0-9]+)' },
+        { name: 'requests', regex: 'server accepts handled requests\\s+[0-9]+\\s+[0-9]+\\s+([0-9]+)' },
+        { name: 'reading', regex: 'Reading:\\s*([0-9]+)' },
+        { name: 'writing', regex: 'Writing:\\s*([0-9]+)' },
+        { name: 'waiting', regex: 'Waiting:\\s*([0-9]+)' },
+      ],
+    },
   ]),
   profile('apache', 'Apache HTTP Server', ['^httpd$'], [
     { type: 'tcp', port: 80 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:80/server-status?auto',
+      // mod_status auto format (verified against
+      // modules/generators/mod_status.c: "BusyWorkers: %d\nGracefulWorkers:
+      // %d\nIdleWorkers: %d\n" and "ReqPerSec: %g\n").
+      fields: [
+        { name: 'busy_workers', regex: 'BusyWorkers:\\s*([0-9]+)' },
+        { name: 'idle_workers', regex: 'IdleWorkers:\\s*([0-9]+)' },
+        { name: 'req_per_sec', regex: 'ReqPerSec:\\s*([0-9.]+)' },
+      ],
+    },
   ]),
   profile('nginxproxymanager', 'NGINX Proxy Manager', [
     '^nginxproxymanager$',
@@ -60,6 +90,18 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   ]),
   profile('traefik', 'Traefik', ['^traefik$'], [
     { type: 'tcp', port: 80 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:8082/metrics',
+      // Label-free series only: request/connection counters carry
+      // entrypoint/code/method/protocol(/useragent) labels, which the
+      // one-value-per-field model cannot aggregate honestly (first-match
+      // would be arbitrary). Config + caveat: docs/APPS-METRICS.md.
+      fields: [
+        { name: 'traefik_config_reloads_total', regex: 'traefik_config_reloads_total\\s+([0-9.e+]+)' },
+      ],
+    },
   ]),
   profile('minio', 'MinIO', ['^minio/minio$', '^minio$'], [
     { type: 'tcp', port: 9000 },
@@ -102,5 +144,60 @@ export const BUILTIN_PROFILES: AppProfile[] = [
     // auth). Tier-3 options are documented in docs/APPS-METRICS.md: sidecar
     // SQL exporter on the shared /data volume, or plugin graduation via the
     // admin API. Do NOT "complete" this with fabricated declarations.
+  ]),
+  profile('caddy', 'Caddy', ['^caddy$'], [
+    { type: 'tcp', port: 80 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:2019/metrics',
+      // Requires the `metrics` global option in the Caddyfile; the admin API
+      // serving /metrics binds localhost:2019 by default — bind it to a
+      // routable address (docs/APPS-METRICS.md). Label: server — first match
+      // = first server series (single-server homelab = honest).
+      fields: [
+        { name: 'caddy_http_requests_in_flight', regex: 'caddy_http_requests_in_flight\\{[^}]*\\}\\s+([0-9.e+]+)' },
+      ],
+    },
+  ]),
+  profile('rabbitmq', 'RabbitMQ', ['^rabbitmq$'], [
+    { type: 'tcp', port: 5672 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:15692/metrics',
+      // rabbitmq_prometheus plugin (enable: `rabbitmq-plugins enable
+      // rabbitmq_prometheus`; :15692 is its default metrics port). Names
+      // verified against the plugin's metrics.md. Series carry queue/vhost
+      // labels — first match per series (single-queue homelab = honest;
+      // per-queue caveat in docs/APPS-METRICS.md).
+      fields: [
+        { name: 'rabbitmq_queue_messages', regex: 'rabbitmq_queue_messages\\{[^}]*\\}\\s+([0-9.e+]+)' },
+        { name: 'rabbitmq_queue_messages_ready', regex: 'rabbitmq_queue_messages_ready\\{[^}]*\\}\\s+([0-9.e+]+)' },
+        { name: 'rabbitmq_queue_messages_unacked', regex: 'rabbitmq_queue_messages_unacked\\{[^}]*\\}\\s+([0-9.e+]+)' },
+      ],
+    },
+  ]),
+  profile('elasticsearch', 'Elasticsearch / OpenSearch', [
+    '^elasticsearch$',
+    '^opensearchproject/opensearch$',
+    '^opensearch$',
+  ], [
+    { type: 'http', url: 'http://{ip}:9200', expectStatus: 200 },
+  ], [
+    {
+      type: 'http',
+      url: 'http://{ip}:9200/_nodes/stats/jvm,os',
+      // Field names verified against the official 8.x nodes-stats reference.
+      // Quote-anchored regexes: "used_percent": never matches inside
+      // "heap_used_percent"/"nonheap_used_percent" (the preceding char is
+      // '_', not a quote). ES 8+ ships security ON by default — http decls
+      // cannot authenticate, so stats need security disabled (OpenSearch
+      // works auth-free out of the box).
+      fields: [
+        { name: 'heap_used_percent', regex: '"heap_used_percent":\\s*([0-9.]+)' },
+        { name: 'mem_used_percent', regex: '"used_percent":\\s*([0-9.]+)' },
+      ],
+    },
   ]),
 ];
