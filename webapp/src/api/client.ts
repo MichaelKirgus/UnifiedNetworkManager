@@ -3041,6 +3041,70 @@ export interface ContainersOverview {
   images: DockerImageRow[];
 }
 
+/** One durable application row from GET /applications — the app-observability
+ *  identity layer (auto-seeded from container inventory; STALE-not-delete).
+ *  Mirrors SerializedApplication in api/src/applications/rows.ts. */
+export interface SerializedApplication {
+  id: string;
+  name: string;
+  profileId: string | null;
+  profileName: string | null;
+  deviceName: string | null;
+  sourceKind: string;
+  status: string;
+  /** Parsed health reasons (server parses the text column defensively —
+   *  malformed data degrades to []). Field-for-field parity with
+   *  api/src/applications/rows.ts SerializedApplication. */
+  healthReasons: { severity: 'warning' | 'critical'; message: string }[];
+  image: string | null;
+  lastSeenAt: string | null;
+  staleSince: string | null;
+}
+
+// --- Collected app logs (Plan 3 — tier-2 log viewer) --------------------------
+
+/** One collected app-log row (GET /applications/:id/logs over app_log_micro). */
+export interface AppLogRow {
+  id: string;
+  tsMs: number;
+  applicationId: string;
+  deviceId: string | null;
+  pluginId: string | null;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  srcIp: string | null;
+  user: string | null;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  bytes: number | null;
+  message: string;
+  extra: string;
+}
+
+/** One page of app logs. Keyset pagination: pass the previous page's
+ *  `nextBefore` as `before` to walk further back in time. */
+export interface AppLogPage {
+  rows: AppLogRow[];
+  nextBefore: number | null;
+  hasMore: boolean;
+}
+
+// --- Collected app metrics (Plan 3b — metric sample viewer) -------------------
+
+/** One collected metric sample (GET /applications/:id/metrics over
+ *  app_metric_samples — one row per application per collection cycle). */
+export interface AppMetricRow {
+  collectedAt: string;
+  metrics: Record<string, number>;
+}
+
+/** One page of metric samples. Limit-based (no keyset cursor in v1 — the
+ *  viewer shows the newest window; `hasMore` reports older samples exist). */
+export interface AppMetricPage {
+  rows: AppMetricRow[];
+  hasMore: boolean;
+}
+
 // --- Device time (cross-device clock overview, Time page) -------------------
 
 /** One device's reported clock from GET /device-time.
@@ -4618,6 +4682,9 @@ export interface AutomationMetricTrigger {
   type: 'metric';
   scope?: AutomationDeviceScope;
   pluginId?: string;
+  /** When set, evaluate against the latest app_metric_samples row for this
+   *  application; scope/pluginId are ignored in this mode. */
+  applicationId?: string;
   metricKey: string;
   mode: 'compare' | 'regex';
   comparator?: MetricComparator;
@@ -4633,8 +4700,8 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
 export interface AutomationLogTrigger {
   id: string;
   type: 'log';
-  /** 'plugin' scans plugin_logs; 'firewall' scans firewall_events; 'security' scans syslog security_events. */
-  source: 'plugin' | 'firewall' | 'security';
+  /** 'plugin' scans plugin_logs; 'firewall' scans firewall_events; 'security' scans syslog security_events; 'app' scans app_log_micro (application logs). */
+  source: 'plugin' | 'firewall' | 'security' | 'app';
   scope?: AutomationDeviceScope;
   pluginId?: string;
   levels?: LogLevel[];
@@ -5945,6 +6012,38 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<ContainersOverview>(`/containers${suffix}`);
   },
+  // Durable application identities (GET /applications returns a bare array).
+  applications: () => apiFetch<SerializedApplication[]>('/applications'),
+  /** One durable application identity (Plan 2 Task 9 — detail view). */
+  application: (id: string) => apiFetch<SerializedApplication>(`/applications/${encodeURIComponent(id)}`),
+  /** Collected app-log page (Plan 3 Task 10 read API, gated applogs:read).
+   *  `before` is the previous page's `nextBefore` keyset cursor; `from`/`to`
+   *  are epoch-ms bounds (the viewer's range selector sends `from`). */
+  appLogs: (
+    id: string,
+    params?: { from?: number; to?: number; before?: number; level?: string; q?: string; limit?: number },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.from !== undefined) qs.set('from', String(params.from));
+    if (params?.to !== undefined) qs.set('to', String(params.to));
+    if (params?.before !== undefined) qs.set('before', String(params.before));
+    if (params?.level) qs.set('level', params.level);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<AppLogPage>(`/applications/${encodeURIComponent(id)}/logs${suffix}`);
+  },
+  /** Collected app metric samples (Plan 3b Task 5 read API, gated
+   *  appmetrics:read). `from`/`to` are epoch-ms bounds (the API normalizes
+   *  them to ISO strings for the text-ISO collectedAt column). */
+  appMetrics: (id: string, params?: { from?: number; to?: number; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.from !== undefined) qs.set('from', String(params.from));
+    if (params?.to !== undefined) qs.set('to', String(params.to));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<AppMetricPage>(`/applications/${encodeURIComponent(id)}/metrics${suffix}`);
+  },
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
     const qs = new URLSearchParams();
@@ -7022,7 +7121,7 @@ export const api = {
     return apiFetch<{ runs: string[] }>(`/automations/preview-schedule?kind=${kind}&expr=${fullEncode(expr)}&count=${count}`);
   },
   /** Dry-run a log trigger's pattern against recent logs (no firing, no state). */
-  testAutomationPattern: (body: { source: 'plugin' | 'firewall' | 'security'; pluginId?: string; levels?: LogLevel[]; pattern: string }) =>
+  testAutomationPattern: (body: { source: 'plugin' | 'firewall' | 'security' | 'app'; pluginId?: string; levels?: LogLevel[]; pattern: string }) =>
     apiFetch<{ count: number; matches: Array<{ deviceId: string | null; message: string; axisValue: string | number }> }>(
       '/automations/test-pattern', { method: 'POST', body: JSON.stringify(body) }),
 };

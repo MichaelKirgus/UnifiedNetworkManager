@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import { Pool } from 'pg';
 import { ensureSecurityEventsPartitioning } from './db/securityEventsPartitioning';
+import { ensureAppLogPartitioning } from './db/appLogPartitioning';
 import { FLOW_TIER_DDL } from './db/tier2Ddl';
 import { TIER2_INDEX_DDL } from './db/tier2Indexes';
 import { resolveTelemetrySplit } from './db/telemetrySplit';
@@ -8,7 +9,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { eq, isNull } from 'drizzle-orm';
-import { ADMIN_PERMISSIONS } from './auth/permissions';
+import { ALL_PERMISSIONS, collectDeclaredPermissions, extractRequiredPermission } from './auth/permissions';
 import * as schema from './db/schema';
 import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './db/partitioning';
 
@@ -84,6 +85,9 @@ export async function initDbTelemetry(): Promise<void> {
     console.log('[db] telemetry split active — bootstrapping tier-2 DDL (flow tier + security_events)…');
     for (const ddl of FLOW_TIER_DDL) await poolTelemetry.query(ddl);
     await ensureSecurityEventsPartitioning(poolTelemetry);
+    // App-log tier (spec §6.2) — same statements the core path runs, so the
+    // two instances can never drift (db/tier2Ddl.ts + db/appLogPartitioning.ts).
+    await ensureAppLogPartitioning(poolTelemetry);
     // pg_trgm backs idx_plugin_logs_message_trgm (the core pool creates it just
     // before that index in initDbSteps); extensions are per-database.
     await poolTelemetry.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
@@ -2052,6 +2056,11 @@ async function initDbSteps(): Promise<void> {
   // SAME function against the tier-2 pool.
   await ensureSecurityEventsPartitioning(pool);
 
+  // App-log tier (spec §6.2) — partitioned app_log_micro + agg rollups.
+  // Shared with the telemetry-split bootstrap: initDbTelemetry() runs the
+  // SAME function against the tier-2 pool (db/appLogPartitioning.ts).
+  await ensureAppLogPartitioning(pool);
+
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
   // (device, host IP) per walk; churn deltas are NULL without a baseline.
@@ -2701,7 +2710,7 @@ async function initDbSteps(): Promise<void> {
     username: 'admin',
     passwordHash,
     roles: JSON.stringify(['admin']),
-    permissions: JSON.stringify(ADMIN_PERMISSIONS),
+    permissions: JSON.stringify(await getEffectivePermissions()),
     createdAt: new Date().toISOString(),
   });
 
@@ -2723,6 +2732,84 @@ async function initDbSteps(): Promise<void> {
 
   // eslint-disable-next-line no-console
   console.log('[db] seeded default admin user (username: admin, password: admin) — first sign-in is password-only; the setup wizard enforces a new password + 2FA');
+}
+
+// --- Effective permission catalog (ruling C8, 2026-12-22) ------------------------
+// Static core catalog (auth/permissions.ts) ∪ permission ids declared by plugin
+// action catalogs (`plugins.actionDescriptors[].requiredPermission`). Vendor
+// plugins declare their OWN permission ids in /discover — the API core never
+// hardcodes them; these wrappers are what makes plugin-declared permissions
+// grantable (role validation, GET /permissions) and enforceable (plans gate).
+
+/** Permission ids declared across all registered plugins' action catalogs (deduped). */
+export async function getPluginDeclaredPermissions(): Promise<string[]> {
+  const rows = await db.query.plugins.findMany({ columns: { actionDescriptors: true } });
+  const out: string[] = [];
+  for (const row of rows) {
+    if (!row.actionDescriptors) continue;
+    for (const id of collectDeclaredPermissions(row.actionDescriptors)) {
+      if (!out.includes(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Effective permission catalog = static core ∪ plugin-declared ids. Feeds the
+ * admin seed/backfills, role validation and GET /permissions, so a
+ * plugin-declared permission is grantable exactly like a core one. Plugin
+ * permissions reach the built-in admin role/user on the next API start (same
+ * semantics as core permissions added in a release).
+ */
+export async function getEffectivePermissions(): Promise<string[]> {
+  const declared = await getPluginDeclaredPermissions();
+  return [...ALL_PERMISSIONS, ...declared.filter((p) => !ALL_PERMISSIONS.includes(p))];
+}
+
+/**
+ * The permission a plugin action declares in its catalog — the plans gate
+ * (ruling C8) enforces whatever the catalog says, with no vendor strings in
+ * API core. Null when the action declares none / the plugin is unknown.
+ */
+export async function resolveActionRequiredPermission(pluginId: string, actionId: string): Promise<string | null> {
+  const row = await db.query.plugins.findFirst({
+    where: (plugins, { eq }) => eq(plugins.id, pluginId),
+    columns: { actionDescriptors: true },
+  });
+  if (!row?.actionDescriptors) return null;
+  return extractRequiredPermission(row.actionDescriptors, actionId);
+}
+
+/**
+ * Picker-ready catalog of plugin-declared permissions with synthesized
+ * descriptions (declaring plugin + action ids) for GET /permissions.
+ */
+export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; description: string }>> {
+  const rows = await db.query.plugins.findMany({ columns: { id: true, name: true, actionDescriptors: true } });
+  const byId = new Map<string, { pluginName: string; actions: string[] }>();
+  for (const row of rows) {
+    if (!row.actionDescriptors) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.actionDescriptors);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed)) continue;
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const e = entry as { id?: unknown; requiredPermission?: unknown };
+      const rp = e.requiredPermission;
+      if (typeof rp !== 'string' || rp.length === 0) continue;
+      const acc = byId.get(rp) ?? { pluginName: row.name, actions: [] };
+      if (typeof e.id === 'string') acc.actions.push(e.id);
+      byId.set(rp, acc);
+    }
+  }
+  return [...byId.entries()].map(([id, acc]) => ({
+    id,
+    description: `Plugin action permission — declared by ${acc.pluginName} (${acc.actions.join(', ')})`,
+  }));
 }
 
 /**
@@ -2748,7 +2835,7 @@ export async function backfillAdminPermissions(): Promise<void> {
     } catch {
       /* treat as empty */
     }
-    const missing = ADMIN_PERMISSIONS.filter((p) => !(Array.isArray(perms) && perms.includes(p)));
+    const missing = (await getEffectivePermissions()).filter((p) => !(Array.isArray(perms) && perms.includes(p)));
     if (missing.length === 0) continue;
 
     await db
@@ -2773,7 +2860,7 @@ export async function backfillAdminRole(): Promise<void> {
     await db.insert(schema.roles).values({
       name: 'admin',
       description: 'Full access to all platform features (built-in role)',
-      permissions: JSON.stringify(ADMIN_PERMISSIONS),
+      permissions: JSON.stringify(await getEffectivePermissions()),
       createdAt: new Date().toISOString(),
     });
     // eslint-disable-next-line no-console
@@ -2787,7 +2874,7 @@ export async function backfillAdminRole(): Promise<void> {
   } catch {
     /* treat as empty */
   }
-  const missing = ADMIN_PERMISSIONS.filter((p) => !(Array.isArray(perms) && perms.includes(p)));
+  const missing = (await getEffectivePermissions()).filter((p) => !(Array.isArray(perms) && perms.includes(p)));
   if (missing.length === 0) return;
 
   await db

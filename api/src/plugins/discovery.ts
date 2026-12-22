@@ -1,7 +1,8 @@
 import { Bonjour } from 'bonjour-service';
 import { eq } from 'drizzle-orm';
-import { db } from '../db';
+import { db, backfillAdminRole, backfillAdminPermissions } from '../db';
 import * as schema from '../db/schema';
+import { diffDeclaredPermissions } from '../auth/permissions';
 import { probePluginEndpoint, removePluginTransport, setPluginTransport } from '../utils/pluginHttp';
 import type { PluginOptionDescriptor } from '../types/pluginOptions';
 import type { DeviceModelEntry } from '../types/deviceModels';
@@ -13,7 +14,8 @@ import type {
   SupportIntentGrant,
 } from '../types/deviceSupport';
 import { CredentialSlotDescriptor, normalizeCredentialSlots } from '../types/credentialSlots';
-import type { PluginDiagnosticsDescriptor } from '@unm/plugin-sdk';
+import { normalizeWorkloadAccessDescriptor } from '../types/workloadAccess';
+import type { PluginDiagnosticsDescriptor, WorkloadAccessDescriptor } from '@unm/plugin-sdk';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigger';
 import { setWorkerSchedule, trackBeat } from '../workers/stats';
@@ -44,6 +46,11 @@ export interface PluginIdentity {
    * which device-originated tests it can run and with which per-type limits
    * (cached verbatim in plugins.diagnosticsDescriptor). */
   diagnostics?: PluginDiagnosticsDescriptor;
+  /** Workload-access descriptor declared by a capability-'workloadAccess'
+   * plugin — which app-observability primitives (resolve/logs/files/exec) it
+   * can serve for containerized workloads (cached verbatim in
+   * plugins.workloadAccessDescriptor). */
+  workloadAccess?: WorkloadAccessDescriptor;
   /** Option descriptors declared by the plugin (drives the settings form + API-side persistence/validation). */
   options?: PluginOptionDescriptor[];
   /** Action catalog declared by the plugin (drives plan creation in the webapp). */
@@ -524,6 +531,13 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
   // source actually carries one (the mDNS TXT path does not), so a
   // diagnostics-less upsert never wipes the cached descriptor.
   const diagnosticsDescriptor = identity.diagnostics ? JSON.stringify(identity.diagnostics) : null;
+  // Workload-access descriptor: same guard — only overwrite when this
+  // discovery source actually carries one (the mDNS TXT path does not), so
+  // a workloadAccess-less upsert never wipes the cached descriptor. The
+  // descriptor is normalized first: a malformed advertisement (non-boolean
+  // primitive) normalizes to null → nothing cached, nothing overwritten.
+  const normalizedWorkloadAccess = identity.workloadAccess ? normalizeWorkloadAccessDescriptor(identity.workloadAccess) : null;
+  const workloadAccessDescriptor = normalizedWorkloadAccess ? JSON.stringify(normalizedWorkloadAccess) : null;
   const hasOptions = Array.isArray(identity.options) && identity.options.length > 0;
   const optionDescriptors = hasOptions ? JSON.stringify(identity.options) : null;
   // Same guard: only overwrite the stored catalog when this discovery source
@@ -580,6 +594,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
         authType: identity.authType,
         ...(hasMetrics ? { metricDescriptors } : {}),
         ...(identity.diagnostics ? { diagnosticsDescriptor } : {}),
+        ...(normalizedWorkloadAccess ? { workloadAccessDescriptor } : {}),
         ...(hasOptions ? { optionDescriptors } : {}),
         ...(hasActions ? { actionDescriptors } : {}),
         ...(hasQuickActions ? { quickActions: quickActionsJson } : {}),
@@ -606,6 +621,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       authType: identity.authType,
       metricDescriptors,
       diagnosticsDescriptor,
+      workloadAccessDescriptor,
       optionDescriptors,
       actionDescriptors,
       quickActions: quickActionsJson,
@@ -620,6 +636,25 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       createdAt: now,
       lastSeenAt: now,
     });
+  }
+
+  // Discovery-time admin resync (ruling C8 addendum): when this upsert's action
+  // catalog NEWLY declares permission ids, flow them into the built-in admin
+  // role/user right now — no API restart needed. Guarded by the diff so routine
+  // polls (unchanged catalog) never touch the roles/users tables. Best-effort:
+  // a DB hiccup here must never fail discovery; the startup backfills remain
+  // the safety net for anything this misses.
+  const newlyDeclared = diffDeclaredPermissions(existing?.actionDescriptors ?? null, actionDescriptors);
+  if (newlyDeclared.length > 0) {
+    try {
+      await backfillAdminRole();
+      await backfillAdminPermissions();
+      // eslint-disable-next-line no-console
+      console.log(`[discovery] admin resync: ${newlyDeclared.length} new permission(s) flowed into the admin role/user`);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[discovery] admin resync failed (startup backfill will catch up):', err);
+    }
   }
 
   // eslint-disable-next-line no-console

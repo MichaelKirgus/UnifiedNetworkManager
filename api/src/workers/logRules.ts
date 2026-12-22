@@ -1,16 +1,17 @@
 /**
- * Log rules — Sigma-based detection over ingested device log lines
+ * Log rules — Sigma-based detection over ingested log lines
  * (docs/LOG-RULES.md). Scans security_events (syslog forwarding + rotation-
- * aware file tailing) with a tsMs watermark, evaluates the enabled compiled
- * rules from the log_rules table and raises 'log-rule' findings into
+ * aware file tailing) AND app_log_micro (application logs, tier-2) with
+ * independent tsMs watermarks, evaluates the enabled compiled rules from the
+ * log_rules table and raises 'log-rule' findings into
  * flow_security_findings — the SAME pipeline as threat-intel hits:
  * notifications on first detection + securityFinding automation trigger.
  *
  * Watermark semantics (same contract as threatIntel's fwWatermarkMs): rows at
- * or below wmMs are never re-scanned, so nothing older than this process's
- * boot is replayed; a clock-skewed device can push tsMs into the future, hence
- * the FUTURE_GUARD_MS. While logRulesEnabled is off the watermark does NOT
- * advance — re-enabling resumes from where it stopped.
+ * or below the watermark are never re-scanned, so nothing older than this
+ * process's boot is replayed; a clock-skewed device can push tsMs into the
+ * future, hence the FUTURE_GUARD_MS. While logRulesEnabled is off the
+ * watermarks do NOT advance — re-enabling resumes from where they stopped.
  */
 
 import { v4 as uuidv4 } from 'uuid';
@@ -22,6 +23,7 @@ import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { upsertFinding } from './flowSecurity';
 import { BUILTIN_LOG_RULES } from '../logRules/builtin';
+import { AppLogNames, AppLogScanRow, buildAppLogFindingContext, mapAppLogRowToRuleRow } from '../logRules/appRows';
 import { CompiledLogRule, LogRuleParseError, LogRuleRow, parseSigmaRule, RuleSeverity } from '../logRules/sigma';
 
 const BEAT_MS = 60_000;
@@ -33,6 +35,8 @@ const SEVERITIES: readonly string[] = ['info', 'warning', 'critical'];
 
 /** Epoch ms of the last fully-scanned security_events row (exclusive lower bound). */
 let wmMs = Date.now();
+/** Epoch ms of the last fully-scanned app_log_micro row — same contract, independent of wmMs. */
+let appWmMs = Date.now();
 /** Overlap guard — a slow beat must not pile up unbounded concurrent scans. */
 let busy = false;
 let lastRunAt: string | null = null;
@@ -133,7 +137,13 @@ async function ensureRuleCache(): Promise<void> {
 
 // ── Hit handling ───────────────────────────────────────────────────────────
 
-async function handleHit(cr: CompiledRuleRow, row: LogRuleRow, deviceId: string | null, tsMs: number): Promise<void> {
+async function handleHit(
+  cr: CompiledRuleRow,
+  row: LogRuleRow,
+  deviceId: string | null,
+  tsMs: number,
+  appContext?: Record<string, unknown>
+): Promise<void> {
   const th = cr.rule.threshold;
   let groupValue: string | null = null;
   if (th) {
@@ -164,6 +174,9 @@ async function handleHit(cr: CompiledRuleRow, row: LogRuleRow, deviceId: string 
     messageExcerpt: row.message.slice(0, 512),
   };
   if (groupValue) context.groupValue = groupValue;
+  // App-log detections carry application identity (applicationId/applicationName/
+  // pluginId/level) — no key collisions with the base context above.
+  if (appContext) Object.assign(context, appContext);
 
   const isNew = await upsertFinding({
     kind: 'log-rule',
@@ -218,8 +231,9 @@ async function beat(): Promise<void> {
     const rules = ruleCache!.rules;
 
     if (rules.length === 0) {
-      // Nothing to match — fast-forward the watermark (no replay semantics anyway).
+      // Nothing to match — fast-forward the watermarks (no replay semantics anyway).
       wmMs = Math.max(wmMs, Date.now() - FUTURE_GUARD_MS);
+      appWmMs = Math.max(appWmMs, Date.now() - FUTURE_GUARD_MS);
       lastRunAt = new Date().toISOString();
       lastError = null;
       return;
@@ -257,6 +271,61 @@ async function beat(): Promise<void> {
       wmMs = Math.max(wmMs, Number(rows[rows.length - 1].tsMs) + 1);
     }
 
+    // ── App-log scan (app_log_micro, tier-2) — same rules, same findings ──
+    // Independent watermark, same contract as the security scan above. An
+    // error here leaves appWmMs unadvanced (next beat retries; dedupeKeys make
+    // any rescanned hits idempotent) and never touches the security watermark.
+    const appRes = await poolTelemetry.query(
+      `SELECT "tsMs", "applicationId", "deviceId", "pluginId", level, "srcIp", message
+       FROM app_log_micro WHERE "tsMs" > $1 AND "tsMs" < $2 ORDER BY "tsMs" ASC LIMIT $3`,
+      [appWmMs, Date.now() - FUTURE_GUARD_MS, limit]
+    );
+    const appScanRows = appRes.rows;
+    if (appScanRows.length > 0) {
+      // Names resolve once per page from the CORE pool — never in the tier-2
+      // statement. Deleted applications/devices resolve to null (unscoped rules
+      // only), never a throw.
+      const appIds = [...new Set(appScanRows.map((r) => String(r.applicationId)))];
+      const devIds = [
+        ...new Set(
+          appScanRows.map((r) => (r.deviceId ? String(r.deviceId) : null)).filter((x): x is string => x !== null)
+        ),
+      ];
+      const appNamesRes =
+        appIds.length > 0
+          ? await pool.query(`SELECT id, name FROM applications WHERE id = ANY($1)`, [appIds])
+          : { rows: [] as Array<{ id: string; name: string }> };
+      const devNamesRes =
+        devIds.length > 0
+          ? await pool.query(`SELECT id, name FROM devices WHERE id = ANY($1)`, [devIds])
+          : { rows: [] as Array<{ id: string; name: string }> };
+      const names: AppLogNames = {
+        appNames: new Map(appNamesRes.rows.map((r) => [String(r.id), String(r.name)])),
+        deviceNames: new Map(devNamesRes.rows.map((r) => [String(r.id), String(r.name)])),
+      };
+      for (const r of appScanRows) {
+        const scanRow: AppLogScanRow = {
+          tsMs: Number(r.tsMs),
+          applicationId: String(r.applicationId),
+          deviceId: r.deviceId ? String(r.deviceId) : null,
+          pluginId: r.pluginId ? String(r.pluginId) : null,
+          level: String(r.level ?? 'info'),
+          srcIp: r.srcIp ? String(r.srcIp) : null,
+          message: String(r.message ?? ''),
+        };
+        const ruleRow = mapAppLogRowToRuleRow(scanRow, names);
+        for (const cr of rules) {
+          if (!cr.rule.evaluate(ruleRow)) continue;
+          await handleHit(cr, ruleRow, scanRow.deviceId, scanRow.tsMs, buildAppLogFindingContext(scanRow, names));
+        }
+      }
+    }
+    if (appScanRows.length < limit) {
+      appWmMs = Math.max(appWmMs, Date.now() - FUTURE_GUARD_MS);
+    } else {
+      appWmMs = Math.max(appWmMs, Number(appScanRows[appScanRows.length - 1].tsMs) + 1);
+    }
+
     pruneThresholdBuffers();
     lastRunAt = new Date().toISOString();
     lastError = null;
@@ -277,12 +346,14 @@ export function getLogRulesStats(): {
   lastRunAt: string | null;
   lastError: string | null;
   watermarkMs: number;
+  appLogWatermarkMs: number;
   rulesEnabled: number | null;
 } {
   return {
     lastRunAt,
     lastError,
     watermarkMs: wmMs,
+    appLogWatermarkMs: appWmMs,
     rulesEnabled: ruleCache ? ruleCache.rules.length : null,
   };
 }

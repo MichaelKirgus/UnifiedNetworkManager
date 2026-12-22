@@ -1,8 +1,9 @@
 # Log rules — Sigma-based detection over ingested device logs (plan)
 
 Detect security-relevant patterns in the log lines UNM already ingests
-(`security_events`: syslog forwarding + rotation-aware file tailing), using the
-**Sigma** rule format as the user-facing standard, and feed hits into the
+(`security_events`: syslog forwarding + rotation-aware file tailing, and
+`app_log_micro`: application logs from instrumented/collected apps, tier-2),
+using the **Sigma** rule format as the user-facing standard, and feed hits into the
 existing findings pipeline (`flow_security_findings` → notifications →
 `securityFinding` automation trigger) with zero engine changes.
 
@@ -26,8 +27,9 @@ time with actionable errors, never silently ignored.
 
 ```
 security_events (syslog + file-tail lines)          log_rules table
-        │  watermark scan (tsMs > wm, capped)      (builtin seeded at boot
-        ▼                                          + user rules via API)
+app_log_micro (application logs, tier-2)            (builtin seeded at boot
+        │  per-source watermark scans (tsMs > wm,    + user rules via API)
+        ▼   capped per beat)
 ┌─────────────────────────────┐   compiled rule cache (precompiled predicates,
 │ workers/logRules.ts (60 s)  │◄── logsource-scoped index: appname/facility → rules
 │  per row: evaluate matching │
@@ -93,10 +95,18 @@ string/number/boolean; a list of values = OR.
 `and` / `or` / `not` and parentheses — small recursive-descent parser producing
 a predicate tree evaluated per row.
 
-**Field mapping** (rule field → `security_events` column):
-`message`, `appname`, `facility`, `hostname`, `srcIp`, `dstIp`. Anything else
-(`winlog.*`, `process.name`, Elastic fields, …) → **import error**:
+**Field mapping** (rule field → scanned row column; `security_events` first):
+`message`, `appname`, `facility`, `hostname`, `srcIp`, `dstIp`, `level`.
+Anything else (`winlog.*`, `process.name`, Elastic fields, …) → **import error**:
 "field 'X' is not available in UNM log lines".
+
+App-log rows (`app_log_micro`) map the application **name** → `appname` (a
+logsource-scoped rule can target an application; a name collision with a syslog
+service of the same string is accepted cross-source behavior — same rule, same
+scope), the device name → `hostname`, and supply the normalized `level` column
+(the Sigma `level` field matches it case-insensitively; `security_events` rows
+leave it unset — null/absent fields never match, same contract as every other
+field).
 
 **Rejected at import (explicit errors naming the offending construct):**
 aggregations (`count/sum/min/max`), `re_all`/`all` matchers, cross-logsource
@@ -131,10 +141,13 @@ the same condition via the existing upsert).
 
 - Leader key **9024** (next free per threat-intel memory), beat 60 s,
   overlap guard (`busy`) like flowSecurity.
-- **Watermark**: module-level `wmMs = Date.now()` at boot; each beat scans
-  `security_events WHERE "tsMs" > wm AND "tsMs" < now - 5s` (future-guard),
-  capped at e.g. 20k rows/beat (`logRulesScanLimitPerBeat` setting); watermark
-  advances to max scanned tsMs. Same documented limitation as threatIntel:
+- **Watermark**: module-level `wmMs = Date.now()` at boot for `security_events`
+  and an independent `appWmMs = Date.now()` for `app_log_micro` (same contract,
+  separate axis positions); each beat scans
+  `security_events WHERE "tsMs" > wm AND "tsMs" < now - 5s` (future-guard) and
+  `app_log_micro` under the same guard — capped at e.g. 20k rows/beat/source
+  (`logRulesScanLimitPerBeat` setting, per source); watermarks
+  advance to max scanned tsMs. Same documented limitation as threatIntel:
   rows older than boot are never replayed; exposed in stats for E2E.
 - **Rule cache**: compiled rules loaded once + reloaded when the `log_rules`
   table changes (version counter / mtime check per beat is cheap at this size).
@@ -145,9 +158,11 @@ the same condition via the existing upsert).
   srcIp/dstIp from the row when present, severity, detail = rule title + line
   excerpt, context: { ruleId, ruleName, tags[], hostname, appname,
   messageExcerpt } })`; notification only on `isNew`, dedupeKey mirrors the
-  finding key.
-- Stats for GET endpoint: `{ lastRunAt, lastError, watermarkMs, rulesEnabled,
-  hitsLast24h }`.
+  finding key. App-log detections merge `applicationId`, `applicationName`,
+  `pluginId` and `level` into the same context and carry the application's
+  source device (the row's `deviceId`) for notifications/dedupe.
+- Stats for GET endpoint: `{ lastRunAt, lastError, watermarkMs,
+  appLogWatermarkMs, rulesEnabled, hitsLast24h }`.
 
 ## 7. API routes (all in OpenAPI — **validator 404s undocumented paths**)
 
@@ -235,6 +250,10 @@ per-rule hit history view, `plugin_logs` as a second source (message+context).
 - **camelCase columns** are quoted identifiers — pg rows keep case (`r.tsMs`).
 - `upsertFinding` must stay backward-compatible: existing kinds keep the IP-key
   path; only `log-rule` uses dedupeKey.
+- **`app_log_micro` lives on the tier-2 telemetry instance**
+  (`DATABASE_URL_TELEMETRY`; unset = single-instance rollback) — the logRules
+  app-log scan reads that pool, and E2E/seed injection for app-log detection
+  must target the telemetry DB, not the core one.
 
 ## 13. Feeds — URL/GitHub sources of rules (Phase 2, shipped)
 

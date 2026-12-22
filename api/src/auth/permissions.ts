@@ -77,6 +77,16 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'time:read': 'View the Time page (device clocks, timezones and clock drift across devices)',
   'containers:read': 'View the Containers page (Apps/container workloads across devices)',
   'vms:read': 'View the VMs page (virtual machines and their NICs across devices)',
+  // Applications — the durable app/workload identity layer (container/VM apps
+  // auto-seeded from the image catalog). apps:read gates the Applications page +
+  // read API; apps:write gates future per-app/profile mutations (plan workflow);
+  // applogs:read gates the collected app-log viewer (added with the log tier).
+  'apps:read': 'View the Applications page (app workloads with health, profiles and logs)',
+  'apps:write': 'Create, edit and remove app profiles and per-app settings (plan-workflow write)',
+  'applogs:read': 'View collected application logs (per-app access/error logs)',
+  // appmetrics:read gates the per-app metric sample viewer (added with the
+  // metric tier — Plan 3b), mirroring applogs:read.
+  'appmetrics:read': 'View collected application metrics (per-app metric samples)',
   // Central file repository — device-independent store of ISOs, firmware images,
   // config backups and scripts. Files live on a volume only the API mounts;
   // metadata + usage audit trail in Postgres. Plugins access it through the
@@ -196,3 +206,55 @@ export const KNOWN_ROLES: string[] = ['admin'];
 
 /** Username of the initial seeded admin — protected from deletion/demotion. */
 export const INITIAL_ADMIN_USERNAME = 'admin';
+
+// --- Plugin-declared permissions (ruling C8, 2026-12-22) -----------------------
+// Vendor plugins declare the permissions their mutating actions require in their
+// /discover catalog (`ActionDescriptor.requiredPermission`); the API enforces
+// them generically from the persisted `plugins.actionDescriptors` column (see
+// db.ts: getEffectivePermissions / resolveActionRequiredPermission). The core
+// catalog above therefore NEVER hardcodes vendor permission ids — these pure
+// parsers are the only bridge, kept DB-free so they stay trivially testable.
+
+/** Parse a persisted actionDescriptors JSON blob; tolerate garbage (returns []). */
+function parseDescriptors(json: string): Array<Record<string, unknown>> {
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && !Array.isArray(e));
+  } catch {
+    return [];
+  }
+}
+
+/** The permission an action declares in the catalog (null when absent/unknown/malformed). */
+export function extractRequiredPermission(actionDescriptorsJson: string, actionId: string): string | null {
+  const entry = parseDescriptors(actionDescriptorsJson).find((e) => e.id === actionId);
+  const rp = entry?.requiredPermission;
+  return typeof rp === 'string' && rp.length > 0 ? rp : null;
+}
+
+/** Distinct permission ids declared across one plugin's catalog (deduped, stable order). */
+export function collectDeclaredPermissions(actionDescriptorsJson: string): string[] {
+  const out: string[] = [];
+  for (const entry of parseDescriptors(actionDescriptorsJson)) {
+    const rp = entry.requiredPermission;
+    if (typeof rp === 'string' && rp.length > 0 && !out.includes(rp)) out.push(rp);
+  }
+  return out;
+}
+
+/**
+ * Permission ids a plugin's catalog NEWLY declares after a /discover upsert
+ * (present in the new catalog, absent from the previously stored one). Drives
+ * the discovery-time admin resync (ruling C8 addendum, 2026-12-22): new
+ * declarations flow into the built-in admin role/user immediately instead of
+ * waiting for an API restart. Routine polls with unchanged catalogs diff to
+ * empty, so the hot path never touches the roles/users tables.
+ */
+export function diffDeclaredPermissions(
+  oldDescriptorsJson: string | null,
+  newDescriptorsJson: string | null,
+): string[] {
+  const before = new Set(collectDeclaredPermissions(oldDescriptorsJson ?? ''));
+  return collectDeclaredPermissions(newDescriptorsJson ?? '').filter((p) => !before.has(p));
+}

@@ -367,8 +367,8 @@ router.get('/automations/:id/runs', requireAuth, requirePermission('automations:
 // pattern } — same fields as a LogTrigger block minus id/type/scope.
 router.post('/automations/test-pattern', requireAuth, requirePermission('automations:read'), async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Partial<LogTrigger>;
-  if (body.source !== 'plugin' && body.source !== 'firewall') {
-    res.status(400).json({ error: "source must be 'plugin' or 'firewall'" });
+  if (body.source !== 'plugin' && body.source !== 'firewall' && body.source !== 'security' && body.source !== 'app') {
+    res.status(400).json({ error: "source must be 'plugin', 'firewall', 'security' or 'app'" });
     return;
   }
   if (!body.pattern || typeof body.pattern !== 'string') {

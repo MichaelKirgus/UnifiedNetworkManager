@@ -155,6 +155,16 @@ export const CAPABILITIES = [
   // slots (e.g. 'ssh') — a diagnostics run needs the same device access as an
   // interactive session, nothing new. See diagnostics.ts.
   'diagnostics',
+  // Host workload access (app observability): the plugin can resolve a
+  // containerized workload's IPs/ports/volume mounts and (optionally) run
+  // READ-ONLY probes inside its network/mount context — /workload/resolve,
+  // /workload/logs, /workload/files, /workload/exec. Containers only in v1;
+  // observation is volume/host/sidecar-side only — app images are never
+  // modified. Network-first: read-only observation served directly over
+  // plugin HTTP (no plan/2FA); the only command-running primitive (exec) is
+  // READ-ONLY by contract and gated by the API's appExecHealthEnabled
+  // setting. See workload.ts for the descriptor + contract types.
+  'workloadAccess',
 ] as const;
 export type PluginCapability = (typeof CAPABILITIES)[number];
 
@@ -437,6 +447,13 @@ export interface CatalogEntry {
   deviceCount: number | 'N';
   /** Per-action timeout override (ms) for long-running ops. */
   timeoutMs?: number;
+  /**
+   * Permission id the API's plans gate requires to author/execute this action
+   * (checked against the caller's effective permissions, on top of the plans
+   * baseline). Plugins declare it HERE — the API core stays vendor-agnostic and
+   * enforces whatever the persisted catalog says. Absent = no extra permission.
+   */
+  requiredPermission?: string;
   /** Only executable on Business Edition (OPNsense-specific flag). */
   beOnly?: boolean;
   /**

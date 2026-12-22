@@ -37,6 +37,12 @@ const STATUS_STYLES: Record<string, string> = {
   faulted: 'bg-danger text-danger-fg border-danger-border',
   unavail: 'bg-danger text-danger-fg border-danger-border',
   unknown: 'bg-muted text-secondary border-border',
+  // Application health states (app-observability worker, Plan 2) — the
+  // applications.status column stores UPPERCASE values.
+  HEALTHY: 'bg-success text-success-fg border-success-border',
+  UNHEALTHY: 'bg-danger text-danger-fg border-danger-border',
+  UNKNOWN: 'bg-muted text-secondary border-border',
+  STALE: 'bg-warning text-warning-fg border-warning-border',
 };
 
 /**

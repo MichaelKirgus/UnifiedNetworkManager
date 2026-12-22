@@ -106,7 +106,7 @@ function validateTrigger(t: TriggerBlock, where: string): string[] {
       break;
     }
     case 'log': {
-      if (t.source !== 'plugin' && t.source !== 'firewall' && t.source !== 'security') e.push(`${where}: source must be "plugin", "firewall" or "security"`);
+      if (t.source !== 'plugin' && t.source !== 'firewall' && t.source !== 'security' && t.source !== 'app') e.push(`${where}: source must be "plugin", "firewall", "security" or "app"`);
       if (!t.pattern || typeof t.pattern !== 'string') e.push(`${where}: pattern is required`);
       else if (!isValidRegex(t.pattern)) e.push(`${where}: invalid regex "${t.pattern}"`);
       if (t.levels && !Array.isArray(t.levels)) e.push(`${where}: levels must be an array`);
@@ -550,7 +550,7 @@ export function renderTemplate(template: string, vars: Record<string, string | n
 }
 
 /** Builds the flat token map for a firing from its context. */
-export function templateVarsFor(automationName: string, ctx: { triggerType: TriggerBlock['type']; device?: { name: string; address?: string | null } | null; metricKey?: string | null; metricValue?: number | string | boolean | null; logMessage?: string | null; flowIp?: string | null; flowBytes?: number | null; updateKind?: string | null; updateName?: string | null; updateCurrentVersion?: string | null; updateLatestVersion?: string | null; findingKind?: string | null; findingSrcIp?: string | null; findingDstIp?: string | null; findingSeverity?: string | null; findingDetail?: string | null; firedAtIso: string }): Record<string, string> {
+export function templateVarsFor(automationName: string, ctx: { triggerType: TriggerBlock['type']; device?: { name: string; address?: string | null } | null; metricKey?: string | null; metricValue?: number | string | boolean | null; logMessage?: string | null; logApplication?: string | null; applicationName?: string | null; flowIp?: string | null; flowBytes?: number | null; updateKind?: string | null; updateName?: string | null; updateCurrentVersion?: string | null; updateLatestVersion?: string | null; findingKind?: string | null; findingSrcIp?: string | null; findingDstIp?: string | null; findingSeverity?: string | null; findingDetail?: string | null; firedAtIso: string }): Record<string, string> {
   const vars: Record<string, string> = {
     'automation.name': automationName,
     'trigger.type': ctx.triggerType,
@@ -564,7 +564,9 @@ export function templateVarsFor(automationName: string, ctx: { triggerType: Trig
     vars['metric.key'] = String(ctx.metricKey);
     if (ctx.metricValue !== undefined && ctx.metricValue !== null) vars['metric.value'] = String(ctx.metricValue);
   }
+  if (ctx.applicationName) vars['metric.application'] = ctx.applicationName;
   if (ctx.logMessage) vars['log.message'] = ctx.logMessage;
+  if (ctx.logApplication) vars['log.application'] = ctx.logApplication;
   if (ctx.flowIp) {
     vars['flow.ip'] = ctx.flowIp;
     if (ctx.flowBytes !== undefined && ctx.flowBytes !== null) vars['flow.bytes'] = String(ctx.flowBytes);

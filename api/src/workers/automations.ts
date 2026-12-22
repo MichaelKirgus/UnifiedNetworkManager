@@ -3,7 +3,8 @@
  *
  * Every tick the leader loads all enabled rules and evaluates their triggers:
  *   - schedule     → pure due-check via engine.evaluateSchedules (cron/interval/dailyAt)
- *   - metric       → latest-telemetry condition check (+ sustained window in automation_state)
+ *   - metric       → latest-telemetry condition check (+ sustained window in automation_state);
+ *                    app-scoped (applicationId) → newest app_metric_samples row per app
  *   - log          → new-rows-since-watermark scan (Phase 3)
  *   - deviceStatus → direct hook from the telemetry worker's commit point (onDeviceStatusTransition)
  * When a trigger fires, ALL of the rule's actions run sequentially and ONE
@@ -192,6 +193,38 @@ async function loadLatestTelemetry(): Promise<LatestTelemetry[]> {
   return out;
 }
 
+/** One latest app-metric sample per application (app_metric_samples — CORE table). */
+export interface LatestAppMetric {
+  applicationId: string;
+  collectedAt: string;
+  metrics: Record<string, unknown>;
+}
+
+/**
+ * Loads the newest app_metric_samples row for every application that has ever
+ * reported — DISTINCT ON over the (applicationId, collectedAt) index. Metrics
+ * JSON is parsed defensively (malformed or non-object → empty), mirroring
+ * loadLatestTelemetry's contract. app_metric_samples is a CORE table (Plan 3b
+ * SD1) — this reads `pool`, never poolTelemetry.
+ */
+export async function loadLatestAppMetrics(): Promise<LatestAppMetric[]> {
+  const { rows } = await pool.query<{ applicationId: string; collectedAt: string; metrics: string }>(
+    `SELECT DISTINCT ON ("applicationId") "applicationId", "collectedAt", metrics
+       FROM app_metric_samples
+      ORDER BY "applicationId", "collectedAt" DESC`
+  );
+  const out: LatestAppMetric[] = [];
+  for (const r of rows) {
+    let metrics: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(r.metrics);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metrics = parsed as Record<string, unknown>;
+    } catch { /* malformed sample — treat as empty */ }
+    out.push({ applicationId: r.applicationId, collectedAt: r.collectedAt, metrics });
+  }
+  return out;
+}
+
 const METRIC_WINDOW_KEY = 'metricWindowStart';
 
 /** Reads the sustained-window start (epoch ms) for a metric trigger, or null. */
@@ -332,6 +365,17 @@ async function tick(): Promise<void> {
  * long (window start persisted in automation_state, cleared on recovery).
  */
 async function evaluateMetricTriggers(rules: Automation[], nowMs: number): Promise<void> {
+  // App-scoped metric triggers (applicationId set) evaluate against
+  // app_metric_samples — a data path independent of telemetry volume, so they
+  // must run even when the telemetry scan below would early-return (SD2′).
+  const appRules = rules.filter((r) => r.triggers.some((t) => t.type === 'metric' && t.applicationId));
+  if (appRules.length > 0) {
+    await evaluateAppMetricTriggers(appRules, nowMs);
+  }
+
+  const telemetryRules = rules.filter((r) => r.triggers.some((t) => t.type === 'metric' && !t.applicationId));
+  if (telemetryRules.length === 0) return;
+
   const latest = await loadLatestTelemetry();
   if (latest.length === 0) return;
 
@@ -339,7 +383,7 @@ async function evaluateMetricTriggers(rules: Automation[], nowMs: number): Promi
   const deviceRows = await db.query.devices.findMany();
   const devicesById = new Map(deviceRows.map((d) => [d.id, toScopeDevice(d)]));
 
-  for (const rule of rules) {
+  for (const rule of telemetryRules) {
     if (!rule.enabled) continue;
     // Cooldown — same semantics as schedule triggers (any recent firing throttles).
     if (rule.cooldownSec > 0 && rule.lastFiredAt) {
@@ -348,12 +392,47 @@ async function evaluateMetricTriggers(rules: Automation[], nowMs: number): Promi
     }
 
     for (const t of rule.triggers) {
-      if (t.type !== 'metric') continue;
+      if (t.type !== 'metric' || t.applicationId) continue; // app-scoped triggers handled above
       try {
         await evaluateOneMetricTrigger(rule, t, latest, devicesById, nowMs);
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error(`[automations] metric trigger ${t.id} of rule ${rule.id} failed:`, err);
+      }
+    }
+  }
+}
+
+/**
+ * Evaluates app-scoped metric triggers (applicationId set) against the newest
+ * app_metric_samples row per application. Same per-rule cooldown, per-trigger
+ * error isolation and firing semantics as the telemetry path — exact app
+ * lookup instead of a scope scan; scope/pluginId are ignored in this mode.
+ */
+async function evaluateAppMetricTriggers(rules: Automation[], nowMs: number): Promise<void> {
+  const latestApps = await loadLatestAppMetrics();
+
+  // Application identity + host-device lookup for the firing context.
+  const appRows = await db.query.applications.findMany();
+  const appsById = new Map(appRows.map((a) => [a.id, a]));
+  const deviceRows = await db.query.devices.findMany();
+  const devicesById = new Map(deviceRows.map((d) => [d.id, toScopeDevice(d)]));
+
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    // Cooldown — identical semantics to the telemetry metric path.
+    if (rule.cooldownSec > 0 && rule.lastFiredAt) {
+      const last = new Date(rule.lastFiredAt).getTime();
+      if (Number.isFinite(last) && nowMs - last < rule.cooldownSec * 1000) continue;
+    }
+
+    for (const t of rule.triggers) {
+      if (t.type !== 'metric' || !t.applicationId) continue;
+      try {
+        await evaluateOneAppMetricTrigger(rule, t, latestApps, appsById, devicesById, nowMs);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`[automations] app metric trigger ${t.id} of rule ${rule.id} failed:`, err);
       }
     }
   }
@@ -430,6 +509,71 @@ async function evaluateOneMetricTrigger(
   }
 }
 
+/**
+ * Evaluates one app-scoped metric trigger against the application's newest
+ * app_metric_samples row; at most ONE firing per tick. Deleted applications,
+ * missing samples and absent metric keys all clear any open sustained window
+ * and never fire (the app's samples are the only candidate — no scope scan).
+ */
+async function evaluateOneAppMetricTrigger(
+  rule: Automation,
+  t: MetricTrigger,
+  latestApps: LatestAppMetric[],
+  appsById: Map<string, { id: string; name: string; sourceDeviceId: string | null }>,
+  devicesById: Map<string, ScopeDeviceRow>,
+  nowMs: number
+): Promise<void> {
+  const applicationId = t.applicationId;
+  if (!applicationId) return; // caller filters — defensive only
+
+  const clearWindow = async (): Promise<void> => {
+    const startMs = await readMetricWindowStart(rule.id, t.id);
+    if (startMs !== null) await setMetricWindowStart(rule.id, t.id, null);
+  };
+
+  const app = appsById.get(applicationId);
+  const snap = app ? latestApps.find((a) => a.applicationId === applicationId) : undefined;
+  if (!app || !snap) {
+    // Deleted application (or no samples ever reported) — never fires.
+    await clearWindow();
+    return;
+  }
+
+  const rawDuration = t.durationSec;
+  const durationSec = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
+
+  const value: unknown = lookupDotted(snap.metrics, t.metricKey);
+  if (typeof value !== 'number' && typeof value !== 'string' && typeof value !== 'boolean') {
+    await clearWindow(); // metric key absent from this app's samples — condition unmet
+    return;
+  }
+  if (!evaluateMetricCondition(t, value)) {
+    await clearWindow(); // condition stopped holding — recovery clears the window
+    return;
+  }
+
+  // The app's host device supplies the template context; an unbound or deleted
+  // device fires with device: null ({{device.*}} tokens stay literal).
+  const dev = app.sourceDeviceId ? devicesById.get(app.sourceDeviceId) : undefined;
+  const deviceCtx = dev ? { id: dev.id, name: dev.name, address: dev.managementAddress ?? null } : null;
+  const runContext = { kind: 'metric', metricKey: t.metricKey, value, applicationId: app.id, applicationName: app.name, deviceId: app.sourceDeviceId ?? null };
+  const trigCtx: TriggerContext = { trigger: t, device: deviceCtx, metric: { key: t.metricKey, value }, applicationName: app.name };
+
+  if (durationSec > 0) {
+    // Sustained-condition window — identical semantics to the telemetry path.
+    const startMs = await readMetricWindowStart(rule.id, t.id);
+    if (startMs === null) {
+      await setMetricWindowStart(rule.id, t.id, nowMs); // first observation — start the window
+      return;
+    }
+    if (nowMs - startMs < durationSec * 1000) return; // still accumulating
+    await fireRule(rule, t, runContext, trigCtx);
+    await setMetricWindowStart(rule.id, t.id, null); // re-arm — next breach accumulates fresh
+  } else {
+    await fireRule(rule, t, runContext, trigCtx);
+  }
+}
+
 /** Resolves a dotted metric key ("a.b.c") against the flat metrics blob. */
 function lookupDotted(metrics: Record<string, unknown>, key: string): unknown {
   // The telemetry metrics blob is FLAT (dot-notation keys are literal), so an
@@ -479,6 +623,8 @@ export interface LogMatch {
   message: string;
   /** The time-axis value of the row (ISO for plugin logs, epoch ms for firewall). */
   axisValue: string | number;
+  /** Application id — set for 'app'-source matches (app_log_micro rows). */
+  applicationId?: string | null;
 }
 
 /** Reads a log trigger's watermark from automation_state. */
@@ -548,6 +694,36 @@ export async function scanLogMatches(t: LogTrigger, watermark: string | null): P
       if (!newWatermark || r.emittedAt > newWatermark) newWatermark = r.emittedAt;
       try {
         if (new RegExp(t.pattern).test(r.message)) matches.push({ deviceId: r.deviceId, message: r.message, axisValue: r.emittedAt });
+      } catch { /* invalid pattern — validation should have caught it at write time */ }
+    }
+    return { matches, newWatermark };
+  }
+
+  if (t.source === 'app') {
+    // app_log_micro — tier-2, tsMs epoch-ms axis; rows carry a normalized level
+    // column, so the levels filter applies here too (same as 'security').
+    const firstRunFloor = Date.now() - 24 * 3600_000;
+    const since = watermark !== null ? Number(watermark) : firstRunFloor;
+    let n3 = 1;
+    const conds3: string[] = [`"tsMs" > $${n3++}`];
+    const params3: unknown[] = [since];
+    if (t.pluginId) { conds3.push(`"pluginId" = $${n3++}`); params3.push(t.pluginId); }
+    if (levels) { conds3.push(`level = ANY($${n3})`); params3.push(levels); }
+    const { rows } = await poolTelemetry.query<{ deviceId: string | null; message: string; tsMs: number | null; applicationId: string | null }>(
+      `SELECT "deviceId", message, "tsMs", "applicationId"
+         FROM app_log_micro
+        WHERE ${conds3.join(' AND ')}
+        ORDER BY "tsMs" ASC
+        LIMIT ${LOG_SCAN_LIMIT}`,
+      params3
+    );
+    const matches: LogMatch[] = [];
+    let newWatermark: number | null = watermark !== null ? Number(watermark) : null;
+    for (const r of rows) {
+      if (r.tsMs === null) continue; // unparseable ts — no axis position to advance past
+      if (newWatermark === null || r.tsMs > newWatermark) newWatermark = r.tsMs;
+      try {
+        if (new RegExp(t.pattern).test(r.message)) matches.push({ deviceId: r.deviceId, message: r.message, axisValue: r.tsMs, applicationId: r.applicationId });
       } catch { /* invalid pattern — validation should have caught it at write time */ }
     }
     return { matches, newWatermark };
@@ -624,14 +800,30 @@ async function evaluateLogTriggers(rules: Automation[], nowMs: number): Promise<
         if (inScope.length === 0) continue;
         const newest = inScope[inScope.length - 1]; // scan is ordered by time ASC
         const dev = newest.deviceId ? devicesById.get(newest.deviceId) : undefined;
+        // App-source matches carry the application's identity — batch-resolve
+        // names once per trigger scan (CORE pool; never in the tier-2 statement)
+        // and pass the newest match's name as the {{log.application}} token.
+        let applicationId: string | null = null;
+        let applicationName: string | null = null;
+        if (t.source === 'app' && newest.applicationId) {
+          applicationId = newest.applicationId;
+          const appIds = [...new Set(inScope.map((m) => m.applicationId).filter((x): x is string => Boolean(x)))];
+          const appNamesRes = await pool.query<{ id: string; name: string }>(
+            `SELECT id, name FROM applications WHERE id = ANY($1)`,
+            [appIds]
+          );
+          const appNames = new Map(appNamesRes.rows.map((r) => [String(r.id), String(r.name)]));
+          applicationName = appNames.get(newest.applicationId) ?? null;
+        }
         await fireRule(
           rule,
           t,
-          { kind: 'log', source: t.source, deviceId: newest.deviceId, message: newest.message.slice(0, 500), matchCount: inScope.length },
+          { kind: 'log', source: t.source, deviceId: newest.deviceId, message: newest.message.slice(0, 500), matchCount: inScope.length, applicationId, applicationName },
           {
             trigger: t,
             device: dev ? { id: dev.id, name: dev.name, address: dev.managementAddress ?? null } : null,
             logMessage: newest.message,
+            logApplication: applicationName,
           }
         );
       } catch (err) {

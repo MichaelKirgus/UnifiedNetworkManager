@@ -52,6 +52,10 @@ export interface MetricTrigger {
   type: 'metric';
   scope?: DeviceScope;
   pluginId?: string;
+  /** When set, evaluate against the latest app_metric_samples row for this
+   *  application (core pool) instead of device telemetry; scope/pluginId are
+   *  ignored (the app's own device supplies the template context). */
+  applicationId?: string;
   /** Dot-notation metric key as it appears in the telemetry metrics blob. */
   metricKey: string;
   mode: 'compare' | 'regex';
@@ -73,14 +77,16 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
  * Fires when NEW log rows appear since the last evaluation (watermark in
  * automation_state) whose message matches `pattern` (JS regex, search).
  * source 'plugin' scans plugin_logs (emittedAt axis); 'firewall' scans
- * firewall_events and 'security' scans syslog security_events (both on the tsMs
- * epoch-ms axis; only 'security' rows carry a normalized level column, so the
- * `levels` filter applies there too). Bounded to 5000 rows per tick.
+ * firewall_events, 'security' scans syslog security_events and 'app' scans
+ * app_log_micro (the latter three on the tsMs epoch-ms axis). The `levels`
+ * filter applies where the source carries a normalized level column:
+ * 'security' and 'app' (not 'plugin', not 'firewall'). Bounded to 5000
+ * rows per tick.
  */
 export interface LogTrigger {
   id: string;
   type: 'log';
-  source: 'plugin' | 'firewall' | 'security';
+  source: 'plugin' | 'firewall' | 'security' | 'app';
   scope?: DeviceScope;
   pluginId?: string;
   /** Only these levels (absent = all). */
@@ -365,6 +371,10 @@ export interface TriggerContext {
   metric?: { key: string; value: number | string | boolean | null } | null;
   /** Log message, for log triggers (and container-log triggers). */
   logMessage?: string | null;
+  /** Application name for app-source log triggers ({{log.application}} token). */
+  logApplication?: string | null;
+  /** Application name for app-scoped metric triggers ({{metric.application}} token). */
+  applicationName?: string | null;
   /** Flow tuple + measured bytes, for flow triggers. */
   flow?: { ip: string; estBytes: number; windowSec: number; direction: string } | null;
   /** Finding snapshot at firing time, for securityFinding triggers ({{finding.*}} tokens). */

@@ -140,3 +140,78 @@ Verify after boot:
   tier-2 debugging.
 - **Connection budget**: each instance gets its own `DATABASE_POOL_MAX`
   connections; size them independently (tier-2 absorbs the ingestion bursts).
+
+## 9. App-log tier (Plan 3 — collected application logs)
+
+The app-observability log tier collects per-application logs into three raw
+DDL tables (`api/src/db/appLogPartitioning.ts`), deliberately **not** in the
+Drizzle schema and **not** in the `TIER2_TABLES` allowlist — they are created
+and maintained by their own partitioning code on **both** pools (core when the
+split is off, tier-2 when `DATABASE_URL_TELEMETRY` is set; the ingest worker
+and the read API both select the active pool exactly like the telemetry flow).
+
+### Tables
+
+| Table | Shape | Notes |
+|---|---|---|
+| `app_log_micro` | `RANGE("tsMs")` daily UTC-day partitions + DEFAULT | Raw normalized rows (14 columns). Indexes: BRIN `"tsMs"` (append-only monotonic time), btree (`"applicationId"`, `"tsMs"`) for the read API's per-app cursor queries. `id TEXT NOT NULL` (uuid) — **not** a PK: partitioned tables require any PK/unique to include the partition key. |
+| `app_log_agg_5m` | 5-minute rollups | (applicationId, level) → `count`/`bytesSum` per window; upserted by the `appLogIngest` worker's 60 s `rollupWindow` pass (idempotent, max 24 h catch-up). |
+| `app_log_agg_1h` | 1-hour rollups | Same shape, hourly windows. |
+
+`app_log_cursors` (durable per-source watermarks for the collect worker:
+`inode`/`offset` for file sources, `lastTsMs` for docker-stdout sources) lives
+on **core** — it is small control-plane state, Drizzle-managed, keyed on the
+stable application identity (`${applicationId}\u0000${sourceKey}`), never on
+ephemeral inventory rows.
+
+### Partition + retention semantics
+
+- Partitions are whole UTC days (`dailyPartitionName`/`dailyPartitionDDL` in
+  `partitioning.ts`); the DEFAULT partition catches out-of-range rows.
+- Retention: whole expired UTC-day partitions are **DROPped** (the
+  security_events 68 GB-backlog lesson — never row-by-row deletes for the
+  bulk), with a batched delete (`"tsMs" < cutoff`) as the fallback for
+  boundary-day and DEFAULT-partition rows that partition drops cannot remove.
+  Raw logs 7 d, 5 m rollups 30 d, 1 h rollups 90 d — settings
+  `appLogRetentionDays` / `appLogAgg5mRetentionDays` / `appLogAgg1hRetentionDays`
+  (category `Retention`, 1–365 days).
+
+### Ingest paths (three channels, spec §11.2)
+
+1. **docker stdout** — `appLogCollect` worker (leader key **9037**, 15 s
+   cadence) pulls `docker logs --tail N [--since tsMs]` through the workload
+   access plane (`fetchWorkloadLogs` → plugin `/workload/logs`); cursor
+   `lastTsMs` advances with the max parsed timestamp.
+2. **file** — same worker pulls byte windows via `fetchWorkloadFiles`
+   (SSH-slot plugins only; `docker exec … sh -c` stat+read inside the
+   container namespace); cursor is (`offset`, `inode`) — an inode change
+   (rotation/recreate) restarts from byte 0.
+3. **push** — `POST /plugin/app-logs` (pluginAuth): apps push already-parsed
+   entries; caps 500 entries/request, 8 KB message, 4 KB extra; rows carry
+   NULL `deviceId`/`pluginId` (attribution by `applicationId` alone).
+   **At-least-once, no dedupe key** (SD8) — a retrying sender may duplicate.
+
+Lines are normalized by the catalog-declared parser (`logSources[].parser`:
+`nginx-access` | `syslog` | `json` | `plain`) and enqueued into the bounded
+in-memory queue drained by the `appLogIngest` worker (leader key **9036**),
+which also runs the 60 s rollup pass and the retention sweep.
+
+### Read path
+
+`GET /applications/:id/logs` (permission **`applogs:read`**, distinct from
+`apps:read`) — raw-SQL keyset pagination on `"tsMs" DESC` with a `before`
+cursor; filters `from`/`to` (epoch ms or ISO), `level`, `q` (ILIKE, escaped);
+limit default 100, cap 1000. The webapp renders it as the Logs section on the
+Application Detail page (range selector 15 m/1 h/6 h/24 h + load-more).
+
+### Scope decisions carried forward
+
+- **SD1** — metrics collectors + telemetry storage mapping: deferred to a
+  Plan 3b proposal (the profile `metrics` field is parsed but unconsumed).
+- **SD3** — per-app ingest tokens for the push channel: not implemented (any
+  valid plugin API key may push); hardening item.
+- **SD4** — the docker plugin does not serve `/workload/files` (Engine API has
+  no container-filesystem read); the SSH-slot plugins do. Upgrade path exists.
+- **SD8** — no push dedupe key (`vendorEventId`-style): at-least-once only.
+- **SD9** — no syslog listener (UDP/TCP 514); the push channel covers
+  syslog-shaped sources via the `syslog` parser.

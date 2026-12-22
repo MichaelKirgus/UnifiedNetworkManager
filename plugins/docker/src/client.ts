@@ -394,20 +394,25 @@ export async function containerLogsRaw(o: DockerClientOptions, idOrName: string,
 // --- Exec (container BOM probe) ----------------------------------------------------
 
 /** POST /containers/{id}/exec — create an exec instance. Returns `{Id}` on success;
- * the caller then starts it via containerExecStartRaw. */
-export function containerExecCreate(o: DockerClientOptions, idOrName: string, cmd: string[]): Promise<DockerApiResult<{ Id?: string }>> {
+ * the caller then starts it via containerExecStartRaw. `opts.stderr` attaches
+ * stderr too (the BOM probe reads stdout only; workload exec probes need both
+ * streams — the health engine judges by stdout + exit code, stderr carries the
+ * failure reason). */
+export function containerExecCreate(o: DockerClientOptions, idOrName: string, cmd: string[], opts: { stderr?: boolean } = {}): Promise<DockerApiResult<{ Id?: string }>> {
   return dockerRequest<{ Id?: string }>(o, 'POST', `/containers/${encodeURIComponent(idOrName)}/exec`, {
     Cmd: cmd,
     AttachStdout: true,
-    AttachStderr: false,
+    AttachStderr: opts.stderr === true,
     Tty: false,
   });
 }
 
 /** POST /exec/{id}/start — RAW byte stream (NOT JSON). With Tty=false the daemon
  * multiplexes stdout into 8-byte-header frames even when stderr is not attached;
- * returns the raw body so the caller can demux (see demuxDockerStream). */
-export async function containerExecStartRaw(o: DockerClientOptions, execId: string): Promise<DockerApiResult<Buffer>> {
+ * returns the raw body so the caller can demux (see demuxDockerStream).
+ * `opts.timeoutMs` overrides the default 30 s read budget (workload exec probes
+ * pass their caller-supplied timeout). */
+export async function containerExecStartRaw(o: DockerClientOptions, execId: string, opts: { timeoutMs?: number } = {}): Promise<DockerApiResult<Buffer>> {
   const path = `/exec/${encodeURIComponent(execId)}/start`;
   const attempts: BoundClient[] = [];
   if (o.transport === 'auto') {
@@ -420,7 +425,7 @@ export async function containerExecStartRaw(o: DockerClientOptions, execId: stri
   }
   if (attempts.length === 0) return { ok: false, status: 0, data: Buffer.alloc(0), error: 'No target address — set the device management address.' };
 
-  const timeoutMs = 30_000; // a slow container's package listing can take a while
+  const timeoutMs = opts.timeoutMs ?? 30_000; // a slow container's package listing can take a while
   let last: DockerApiResult<Buffer> | null = null;
   for (const bound of attempts) {
     try {
@@ -460,6 +465,12 @@ export async function containerExecStartRaw(o: DockerClientOptions, execId: stri
   return last ?? { ok: false, status: 0, data: Buffer.alloc(0), error: 'no transports attempted' };
 }
 
+/** GET /exec/{id}/json — exec instance state after start completes: the exit
+ * code of a workload health probe (plus Running, for diagnostics). */
+export function containerExecInspect(o: DockerClientOptions, execId: string): Promise<DockerApiResult<{ ExitCode?: number; Running?: boolean }>> {
+  return dockerGet<{ ExitCode?: number; Running?: boolean }>(o, `/exec/${encodeURIComponent(execId)}/json`);
+}
+
 /**
  * Demuxes a Docker Engine stream (logs OR exec attach). With Tty=false the
  * daemon multiplexes: each frame = 8-byte header (stream-type byte + 3-byte
@@ -493,4 +504,40 @@ export function demuxDockerStream(buf: Buffer): string {
     cursor += 8 + len;
   }
   return out.join('').replace(/\n$/, '');
+}
+
+/**
+ * Like demuxDockerStream, but keeps stdout and stderr SEPARATE — the workload
+ * exec contract (WorkloadExecResult) needs both streams distinct. Same
+ * frame-walking rules: 8-byte-header frames when multiplexed; a body that
+ * does NOT start with a valid header is plain text (→ stdout, single-stream
+ * daemons); a truncated final frame is appended to stdout (same call as the
+ * combined demuxer).
+ */
+export function demuxDockerStreamSplit(buf: Buffer): { stdout: string; stderr: string } {
+  if (buf.length === 0) return { stdout: '', stderr: '' };
+  // Plain-text heuristic: first byte must be a known stream type (1=stdout, 2=stderr).
+  const looksMultiplexed = buf.length >= 8 && (buf[0] === 1 || buf[0] === 2);
+  if (!looksMultiplexed) return { stdout: buf.toString('utf8').replace(/\n$/, ''), stderr: '' };
+
+  let cursor = 0;
+  let stdout = '';
+  let stderr = '';
+  while (cursor + 8 <= buf.length) {
+    const streamType = buf[cursor]; // 1=stdout, 2=stderr
+    if (streamType !== 1 && streamType !== 2) break; // not a frame — stop demuxing
+    const len = buf.readUInt32BE(cursor + 4);
+    if (cursor + 8 + len > buf.length) {
+      // Truncated final frame (daemon cut the stream mid-frame) — take what's left.
+      stdout += buf.slice(cursor + 8).toString('utf8');
+      break;
+    }
+    const payload = buf.slice(cursor + 8, cursor + 8 + len);
+    if (payload.length > 0) {
+      if (streamType === 2) stderr += payload.toString('utf8');
+      else stdout += payload.toString('utf8');
+    }
+    cursor += 8 + len;
+  }
+  return { stdout: stdout.replace(/\n$/, ''), stderr: stderr.replace(/\n$/, '') };
 }

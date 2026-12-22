@@ -473,6 +473,12 @@ export const plugins = pgTable('plugins', {
   // route-lookup, capture) the plugin can run on its devices and with which
   // per-type limits. NULL = plugin advertises no diagnostics capability.
   diagnosticsDescriptor: text('diagnosticsDescriptor'),
+  // Workload-access descriptor (capability 'workloadAccess') — which app-
+  // observability primitives (resolve/logs/files/exec) the host plugin can
+  // serve for containerized workloads on its devices. JSON of
+  // WorkloadAccessDescriptor, cached verbatim from /discover. NULL = plugin
+  // advertises no workloadAccess capability.
+  workloadAccessDescriptor: text('workloadAccessDescriptor'),
   // Option descriptors declared by the plugin in /discover (JSON array of
   // PluginOptionDescriptor). The API persists user-set values for these in
   // `plugin_settings` and validates them; the webapp renders a generic form.
@@ -2409,6 +2415,173 @@ export const shareSessions = pgTable(
       idxShareSessionsCollectedAt: index('idx_share_sessions_collected_at').on(table.collectedAt),
     };
   }
+);
+
+// App-profile catalog: image matchers → declared capabilities (health checks,
+// log sources, metrics, credential schema). DATA, not code — the observability
+// engine (Plan 2) interprets these declarations. Seeded from BUILTIN_PROFILES
+// idempotently (insert-if-absent, so user edits to existing rows are never
+// clobbered) and user-editable. Capability columns are JSON arrays stored as
+// text per the repo convention. See spec §6.1.
+export const appProfiles = pgTable('app_profiles', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  // container | vm | service
+  kind: text('kind').notNull().default('container'),
+  // JSON array of regex source strings, matched against the normalized image
+  // ref and its basename (see applications/catalog.ts matchProfile).
+  imageMatchers: text('imageMatchers').notNull().default('[]'),
+  healthChecks: text('healthChecks').notNull().default('[]'),
+  logSources: text('logSources').notNull().default('[]'),
+  metrics: text('metrics').notNull().default('[]'),
+  credentialSchema: text('credentialSchema').notNull().default('[]'),
+  // True for shipped builtin presets; false for user-created/edited profiles.
+  builtin: boolean('builtin').notNull().default(false),
+  extra: text('extra').notNull().default('{}'),
+  createdAt: text('createdAt').notNull(),
+  updatedAt: text('updatedAt').notNull(),
+});
+
+// A durable application identity seeded from a host's container/VM inventory
+// (see applications/rows.ts). Keyed on the v1 locator (sourceDeviceId,
+// sourcePluginId, sourceLocator): a rename/move creates a new row and the old
+// one goes STALE — rows are NEVER delete-on-absent (unlike containers/vms), so
+// per-app credentials and history survive restarts. profileId/sourceDeviceId are
+// logical FKs (no Drizzle .references(), matching containers/devicePlugins — an
+// enforced FK would fight the STALE-not-delete lifecycle when a device is removed).
+export const applications = pgTable(
+  'applications',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    // Logical FK → app_profiles.id. NULL = no catalog match yet.
+    profileId: text('profileId'),
+    // container | vm | service
+    sourceKind: text('sourceKind').notNull(),
+    // Logical FK → devices.id. NULL = workload not tied to a managed device.
+    sourceDeviceId: text('sourceDeviceId'),
+    sourcePluginId: text('sourcePluginId').notNull(),
+    // Workload identity on its host (container name, VM name, …).
+    sourceLocator: text('sourceLocator').notNull(),
+    image: text('image'),
+    // UNKNOWN | HEALTHY | UNHEALTHY | STALE — health checks land in Plan 2.
+    status: text('status').notNull().default('UNKNOWN'),
+    // JSON array of human-readable health reasons.
+    healthReasons: text('healthReasons').notNull().default('[]'),
+    lastSeenAt: text('lastSeenAt'),
+    // Set when the workload disappears (STALE); cleared when it reappears.
+    staleSince: text('staleSince'),
+    extra: text('extra').notNull().default('{}'),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // v1 identity: one application per (device, plugin, locator).
+      uqApplicationsSource: uniqueIndex('uq_applications_source').on(
+        table.sourceDeviceId,
+        table.sourcePluginId,
+        table.sourceLocator,
+      ),
+      idxApplicationsDevice: index('idx_applications_device').on(table.sourceDeviceId),
+      idxApplicationsProfile: index('idx_applications_profile').on(table.profileId),
+      idxApplicationsStatus: index('idx_applications_status').on(table.status),
+    };
+  },
+);
+
+// Durable per-source collection watermark for the app-log tier-2 (Plan 3
+// Task 8). One row per (application, declared log source); the appLogCollect
+// worker advances `offset`/`inode` (file channel, rotation-aware) or
+// `lastTsMs` (docker stdout channel) after each successful pull. Keyed on the
+// STABLE application identity — never on an ephemeral inventory row — so
+// watermarks survive container restarts and inventory churn. `id` is the
+// deterministic `${applicationId}\u0000${sourceKey}` (upsert target).
+// bigint(mode:'number') for inode/offset/lastTsMs: ms epochs and 64-bit
+// filesystem inodes both exceed 2^31.
+export const appLogCursors = pgTable(
+  'app_log_cursors',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId').notNull(),
+    // Stable per-source key within the profile's logSources: 'docker' for the
+    // stdout channel, `file:<path>` for file sources, 'push' for network push.
+    sourceKey: text('sourceKey').notNull(),
+    // File channel only: inode of the last-read file (rotation detector) and
+    // the byte offset the next read continues from.
+    inode: bigint('inode', { mode: 'number' }),
+    offset: bigint('offset', { mode: 'number' }),
+    // Highest log timestamp ingested for this source (docker channel cursor;
+    // also kept for file sources so the read API can bound re-reads).
+    lastTsMs: bigint('lastTsMs', { mode: 'number' }),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      idxAppLogCursorsApplication: index('idx_app_log_cursors_application').on(table.applicationId),
+    };
+  },
+);
+
+// Per-application metric samples (Plan 3b / SD1). Low-volume core table —
+// apps x collection-interval snapshots, NOT log-scale, so no tier-2
+// partitioning (the migration path stays open if volume ever demands it).
+// `metrics` is a JSON object of name -> number produced by the declared
+// collector (app_profiles.metrics); malformed values are dropped upstream,
+// so readers can JSON.parse defensively but never expect garbage.
+export const appMetricSamples = pgTable(
+  'app_metric_samples',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    // ISO-8601 UTC collection timestamp (matches the telemetry table's
+    // convention); text sorts correctly at this fixed width.
+    collectedAt: text('collectedAt').notNull(),
+    // JSON object: metric name -> numeric value.
+    metrics: text('metrics').notNull().default('{}'),
+  },
+  (table) => {
+    return {
+      // Newest-first reads per application (read API + retention sweeps).
+      idxAppMetricSamplesAppCollected: index('idx_app_metric_samples_app_collected').on(
+        table.applicationId,
+        table.collectedAt,
+      ),
+    };
+  },
+);
+
+// Per-application plugin bindings + credentials (spec §6.2). Mirrors
+// device_plugins but keyed to an application: which app-plugin (e.g.
+// nginxproxymanager) attaches to which application and which secret supplies its
+// credentials. Schema-only in Plan 1; the per-app credential flow lands later.
+// applicationId cascades on delete (a binding cannot outlive its application).
+export const applicationPlugins = pgTable(
+  'application_plugins',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    pluginId: text('pluginId').notNull(),
+    // Credential source for THIS binding (NULL = called without credentials).
+    secretId: text('secretId'),
+    // Named credential slots (mirrors device_plugins.extraCredentials).
+    extraCredentials: text('extraCredentials').notNull().default('{}'),
+    isPrimary: boolean('isPrimary').notNull().default(false),
+    order: integer('order').notNull().default(0),
+    createdAt: text('createdAt').notNull(),
+  },
+  (table) => {
+    return {
+      uqApplicationPlugins: uniqueIndex('uq_application_plugins').on(
+        table.applicationId,
+        table.pluginId,
+      ),
+    };
+  },
 );
 
 // One row per App/container workload as reported by a plugin's `containers`

@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import {
   Activity,
+  AppWindow,
   BellRing,
   BrainCircuit,
   Box,
@@ -120,6 +121,9 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/shares', label: 'Shares', icon: Share2, requiresPermission: 'shares:read' },
   // Cross-device container/App workloads (TrueNAS SCALE Apps — docker under the hood).
   { to: '/containers', label: 'Containers', icon: Box, requiresPermission: 'containers:read' },
+  // Applications — the durable app identity layer (auto-seeded from container
+  // images via the app-profile catalog); the unified health/log view over apps.
+  { to: '/applications', label: 'Applications', icon: AppWindow, requiresPermission: 'apps:read' },
   // Cross-device clock overview — each device's local time + drift vs UNM's own clock.
   { to: '/time', label: 'Time', icon: Clock, requiresPermission: 'time:read' },
   // Cross-device virtual machines (TrueNAS SCALE VMs today; generic key for future hypervisor plugins).

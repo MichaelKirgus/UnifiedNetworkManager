@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { and, asc, desc, eq, gte, inArray, like, ne } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { pluginAxios } from '../utils/pluginHttp';
-import { db } from '../db';
+import { db, resolveActionRequiredPermission } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission, require2FA } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
@@ -584,6 +584,23 @@ function requireFirewallWrite(req: Request, res: Response): boolean {
   return true;
 }
 
+/**
+ * Catalog-driven plugin gate (ruling C8, 2026-12-22): enforce whatever
+ * permission the action DECLARES in its plugin's /discover catalog
+ * (`requiredPermission`) — the API core never hardcodes vendor permissions.
+ * Actions without a declaration pass (the plans baseline `configs:apply` +
+ * 2FA still apply). Replaces the vendor-specific gate that Plan 4c Task 6
+ * first shipped (npm:write / `npm.` prefix) per the user's layering ruling.
+ */
+async function requirePluginActionPermission(req: Request, res: Response, pluginId: string, actionId: string): Promise<boolean> {
+  const required = await resolveActionRequiredPermission(pluginId, actionId);
+  if (!required) return true;
+  const perms = req.user?.permissions ?? [];
+  if (perms.includes(required)) return true;
+  res.status(403).json({ error: `Missing required permission: ${required}` });
+  return false;
+}
+
 /** Domain gate helper — an LLM gateway plan needs llm:write on top of configs:apply + 2FA. */
 export function requireLlmWrite(req: Request, res: Response): boolean {
   const perms = req.user?.permissions ?? [];
@@ -628,6 +645,11 @@ router.post(
     }
     // LLM gateway plans need llm:write on top of configs:apply (authoring).
     if (intentActionId.startsWith('llm.') && !requireLlmWrite(req, res)) {
+      return;
+    }
+    // Plugin actions gate on the permission they declare in their /discover
+    // catalog (ruling C8 — no vendor strings in API core).
+    if (!(await requirePluginActionPermission(req, res, pluginId, intentActionId))) {
       return;
     }
     if (devicesRaw.length === 0) {
@@ -1345,6 +1367,10 @@ router.post(
     // LLM gateway plans re-check llm:write at execution time (authoring can
     // be done ahead of time, the mutation itself must still pass the gate).
     if (plan.intentActionId?.startsWith('llm.') && !requireLlmWrite(req, res)) {
+      return;
+    }
+    // Plugin actions re-check their catalog-declared permission at execution time.
+    if (!(await requirePluginActionPermission(req, res, plan.pluginId, plan.intentActionId ?? ''))) {
       return;
     }
     // Device-level access control — executing applies changes to every step's device.

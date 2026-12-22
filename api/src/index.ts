@@ -24,6 +24,7 @@ import automationsRouter from './routes/automations';
 import networksRouter from './routes/networks';
 import wlanRouter from './routes/wlan';
 import flowsRouter from './routes/flows';
+import applicationsRouter from './routes/applications';
 import geoipRouter from './routes/geoip';
 import mailRouter from './routes/mail';
 import documentedHostsRouter from './routes/documentedHosts';
@@ -77,6 +78,11 @@ import { startDiagnosticRetentionWorker } from './workers/diagnosticRetention';
 import { startFileRepoRetentionWorker } from './workers/fileRepoRetention';
 import { startPluginMetricsWorker } from './workers/pluginMetrics';
 import { startNtpReferencesWorker } from './workers/ntpReferences';
+import { startAppAutoSeedWorker } from './workers/appAutoSeed';
+import { startAppObservabilityWorker } from './workers/appObservability';
+import { startAppLogIngestWorker } from './appLogs/ingest';
+import { startAppLogCollectWorker } from './appLogs/collect';
+import { startAppMetricCollectWorker } from './workers/appMetricCollect';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
 import { startMapBasemapWorker } from './workers/mapBasemap';
@@ -344,6 +350,7 @@ async function main(): Promise<void> {
   // Traffic visibility (Flows page): top talkers, internet egress, device
   // pairs, timeseries + collector stats. All aggregate-table reads only.
   api.use(flowsRouter);
+  api.use(applicationsRouter);
   // GeoIP database status + manual refresh (Settings page "GeoIP" category).
   api.use(geoipRouter);
   // Cross-device mail inventory (/mail/domains, /mail/mailboxes, /mail/aliases).
@@ -530,6 +537,31 @@ async function main(): Promise<void> {
 
     // GeoIP database refresh (leader-gated; cadence from geoipFetchIntervalHours).
     void runAsLeader(LEADER_KEYS.geoip, 'geoip', () => startGeoIpWorker()).then((stop) => workerStops.push(stop));
+
+    // App auto-seed — reconcile the `applications` table against the container
+    // inventory: catalog-matched workloads become durable application rows
+    // (rename/move = new row + STALE old; absent = STALE, never deleted).
+    void runAsLeader(LEADER_KEYS.appAutoSeed, 'appAutoSeed', () => startAppAutoSeedWorker()).then((stop) => workerStops.push(stop));
+
+    // App observability — evaluate each application's profile health checks
+    // (http/tcp against the container inventory; exec only when the
+    // appExecHealthEnabled setting is on) and persist status/healthReasons on
+    // the application row, write-only-on-change.
+    void runAsLeader(LEADER_KEYS.appObservability, 'appObservability', () => startAppObservabilityWorker()).then((stop) => workerStops.push(stop));
+
+    // App-log ingest — drain the log queue (1s), roll up 5m/1h aggregates
+    // (60s), and maintain partitions + retention for app_log_micro/agg_5m/
+    // agg_1h (hourly). Enqueue side: workload log collection + push ingest.
+    void runAsLeader(LEADER_KEYS.appLogIngest, 'appLogIngest', () => startAppLogIngestWorker()).then((stop) => workerStops.push(stop));
+
+    // App-log collect — pull docker-stdout/file log sources for every
+    // profiled application (15s cadence) into the ingest queue, with durable
+    // per-source watermarks in app_log_cursors (rotation-aware file reads).
+    void runAsLeader(LEADER_KEYS.appLogCollect, 'appLogCollect', () => startAppLogCollectWorker()).then((stop) => workerStops.push(stop));
+
+    // App-metric collect — scrape profile-declared metric endpoints/commands
+    // (60s cadence) into app_metric_samples, hourly retention sweep.
+    void runAsLeader(LEADER_KEYS.appMetricCollect, 'appMetricCollect', () => startAppMetricCollectWorker()).then((stop) => workerStops.push(stop));
 
     // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
     // cadence from mapBasemapRefreshDays).

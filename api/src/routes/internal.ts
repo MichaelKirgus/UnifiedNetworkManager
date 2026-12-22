@@ -6,6 +6,8 @@ import { v4 as uuidv4 } from 'uuid';
 import * as schema from '../db/schema';
 import { resolveDeviceByAddress, resolveDeviceByName } from '../deviceIndex';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { normalizeLevel } from '../appLogs/parsers';
+import type { AppLogRow } from '../appLogs/ingest';
 
 /**
  * Internal, plugin-facing routes.
@@ -26,6 +28,97 @@ import { getEffectiveSettingValue } from '../systemSettings';
  * verification, and future plugins (or admin tooling) can create/update users
  * the same way.
  */
+
+// --- App-log push ingest (Plan 3 Task 9) ----------------------------------------
+// POST /plugin/app-logs — the network push channel (spec §11.2). Apps/plugins
+// push already-structured entries; this handler does no DB work beyond the
+// application lookup and enqueues into the ingest worker's bounded in-memory
+// queue (same off-band pattern as /plugin/flows). Push rows carry NULL
+// deviceId/pluginId — attribution is by applicationId alone. At-least-once,
+// no dedupe key (SD8).
+
+const APP_LOG_MAX_ENTRIES_PER_REQUEST = 500;
+const APP_LOG_MAX_MESSAGE_BYTES = 8192;
+const APP_LOG_MAX_EXTRA_BYTES = 4096;
+
+/**
+ * Pure request → outcome pipeline for POST /plugin/app-logs; the route below
+ * is thin glue. Unknown applicationId → 400; batch capped at 500 entries;
+ * message capped at 8 KB; extra serialized and capped at 4 KB (non-
+ * serializable → '{}'); tsMs defaults to now; level via normalizeLevel;
+ * entries without a usable message are skipped.
+ */
+export async function ingestAppLogPush(
+  body: unknown,
+): Promise<{ status: number; body: { error?: string; accepted?: number } }> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { error: 'request body must be a JSON object' } };
+  }
+  const { applicationId, entries } = body as Record<string, unknown>;
+  if (typeof applicationId !== 'string' || !applicationId) {
+    return { status: 400, body: { error: 'applicationId is required' } };
+  }
+  if (!Array.isArray(entries)) {
+    return { status: 400, body: { error: 'entries must be an array' } };
+  }
+
+  const app = await db.query.applications.findFirst({
+    where: (applications, { eq }) => eq(applications.id, applicationId),
+  });
+  if (!app) {
+    return { status: 400, body: { error: `Unknown application id: ${applicationId}` } };
+  }
+
+  const batch = entries.slice(0, APP_LOG_MAX_ENTRIES_PER_REQUEST);
+  if (entries.length > APP_LOG_MAX_ENTRIES_PER_REQUEST) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[app-logs] application ${applicationId} sent ${entries.length} entries in one request; ` +
+        `dropping the last ${entries.length - APP_LOG_MAX_ENTRIES_PER_REQUEST}`,
+    );
+  }
+
+  const nowMs = Date.now();
+  const rows: AppLogRow[] = [];
+  for (const raw of batch) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const e = raw as Record<string, unknown>;
+    const message = typeof e.message === 'string' ? e.message : '';
+    if (!message) continue; // entries without a usable message carry no signal
+    let extra = '{}';
+    if (e.extra !== undefined && e.extra !== null) {
+      try {
+        const serialized = JSON.stringify(e.extra);
+        extra = serialized !== undefined ? serialized.slice(0, APP_LOG_MAX_EXTRA_BYTES) : '{}';
+      } catch {
+        extra = '{}'; // non-serializable extra: drop it rather than fail the batch
+      }
+    }
+    rows.push({
+      id: uuidv4(),
+      tsMs: typeof e.tsMs === 'number' && Number.isFinite(e.tsMs) ? Math.floor(e.tsMs) : nowMs,
+      applicationId,
+      deviceId: null, // push rows are attributed by applicationId alone
+      pluginId: null,
+      level: normalizeLevel(e.level as string | number | null | undefined),
+      srcIp: typeof e.srcIp === 'string' ? e.srcIp : null,
+      user: typeof e.user === 'string' ? e.user : null,
+      method: typeof e.method === 'string' ? e.method : null,
+      path: typeof e.path === 'string' ? e.path : null,
+      status: typeof e.status === 'number' && Number.isFinite(e.status) ? Math.floor(e.status) : null,
+      bytes: typeof e.bytes === 'number' && Number.isFinite(e.bytes) ? Math.floor(e.bytes) : null,
+      message: message.slice(0, APP_LOG_MAX_MESSAGE_BYTES),
+      extra,
+    });
+  }
+
+  if (rows.length > 0) {
+    const { enqueueAppLogRows } = await import('../appLogs/ingest');
+    enqueueAppLogRows(rows);
+  }
+  return { status: 201, body: { accepted: rows.length } };
+}
+
 export function internalRouter() {
   const router = require('express').Router();
 
@@ -599,6 +692,19 @@ export function internalRouter() {
       res.status(201).json({ accepted });
     } catch (error) {
       console.error('Error ingesting plugin logs:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // POST /plugin/app-logs — app-log push channel (Plan 3 Task 9). The pipeline
+  // lives in ingestAppLogPush above (module level, seam-tested); this is the
+  // thin route glue behind pluginAuth.
+  router.post('/plugin/app-logs', pluginAuth, async (req: Request, res: Response) => {
+    try {
+      const outcome = await ingestAppLogPush(req.body);
+      res.status(outcome.status).json(outcome.body);
+    } catch (error) {
+      console.error('Error ingesting app logs:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   });

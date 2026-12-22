@@ -34,7 +34,8 @@ export class LogRuleParseError extends Error {
   }
 }
 
-/** The row shape compiled rules are evaluated against (security_events columns). */
+/** The row shape compiled rules are evaluated against — security_events
+ *  columns plus optional `level`, which app_log_micro rows supply. */
 export interface LogRuleRow {
   message: string;
   appname: string | null;
@@ -42,6 +43,7 @@ export interface LogRuleRow {
   hostname: string | null;
   srcIp: string | null;
   dstIp: string | null;
+  level?: string | null;
 }
 
 export type RuleSeverity = 'info' | 'warning' | 'critical';
@@ -68,7 +70,7 @@ export interface CompiledLogRule {
   evaluate(row: LogRuleRow): boolean;
 }
 
-const SUPPORTED_FIELDS = ['message', 'appname', 'facility', 'hostname', 'srcIp', 'dstIp'] as const;
+const SUPPORTED_FIELDS = ['message', 'appname', 'facility', 'hostname', 'srcIp', 'dstIp', 'level'] as const;
 type SupportedField = (typeof SUPPORTED_FIELDS)[number];
 
 const LEVEL_MAP: Record<string, RuleSeverity> = { low: 'info', medium: 'warning', high: 'critical', critical: 'critical' };
