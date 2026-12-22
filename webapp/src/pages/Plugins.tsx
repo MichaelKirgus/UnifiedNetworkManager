@@ -1,14 +1,15 @@
-import { useEffect, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Check, ExternalLink, RefreshCw, Settings } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { OptionForm } from '../components/OptionForm';
 import { Markdown } from '../components/Markdown';
 import { DialogShell } from '../components/DialogShell';
-import { api, DeviceSupportProfile, Plugin, SupportCondition } from '../api/client';
+import { api, DeviceSupportProfile, Plugin, PluginSelfMetricsSample, SupportCondition } from '../api/client';
+import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
-import { btnIconCls, chipNeutralCls } from '../components/styles';
+import { btnIconCls } from '../components/styles';
 
 // A plugin is considered online if it was seen within the last 5 minutes.
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
@@ -39,6 +40,61 @@ function formatUptime(seconds: number | null): string {
 
 
 
+
+/** Structural subset of a react-query result — what the metric cells read. */
+type MetricQueryLike = { data?: { latest: PluginSelfMetricsSample | null }; isLoading: boolean; error: Error | null };
+
+/** One metric cell: formatted value, or "—" with a title explaining why
+ * (offline / loading / fetch error / no sample yet / null field). */
+function metricCell(
+  q: MetricQueryLike | undefined,
+  plugin: Plugin,
+  pick: (s: PluginSelfMetricsSample) => number | null,
+  fmt: (v: number) => string,
+): ReactNode {
+  if (!isOnline(plugin)) return <span className="text-faint" title="Plugin offline">—</span>;
+  if (!q || q.isLoading) return <span className="text-faint">…</span>;
+  if (q.error) return <span className="text-faint" title={q.error.message}>—</span>;
+  const v = q.data?.latest ? pick(q.data.latest) : null;
+  if (v === null || v === undefined) return <span className="text-faint" title="No self-metrics sample yet">—</span>;
+  return <span className="font-mono text-xs text-secondary">{fmt(v)}</span>;
+}
+
+/** Emitted-vs-declared text ("4/5", or "4" for dynamic-descriptor plugins). */
+function metricEmittedText(q: MetricQueryLike | undefined, plugin: Plugin): string {
+  if (!isOnline(plugin)) return '';
+  const count = q?.data?.latest?.emittedMetricsCount;
+  if (count === null || count === undefined) return '';
+  return plugin.declaredMetricCount != null ? `${count}/${plugin.declaredMetricCount}` : String(count);
+}
+
+/** Emitted-metrics cell — same states as metricCell, plus the x/y fold of the
+ * old declared-count column (dynamic-descriptor plugins get an explanatory
+ * title instead of a fixed denominator). */
+function metricEmittedCell(q: MetricQueryLike | undefined, plugin: Plugin): ReactNode {
+  if (!isOnline(plugin)) return <span className="text-faint" title="Plugin offline">—</span>;
+  if (!q || q.isLoading) return <span className="text-faint">…</span>;
+  if (q.error) return <span className="text-faint" title={q.error.message}>—</span>;
+  const count = q.data?.latest?.emittedMetricsCount;
+  if (count === null || count === undefined) {
+    return <span className="text-faint" title="No self-metrics sample yet">—</span>;
+  }
+  if (plugin.declaredMetricCount != null) {
+    return (
+      <span className="font-mono text-xs text-secondary">
+        {count}/{plugin.declaredMetricCount}
+      </span>
+    );
+  }
+  return (
+    <span
+      className="font-mono text-xs text-secondary"
+      title="Metric descriptors are built dynamically on each poll from what the plugin reports, so there is no fixed declared count."
+    >
+      {count}
+    </span>
+  );
+}
 
 /** Human-readable label for one support-matrix profile row. */
 function profileLabel(p: DeviceSupportProfile): string {
@@ -254,6 +310,42 @@ function RenewTlsButton({ plugin }: { plugin: Plugin }) {
 
 export default function Plugins() {
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
+  // Fleet self-metrics (plan 2026-12-22-plugins-page-metrics-columns): one
+  // query per ONLINE plugin — react-query dedupes by key; offline plugins are
+  // skipped entirely (their cells render "—").
+  const metricsQueries = useQueries({
+    queries: (pluginsQuery.data ?? []).map((p) => ({
+      queryKey: ['pluginSelfMetrics', p.id],
+      queryFn: () => api.pluginSelfMetrics(p.id),
+      enabled: isOnline(p),
+      refetchInterval: 30_000,
+    })),
+  });
+  const metricsByPlugin = new Map(
+    (pluginsQuery.data ?? []).map((p, i) => [p.id, metricsQueries[i]] as const),
+  );
+  /** Build one sortable metric column: raw values sort, formatted display/export. */
+  const metricCol = (
+    header: string,
+    key: string,
+    width: number,
+    pick: (s: PluginSelfMetricsSample) => number | null,
+    fmt: (v: number) => string,
+  ): DataTableColumn<Plugin> => ({
+    header,
+    key,
+    width,
+    render: (row) => metricCell(metricsByPlugin.get(row.id), row, pick, fmt),
+    sortAccessor: (row) => {
+      const s = metricsByPlugin.get(row.id)?.data?.latest;
+      return s ? pick(s) : null;
+    },
+    exportValue: (row) => {
+      const s = metricsByPlugin.get(row.id)?.data?.latest;
+      const v = s ? pick(s) : null;
+      return v === null || v === undefined ? '' : fmt(v);
+    },
+  });
   // Plugin whose settings form is open in the modal (null = closed).
   const [configureId, setConfigureId] = useState<string | null>(null);
   // Plugin whose details (license/help/docs/support matrix) are open (null = closed).
@@ -277,30 +369,29 @@ export default function Plugins() {
     },
     { header: 'Vendors', key: 'vendors', render: (row) => row.vendors.join(', ') },
     { header: 'Capabilities', key: 'capabilities', render: (row) => row.capabilities.join(', ') },
+    // Runtime self-metrics of each plugin process — sortable columns (plan
+    // 2026-12-22-plugins-page-metrics-columns). Offline plugins show "—" and
+    // are never fetched.
+    metricCol('CPU', 'cpu', 80, (s) => s.cpuPercent, (v) => `${v}%`),
+    metricCol('Heap', 'heap', 90, (s) => s.heapUsedBytes, formatBytes),
+    metricCol('RSS', 'rss', 90, (s) => s.rssBytes, formatBytes),
+    metricCol('Lag', 'lag', 80, (s) => s.eventLoopLagMs, (v) => `${v} ms`),
+    metricCol('In-flight', 'inflight', 80, (s) => s.inFlight, (v) => String(v)),
+    metricCol('Last poll', 'lastpoll', 90, (s) => s.lastPollMs, formatMs),
+    metricCol('Errors (20)', 'errors', 95, (s) => s.errorRatePercent, (v) => `${v}%`),
+    // Emitted metrics per poll — folds in the old declared-count column:
+    // "x/y" when a declared count exists, bare "x" for dynamic-descriptor
+    // plugins (the title explains why there is no fixed denominator).
     {
-      header: 'Metrics',
-      key: 'declaredMetricCount',
-      width: 90,
-      sortAccessor: (row) => row.declaredMetricCount ?? null,
-      exportValue: (row) =>
-        row.declaredMetricCount != null ? String(row.declaredMetricCount) : row.capabilities.includes('monitoring') ? 'dynamic' : '',
-      render: (row) =>
-        row.declaredMetricCount !== null && row.declaredMetricCount !== undefined ? (
-          <span className="text-secondary">{row.declaredMetricCount} declared</span>
-        ) : row.capabilities.includes('monitoring') ? (
-          // Dynamic-descriptor plugins (Generic SSH, OpenWRT, FBox, MikroTik …)
-          // build their descriptors per /monitoring poll from what the specific
-          // device returned — no fixed fleet-wide count exists to show.
-          <span
-            className={`inline-flex items-center ${chipNeutralCls}`}
-            title="Metric descriptors are built dynamically on each monitoring poll from what this specific device reports, so there is no fixed declared count."
-          >
-            dynamic
-          </span>
-        ) : (
-          <span className="text-faint">—</span>
-        ),
+      header: 'Metrics emitted',
+      key: 'emitted',
+      width: 115,
+      render: (row) => metricEmittedCell(metricsByPlugin.get(row.id), row),
+      sortAccessor: (row) => metricsByPlugin.get(row.id)?.data?.latest?.emittedMetricsCount ?? null,
+      exportValue: (row) => metricEmittedText(metricsByPlugin.get(row.id), row),
     },
+    metricCol('Log queue', 'logqueue', 90, (s) => s.logQueueDepth, (v) => String(v)),
+    metricCol('Uptime', 'uptime', 100, (s) => s.uptimeSeconds, formatUptime),
     { header: 'Endpoint', key: 'endpoint', width: 240, render: (row) => <span className="font-mono text-xs">{row.endpoint}</span> },
     {
       header: 'Status',

@@ -12,7 +12,7 @@
  */
 import { type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Plugins from './Plugins';
@@ -106,6 +106,86 @@ const fullSample = {
   sampledAt: '2026-12-22T20:00:00.000Z',
 };
 
+/** Second online plugin — different CPU value so sorting is observable. */
+const secondPlugin: Plugin = {
+  id: 'second-plugin',
+  name: 'Second Plugin',
+  version: '2.0.0',
+  buildTag: null,
+  vendors: ['example'],
+  capabilities: ['monitoring'],
+  endpoint: 'https://second-plugin.internal:4080',
+  authType: 'mtls',
+  declaredMetricCount: 3,
+  lastSeenAt: new Date().toISOString(),
+  tlsLive: false,
+};
+
+/** Per-plugin sample (same shape as fullSample, distinct CPU + pluginId). */
+const sampleFor = (pluginId: string, cpu: number) => ({
+  pluginId,
+  latest: { ...fullSample, id: `sample-${pluginId}`, pluginId, cpuPercent: cpu },
+  history: [] as unknown[],
+});
+
+describe('Plugins page — metric columns (Task 3)', () => {
+  it('renders every metric as a sortable column with per-row values', async () => {
+    pluginsMock.mockResolvedValue([secondPlugin, onlinePlugin, offlinePlugin]);
+    selfMetricsMock.mockImplementation((id: string) =>
+      Promise.resolve(sampleFor(id, id === 'npm-plugin' ? 42 : 90)),
+    );
+    const { qc } = renderPage();
+    await screen.findByText('NPM Plugin');
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+
+    // All ten metric columns present; the old declared-count column folded away.
+    for (const h of ['CPU', 'Heap', 'RSS', 'Lag', 'In-flight', 'Last poll', 'Errors (20)', 'Metrics emitted', 'Log queue', 'Uptime']) {
+      expect(screen.getByRole('columnheader', { name: h })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('columnheader', { name: 'Metrics' })).not.toBeInTheDocument();
+
+    // Online values, scoped to the NPM row (column-scoped via closest('tr')).
+    const npmRow = screen.getByText('NPM Plugin').closest('tr') as HTMLElement;
+    expect(within(npmRow).getByText('42%')).toBeInTheDocument();
+    expect(within(npmRow).getByText('45.0 MB')).toBeInTheDocument(); // heap
+    expect(within(npmRow).getByText('96.0 MB')).toBeInTheDocument(); // rss
+    expect(within(npmRow).getByText('3 ms')).toBeInTheDocument(); // lag
+    expect(within(npmRow).getByText('120 ms')).toBeInTheDocument(); // last poll
+    expect(within(npmRow).getByText('1.5%')).toBeInTheDocument(); // errors
+    expect(within(npmRow).getByText('2h 2m')).toBeInTheDocument(); // uptime (formatUptime: h m)
+    expect(within(npmRow).getByText('4/5')).toBeInTheDocument(); // emitted x/y
+
+    // Offline row: every metric cell is a dash (10 columns), and the metrics
+    // endpoint is never called for it.
+    const oldRow = screen.getByText('Old Plugin').closest('tr') as HTMLElement;
+    expect(within(oldRow).getAllByText('—').length).toBeGreaterThanOrEqual(10);
+    expect(selfMetricsMock).toHaveBeenCalledTimes(2); // only the two online plugins
+    expect(selfMetricsMock).toHaveBeenCalledWith('npm-plugin');
+    expect(selfMetricsMock).toHaveBeenCalledWith('second-plugin');
+    expect(selfMetricsMock).not.toHaveBeenCalledWith('old-plugin');
+  });
+
+  it('sorts by CPU: ascending puts 42% before 90%, descending flips it back', async () => {
+    pluginsMock.mockResolvedValue([secondPlugin, onlinePlugin, offlinePlugin]);
+    selfMetricsMock.mockImplementation((id: string) =>
+      Promise.resolve(sampleFor(id, id === 'npm-plugin' ? 42 : 90)),
+    );
+    const { qc } = renderPage();
+    await screen.findByText('NPM Plugin');
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+
+    const firstDataRow = () => (screen.getAllByRole('row')[1]?.textContent ?? '');
+    // Default (unsorted) order: Second (cpu 90) first.
+    expect(firstDataRow()).toContain('Second Plugin');
+
+    fireEvent.click(screen.getByRole('button', { name: 'CPU' }));
+    await waitFor(() => expect(firstDataRow()).toContain('NPM Plugin')); // 42 before 90
+
+    fireEvent.click(screen.getByRole('button', { name: 'CPU' }));
+    await waitFor(() => expect(firstDataRow()).toContain('Second Plugin')); // flipped back
+  });
+});
+
 describe('Plugins page — self-metrics strip removed (Task 2)', () => {
   it('renders no per-row metrics strip (no strip labels, no empty-state sub-row)', async () => {
     pluginsMock.mockResolvedValue([onlinePlugin, offlinePlugin]);
@@ -121,13 +201,14 @@ describe('Plugins page — self-metrics strip removed (Task 2)', () => {
     await waitFor(() => expect(qc.isFetching()).toBe(0));
     expect(screen.getByText('Old Plugin')).toBeInTheDocument();
 
-    // The strip's signature labels must not render anywhere (they lived in the
-    // full-width detail row under each plugin row).
-    expect(screen.queryByText('Log queue')).not.toBeInTheDocument();
-    expect(screen.queryByText('In-flight')).not.toBeInTheDocument();
+    // The strip's signature label must not render anywhere (it lived in the
+    // full-width detail row under each plugin row; it is NOT a column name).
     expect(screen.queryByText('Metrics/poll')).not.toBeInTheDocument();
     // The strip's empty state must not render either.
     expect(screen.queryByText(/No self-metrics yet/)).not.toBeInTheDocument();
+    // Structurally: exactly header + 2 data rows — the strip used to add a
+    // full-width detail row under every plugin row.
+    expect(screen.getAllByRole('row')).toHaveLength(3);
   });
 });
 
@@ -142,8 +223,8 @@ describe('Plugins page (scaffolding)', () => {
     await screen.findByText('NPM Plugin');
     expect(screen.getByText('Old Plugin')).toBeInTheDocument();
 
-    // Catalog columns as they render today.
-    for (const header of ['Name', 'ID', 'Version', 'Build', 'Vendors', 'Capabilities', 'Metrics', 'Endpoint', 'Status', 'Actions']) {
+    // Catalog columns as they render after the metrics-columns restructure.
+    for (const header of ['Name', 'ID', 'Version', 'Build', 'Vendors', 'Capabilities', 'CPU', 'Heap', 'RSS', 'Lag', 'In-flight', 'Last poll', 'Errors (20)', 'Metrics emitted', 'Log queue', 'Uptime', 'Endpoint', 'Status', 'Actions']) {
       expect(screen.getByRole('columnheader', { name: header })).toBeInTheDocument();
     }
   });
