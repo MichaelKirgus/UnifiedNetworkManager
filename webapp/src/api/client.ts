@@ -4467,6 +4467,9 @@ export interface AutomationMetricTrigger {
   type: 'metric';
   scope?: AutomationDeviceScope;
   pluginId?: string;
+  /** When set, evaluate against the latest app_metric_samples row for this
+   *  application; scope/pluginId are ignored in this mode. */
+  applicationId?: string;
   metricKey: string;
   mode: 'compare' | 'regex';
   comparator?: MetricComparator;

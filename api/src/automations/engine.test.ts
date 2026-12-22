@@ -103,6 +103,14 @@ describe('validateAutomationDraft', () => {
     expect(good).toEqual([]);
   });
 
+  it('accepts metric trigger applicationId (app-scoped metric)', () => {
+    // Typed literal: fails to compile until MetricTrigger gains applicationId.
+    const withApp: MetricTrigger = { id: 't1', type: 'metric', metricKey: 'cpu.load', mode: 'compare', comparator: '>', value: 80, applicationId: 'app-1' };
+    const errors = validateAutomationDraft({ ...validDraft, triggers: [withApp] });
+    // The validator must pass the new field through (no rejection).
+    expect(errors).toEqual([]);
+  });
+
   it('validates log and deviceStatus triggers', () => {
     const badLog = validateAutomationDraft({
       ...validDraft,

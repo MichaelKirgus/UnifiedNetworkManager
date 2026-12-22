@@ -52,6 +52,10 @@ export interface MetricTrigger {
   type: 'metric';
   scope?: DeviceScope;
   pluginId?: string;
+  /** When set, evaluate against the latest app_metric_samples row for this
+   *  application (core pool) instead of device telemetry; scope/pluginId are
+   *  ignored (the app's own device supplies the template context). */
+  applicationId?: string;
   /** Dot-notation metric key as it appears in the telemetry metrics blob. */
   metricKey: string;
   mode: 'compare' | 'regex';
@@ -367,6 +371,8 @@ export interface TriggerContext {
   logMessage?: string | null;
   /** Application name for app-source log triggers ({{log.application}} token). */
   logApplication?: string | null;
+  /** Application name for app-scoped metric triggers ({{metric.application}} token). */
+  applicationName?: string | null;
   /** Flow tuple + measured bytes, for flow triggers. */
   flow?: { ip: string; estBytes: number; windowSec: number; direction: string } | null;
   /** Finding snapshot at firing time, for securityFinding triggers ({{finding.*}} tokens). */
