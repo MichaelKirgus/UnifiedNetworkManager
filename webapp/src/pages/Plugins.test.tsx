@@ -186,6 +186,75 @@ describe('Plugins page — metric columns (Task 3)', () => {
   });
 });
 
+describe('Plugins page — polish & edge states (Task 4)', () => {
+  it('Refresh button reloads the registry and self-metrics', async () => {
+    pluginsMock.mockResolvedValue([onlinePlugin, offlinePlugin]);
+    selfMetricsMock.mockResolvedValue({ pluginId: 'npm-plugin', latest: fullSample, history: [fullSample] });
+    const { qc } = renderPage();
+    await screen.findByText('NPM Plugin');
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+    expect(pluginsMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(pluginsMock).toHaveBeenCalledTimes(2));
+    // The online plugin's metrics query was invalidated and refetched too.
+    await waitFor(() => expect(selfMetricsMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it('all-offline fleet: table renders, zero metrics fetches', async () => {
+    pluginsMock.mockResolvedValue([offlinePlugin, { ...offlinePlugin, id: 'old-2', name: 'Older Plugin' }]);
+    const { qc } = renderPage();
+    await screen.findByText('Old Plugin');
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+
+    expect(screen.getByText('Older Plugin')).toBeInTheDocument();
+    expect(selfMetricsMock).not.toHaveBeenCalled();
+    const row = screen.getByText('Old Plugin').closest('tr') as HTMLElement;
+    expect(within(row).getAllByText('—').length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('a failing metrics query dashes only its own row', async () => {
+    pluginsMock.mockResolvedValue([secondPlugin, onlinePlugin]);
+    selfMetricsMock.mockImplementation((id: string) =>
+      id === 'npm-plugin' ? Promise.reject(new Error('metrics boom')) : Promise.resolve(sampleFor(id, 90)),
+    );
+    const { qc } = renderPage();
+    await screen.findByText('NPM Plugin');
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+
+    const npmRow = screen.getByText('NPM Plugin').closest('tr') as HTMLElement;
+    expect(within(npmRow).getAllByText('—').length).toBeGreaterThanOrEqual(10);
+    // Every dash in the failing row carries the error message as its title.
+    expect(screen.getAllByTitle('metrics boom').length).toBeGreaterThanOrEqual(10);
+    // Sibling row unaffected.
+    const secondRow = screen.getByText('Second Plugin').closest('tr') as HTMLElement;
+    expect(within(secondRow).getByText('90%')).toBeInTheDocument();
+  });
+
+  it('null fields in a sample render as dashes', async () => {
+    pluginsMock.mockResolvedValue([onlinePlugin]);
+    selfMetricsMock.mockResolvedValue({
+      pluginId: 'npm-plugin',
+      latest: { ...fullSample, cpuPercent: null, logQueueDepth: null },
+      history: [],
+    });
+    const { qc } = renderPage();
+    await screen.findByText('NPM Plugin');
+    await waitFor(() => expect(qc.isFetching()).toBe(0));
+
+    const row = screen.getByText('NPM Plugin').closest('tr') as HTMLElement;
+    // Null CPU + Log queue dash; the populated Heap cell still renders.
+    expect(within(row).getByText('45.0 MB')).toBeInTheDocument();
+    expect(within(row).getAllByText('—').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('empty registry shows the empty message', async () => {
+    pluginsMock.mockResolvedValue([]);
+    renderPage();
+    await screen.findByText('No plugins discovered yet.');
+  });
+});
+
 describe('Plugins page — self-metrics strip removed (Task 2)', () => {
   it('renders no per-row metrics strip (no strip labels, no empty-state sub-row)', async () => {
     pluginsMock.mockResolvedValue([onlinePlugin, offlinePlugin]);

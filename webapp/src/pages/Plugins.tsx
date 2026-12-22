@@ -9,7 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { api, DeviceSupportProfile, Plugin, PluginSelfMetricsSample, SupportCondition } from '../api/client';
 import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
-import { btnIconCls } from '../components/styles';
+import { btnIconCls, btnSecondaryCls } from '../components/styles';
 
 // A plugin is considered online if it was seen within the last 5 minutes.
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
@@ -309,6 +309,7 @@ function RenewTlsButton({ plugin }: { plugin: Plugin }) {
 }
 
 export default function Plugins() {
+  const queryClient = useQueryClient();
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
   // Fleet self-metrics (plan 2026-12-22-plugins-page-metrics-columns): one
   // query per ONLINE plugin — react-query dedupes by key; offline plugins are
@@ -466,6 +467,22 @@ export default function Plugins() {
       {pluginsQuery.isLoading && <p className="text-sm text-muted-foreground">Loading plugins...</p>}
       {pluginsQuery.isError && (
         <p className="text-sm text-danger-fg">Failed to load plugins: {(pluginsQuery.error as Error).message}</p>
+      )}
+      {pluginsQuery.data && (
+        <div className="mb-2 flex justify-end">
+          <button
+            type="button"
+            className={btnSecondaryCls}
+            title="Reload the plugin registry and self-metrics"
+            onClick={() => {
+              queryClient.invalidateQueries({ queryKey: ['plugins'] });
+              queryClient.invalidateQueries({ queryKey: ['pluginSelfMetrics'] });
+            }}
+          >
+            <RefreshCw className="h-4 w-4" />
+            Refresh
+          </button>
+        </div>
       )}
       {pluginsQuery.data && (
         <DataTable
