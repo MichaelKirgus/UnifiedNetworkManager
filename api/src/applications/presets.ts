@@ -438,4 +438,46 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   profile('maubot', 'Maubot', ['^maubot$'], [
     { type: 'tcp', port: 29316 },
   ]),
+  // EasyReservation (Laravel booking app): GET /api/health is the Laravel
+  // health endpoint, verified via the app repo's own compose healthcheck
+  // (`curl -f http://localhost:8080/api/health`, docker-compose.yaml:38, repo
+  // MichaelKirgus/EasyReservation branch dev, checked 2026-12-23). Frontend
+  // containers return 200 via the SPA try_files fallback (nginx-up signal, same
+  // pattern as elementweb/synapseadmin). Documented limitation: worker/
+  // scheduler containers (CONTAINER_ROLE=worker|scheduler, same image) serve
+  // their own health-check.php on 8081 and do NOT listen on 8080 → they
+  // evaluate UNKNOWN today (inventory ports:[] gap) and would evaluate
+  // connection-refused after inventory port exposure; role-split is impossible
+  // via image matchers (the role comes from env, the inventory has no env).
+  // Matchers are unanchored ref fragments — the registry path IS the
+  // discriminator; basenames backend/frontend are too generic and must not
+  // match (pinned in presets.test.ts).
+  profile('easyreservation', 'EasyReservation', ['easyreservation/backend', 'easyreservation/frontend'], [
+    { type: 'http', url: 'http://{ip}:{port}/api/health', expectStatus: 200 },
+  ]),
+  // Hermes Agent: GET /health on the gateway API server — local live probe
+  // 2026-12-23 returned 200 (upstream issue #8881 confirms the route in
+  // gateway/platforms/api_server.py; docker docs: port 8642 is fixed, "no
+  // auto-allocation"). Port PINNED to literal 8642, NOT {port}: the image has
+  // NO EXPOSE/HEALTHCHECK instructions (upstream Dockerfile verified) so
+  // {port} is unresolvable. The deployment needs API_SERVER_ENABLED=true and
+  // API_SERVER_HOST=0.0.0.0 (or host networking) — UNM probes the container
+  // IP, a loopback-only bind yields connection refused. Do NOT use
+  // /health/detailed — auth-gated (returned 401).
+  profile('hermesagent', 'Hermes Agent', ['^hermes-agent$'], [
+    { type: 'http', url: 'http://{ip}:8642/health', expectStatus: 200 },
+  ]),
+  // Bitwarden Lite (official all-in-one server, ex-Bitwarden Unified — NOT
+  // Vaultwarden, so this is a separate profile and the vaultwarden matcher is
+  // untouched): GHCR image config verified 2026-12-23 (amd64 manifest → config
+  // blob): ExposedPorts 8080/tcp + 8443/tcp → {port}=8080 (HTTP); NO
+  // HEALTHCHECK in the image. The official bitwarden/self-host compose maps
+  // 80:8080 + 443:8443 (image ghcr.io/bitwarden/lite:2026.11.3). No
+  // app-level health path exists to verify → static web-vault 200, same
+  // pattern as elementweb/synapseadmin. Matcher is an unanchored ref fragment:
+  // the registry prefix breaks anchoring — basename lite alone is too generic
+  // and must not match (pinned in presets.test.ts).
+  profile('bitwardenlite', 'Bitwarden Lite (official all-in-one, ex-Bitwarden Unified)', ['bitwarden/lite'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
 ];

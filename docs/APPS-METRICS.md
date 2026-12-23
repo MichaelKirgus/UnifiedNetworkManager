@@ -28,7 +28,7 @@ siblings. `exec`-type decls are **opt-in per device**
 | RabbitMQ | `rabbitmq` | `http://{ip}:15692/metrics` | `rabbitmq-plugins enable rabbitmq_prometheus` | queue messages/ready/unacked |
 | Elasticsearch / OpenSearch | `elasticsearch` | `http://{ip}:9200/_nodes/stats/jvm,os` | ES 8+: security disabled (see below) | heap_used_percent, mem_used_percent |
 
-Health-only profiles (no metric declarations): Vaultwarden above; 24 more
+Health-only profiles (no metric declarations): Vaultwarden above; 27 more
 under *Health-only profiles* below, including the 2026-12 survey batch.
 
 ## Per-app configuration
@@ -108,16 +108,16 @@ declarations. See Tier-3 below.
 
 ## Health-only profiles
 
-The catalog ships 38 built-in profiles: 13 declare metrics (8 http in the
-support matrix above, 5 exec in Tier-2 below) and 25 ship health checks only
+The catalog ships 41 built-in profiles: 13 declare metrics (8 http in the
+support matrix above, 5 exec in Tier-2 below) and 28 ship health checks only
 (`metrics: []`). Vaultwarden is documented above (support matrix + Tier-3);
-this section lists the other 24 — the 21 added by the 2026-12 prod survey
-(batch-1 + batch-2), plus the three pre-existing health-only profiles
-(nextcloud, nginxproxymanager, minio), listed so this table covers every
-catalog profile without metric declarations. Every row is **health-only —
-metrics graduate later** (graduation triggers below). Checks are the builtin
-conservative network checks only (http/tcp, never exec); every http check
-expects 200.
+this section lists the other 27 — the 24 added by the 2026-12 prod survey
+(batch-1 + batch-2 + the task-4 user-dependent profiles), plus the three
+pre-existing health-only profiles (nextcloud, nginxproxymanager, minio),
+listed so this table covers every catalog profile without metric
+declarations. Every row is **health-only — metrics graduate later**
+(graduation triggers below). Checks are the builtin conservative network
+checks only (http/tcp, never exec); every http check expects 200.
 
 | App | Profile | Image matchers | Health check | Notes |
 |---|---|---|---|---|
@@ -142,6 +142,9 @@ expects 200.
 | Element Web | `elementweb` | `^element-web$` | `http://{ip}:{port}/` | **health-only — metrics graduate later**; static SPA behind nginx-unprivileged — GET `/` serves index.html with no auth |
 | Synapse Admin | `synapseadmin` | `^synapse-admin$` | `http://{ip}:{port}/` | **health-only — metrics graduate later**; static react-admin SPA — GET `/` is the unauthenticated login page; auth happens against the homeserver, not the static server |
 | Maubot | `maubot` | `^maubot$` | `tcp 29316` | **health-only — metrics graduate later**; the normal-mode image routes only under `server.ui_base_path` (default `/_matrix/maubot`) — GET `/` is a 404, so downgraded to tcp 29316, the shipped default management port |
+| EasyReservation | `easyreservation` | `easyreservation/backend`, `easyreservation/frontend` | `http://{ip}:{port}/api/health` | **health-only — metrics graduate later**; unanchored ref fragments — the registry path IS the discriminator (bare basenames backend/frontend are too generic and must not match); backend `/api/health` is the app repo's own compose healthcheck (Laravel); frontend returns 200 via the SPA try_files fallback; worker/scheduler containers (CONTAINER_ROLE=worker or scheduler, same image) serve health-check.php on 8081 and do NOT listen on 8080 → UNKNOWN today (inventory ports:[] gap), connection-refused after port exposure — documented limitation; role-split impossible via image matchers (role comes from env) |
+| Hermes Agent | `hermesagent` | `^hermes-agent$` | `http://{ip}:8642/health` | **health-only — metrics graduate later**; `/health` on the gateway API server — live probe 2026-12-23 → 200 (upstream issue #8881 confirms the route); port pinned to literal 8642 — the image has NO EXPOSE/HEALTHCHECK so `{port}` is unresolvable, and 8642 is the documented fixed port ("no auto-allocation"); requires `API_SERVER_ENABLED=true` and `API_SERVER_HOST=0.0.0.0` (UNM probes the container IP — a loopback-only bind yields connection refused); `/health/detailed` is auth-gated (401) — not used |
+| Bitwarden Lite (official all-in-one, ex-Bitwarden Unified) | `bitwardenlite` | `bitwarden/lite` | `http://{ip}:{port}/` | **health-only — metrics graduate later**; GHCR image config verified 2026-12-23 (amd64 manifest → config blob): ExposedPorts 8080/tcp + 8443/tcp → `{port}`=8080 (HTTP), no HEALTHCHECK; official bitwarden/self-host compose maps 80:8080 + 443:8443; static web-vault 200 (same pattern as elementweb/synapseadmin); the official server edition, NOT Vaultwarden → separate profile, vaultwarden matcher untouched; unanchored fragment — bare basename `lite` is too generic and must not match |
 | Nextcloud | `nextcloud` | `^nextcloud$` | `http://{ip}:{port}/status.php` | **health-only — metrics graduate later** |
 | NGINX Proxy Manager | `nginxproxymanager` | `^nginxproxymanager$`, `^jc21/nginx-proxy-manager$`, `^nginx-proxy-manager$` | `tcp 81` | **health-only — metrics graduate later** |
 | MinIO | `minio` | `^minio/minio$`, `^minio$` | `tcp 9000` | **health-only — metrics graduate later**; native Prometheus endpoint unverified — see Tier-3 below |
@@ -228,6 +231,6 @@ plus official docs (doc.traefik.io, caddyserver.com/docs/metrics, Elastic
 extraction mechanics; a name that drifts upstream fails the scrape gracefully
 (no samples + one warning), never the worker.
 
-The health-only survey batch (21 profiles) was verified 2026-12-23 against
+The health-only survey batch (24 profiles) was verified 2026-12-23 against
 each app's own documentation, Dockerfiles, and source — the per-profile
 citations live in the `presets.ts` comments.
