@@ -484,3 +484,43 @@ describe('batch-1 health declarations round-trip through parseHealthChecks', () 
     expect(parseHealthChecks(JSON.stringify(checks))).toEqual(checks);
   });
 });
+
+// missing-app-profiles Task 3 (batch-2): the exact prod image refs from the
+// 2026-12 survey → expected profile id. Module scope (not inside one
+// describe) so the round-trip test below DERIVES its id list from this same
+// table — Task 2's review flagged the batch-1 hardcoding drift risk.
+const batch2: [string, string][] = [
+  ['linuxserver/mastodon:latest', 'mastodon'],
+  ['ghcr.io/open-webui/open-webui:main-slim', 'openwebui'],
+  ['guacamole/guacamole:latest', 'guacamole'],
+  ['guacamole/guacd:latest', 'guacd'],
+  ['docker.io/apache/tika:3.3.1.0', 'tika'],
+  ['docker.io/gotenberg/gotenberg:8.37', 'gotenberg'],
+  ['iari/hibiscus-server:latest', 'hibiscus'],
+  ['bbilly1/tubearchivist:latest', 'tubearchivist'],
+  ['vectorim/element-web:latest', 'elementweb'],
+  ['awesometechnologies/synapse-admin:latest', 'synapseadmin'],
+  ['dock.mau.dev/maubot/maubot:latest', 'maubot'],
+];
+
+describe('matches batch-2 prod image refs (missing-app-profiles Task 3)', () => {
+  // Each ref must resolve to its new batch-2 profile — matchProfile returns
+  // the FIRST match, so an accidental collision with a pre-existing profile
+  // would surface here as the wrong id.
+  it.each(batch2)('matches %s → %s', (ref, id) => {
+    expect(matchProfile(ref, BUILTIN_PROFILES)?.id).toBe(id);
+  });
+});
+
+describe('batch-2 health declarations round-trip through parseHealthChecks', () => {
+  // Same worker contract as batch-1: healthChecks are persisted as JSON and
+  // re-parsed with parseHealthChecks, which silently drops malformed entries.
+  const batch2Ids = batch2.map(([, id]) => id);
+  it.each(batch2Ids)('%s healthChecks deep-equal their JSON round-trip', (id) => {
+    const profile = byId(id);
+    expect(profile).toBeDefined();
+    const checks = profile!.healthChecks;
+    expect(checks.length).toBeGreaterThan(0);
+    expect(parseHealthChecks(JSON.stringify(checks))).toEqual(checks);
+  });
+});

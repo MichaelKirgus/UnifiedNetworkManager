@@ -366,4 +366,76 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   profile('zabbixweb', 'Zabbix Web', ['^zabbix-web-nginx-pgsql$', '^zabbix-web-nginx-mysql$', '^zabbix-web-apache-pgsql$'], [
     { type: 'http', url: 'http://{ip}:8080/', expectStatus: 200 },
   ]),
+  // Mastodon: GET /health is the documented health endpoint — OAuth: Public,
+  // 200 {"status":"UP"} when the web process is healthy; any other status
+  // means unhealthy (docs.joinmastodon.org/methods/health, verified 2026-12-23).
+  profile('mastodon', 'Mastodon', ['^mastodon$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Open WebUI: GET /health is unauthenticated — the image's own HEALTHCHECK
+  // curls it, and main.py serves it with no auth dependency (open-webui
+  // Dockerfile + backend source, verified 2026-12-23).
+  profile('openwebui', 'Open WebUI', ['^open-webui$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Apache Guacamole: the webapp deploys at the /guacamole context into a
+  // fresh CATALINA_BASE — GET / is a Tomcat 404 (no ROOT webapp), so the
+  // http check fails verification; downgraded to TCP 8080 (Tomcat EXPOSE
+  // 8080; guacamole-client Dockerfile + entrypoint, verified 2026-12-23).
+  profile('guacamole', 'Apache Guacamole', ['^guacamole$'], [
+    { type: 'tcp', port: 8080 },
+  ]),
+  // Guacamole daemon: binary protocol, no HTTP surface — guacd binds 4822 by
+  // default (guacd.conf.5.in bind_port, verified 2026-12-23).
+  profile('guacd', 'Guacamole Daemon', ['^guacd$'], [
+    { type: 'tcp', port: 4822 },
+  ]),
+  // Apache Tika: GET /version is a default-mode introspection endpoint — 200
+  // "Apache Tika X.X.X", no auth (tika.apache.org docs; port 9998 throughout,
+  // verified 2026-12-23).
+  profile('tika', 'Apache Tika', ['^tika$'], [
+    { type: 'http', url: 'http://{ip}:{port}/version', expectStatus: 200 },
+  ]),
+  // Gotenberg: GET /health is the documented health route — 200 up, 503 when
+  // an engine is down, intended for probes (gotenberg.dev 8.x routes +
+  // system/health docs, verified 2026-12-23).
+  profile('gotenberg', 'Gotenberg', ['^gotenberg$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Hibiscus Server (Jameica-based): the web UI is admin-gated at
+  // https://<host>:8080/webadmin (willuhn.de install docs), so GET / fails
+  // verification; downgraded to TCP on the documented port 8080 (image
+  // EXPOSE 8080; the brief's tcp-5000 fallback is confirmed by no source,
+  // verified 2026-12-23).
+  profile('hibiscus', 'Hibiscus Server', ['^hibiscus-server$'], [
+    { type: 'tcp', port: 8080 },
+  ]),
+  // TubeArchivist: GET / is the SPA catch-all — frontend_index serves
+  // index.html with no auth (backend config/urls.py + views_frontend.py,
+  // verified 2026-12-23). Served on port 8000 (Dockerfile EXPOSE).
+  profile('tubearchivist', 'TubeArchivist', ['^tubearchivist$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Element Web: static SPA behind nginx (nginx-unprivileged) — GET / serves
+  // index.html with no auth (element-hq/element-web apps/web Dockerfile:
+  // /app linked as the html root; nginx template: index index.html; verified
+  // 2026-12-23).
+  profile('elementweb', 'Element Web', ['^element-web$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Synapse Admin: static react-admin SPA behind nginx — GET / is the
+  // unauthenticated login page; auth happens against the homeserver, not the
+  // static server (Docker Hub README: docker run -p 8080:80, verified
+  // 2026-12-23).
+  profile('synapseadmin', 'Synapse Admin', ['^synapse-admin$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Maubot (normal-mode image): the aiohttp server only routes under
+  // server.ui_base_path (default /_matrix/maubot) — GET / matches no route
+  // and is a 404, so the http check fails verification; downgraded to TCP
+  // 29316, the shipped default management port (maubot/server.py +
+  // example-config.yaml, verified 2026-12-23).
+  profile('maubot', 'Maubot', ['^maubot$'], [
+    { type: 'tcp', port: 29316 },
+  ]),
 ];
