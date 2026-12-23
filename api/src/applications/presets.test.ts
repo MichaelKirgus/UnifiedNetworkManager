@@ -524,3 +524,65 @@ describe('batch-2 health declarations round-trip through parseHealthChecks', () 
     expect(parseHealthChecks(JSON.stringify(checks))).toEqual(checks);
   });
 });
+
+// missing-app-profiles Task 4 (user-dependent profiles): the exact prod image
+// refs from the 2026-12 survey → expected profile id. Module scope (not inside
+// one describe) so the round-trip test below DERIVES its id list from this same
+// table — batch-1's hardcoded second id list was a Task-2 review finding.
+const task4: [string, string][] = [
+  ['ghcr.io/michaelkirgus/easyreservation/backend:latest', 'easyreservation'],
+  ['ghcr.io/michaelkirgus/easyreservation/frontend:latest', 'easyreservation'],
+  ['nousresearch/hermes-agent:latest', 'hermesagent'],
+  ['ghcr.io/bitwarden/lite:latest', 'bitwardenlite'],
+];
+
+describe('matches task-4 user-dependent prod image refs (missing-app-profiles Task 4)', () => {
+  // Each ref must resolve to its new profile — matchProfile returns the FIRST
+  // match, so an accidental collision with a pre-existing profile would surface
+  // here as the wrong id. First-match-wins sanity, both directions: the
+  // tier-1/batch-1/batch-2 blocks pin every pre-existing survey ref against
+  // the same full table, so a new matcher shadowing an existing profile would
+  // fail those tests too.
+  it.each(task4)('matches %s → %s', (ref, id) => {
+    expect(matchProfile(ref, BUILTIN_PROFILES)?.id).toBe(id);
+  });
+
+  it('vaultwarden refs still resolve to vaultwarden — bitwarden lite is a separate profile', () => {
+    expect(matchProfile('vaultwarden/server:1.32', BUILTIN_PROFILES)?.id).toBe('vaultwarden');
+    expect(matchProfile('vaultwarden', BUILTIN_PROFILES)?.id).toBe('vaultwarden');
+  });
+});
+
+describe('task-4 health declarations round-trip through parseHealthChecks', () => {
+  // Same worker contract as batch-1/batch-2: healthChecks are persisted as
+  // JSON and re-parsed with parseHealthChecks, which silently drops malformed
+  // entries. Id list DERIVED from the task4 ref/id table (deduped —
+  // easyreservation has two refs), never a hardcoded second list.
+  const task4Ids = task4.map(([, id]) => id).filter((id, i, all) => all.indexOf(id) === i);
+  it.each(task4Ids)('%s healthChecks deep-equal their JSON round-trip', (id) => {
+    const profile = byId(id);
+    expect(profile).toBeDefined();
+    const checks = profile!.healthChecks;
+    expect(checks.length).toBeGreaterThan(0);
+    expect(parseHealthChecks(JSON.stringify(checks))).toEqual(checks);
+  });
+});
+
+describe('generic-basename + anchoring guards (missing-app-profiles Task 4)', () => {
+  // The easyreservation/bitwardenlite matchers are unanchored ref fragments —
+  // the registry path prefix IS the discriminator. Bare basenames that are too
+  // generic must NOT match: matchProfile tests each matcher against the
+  // normalized ref AND its basename, so a loose matcher like bare `backend`
+  // would fire on any image whose basename is backend.
+  it.each([
+    ['backend', 'easyreservation'],
+    ['frontend', 'easyreservation'],
+    ['lite', 'bitwardenlite'],
+  ])('basename %s does not resolve to %s', (basename, id) => {
+    expect(matchProfile(basename, BUILTIN_PROFILES)?.id).not.toBe(id);
+  });
+
+  it('^hermes-agent$ does not resolve to hermesagent for hermes-agent-ui', () => {
+    expect(matchProfile('hermes-agent-ui', BUILTIN_PROFILES)?.id).not.toBe('hermesagent');
+  });
+});
