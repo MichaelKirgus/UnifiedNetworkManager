@@ -138,6 +138,7 @@
 **Files:**
 - Modify: `api/src/utils/pluginDispatch.ts`
 - Modify: `api/src/routes/plugins.ts`
+- Modify: `openapi/unified-network-manager.openapi.yaml` (execute route's request schema gains optional `applicationId`)
 - Create: `api/src/routes/plugins.test.ts` (does not exist today)
 
 **Interfaces:**
@@ -150,8 +151,8 @@
 - [ ] Read `pluginDispatch.ts` fully + one existing fake-axios test pattern (e.g. `devicePlugins.telemetryBind.test.ts`) before writing.
 - [ ] RED: `plugins.test.ts` — both/neither id → 400; app path without binding → explicit error naming the plugin (F1); app path with binding → fake plugin captures the `/config` body: `application` context present with ips/ports from a seeded containers row, credentials = the **binding's** secret; app with `sourceDeviceId === null` → explicit error; no inventory row → `ips: []`/`ports: []` and dispatch still proceeds. Run focused jest — verify failure.
 - [ ] GREEN: implement `dispatchCore` extraction + `dispatchPluginActionForApplication` + route seam. Focused jest — verify pass; `dispatchPluginAction` callers' tests unchanged and green.
-- [ ] `npx tsc --noEmit`; full api jest.
-- [ ] Commit: `feat(plugins): application-scoped action dispatch + applicationId on ad-hoc execute route` — stage exactly the three files.
+- [ ] `npx tsc --noEmit`; `node validate-openapi.cjs` (repo root) — verify pass; full api jest.
+- [ ] Commit: `feat(plugins): application-scoped action dispatch + applicationId on ad-hoc execute route` — stage exactly the four files above.
 
 **Review focus:** the four existing `dispatchPluginAction` callers compile untouched; credentials come **only** from the binding (audit the code path for any device-secret leak); error results are `PluginDispatchResult`-shaped, never thrown across the route boundary.
 
