@@ -33,7 +33,10 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   profile('nextcloud', 'Nextcloud', ['^nextcloud$'], [
     { type: 'http', url: 'http://{ip}:{port}/status.php', expectStatus: 200 },
   ]),
-  profile('postgres', 'PostgreSQL', ['^postgres$'], [
+  // timescaledb (timescale/timescaledb) is a postgres-extension image —
+  // same engine, same health/metrics surface, so it maps to this profile
+  // via its basename (2026-12 prod survey).
+  profile('postgres', 'PostgreSQL', ['^postgres$', '^timescaledb$'], [
     { type: 'tcp', port: 5432 },
   ], [
     {
@@ -99,7 +102,10 @@ export const BUILTIN_PROFILES: AppProfile[] = [
       ],
     },
   ]),
-  profile('redis', 'Redis', ['^redis$'], [
+  // valkey (docker.io/valkey/valkey) is the redis fork — wire-compatible,
+  // same INFO surface, so it maps to this profile via its basename
+  // (2026-12 prod survey).
+  profile('redis', 'Redis', ['^redis$', '^valkey$'], [
     { type: 'tcp', port: 6379 },
   ], [
     {
@@ -295,5 +301,141 @@ export const BUILTIN_PROFILES: AppProfile[] = [
         { name: 'opcounters_delete', jsonPath: 'opcounters_delete' },
       ],
     },
+  ]),
+  // LiteLLM: GET /health/liveness is the unauthenticated Kubernetes alias of
+  // /health/liveliness — 200 "I'm alive!" up, 503 shutting down (litellm docs,
+  // verified 2026-12-23). Default proxy port 4000.
+  profile('litellm', 'LiteLLM Proxy', ['^litellm$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health/liveness', expectStatus: 200 },
+  ]),
+  // Synapse: every HTTP listener serves GET /health, which "always returns 200
+  // OK (and doesn't get logged)" — no auth (synapse reverse-proxy docs,
+  // verified 2026-12-23). Default listener port 8008.
+  profile('synapse', 'Matrix Synapse', ['^synapse$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Home Assistant: GET / (IndexView, components/frontend) has no auth gate —
+  // 200 with the SPA shell, or 302 → /onboarding.html pre-onboarding (axios
+  // follows → 200). Container default port 8123 (HA docs + core source,
+  // verified 2026-12-23).
+  profile('homeassistant', 'Home Assistant', ['^home-assistant$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Paperless-ngx: the official image's HEALTHCHECK curls the root URL
+  // (http://localhost:8000) — unauthenticated 200 by construction; ALLOWED_HOSTS
+  // defaults to ["*"] so IP Host headers pass (v3.6.3 Dockerfile + settings,
+  // verified 2026-12-23). Caveat: setting PAPERLESS_URL narrows allowed hosts.
+  profile('paperlessngx', 'Paperless-ngx', ['^paperless-ngx$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Plex: the web UI on :32400 answers http with a redirect to its self-signed
+  // https endpoint, so TCP is the honest check (Plex docs, verified 2026-12-23).
+  profile('plex', 'Plex Media Server', ['^plex$'], [
+    { type: 'tcp', port: 32400 },
+  ]),
+  // llama.cpp: GET /health is public ("no API key check") and exempt from idle
+  // reloads; 200 ready, 503 while the model loads (server README, verified
+  // 2026-12-23). Docker convention port 8080 (bare-metal default 9931).
+  profile('llamacpp', 'llama.cpp Server', ['^llama\\.cpp$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // LibreSpeed: GET / serves the open speedtest web UI (no auth; only the
+  // results DB is password-gated) — "80:80 web gui" (linuxserver.io docs,
+  // verified 2026-12-23).
+  profile('librespeed', 'LibreSpeed', ['^librespeed$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // SFTPGo: the REST status API is Bearer-gated (/api/v2/status → 401), so
+  // TCP-only per the brief. Finding: the image also serves an unauthenticated
+  // GET /healthz on its HTTP binding (v2.6.4 server.go, verified 2026-12-23) —
+  // candidate for a future http upgrade.
+  profile('sftpgo', 'SFTPGo', ['^sftpgo$'], [
+    { type: 'tcp', port: 8080 },
+  ]),
+  // Zabbix server: no unauthenticated HTTP surface — trapper port 10051 is the
+  // documented server port (Zabbix docs, verified 2026-12-23).
+  profile('zabbixserver', 'Zabbix Server', ['^zabbix-server-pgsql$', '^zabbix-server-mysql$'], [
+    { type: 'tcp', port: 10051 },
+  ]),
+  // Zabbix web: GET / serves the login page unauthenticated — 200 containing
+  // "Zabbix SIA" (Zabbix web-monitoring docs, verified 2026-12-23). Port pinned
+  // to 8080 (brief allows pinning when ports[0] ordering is uncertain): the
+  // image's HEALTHCHECK (curl localhost:8080/ping) + EXPOSE 8080/8081/8443
+  // confirm the plaintext listener (zabbix-docker 7.4 Dockerfiles); /ping and
+  // /nginx-status are localhost-only, 8443 is TLS.
+  profile('zabbixweb', 'Zabbix Web', ['^zabbix-web-nginx-pgsql$', '^zabbix-web-nginx-mysql$', '^zabbix-web-apache-pgsql$'], [
+    { type: 'http', url: 'http://{ip}:8080/', expectStatus: 200 },
+  ]),
+  // Mastodon: GET /health is the documented health endpoint — OAuth: Public,
+  // 200 {"status":"UP"} when the web process is healthy; any other status
+  // means unhealthy (docs.joinmastodon.org/methods/health, verified 2026-12-23).
+  profile('mastodon', 'Mastodon', ['^mastodon$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Open WebUI: GET /health is unauthenticated — the image's own HEALTHCHECK
+  // curls it, and main.py serves it with no auth dependency (open-webui
+  // Dockerfile + backend source, verified 2026-12-23).
+  profile('openwebui', 'Open WebUI', ['^open-webui$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Apache Guacamole: the webapp deploys at the /guacamole context into a
+  // fresh CATALINA_BASE — GET / is a Tomcat 404 (no ROOT webapp), so the
+  // http check fails verification; downgraded to TCP 8080 (Tomcat EXPOSE
+  // 8080; guacamole-client Dockerfile + entrypoint, verified 2026-12-23).
+  profile('guacamole', 'Apache Guacamole', ['^guacamole$'], [
+    { type: 'tcp', port: 8080 },
+  ]),
+  // Guacamole daemon: binary protocol, no HTTP surface — guacd binds 4822 by
+  // default (guacd.conf.5.in bind_port, verified 2026-12-23).
+  profile('guacd', 'Guacamole Daemon', ['^guacd$'], [
+    { type: 'tcp', port: 4822 },
+  ]),
+  // Apache Tika: GET /version is a default-mode introspection endpoint — 200
+  // "Apache Tika X.X.X", no auth (tika.apache.org docs; port 9998 throughout,
+  // verified 2026-12-23).
+  profile('tika', 'Apache Tika', ['^tika$'], [
+    { type: 'http', url: 'http://{ip}:{port}/version', expectStatus: 200 },
+  ]),
+  // Gotenberg: GET /health is the documented health route — 200 up, 503 when
+  // an engine is down, intended for probes (gotenberg.dev 8.x routes +
+  // system/health docs, verified 2026-12-23).
+  profile('gotenberg', 'Gotenberg', ['^gotenberg$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Hibiscus Server (Jameica-based): the web UI is admin-gated at
+  // https://<host>:8080/webadmin (willuhn.de install docs), so GET / fails
+  // verification; downgraded to TCP on the documented port 8080 (image
+  // EXPOSE 8080; the brief's tcp-5000 fallback is confirmed by no source,
+  // verified 2026-12-23).
+  profile('hibiscus', 'Hibiscus Server', ['^hibiscus-server$'], [
+    { type: 'tcp', port: 8080 },
+  ]),
+  // TubeArchivist: GET / is the SPA catch-all — frontend_index serves
+  // index.html with no auth (backend config/urls.py + views_frontend.py,
+  // verified 2026-12-23). Served on port 8000 (Dockerfile EXPOSE).
+  profile('tubearchivist', 'TubeArchivist', ['^tubearchivist$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Element Web: static SPA behind nginx (nginx-unprivileged) — GET / serves
+  // index.html with no auth (element-hq/element-web apps/web Dockerfile:
+  // /app linked as the html root; nginx template: index index.html; verified
+  // 2026-12-23).
+  profile('elementweb', 'Element Web', ['^element-web$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Synapse Admin: static react-admin SPA behind nginx — GET / is the
+  // unauthenticated login page; auth happens against the homeserver, not the
+  // static server (Docker Hub README: docker run -p 8080:80, verified
+  // 2026-12-23).
+  profile('synapseadmin', 'Synapse Admin', ['^synapse-admin$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Maubot (normal-mode image): the aiohttp server only routes under
+  // server.ui_base_path (default /_matrix/maubot) — GET / matches no route
+  // and is a 404, so the http check fails verification; downgraded to TCP
+  // 29316, the shipped default management port (maubot/server.py +
+  // example-config.yaml, verified 2026-12-23).
+  profile('maubot', 'Maubot', ['^maubot$'], [
+    { type: 'tcp', port: 29316 },
   ]),
 ];

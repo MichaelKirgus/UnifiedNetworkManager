@@ -9,6 +9,7 @@
 import { BUILTIN_PROFILES } from './presets';
 import { matchProfile, type AppProfile } from './catalog';
 import { parseMetricDecls, extractMetrics, type AppMetricDecl, type MetricField } from './metrics';
+import { parseHealthChecks } from './health';
 
 const byId = (id: string): AppProfile | undefined => BUILTIN_PROFILES.find((p) => p.id === id);
 
@@ -425,5 +426,101 @@ describe('mongo JSON.stringify fixture (mongosh --eval)', () => {
       opcounters_query: 200,
       opcounters_delete: 1,
     });
+  });
+});
+
+describe('fork image matchers (2026-12 survey)', () => {
+  // 2026-12 prod survey: valkey (redis fork) and timescaledb (postgres
+  // extension image) were running unprofiled. Basename matchers —
+  // the matcher regex sources are tested against the normalized ref AND its basename.
+  it('matches fork images to their upstream profiles (2026-12 survey)', () => {
+    expect(matchProfile('docker.io/valkey/valkey:9-alpine', BUILTIN_PROFILES)?.id).toBe('redis');
+    expect(matchProfile('timescale/timescaledb:2.21.1-pg17', BUILTIN_PROFILES)?.id).toBe('postgres');
+  });
+});
+
+describe('matches batch-1 prod image refs (2026-12 survey)', () => {
+  // missing-app-profiles Task 2: ten health-only profiles. The refs are the
+  // exact prod image refs from the 2026-12 survey; each must resolve to its
+  // new profile and not to a pre-existing one.
+  const batch1: [string, string][] = [
+    ['docker.litellm.ai/berriai/litellm:latest', 'litellm'],
+    ['matrixdotorg/synapse:latest', 'synapse'],
+    ['ghcr.io/home-assistant/home-assistant:stable', 'homeassistant'],
+    ['ghcr.io/paperless-ngx/paperless-ngx:3.6.0', 'paperlessngx'],
+    ['lscr.io/linuxserver/plex:latest', 'plex'],
+    ['ghcr.io/ggml-org/llama.cpp:server', 'llamacpp'],
+    ['lscr.io/linuxserver/librespeed:latest', 'librespeed'],
+    ['drakkan/sftpgo:latest', 'sftpgo'],
+    ['zabbix/zabbix-server-pgsql:7.4.11-alpine', 'zabbixserver'],
+    ['zabbix/zabbix-web-nginx-pgsql:7.4.11-alpine', 'zabbixweb'],
+  ];
+  it.each(batch1)('matches %s → %s', (ref, id) => {
+    expect(matchProfile(ref, BUILTIN_PROFILES)?.id).toBe(id);
+  });
+});
+
+describe('batch-1 health declarations round-trip through parseHealthChecks', () => {
+  // The worker persists healthChecks as JSON and re-reads them with
+  // parseHealthChecks (which silently drops malformed entries) — a
+  // declaration that doesn't survive the round-trip would vanish in prod.
+  const batch1Ids = [
+    'litellm',
+    'synapse',
+    'homeassistant',
+    'paperlessngx',
+    'plex',
+    'llamacpp',
+    'librespeed',
+    'sftpgo',
+    'zabbixserver',
+    'zabbixweb',
+  ];
+  it.each(batch1Ids)('%s healthChecks deep-equal their JSON round-trip', (id) => {
+    const profile = byId(id);
+    expect(profile).toBeDefined();
+    const checks = profile!.healthChecks;
+    expect(checks.length).toBeGreaterThan(0);
+    expect(parseHealthChecks(JSON.stringify(checks))).toEqual(checks);
+  });
+});
+
+// missing-app-profiles Task 3 (batch-2): the exact prod image refs from the
+// 2026-12 survey → expected profile id. Module scope (not inside one
+// describe) so the round-trip test below DERIVES its id list from this same
+// table — Task 2's review flagged the batch-1 hardcoding drift risk.
+const batch2: [string, string][] = [
+  ['linuxserver/mastodon:latest', 'mastodon'],
+  ['ghcr.io/open-webui/open-webui:main-slim', 'openwebui'],
+  ['guacamole/guacamole:latest', 'guacamole'],
+  ['guacamole/guacd:latest', 'guacd'],
+  ['docker.io/apache/tika:3.3.1.0', 'tika'],
+  ['docker.io/gotenberg/gotenberg:8.37', 'gotenberg'],
+  ['iari/hibiscus-server:latest', 'hibiscus'],
+  ['bbilly1/tubearchivist:latest', 'tubearchivist'],
+  ['vectorim/element-web:latest', 'elementweb'],
+  ['awesometechnologies/synapse-admin:latest', 'synapseadmin'],
+  ['dock.mau.dev/maubot/maubot:latest', 'maubot'],
+];
+
+describe('matches batch-2 prod image refs (missing-app-profiles Task 3)', () => {
+  // Each ref must resolve to its new batch-2 profile — matchProfile returns
+  // the FIRST match, so an accidental collision with a pre-existing profile
+  // would surface here as the wrong id.
+  it.each(batch2)('matches %s → %s', (ref, id) => {
+    expect(matchProfile(ref, BUILTIN_PROFILES)?.id).toBe(id);
+  });
+});
+
+describe('batch-2 health declarations round-trip through parseHealthChecks', () => {
+  // Same worker contract as batch-1: healthChecks are persisted as JSON and
+  // re-parsed with parseHealthChecks, which silently drops malformed entries.
+  const batch2Ids = batch2.map(([, id]) => id);
+  it.each(batch2Ids)('%s healthChecks deep-equal their JSON round-trip', (id) => {
+    const profile = byId(id);
+    expect(profile).toBeDefined();
+    const checks = profile!.healthChecks;
+    expect(checks.length).toBeGreaterThan(0);
+    expect(parseHealthChecks(JSON.stringify(checks))).toEqual(checks);
   });
 });
