@@ -2,7 +2,7 @@
  * End-to-end validation of the RouterOS plugin's full action surface (v0.4.0).
  *
  * Runs against the live dev stack (API :3000) and a real RouterOS device — by
- * default ROUTEROS01, the QEMU x86_64 test router at 10.25.2.1 (RouterOS 7.21.5
+ * default RouterOS box, the QEMU x86_64 test router at 203.0.113.1 (RouterOS 7.21.5
  * LTS; override with ROS_DEVICE_ID / ROS_PLUGIN_ID env vars). For every action
  * it creates a one-device plan via POST /plans, executes it, polls to a
  * terminal state and asserts the step result. Every write is paired with its
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
   await expectOk('vlan.delete', { name: 'unm-v04-vlan' });
 
   // 8. Static route round-trip (next hop = the DHCP gateway on ether1's L2).
-  await expectOk('route.add', { destination: '192.0.2.0/24', gateway: '10.25.0.1' });
+  await expectOk('route.add', { destination: '192.0.2.0/24', gateway: '10.99.0.1' });
   const routesMid = actionResult((await runAction('routes.read', {})).step ?? { result: null })?.details;
   check('route visible in routes.read', JSON.stringify(routesMid).includes('192.0.2.0/24'), undefined);
   await expectOk('route.delete', { destination: '192.0.2.0/24' });

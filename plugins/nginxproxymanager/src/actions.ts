@@ -1,0 +1,389 @@
+/**
+ * NPM action registry (Plan 4c Task 3) — proxy-host management through the
+ * NPM REST API client. Serves two entry points (same contract as the other
+ * plugins):
+ *  - /discover → NPM_REGISTRY.listCatalog() (the catalog the API persists)
+ *  - /config   → getAction(step.actionId).execute(ctx, input) runs one step
+ *
+ * Idempotency semantics mirror the mailcow actions: "already exists" on create
+ * and "not found" on update/delete/enable/disable are reported as success with
+ * applied:false (and a note), so re-running a plan never hard-fails. Writes
+ * re-read state afterwards to set verified:true.
+ *
+ * Input validation is authoritative in /config (validateInput against
+ * inputSchema); execute() re-validates the fields it actually uses so a
+ * malformed step can never reach the wire with a bad scheme/port.
+ */
+
+import { type ActionDescriptor, createRegistry, type InputSchema } from '@unm/plugin-sdk';
+import {
+  NpmNotFoundError,
+  type NpmClient,
+  type NpmProxyHost,
+  type NpmProxyHostCreate,
+  type NpmProxyHostUpdate,
+} from './client/npmClient';
+
+/** Executor context for one /config step — the client is bound from device credentials. */
+export interface NpmActionContext {
+  client: NpmClient;
+  /** Raw credential bundle (primary secret + slots) from the request. */
+  credentials?: Record<string, unknown>;
+  /** Device id — for logging/audit correlation. */
+  deviceId?: string | null;
+  /** Per-request plugin settings (x-unm-settings via readSettings). */
+  settings?: Record<string, unknown>;
+}
+
+const MODULE = 'Proxy Hosts';
+
+// --- small input helpers (mailcow pattern) ------------------------------------
+
+function inStr(input: Record<string, unknown>, key: string): string | undefined {
+  const v = input[key];
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
+}
+
+function inNum(input: Record<string, unknown>, key: string): number | undefined {
+  const v = input[key];
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+  return undefined;
+}
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Normalize a domainNames input: non-empty array of non-empty strings, or undefined. */
+function domainList(input: Record<string, unknown>): string[] | undefined {
+  const v = input.domainNames;
+  if (!Array.isArray(v) || v.length === 0) return undefined;
+  const out: string[] = [];
+  for (const item of v) {
+    if (typeof item !== 'string' || item.trim() === '') return undefined;
+    out.push(item.trim());
+  }
+  return out;
+}
+
+/** Find an existing host whose domain set matches (order-insensitive). */
+async function findByDomains(client: NpmClient, domains: string[]): Promise<NpmProxyHost | undefined> {
+  const hosts = await client.listProxyHosts();
+  const target = [...domains].sort().join(',');
+  return hosts.find((h) => [...(h.domain_names ?? [])].sort().join(',') === target);
+}
+
+// --- Actions ---------------------------------------------------------------------
+
+const listAction: ActionDescriptor<NpmActionContext> = {
+  id: 'npm.proxyhost.list',
+  label: 'List proxy hosts',
+  description: 'Lists all proxy hosts configured on the Nginx Proxy Manager instance.',
+  module: MODULE,
+  riskLevel: 'read' as const,
+  deviceCount: 1 as const,
+  inputSchema: {} as InputSchema,
+  execute: async (ctx) => {
+    try {
+      const hosts = await ctx.client.listProxyHosts();
+      return {
+        success: true,
+        verified: true,
+        details: {
+          count: hosts.length,
+          hosts: hosts.map((h) => ({
+            id: h.id,
+            domain_names: h.domain_names,
+            forward_host: h.forward_host,
+            forward_port: h.forward_port,
+            enabled: h.enabled,
+          })),
+        },
+      };
+    } catch (e) {
+      return { success: false, error: errMsg(e) };
+    }
+  },
+};
+
+const hostIdSchema: InputSchema = {
+  hostId: { type: 'number', required: true, label: 'Proxy host ID', description: 'The NPM proxy-host id (from list).' },
+};
+
+const enableAction: ActionDescriptor<NpmActionContext> = {
+  id: 'npm.proxyhost.enable',
+  label: 'Enable proxy host',
+  description: 'Enables the given proxy host (POST /{hostID}/enable). Idempotent.',
+  module: MODULE,
+  riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
+  deviceCount: 1 as const,
+  inputSchema: hostIdSchema,
+  execute: async (ctx, input) => {
+    const hostId = inNum(input, 'hostId');
+    if (hostId === undefined) return { success: false, error: 'hostId is required' };
+    try {
+      const before = await ctx.client.getProxyHost(hostId);
+      if (before.enabled === true) {
+        return { success: true, applied: false, verified: true, details: { hostId, note: 'already enabled' } };
+      }
+      await ctx.client.enableProxyHost(hostId);
+      const after = await ctx.client.getProxyHost(hostId);
+      return { success: true, applied: true, verified: after.enabled === true, details: { hostId } };
+    } catch (e) {
+      if (e instanceof NpmNotFoundError) {
+        return { success: true, applied: false, details: { hostId, note: 'host not found — nothing to enable' } };
+      }
+      return { success: false, error: errMsg(e) };
+    }
+  },
+};
+
+const disableAction: ActionDescriptor<NpmActionContext> = {
+  id: 'npm.proxyhost.disable',
+  label: 'Disable proxy host',
+  description: 'Disables the given proxy host (POST /{hostID}/disable). Idempotent.',
+  module: MODULE,
+  riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
+  deviceCount: 1 as const,
+  inputSchema: hostIdSchema,
+  execute: async (ctx, input) => {
+    const hostId = inNum(input, 'hostId');
+    if (hostId === undefined) return { success: false, error: 'hostId is required' };
+    try {
+      const before = await ctx.client.getProxyHost(hostId);
+      if (before.enabled === false) {
+        return { success: true, applied: false, verified: true, details: { hostId, note: 'already disabled' } };
+      }
+      await ctx.client.disableProxyHost(hostId);
+      const after = await ctx.client.getProxyHost(hostId);
+      return { success: true, applied: true, verified: after.enabled === false, details: { hostId } };
+    } catch (e) {
+      if (e instanceof NpmNotFoundError) {
+        return { success: true, applied: false, details: { hostId, note: 'host not found — nothing to disable' } };
+      }
+      return { success: false, error: errMsg(e) };
+    }
+  },
+};
+
+/** Optional passthrough fields (camelCase input → snake_case wire), present-only. */
+function passthroughCreate(input: Record<string, unknown>): Partial<NpmProxyHostCreate> {
+  const out: Partial<NpmProxyHostCreate> = {};
+  const num = (key: string, wire: keyof NpmProxyHostCreate): void => {
+    const v = inNum(input, key);
+    if (v !== undefined) (out as Record<string, unknown>)[wire] = v;
+  };
+  const bool = (key: string, wire: keyof NpmProxyHostCreate): void => {
+    const v = input[key];
+    if (typeof v === 'boolean') (out as Record<string, unknown>)[wire] = v;
+  };
+  const str = (key: string, wire: keyof NpmProxyHostCreate): void => {
+    const v = inStr(input, key);
+    if (v !== undefined) (out as Record<string, unknown>)[wire] = v;
+  };
+  num('certificateId', 'certificate_id');
+  num('accessListId', 'access_list_id');
+  bool('sslForced', 'ssl_forced');
+  bool('cachingEnabled', 'caching_enabled');
+  bool('blockExploits', 'block_exploits');
+  bool('allowWebsocketUpgrade', 'allow_websocket_upgrade');
+  bool('http2Support', 'http2_support');
+  bool('hstsEnabled', 'hsts_enabled');
+  bool('hstsSubdomains', 'hsts_subdomains');
+  bool('trustForwardedProto', 'trust_forwarded_proto');
+  str('advancedConfig', 'advanced_config');
+  return out;
+}
+
+const createSchema: InputSchema = {
+  domainNames: {
+    type: 'array',
+    required: true,
+    label: 'Domain names',
+    description: 'Domains this proxy host answers for (e.g. app.example.com).',
+    items: { type: 'string' },
+  },
+  forwardScheme: {
+    type: 'string',
+    required: true,
+    label: 'Forward scheme',
+    enum: ['http', 'https'],
+  },
+  forwardHost: { type: 'string', required: true, minLength: 1, label: 'Forward host', description: 'Backend hostname or IP.' },
+  forwardPort: { type: 'number', required: true, min: 1, max: 65535, label: 'Forward port' },
+  certificateId: { type: 'number', label: 'Certificate ID' },
+  accessListId: { type: 'number', label: 'Access list ID' },
+  sslForced: { type: 'boolean', label: 'Force SSL' },
+  cachingEnabled: { type: 'boolean', label: 'Caching' },
+  blockExploits: { type: 'boolean', label: 'Block exploits' },
+  allowWebsocketUpgrade: { type: 'boolean', label: 'Websocket upgrade' },
+  http2Support: { type: 'boolean', label: 'HTTP/2' },
+  hstsEnabled: { type: 'boolean', label: 'HSTS' },
+  hstsSubdomains: { type: 'boolean', label: 'HSTS subdomains' },
+  trustForwardedProto: { type: 'boolean', label: 'Trust forwarded proto' },
+  advancedConfig: { type: 'string', label: 'Advanced config' },
+};
+
+const createAction: ActionDescriptor<NpmActionContext> = {
+  id: 'npm.proxyhost.create',
+  label: 'Create proxy host',
+  description: 'Creates a new proxy host (POST /api/nginx/proxy-hosts). Idempotent on the domain set.',
+  module: MODULE,
+  riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
+  deviceCount: 1 as const,
+  inputSchema: createSchema,
+  execute: async (ctx, input) => {
+    const domains = domainList(input);
+    if (domains === undefined) return { success: false, error: 'domainNames must be a non-empty array of domains' };
+    const scheme = input.forwardScheme;
+    if (scheme !== 'http' && scheme !== 'https') {
+      return { success: false, error: 'forwardScheme must be one of: http, https' };
+    }
+    const forwardHost = inStr(input, 'forwardHost');
+    if (forwardHost === undefined) return { success: false, error: 'forwardHost is required' };
+    const forwardPort = inNum(input, 'forwardPort');
+    if (forwardPort === undefined || forwardPort < 1 || forwardPort > 65535) {
+      return { success: false, error: 'forwardPort must be between 1 and 65535' };
+    }
+    try {
+      const existing = await findByDomains(ctx.client, domains);
+      if (existing) {
+        return {
+          success: true,
+          applied: false,
+          verified: true,
+          details: { hostId: existing.id, note: 'proxy host with these domains already exists' },
+        };
+      }
+      const createInput: NpmProxyHostCreate = {
+        domain_names: domains,
+        forward_scheme: scheme,
+        forward_host: forwardHost,
+        forward_port: forwardPort,
+        ...passthroughCreate(input),
+      };
+      const created = await ctx.client.createProxyHost(createInput);
+      const after = await ctx.client.getProxyHost(created.id);
+      const matches = [...(after.domain_names ?? [])].sort().join(',') === [...domains].sort().join(',');
+      return { success: true, applied: true, verified: matches, details: { hostId: created.id } };
+    } catch (e) {
+      return { success: false, error: errMsg(e) };
+    }
+  },
+};
+
+const updateSchema: InputSchema = {
+  hostId: { type: 'number', required: true, label: 'Proxy host ID' },
+  domainNames: { type: 'array', label: 'Domain names', items: { type: 'string' } },
+  forwardScheme: { type: 'string', label: 'Forward scheme', enum: ['http', 'https'] },
+  forwardHost: { type: 'string', minLength: 1, label: 'Forward host' },
+  forwardPort: { type: 'number', min: 1, max: 65535, label: 'Forward port' },
+  certificateId: { type: 'number', label: 'Certificate ID' },
+  accessListId: { type: 'number', label: 'Access list ID' },
+  sslForced: { type: 'boolean', label: 'Force SSL' },
+  cachingEnabled: { type: 'boolean', label: 'Caching' },
+  blockExploits: { type: 'boolean', label: 'Block exploits' },
+  allowWebsocketUpgrade: { type: 'boolean', label: 'Websocket upgrade' },
+  http2Support: { type: 'boolean', label: 'HTTP/2' },
+  hstsEnabled: { type: 'boolean', label: 'HSTS' },
+  hstsSubdomains: { type: 'boolean', label: 'HSTS subdomains' },
+  trustForwardedProto: { type: 'boolean', label: 'Trust forwarded proto' },
+  advancedConfig: { type: 'string', label: 'Advanced config' },
+};
+
+const updateAction: ActionDescriptor<NpmActionContext> = {
+  id: 'npm.proxyhost.update',
+  label: 'Update proxy host',
+  description: 'Updates the given proxy host (PUT /{hostID}) — only the provided fields change.',
+  module: MODULE,
+  riskLevel: 'write' as const,
+  requiredPermission: 'npm:write',
+  deviceCount: 1 as const,
+  inputSchema: updateSchema,
+  execute: async (ctx, input) => {
+    const hostId = inNum(input, 'hostId');
+    if (hostId === undefined) return { success: false, error: 'hostId is required' };
+    const update: NpmProxyHostUpdate = {};
+    const domains = domainList(input);
+    if (input.domainNames !== undefined && domains === undefined) {
+      return { success: false, error: 'domainNames must be a non-empty array of domains' };
+    }
+    if (domains !== undefined) update.domain_names = domains;
+    if (input.forwardScheme !== undefined) {
+      if (input.forwardScheme !== 'http' && input.forwardScheme !== 'https') {
+        return { success: false, error: 'forwardScheme must be one of: http, https' };
+      }
+      update.forward_scheme = input.forwardScheme;
+    }
+    const forwardHost = inStr(input, 'forwardHost');
+    if (forwardHost !== undefined) update.forward_host = forwardHost;
+    if (input.forwardPort !== undefined) {
+      const port = inNum(input, 'forwardPort');
+      if (port === undefined || port < 1 || port > 65535) {
+        return { success: false, error: 'forwardPort must be between 1 and 65535' };
+      }
+      update.forward_port = port;
+    }
+    // Passthrough booleans/numbers/strings (present-only).
+    const passthrough = passthroughCreate(input);
+    Object.assign(update, passthrough);
+
+    try {
+      await ctx.client.getProxyHost(hostId); // existence check → clean not-found handling
+      if (Object.keys(update).length === 0) {
+        return { success: true, applied: false, verified: true, details: { hostId, note: 'no fields to update' } };
+      }
+      await ctx.client.updateProxyHost(hostId, update);
+      const after = await ctx.client.getProxyHost(hostId);
+      const afterRec = after as unknown as Record<string, unknown>;
+      const updRec = update as unknown as Record<string, unknown>;
+      const mismatches = Object.keys(updRec).filter(
+        (k) => JSON.stringify(afterRec[k]) !== JSON.stringify(updRec[k]),
+      );
+      return { success: true, applied: true, verified: mismatches.length === 0, details: { hostId, mismatches } };
+    } catch (e) {
+      if (e instanceof NpmNotFoundError) {
+        return { success: true, applied: false, details: { hostId, note: 'host not found — nothing to update' } };
+      }
+      return { success: false, error: errMsg(e) };
+    }
+  },
+};
+
+const deleteAction: ActionDescriptor<NpmActionContext> = {
+  id: 'npm.proxyhost.delete',
+  label: 'Delete proxy host',
+  description: 'Deletes the given proxy host (DELETE /{hostID}). Idempotent — already-absent is a no-op.',
+  module: MODULE,
+  riskLevel: 'dangerous' as const,
+  requiredPermission: 'npm:write',
+  deviceCount: 1 as const,
+  inputSchema: hostIdSchema,
+  execute: async (ctx, input) => {
+    const hostId = inNum(input, 'hostId');
+    if (hostId === undefined) return { success: false, error: 'hostId is required' };
+    try {
+      await ctx.client.deleteProxyHost(hostId);
+      return { success: true, applied: true, verified: true, details: { hostId } };
+    } catch (e) {
+      if (e instanceof NpmNotFoundError) {
+        return { success: true, applied: false, verified: true, details: { hostId, note: 'already absent' } };
+      }
+      return { success: false, error: errMsg(e) };
+    }
+  },
+};
+
+/** The NPM action registry — the single source for /discover + /config. */
+export const NPM_REGISTRY = createRegistry<NpmActionContext>([
+  listAction,
+  enableAction,
+  disableAction,
+  createAction,
+  updateAction,
+  deleteAction,
+]);

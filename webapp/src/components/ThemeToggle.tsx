@@ -74,7 +74,7 @@ export function ThemeToggle() {
       </button>
       {open && (
         <div className="absolute right-0 z-50 mt-1.5 w-48 overflow-hidden rounded-lg border border-border bg-card py-1 shadow-lg">
-          <p className="px-3 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-faint">
+          <p className="px-3 pb-1 pt-1.5 text-xs font-medium uppercase tracking-wide text-faint">
             Theme
           </p>
           {OPTIONS.map((o) => {
@@ -95,7 +95,7 @@ export function ThemeToggle() {
           })}
           {showStyles && (
             <>
-              <p className="mt-1 border-t border-border px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-faint">
+              <p className="mt-1 border-t border-border px-3 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-faint">
                 Dark style
               </p>
               {DARK_STYLES.map((s) => (

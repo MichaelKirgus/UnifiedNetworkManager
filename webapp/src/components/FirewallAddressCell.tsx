@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Users } from 'lucide-react';
 import type { FirewallAddressResolution, FirewallRuleRow } from '../api/client';
+import { chipSuccessCls } from './styles';
 
 /** Max subnet chips before collapsing into "+N" (the tooltip carries the rest). */
 const MAX_SUBNET_CHIPS = 2;
@@ -77,7 +78,7 @@ export function FirewallAddressCell({
     chips.push(
       <span
         key="__hosts"
-        className="inline-flex items-center gap-1 rounded bg-success px-1.5 py-0.5 text-xs font-medium text-success-fg"
+        className={`inline-flex items-center gap-1 ${chipSuccessCls}`}
       >
         <Users size={12} aria-hidden /> {resolution.hostCount}
       </span>

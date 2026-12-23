@@ -19,7 +19,7 @@ import type {
   ScheduleSpec,
   TriggerBlock,
 } from './types';
-import { DEVICE_STATUSES, FLOW_CLASSES, FLOW_DIRECTIONS, LOG_LEVELS, METRIC_COMPARATORS, NOTIFICATION_SEVERITIES, BACKUP_PRESETS } from './types';
+import { DEVICE_STATUSES, FLOW_CLASSES, FLOW_DIRECTIONS, FLOW_SECURITY_FINDING_KINDS, LOG_LEVELS, METRIC_COMPARATORS, NOTIFICATION_SEVERITIES, BACKUP_PRESETS } from './types';
 
 // ── Draft validation ─────────────────────────────────────────────────────────
 
@@ -106,7 +106,7 @@ function validateTrigger(t: TriggerBlock, where: string): string[] {
       break;
     }
     case 'log': {
-      if (t.source !== 'plugin' && t.source !== 'firewall') e.push(`${where}: source must be "plugin" or "firewall"`);
+      if (t.source !== 'plugin' && t.source !== 'firewall' && t.source !== 'security' && t.source !== 'app') e.push(`${where}: source must be "plugin", "firewall", "security" or "app"`);
       if (!t.pattern || typeof t.pattern !== 'string') e.push(`${where}: pattern is required`);
       else if (!isValidRegex(t.pattern)) e.push(`${where}: invalid regex "${t.pattern}"`);
       if (t.levels && !Array.isArray(t.levels)) e.push(`${where}: levels must be an array`);
@@ -171,8 +171,13 @@ function validateTrigger(t: TriggerBlock, where: string): string[] {
         }
       }
       break;
-    }
-    default:
+    }    case 'securityFinding': {
+      if (t.kinds !== undefined) {
+        if (!Array.isArray(t.kinds) || t.kinds.length === 0) e.push(`${where}: kinds must be a non-empty array`);
+        else if (t.kinds.some((k) => !FLOW_SECURITY_FINDING_KINDS.includes(k))) e.push(`${where}: unknown finding kind in kinds (${FLOW_SECURITY_FINDING_KINDS.join(', ')})`);
+      }
+      break;
+    }    default:
       e.push(`${where}: unknown trigger type`);
   }
   return e;
@@ -210,8 +215,10 @@ function validateAction(a: ActionBlock, where: string): string[] {
         if (a.sections !== undefined && (!Array.isArray(a.sections) || a.sections.length === 0)) e.push(`${where}: sections must be a non-empty array`);
       } else if (a.kind === 'replicationSync') {
         if (!a.targetId || typeof a.targetId !== 'string') e.push(`${where}: targetId is required for replicationSync`);
+      } else if (a.kind === 'retentionSweep') {
+        // No additional fields — runs the file-repo retention sweep on demand.
       } else {
-        e.push(`${where}: kind must be "backup" or "replicationSync"`);
+        e.push(`${where}: kind must be "backup", "replicationSync" or "retentionSweep"`);
       }
       break;
     }
@@ -501,23 +508,26 @@ export interface ScopeDevice {
   id: string;
   siteId?: string | null;
   tags?: string[] | null;
+  groupId?: string | null;
 }
 
 /**
  * Does a device match a scope? "Any rule matches" semantics — same as user
  * deviceScope: empty/absent scope = every device. A device qualifies when it
- * matches ANY provided list (site, tag or explicit id).
+ * matches ANY provided list (site, tag, device group or explicit id).
  */
 export function scopeMatchesDevice(scope: DeviceScope | undefined, device: ScopeDevice): boolean {
   if (!scope) return true;
   const siteIds = scope.siteIds ?? [];
   const tags = scope.tags ?? [];
   const deviceIds = scope.deviceIds ?? [];
-  if (siteIds.length === 0 && tags.length === 0 && deviceIds.length === 0) return true; // empty scope = all
+  const groupIds = scope.groupIds ?? [];
+  if (siteIds.length === 0 && tags.length === 0 && deviceIds.length === 0 && groupIds.length === 0) return true; // empty scope = all
   if (deviceIds.includes(device.id)) return true;
   if (device.siteId && siteIds.includes(device.siteId)) return true;
   const deviceTags: string[] = Array.isArray(device.tags) ? device.tags : [];
   if (tags.some((t) => deviceTags.includes(t))) return true;
+  if (device.groupId && groupIds.includes(device.groupId)) return true;
   return false;
 }
 
@@ -526,8 +536,9 @@ export function scopeMatchesDevice(scope: DeviceScope | undefined, device: Scope
 /**
  * Renders {{…}} tokens in a template. Known keys are substituted; UNKNOWN or
  * missing values are left as the literal token (never throws, never blanks).
- * Keys: automation.name, trigger.type, device.name, device.address,
- * metric.key, metric.value, log.message, run.at — see TriggerContext.
+ * Keys: automation.name, trigger.type, device.*, metric.*, log.message,
+ * flow.ip/bytes, update.*, finding.kind/srcIp/dstIp/severity/detail, run.at —
+ * see TriggerContext.
  */
 export function renderTemplate(template: string, vars: Record<string, string | number | boolean | null | undefined>): string {
   if (typeof template !== 'string') return '';
@@ -539,7 +550,7 @@ export function renderTemplate(template: string, vars: Record<string, string | n
 }
 
 /** Builds the flat token map for a firing from its context. */
-export function templateVarsFor(automationName: string, ctx: { triggerType: TriggerBlock['type']; device?: { name: string; address?: string | null } | null; metricKey?: string | null; metricValue?: number | string | boolean | null; logMessage?: string | null; flowIp?: string | null; flowBytes?: number | null; updateKind?: string | null; updateName?: string | null; updateCurrentVersion?: string | null; updateLatestVersion?: string | null; firedAtIso: string }): Record<string, string> {
+export function templateVarsFor(automationName: string, ctx: { triggerType: TriggerBlock['type']; device?: { name: string; address?: string | null } | null; metricKey?: string | null; metricValue?: number | string | boolean | null; logMessage?: string | null; logApplication?: string | null; applicationName?: string | null; flowIp?: string | null; flowBytes?: number | null; updateKind?: string | null; updateName?: string | null; updateCurrentVersion?: string | null; updateLatestVersion?: string | null; findingKind?: string | null; findingSrcIp?: string | null; findingDstIp?: string | null; findingSeverity?: string | null; findingDetail?: string | null; firedAtIso: string }): Record<string, string> {
   const vars: Record<string, string> = {
     'automation.name': automationName,
     'trigger.type': ctx.triggerType,
@@ -553,7 +564,9 @@ export function templateVarsFor(automationName: string, ctx: { triggerType: Trig
     vars['metric.key'] = String(ctx.metricKey);
     if (ctx.metricValue !== undefined && ctx.metricValue !== null) vars['metric.value'] = String(ctx.metricValue);
   }
+  if (ctx.applicationName) vars['metric.application'] = ctx.applicationName;
   if (ctx.logMessage) vars['log.message'] = ctx.logMessage;
+  if (ctx.logApplication) vars['log.application'] = ctx.logApplication;
   if (ctx.flowIp) {
     vars['flow.ip'] = ctx.flowIp;
     if (ctx.flowBytes !== undefined && ctx.flowBytes !== null) vars['flow.bytes'] = String(ctx.flowBytes);
@@ -563,6 +576,13 @@ export function templateVarsFor(automationName: string, ctx: { triggerType: Trig
     if (ctx.updateName) vars['update.name'] = ctx.updateName;
     if (ctx.updateCurrentVersion !== undefined && ctx.updateCurrentVersion !== null) vars['update.currentVersion'] = String(ctx.updateCurrentVersion);
     if (ctx.updateLatestVersion !== undefined && ctx.updateLatestVersion !== null) vars['update.latestVersion'] = String(ctx.updateLatestVersion);
+  }
+  if (ctx.findingKind || ctx.findingSrcIp) {
+    if (ctx.findingKind) vars['finding.kind'] = ctx.findingKind;
+    if (ctx.findingSrcIp) vars['finding.srcIp'] = ctx.findingSrcIp;
+    if (ctx.findingDstIp) vars['finding.dstIp'] = ctx.findingDstIp;
+    if (ctx.findingSeverity) vars['finding.severity'] = ctx.findingSeverity;
+    if (ctx.findingDetail) vars['finding.detail'] = ctx.findingDetail;
   }
   return vars;
 }

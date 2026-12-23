@@ -1,5 +1,5 @@
 /**
- * Read-only probe of the LCOS router web UI (WLC01, 10.25.0.20).
+ * Read-only probe of the LCOS router web UI (vRouter, 203.0.113.20).
  *
  * Purpose: reverse-engineer the saveconf/loadconf/backup/restore endpoints and
  * the SPA's API surface so the lancom-lcos plugin can implement config backup /
@@ -15,7 +15,7 @@ import https from 'node:https';
 import { createRequire } from 'node:module';
 
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
-const HOST = process.argv[2] ?? '10.25.0.20';
+const HOST = process.argv[2] ?? '10.99.0.20';
 const SECRET_ID = process.env.LCOS_WEB_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 
 const apiRequire = createRequire(path.resolve(process.cwd(), 'api', 'package.json'));

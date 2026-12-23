@@ -15,11 +15,14 @@
  */
 
 import {
-  createSshPool,
   dynamicSshHostVerifier,
   resolveSshCredentials,
 } from '@unm/plugin-sdk';
-import type { ExecResult, SshClient, SshCredentials } from '@unm/plugin-sdk';
+import {
+  createSshPool,
+} from '@unm/plugin-sdk/ssh';
+import type { ExecResult, SshCredentials } from '@unm/plugin-sdk';
+import type { SshClient } from '@unm/plugin-sdk/ssh';
 
 /** Process-wide SSH pool (one session per host|port|username). */
 const sshPool = createSshPool();
@@ -30,6 +33,22 @@ export function closeSshPools(): void {
     sshPool.closeAll();
   } catch {
     /* noop */
+  }
+}
+
+/**
+ * Applies the `sshIdleTimeoutMs` plugin option to the pool's idle TTL so quiet
+ * hosts don't hold open SSH sessions forever (and chatty stacks can keep them
+ * warm longer). Called on every /monitoring + /probe request — cheap no-op when
+ * the value is unchanged. 0/negative = SDK default (5 min).
+ */
+export function applySshIdleTimeout(ms: unknown): void {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return; // unset → keep current/default TTL
+  try {
+    sshPool.setIdleTtl(n);
+  } catch {
+    /* noop — a pool quirk must never sink the poll */
   }
 }
 

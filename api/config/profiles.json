@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "description": "Built-in UNM settings profiles — applied from the Profiles card on the Settings page. Profiles are data, not code: edit values here (or ship custom profiles via a future env-var file) and the Settings page picks them up on the next settings read. Each profile's settings override the stored values for every key listed; every OTHER setting falls back to its default/env-provided value.",
+  "profiles": {
+    "default": {
+      "label": "Default",
+      "description": "Clears all stored overrides — every setting falls back to its default or env-provided value.",
+      "settings": {}
+    },
+    "low-performance": {
+      "label": "Low-Performance",
+      "description": "Conservative data volume for slow-disk / home hosts — longer poll and inventory windows, shorter retention, smaller sweep batches, optional workers off. Applying stores these keys as overrides; explicit per-key edits afterwards still win (one explicit row per key).",
+      "settings": {
+        "telemetryPollIntervalMs": 120000,
+        "telemetryInventoryWindowMs": 3600000,
+        "telemetryMaxConcurrency": 8,
+        "telemetryRetentionDays": 3,
+        "logRetentionDays": 3,
+        "securityEventRetentionDays": 3,
+        "dnsQueryRetentionDays": 3,
+        "firewallEventRetentionDays": 3,
+        "notificationRetentionDays": 10,
+        "radiusAuthLogRetentionDays": 10,
+        "flowMicroRetentionDays": 1,
+        "flowAgg5mRetentionDays": 7,
+        "flowAgg1hRetentionDays": 30,
+        "flowSecurityFindingsRetentionDays": 7,
+        "retentionSweepBatchRows": 1000,
+        "geoipBackfillBatchLimit": 500,
+        "rdnsBatchLimit": 100,
+        "geoipEnabled": false,
+        "rdnsEnabled": false,
+        "flowSecurityEnabled": false,
+        "flowSilenceDetectionEnabled": false,
+        "syslogSilenceDetectionEnabled": false,
+        "logRulesEnabled": false,
+        "threatIntelEnabled": false,
+        "dnsSecurityEnabled": false,
+        "mapBasemapEnabled": false,
+        "cveEnabled": false
+      }
+    },
+    "high-performance": {
+      "label": "High-Performance",
+      "description": "Data-heavy tuning for hosts with fast disks and high I/O capability — tighter poll cadence, higher concurrency, longer retention and bigger batches. Optional workers stay on; only cadence/retention/batch knobs are widened.",
+      "settings": {
+        "telemetryPollIntervalMs": 15000,
+        "telemetryInventoryWindowMs": 600000,
+        "telemetryMaxConcurrency": 128,
+        "telemetryJitterPercent": 10,
+        "telemetryRetentionDays": 30,
+        "logRetentionDays": 14,
+        "securityEventRetentionDays": 14,
+        "dnsQueryRetentionDays": 30,
+        "firewallEventRetentionDays": 14,
+        "notificationRetentionDays": 60,
+        "radiusAuthLogRetentionDays": 60,
+        "flowMicroRetentionDays": 14,
+        "flowAgg5mRetentionDays": 60,
+        "flowAgg1hRetentionDays": 730,
+        "flowSecurityFindingsRetentionDays": 60,
+        "retentionSweepBatchRows": 10000,
+        "geoipBackfillBatchLimit": 5000,
+        "geoipBackfillMaxRowsPerBeat": 100000,
+        "geoipFetchIntervalHours": 24,
+        "rdnsBatchLimit": 500,
+        "workerStartStaggerMs": 5000
+      }
+    }
+  }
+}

@@ -1,4 +1,5 @@
-import { pool } from '../db';
+import type { Pool } from 'pg';
+import { isTelemetrySplit, pool, poolTelemetry } from '../db';
 
 /**
  * In-process observability for the worker infrastructure (Workers page).
@@ -23,6 +24,10 @@ export interface WorkerRuntime {
   lastBeatDurationMs: number | null;
   beatErrors: number;
   lastError: string | null;
+  /** Nominal beat period in milliseconds (null when unknown / not scheduled). */
+  periodMs: number | null;
+  /** Estimated next scheduled execution (ISO), or null when unscheduled. */
+  nextBeatAt: string | null;
 }
 
 export interface TelemetryCycleStats {
@@ -41,13 +46,27 @@ export interface TelemetryCycleStats {
   overdueWaiting: number;
   /** Duration of the most recent single /monitoring call (ms). */
   lastPollDurationMs: number | null;
+  /**
+   * Polls skipped because an infra dependency (secrets broker / DB) failed
+   * — NO device signal was gathered. Rising during flow/syslog ingest
+   * pressure means status decisions are being made on stale data.
+   */
+  pollsSkippedInfra: number;
+  /**
+   * DB writes that failed although the device answered fine (telemetry row
+   * insert / devices.status persist). Data loss indicator under DB pressure;
+   * never a device-health signal.
+   */
+  persistFailures: number;
 }
 
 export type SystemEventType =
   | 'leadership-acquired'
   | 'leadership-lost'
   | 'worker-started'
-  | 'beat-error';
+  | 'beat-error'
+  /** A beat fired manually from the Workers & HA page (Workers → "Run now"). */
+  | 'manual-trigger';
 
 export interface SystemEvent {
   id: number;
@@ -72,6 +91,8 @@ export const telemetryStats: TelemetryCycleStats = {
   pollsPerMinute: 0,
   overdueWaiting: 0,
   lastPollDurationMs: null,
+  pollsSkippedInfra: 0,
+  persistFailures: 0,
 };
 
 /** Rolling window of poll completion timestamps (trailing-60s rate). */
@@ -104,6 +125,8 @@ export function initWorker(name: string, leaderKey: number): void {
       lastBeatDurationMs: null,
       beatErrors: 0,
       lastError: null,
+      periodMs: null,
+      nextBeatAt: null,
     });
   }
 }
@@ -127,19 +150,41 @@ export async function trackBeat<T>(name: string, fn: () => Promise<T>): Promise<
   if (!rt) return fn();
   rt.lastBeatStartedAt = new Date().toISOString();
   const started = Date.now();
+  // Re-estimate the next run from beat completion. For setInterval-based
+  // workers the true tick is anchored to timer creation, so the estimate can
+  // drift by at most one beat duration — fine for display purposes.
+  const rescheduleNext = (): void => {
+    if (rt.periodMs != null) rt.nextBeatAt = new Date(Date.now() + rt.periodMs).toISOString();
+  };
   try {
     const result = await fn();
     rt.beatsCompleted += 1;
     rt.lastBeatFinishedAt = new Date().toISOString();
     rt.lastBeatDurationMs = Date.now() - started;
+    rescheduleNext();
     return result;
   } catch (err) {
     rt.beatErrors += 1;
     const message = (err as Error)?.message ?? String(err);
     rt.lastError = message;
     recordEvent('beat-error', `worker "${name}" beat failed: ${message}`, name);
+    rescheduleNext();
     throw err;
   }
+}
+
+/**
+ * Records a worker's nominal beat period and (re)computes its next-run
+ * estimate shown on the Workers page ("Next planned execution"). Called from
+ * trigger registration with the interval's period, and by self-rescheduling
+ * workers with their exact chosen delay. Pass `null` to clear (worker stopped
+ * / standby). No-op for a worker that has not been initialized yet.
+ */
+export function setWorkerSchedule(name: string, periodMs: number | null): void {
+  const rt = runtimes.get(name);
+  if (!rt) return;
+  rt.periodMs = periodMs;
+  rt.nextBeatAt = periodMs == null ? null : new Date(Date.now() + periodMs).toISOString();
 }
 
 /** Records a telemetry poll cycle's outcome (called by workers/telemetry.ts). */
@@ -196,6 +241,30 @@ export interface PostgresTableStat {
   parent?: string;
 }
 
+export interface WaitEventStat {
+  waitType: string;
+  waitEvent: string;
+  count: number;
+}
+
+export interface LongRunningTransaction {
+  pid: number;
+  usename: string;
+  state: string;
+  transactionDurationSec: number;
+  queryDurationSec: number;
+  query: string;
+}
+
+export interface TableBloatStat {
+  name: string;
+  liveTuples: number;
+  deadTuples: number;
+  deadTuplesPct: number;
+  lastVacuum: string | null;
+  lastAutovacuum: string | null;
+}
+
 export interface PostgresStats {
   version: string;
   databaseName: string;
@@ -207,15 +276,29 @@ export interface PostgresStats {
   tables: PostgresTableStat[];
   /** One row per partition of every user partitioned table (for expandable rows). */
   partitions: PostgresTableStat[];
+  /** Cache hit ratio (blks_hit / (blks_hit + blks_read)) — 0-1, higher is better. */
+  cacheHitRatio: number;
+  /** Current wait events for active connections. */
+  waitEvents: WaitEventStat[];
+  /** Long-running transactions (>60s) that may be blocking other operations. */
+  longRunningTransactions: LongRunningTransaction[];
+  /** Tables with highest dead tuple percentage (bloat candidates). */
+  tableBloat: TableBloatStat[];
+  /**
+   * Telemetry (tier-2) instance snapshot — present ONLY when the DB split is
+   * active (DATABASE_URL_TELEMETRY set). Single-instance payloads omit the
+   * field entirely, so existing consumers are unaffected.
+   */
+  telemetry?: PostgresStats;
 }
 
-/** One-shot read-only snapshot of the Postgres instance (pg_catalog only). */
-export async function getPostgresStats(): Promise<PostgresStats> {
-  const [versionRes, sizeRes, maxConnRes, activityRes, tablesRes, partitionsRes] = await Promise.all([
-    pool.query('SELECT version() AS v'),
-    pool.query("SELECT current_database() AS db, pg_size_pretty(pg_database_size(current_database())) AS size"),
-    pool.query("SELECT setting::int AS n FROM pg_settings WHERE name = 'max_connections'"),
-    pool.query(`
+/** One-shot read-only snapshot of ONE Postgres instance (pg_catalog only). */
+async function getPostgresStatsFor(p: Pool): Promise<PostgresStats> {
+  const [versionRes, sizeRes, maxConnRes, activityRes, tablesRes, partitionsRes, dbStatsRes, waitEventsRes, longTxRes, bloatRes] = await Promise.all([
+    p.query('SELECT version() AS v'),
+    p.query("SELECT current_database() AS db, pg_size_pretty(pg_database_size(current_database())) AS size"),
+    p.query("SELECT setting::int AS n FROM pg_settings WHERE name = 'max_connections'"),
+    p.query(`
       SELECT count(*)::int AS total,
              count(*) FILTER (WHERE state = 'active')::int AS active,
              count(*) FILTER (WHERE state = 'idle')::int AS idle
@@ -223,7 +306,7 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     // ALL user tables (regular + partitioned parents). A partitioned parent's own
     // storage is 0 — its data lives in the partitions — so size/rows are summed
     // over the parent PLUS all direct partition children via a LATERAL aggregate.
-    pool.query(`
+    p.query(`
       SELECT c.relname AS name,
              (COALESCE(s.n_live_tup, 0) + COALESCE(p.part_rows, 0))::bigint AS rows,
              (pg_total_relation_size(c.oid) + COALESCE(p.part_bytes, 0))::bigint AS size_bytes,
@@ -250,7 +333,7 @@ export async function getPostgresStats(): Promise<PostgresStats> {
       ORDER BY (pg_total_relation_size(c.oid) + COALESCE(p.part_bytes, 0)) DESC`),
     // One row per partition of every user partitioned table — the expandable
     // detail under each parent on the Workers page.
-    pool.query(`
+    p.query(`
       SELECT parent.relname AS parent_name,
              c.relname AS name,
              pg_get_expr(c.relpartbound, c.oid) AS bound,
@@ -265,6 +348,58 @@ export async function getPostgresStats(): Promise<PostgresStats> {
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_%'
         AND c.relkind IN ('r', 'p')
       ORDER BY parent_name, name`),
+    // Database-level statistics for cache hit ratio and I/O metrics
+    p.query(`
+      SELECT blks_hit, blks_read,
+             tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted,
+             xact_commit, xact_rollback
+      FROM pg_stat_database
+      WHERE datname = current_database()`),
+    // Wait events for active connections
+    p.query(`
+      SELECT COALESCE(wait_event_type, 'CPU') AS wait_type,
+             COALESCE(wait_event, 'running') AS wait_event,
+             count(*)::int AS count
+      FROM pg_stat_activity
+      WHERE backend_type = 'client backend'
+        AND state = 'active'
+      GROUP BY 1, 2
+      ORDER BY 3 DESC`),
+    // Long-running transactions (>60s). backend_type = 'client backend' hides
+    // PostgreSQL parallel query workers: they share the leader's xact_start/
+    // query_start, so without the filter every parallelized query shows up as
+    // several "transactions" (observed on prod 2026-12-06: one flow-security
+    // baseline scan displayed as three). The wait-events query above filters
+    // the same way.
+    p.query(`
+      SELECT pid,
+             usename,
+             state,
+             EXTRACT(EPOCH FROM (now() - xact_start))::int AS transaction_duration_sec,
+             EXTRACT(EPOCH FROM (now() - query_start))::int AS query_duration_sec,
+             left(query, 200) AS query
+      FROM pg_stat_activity
+      WHERE state IN ('idle in transaction', 'active')
+        AND backend_type = 'client backend'
+        AND now() - xact_start > interval '1 minute'
+        AND pid <> pg_backend_pid()
+      ORDER BY transaction_duration_sec DESC
+      LIMIT 10`),
+    // Table bloat statistics (dead tuples)
+    p.query(`
+      SELECT relname AS name,
+             n_live_tup AS live_tuples,
+             n_dead_tup AS dead_tuples,
+             CASE WHEN n_live_tup > 0
+               THEN round(100.0 * n_dead_tup / n_live_tup, 2)
+               ELSE 0
+             END AS dead_tuples_pct,
+             last_vacuum,
+             last_autovacuum
+      FROM pg_stat_user_tables
+      WHERE n_dead_tup > 0
+      ORDER BY n_dead_tup DESC
+      LIMIT 20`),
   ]);
 
   const tables: PostgresTableStat[] = (tablesRes.rows ?? []).map((r) => ({
@@ -286,6 +421,39 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     bound: r.bound ? String(r.bound) : null,
   }));
 
+  // Calculate cache hit ratio
+  const dbStats = dbStatsRes.rows?.[0];
+  const blksHit = Number(dbStats?.blks_hit ?? 0);
+  const blksRead = Number(dbStats?.blks_read ?? 0);
+  const cacheHitRatio = blksHit + blksRead > 0 ? blksHit / (blksHit + blksRead) : 1;
+
+  // Parse wait events
+  const waitEvents: WaitEventStat[] = (waitEventsRes.rows ?? []).map((r) => ({
+    waitType: String(r.wait_type),
+    waitEvent: String(r.wait_event),
+    count: Number(r.count),
+  }));
+
+  // Parse long-running transactions
+  const longRunningTransactions: LongRunningTransaction[] = (longTxRes.rows ?? []).map((r) => ({
+    pid: Number(r.pid),
+    usename: String(r.usename),
+    state: String(r.state),
+    transactionDurationSec: Number(r.transaction_duration_sec),
+    queryDurationSec: Number(r.query_duration_sec),
+    query: String(r.query),
+  }));
+
+  // Parse table bloat stats
+  const tableBloat: TableBloatStat[] = (bloatRes.rows ?? []).map((r) => ({
+    name: String(r.name),
+    liveTuples: Number(r.live_tuples),
+    deadTuples: Number(r.dead_tuples),
+    deadTuplesPct: Number(r.dead_tuples_pct),
+    lastVacuum: r.last_vacuum ? new Date(r.last_vacuum).toISOString() : null,
+    lastAutovacuum: r.last_autovacuum ? new Date(r.last_autovacuum).toISOString() : null,
+  }));
+
   return {
     version: String(versionRes.rows?.[0]?.v ?? 'unknown'),
     databaseName: String(sizeRes.rows?.[0]?.db ?? ''),
@@ -296,5 +464,23 @@ export async function getPostgresStats(): Promise<PostgresStats> {
     connectionsIdle: Number(activityRes.rows?.[0]?.idle ?? 0),
     tables,
     partitions,
+    cacheHitRatio,
+    waitEvents,
+    longRunningTransactions,
+    tableBloat,
   };
+}
+
+/**
+ * One-shot read-only snapshot of the Postgres instance(s) (pg_catalog only).
+ * Split mode (DATABASE_URL_TELEMETRY set): core stats under the existing
+ * fields, the telemetry instance nested under `telemetry` — additive, so
+ * single-instance payloads and existing consumers are unaffected.
+ */
+export async function getPostgresStats(): Promise<PostgresStats> {
+  const [core, telemetry] = await Promise.all([
+    getPostgresStatsFor(pool),
+    isTelemetrySplit ? getPostgresStatsFor(poolTelemetry) : Promise.resolve(null),
+  ]);
+  return telemetry ? { ...core, telemetry } : core;
 }

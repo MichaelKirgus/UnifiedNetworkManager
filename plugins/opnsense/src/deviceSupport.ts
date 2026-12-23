@@ -48,6 +48,12 @@ export const OPNSENSE_DEVICE_SUPPORT: DeviceSupport = {
       label: 'Security checks',
       conditions: { requiredSlots: ['ssh'] },
     },
+    // Network diagnostics — the appliance is the vantage point (OPNsense REST
+    // job APIs); no SSH slot needed.
+    {
+      name: 'diagnostics',
+      label: 'Diagnostics — run ping / port-check / traceroute / DNS check / route lookup / packet capture on the appliance (OPNsense API, no SSH)',
+    },
   ],
 
   profiles: [

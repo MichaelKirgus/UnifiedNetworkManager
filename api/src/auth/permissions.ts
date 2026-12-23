@@ -54,11 +54,18 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // Managed via the plan/config workflow; this read permission only gates viewing.
   'dhcp:read': 'View the DHCP page (server networks + static reservations across devices)',
   'firewall:read': 'View the Firewall page (filter + NAT rules across devices)',
+  // Editing/enabling/disabling/deleting firewall rules (and the apply step that
+  // commits staged changes) is a plan-workflow write — gated separately from reading.
+  'firewall:write': 'Edit, enable/disable and delete firewall rules (plan-workflow write)',
+  // LLM inference gateways (LiteLLM plugin) — deployment block/unblock and
+  // connection tests are plan-workflow writes, gated separately from reading.
+  'llm:write': 'Manage LLM gateway deployments, fallbacks and keys (plan-workflow write)',
   'certificates:read': 'View the Certificates page (TLS certs + SSH host keys across devices)',
   // Accepting a CHANGED certificate/host key re-pins it for strict pinning — a
   // security-relevant action, so it is gated separately from reading.
   'certificates:write': 'Accept changed certificates / SSH host keys (re-pin endpoints)',
   'wifi:read': 'View the WiFi page (SSIDs, spectrum and neighbors)',
+  'wifi:write': 'Import WLAN configuration from controllers into the UNM registry (phase 0: import + drift; device-side changes go through the plan/config workflow)',
   'storage:read': 'View the Storage page (filesystems, pools/datasets and physical disks across devices)',
   // File-share exports (SMB/CIFS, NFS, iSCSI, NVMe-oF) + live client sessions.
   // Shares are managed through the plan/config workflow (configs:apply), so this
@@ -70,6 +77,16 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'time:read': 'View the Time page (device clocks, timezones and clock drift across devices)',
   'containers:read': 'View the Containers page (Apps/container workloads across devices)',
   'vms:read': 'View the VMs page (virtual machines and their NICs across devices)',
+  // Applications — the durable app/workload identity layer (container/VM apps
+  // auto-seeded from the image catalog). apps:read gates the Applications page +
+  // read API; apps:write gates future per-app/profile mutations (plan workflow);
+  // applogs:read gates the collected app-log viewer (added with the log tier).
+  'apps:read': 'View the Applications page (app workloads with health, profiles and logs)',
+  'apps:write': 'Create, edit and remove app profiles and per-app settings (plan-workflow write)',
+  'applogs:read': 'View collected application logs (per-app access/error logs)',
+  // appmetrics:read gates the per-app metric sample viewer (added with the
+  // metric tier — Plan 3b), mirroring applogs:read.
+  'appmetrics:read': 'View collected application metrics (per-app metric samples)',
   // Central file repository — device-independent store of ISOs, firmware images,
   // config backups and scripts. Files live on a volume only the API mounts;
   // metadata + usage audit trail in Postgres. Plugins access it through the
@@ -97,6 +114,8 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // intent actions create plans, which the plan engine handles as usual.
   'automations:read': 'View automation rules (Actions & Schedules) and their run history',
   'automations:write': 'Create, edit, delete and test-run automation rules',
+  'groups:read': 'View device groups (membership + HA source anchor)',
+  'groups:write': 'Create, update and delete device groups; set the elected HA source member',
   'sites:read': 'View sites',
   'plans:read': 'View execution plans and their steps',
   'plugins:read': 'View plugins, their options and self-metrics',
@@ -104,6 +123,15 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // their own permission instead of riding on devices:read. Gates both the
   // global /logs page and the per-device Logs section in DeviceDetail.
   'logs:read': 'View plugin log entries (device and global)',
+  // Device-originated network diagnostics (Plan 2) — tests executed BY the
+  // managed device toward its own network. Split in two: `diagnostics:execute`
+  // is the everyday operational grant; `diagnostics:capture` is separate
+  // because a packet capture can contain plaintext credentials. Neither is
+  // 2FA-gated (neither changes device config) and both stay AI-callable via
+  // MCP by design — capture sensitivity is handled by the separate grant +
+  // the securityEvents audit row (Plan 2 Task 4).
+  'diagnostics:execute': 'Run device-originated diagnostics (ping, port-check, traceroute, DNS check, route/ARP lookup) and view diagnostic history',
+  'diagnostics:capture': 'Run packet captures on managed devices and download capture artifacts',
   // Notification center — bell badge, dropdown panel and the full Notifications
   // page with filters. Acknowledging/closing is a read-level action (it only
   // affects the user's own view state); changing per-user visibility settings
@@ -147,6 +175,14 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // permissions — this is UNM's OWN PKI, not appliance cert inventory.
   'ca:read': 'View the certificate authority status and issued certificates',
   'ca:manage': 'Manage the certificate authority (revoke certificates)',
+  'ca:passwords:read': 'Reveal the stored PKCS#12 import passwords of issued EAP-TLS certificates (fresh 2FA required, every reveal audited)',
+  'ca:certs:delete': 'Delete revoked EAP-TLS client certificates and their stored private keys (irreversible; the serial stays revoked for RADIUS authentication)',
+  // RADIUS server (unm-radius sidecar — FreeRADIUS EAP-TLS): the dedicated
+  // /radius page — self-monitoring probe + auth-fail audit trail, the NAS client
+  // allowlist (IP + shared-secret reference) and per-user reply profiles.
+  // Distinct from ca:* — this is RADIUS access control, not UNM's PKI.
+  'radius:read': 'View the RADIUS page (server status, auth log, NAS clients, user profiles)',
+  'radius:write': 'Add, edit or remove RADIUS NAS clients and user profiles',
   // Backup / restore / replication of UNM's OWN database (Backups page): create
   // section-based backups, download/restore them, and manage replication targets
   // between instances. Carriers may also act as a replication PEER — inbound
@@ -170,3 +206,55 @@ export const KNOWN_ROLES: string[] = ['admin'];
 
 /** Username of the initial seeded admin — protected from deletion/demotion. */
 export const INITIAL_ADMIN_USERNAME = 'admin';
+
+// --- Plugin-declared permissions (ruling C8, 2026-12-22) -----------------------
+// Vendor plugins declare the permissions their mutating actions require in their
+// /discover catalog (`ActionDescriptor.requiredPermission`); the API enforces
+// them generically from the persisted `plugins.actionDescriptors` column (see
+// db.ts: getEffectivePermissions / resolveActionRequiredPermission). The core
+// catalog above therefore NEVER hardcodes vendor permission ids — these pure
+// parsers are the only bridge, kept DB-free so they stay trivially testable.
+
+/** Parse a persisted actionDescriptors JSON blob; tolerate garbage (returns []). */
+function parseDescriptors(json: string): Array<Record<string, unknown>> {
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && !Array.isArray(e));
+  } catch {
+    return [];
+  }
+}
+
+/** The permission an action declares in the catalog (null when absent/unknown/malformed). */
+export function extractRequiredPermission(actionDescriptorsJson: string, actionId: string): string | null {
+  const entry = parseDescriptors(actionDescriptorsJson).find((e) => e.id === actionId);
+  const rp = entry?.requiredPermission;
+  return typeof rp === 'string' && rp.length > 0 ? rp : null;
+}
+
+/** Distinct permission ids declared across one plugin's catalog (deduped, stable order). */
+export function collectDeclaredPermissions(actionDescriptorsJson: string): string[] {
+  const out: string[] = [];
+  for (const entry of parseDescriptors(actionDescriptorsJson)) {
+    const rp = entry.requiredPermission;
+    if (typeof rp === 'string' && rp.length > 0 && !out.includes(rp)) out.push(rp);
+  }
+  return out;
+}
+
+/**
+ * Permission ids a plugin's catalog NEWLY declares after a /discover upsert
+ * (present in the new catalog, absent from the previously stored one). Drives
+ * the discovery-time admin resync (ruling C8 addendum, 2026-12-22): new
+ * declarations flow into the built-in admin role/user immediately instead of
+ * waiting for an API restart. Routine polls with unchanged catalogs diff to
+ * empty, so the hot path never touches the roles/users tables.
+ */
+export function diffDeclaredPermissions(
+  oldDescriptorsJson: string | null,
+  newDescriptorsJson: string | null,
+): string[] {
+  const before = new Set(collectDeclaredPermissions(oldDescriptorsJson ?? ''));
+  return collectDeclaredPermissions(newDescriptorsJson ?? '').filter((p) => !before.has(p));
+}

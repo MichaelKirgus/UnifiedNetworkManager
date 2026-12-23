@@ -1,5 +1,6 @@
-import { pgTable, text, boolean, integer, bigint, doublePrecision, jsonb, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, text, boolean, integer, bigint, doublePrecision, jsonb, timestamp, inet, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import type { WlanDriftDiff } from '../wlan/types';
 
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
@@ -75,6 +76,22 @@ export const roles = pgTable('roles', {
 // Sites are first-class objects (name + description + address/country/timezone)
 // that devices reference via `devices.siteId`. Replaces the old free-text
 // `site` column — see backfillDeviceSites() in db.ts for the one-time migration.
+export const deviceGroups = pgTable('device_groups', {
+  id: text('id').primaryKey(),
+  // Unique per instance (case-insensitive enforcement lives in the API layer).
+  name: text('name').notNull(),
+  description: text('description'),
+  // Optional site anchor for the group (NULL = no site).
+  siteId: text('siteId'),
+  // Elected source member of the group — the HA sync anchor. Phase 3 stores it;
+  // Phase 4 validates member drift against this member. NULL = not elected yet.
+  sourceDeviceId: text('sourceDeviceId'),
+  createdAt: text('createdAt').notNull(),
+  updatedAt: text('updatedAt').notNull(),
+}, (table) => ({
+  uqDeviceGroupsName: uniqueIndex('uq_device_groups_name').on(table.name),
+}));
+
 export const sites = pgTable('sites', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
@@ -107,6 +124,9 @@ export const devices = pgTable('devices', {
   managementAddress: text('managementAddress').notNull(),
   // Reference to the site this device lives at (NULL = unassigned).
   siteId: text('siteId'),
+  // Reference to the device group this device belongs to (NULL = unassigned).
+  // One group max per device; groups are independent of sites.
+  groupId: text('groupId'),
   status: text('status').notNull().default('unknown'),
   // Human-readable reasons for a non-ok status (JSON array of
   // {pluginId, pluginName, severity, message}), derived worst-wins from the
@@ -224,6 +244,180 @@ export const secrets = pgTable('secrets', {
   createdAt: text('createdAt').notNull(),
 });
 
+// RADIUS NAS clients (unm-radius sidecar — FreeRADIUS). Each row is one NAS
+// device (access point / gateway) allowed to send RADIUS requests, with its
+// shared secret stored as a reference to the secrets table (same pattern as
+// device_plugins.secretId — no plaintext in this table; the renderer resolves
+// + decrypts via the owning provider at render time). See api/src/radius/.
+// Per-user RADIUS reply profiles for WiFi EAP-TLS clients (unm-radius sidecar).
+// Keyed by client cert SERIAL (lowercase hex, no 0x prefix) — the same key
+// radius-user-profile.sh uses and what FreeRADIUS puts in TLS-Client-Cert-Serial.
+// The exec script prints the set fields as RADIUS reply attributes on stdout;
+// rlm_exec adds them to the Access-Accept (output_pairs = request-pair). All
+// columns nullable — an empty profile means plain access, exactly like no row.
+export const radiusUserProfiles = pgTable('radius_user_profiles', {
+  id: text('id').primaryKey(),
+  // Client cert serial (lowercase hex) — unique; matches wifi_client_certs.serial.
+  serial: text('serial').notNull().unique(),
+  // Display label (usually the cert's name); informational only.
+  name: text('name'),
+  // VLAN assignment: Tunnel-Type=IEEE-802 + Tunnel-Medium-Type=IEEE-802 are
+  // always sent together with this when it is set.
+  vlanId: integer('vlanId'),
+  // Static addressing for the session (Framed-IP-Address / Framed-IPv6-Address).
+  framedIp: text('framedIp'),
+  framedIpv6: text('framedIpv6'),
+  // Session limits in seconds (Session-Timeout + Termination-Action=RESTART,
+  // Idle-Timeout). NULL = NAS default.
+  sessionTimeoutSec: integer('sessionTimeoutSec'),
+  idleTimeoutSec: integer('idleTimeoutSec'),
+  // Optional human note on the accept/reject (Reply-Message) — cheap debugging.
+  replyMessage: text('replyMessage'),
+  createdAt: text('createdAt').notNull(),
+});
+
+// Least-privilege Postgres role credentials for the unm-radius sidecar (see
+// initDb in db.ts — the role is created + granted there). The renderer reads
+// this row to embed the DB password into sql-unm.conf / radius-user-profile.sh.
+export const radiusDbCredentials = pgTable('radius_db_credentials', {
+  id: text('id').primaryKey(),
+  username: text('username').notNull(),
+  password: text('password').notNull(),
+  createdAt: text('createdAt').notNull()
+});
+
+export const radiusNasClients = pgTable(
+  'radius_nas_clients',
+  {
+    id: text('id').primaryKey(),
+    // Display name (e.g. "office-ap-01") — optional, for the webapp table.
+    name: text('name'),
+    // A NAS has one address — unique inline constraint (matches the raw DDL's
+    // `ip TEXT NOT NULL UNIQUE`, so drizzle-kit push never sees a drift).
+    ip: text('ip').notNull().unique(),
+    // Optional radio BSSID (e.g. "02-12-34-56-78-9A"). APs that report
+    // Called-Station-Id as BSSID:SSID instead of their address can't be
+    // matched by ip/name — the auth-log/notification enrichment resolves the
+    // NAS name through this field (normalizeClientMac on both sides). Never
+    // feeds clients.conf (the allowlist stays IP-keyed).
+    bssid: text('bssid'),
+    // Reference to secrets.id holding the shared secret. NULL = not configured
+    // yet (the renderer skips such rows). Validated at write time (404 if the
+    // referenced secret does not exist), like device_plugins.secretId.
+    secretId: text('secretId'),
+    createdAt: text('createdAt').notNull(),
+  }
+);
+
+// UNM's internal RADIUS probe client (self-monitoring). One row, bootstrapped
+// by initDb with a machine-generated secret; the renderer re-detects the API
+// container IP on every render and updates `ip` so the rendered clients.conf
+// entry always matches the probe's actual source address. See radius_probe_client
+// DDL in db.ts and api/src/radius/probe.ts for how it is used.
+export const radiusProbeClient = pgTable('radius_probe_client', {
+  id: text('id').primaryKey(),
+  ip: text('ip').notNull(),
+  secret: text('secret').notNull(),
+  createdAt: text('createdAt').notNull(),
+});
+
+// Revoked WiFi client cert serials — the per-auth revocation list FreeRADIUS
+// checks via radius-user-profile.sh (step-ca has no CRL endpoint). Dual-defined
+// with the raw DDL in db.ts initDb (schema-bootstrap pattern): existing DBs get
+// it from initDb before drizzle-kit push runs, so push never sees a "created"
+// diff. Replicated to RADIUS failover slaves via the portable `radius` section.
+export const revokedSerials = pgTable('revoked_serials', {
+  serial: text('serial').primaryKey(),
+  subject: text('subject').notNull().default(''),
+  revokedAt: text('revokedAt').notNull(),
+});
+
+// RADIUS authentication log — one row per completed auth attempt (ACCEPT and
+// REJECT), written by rlm_sql's postauth_query from the EAP-TLS site. This is
+// the unsuccessful-login audit trail; the radiusMonitor worker turns fresh
+// rejects into notifications and prunes rows past the retention window.
+// `id` is a bigserial owned by FreeRADIUS (the API never inserts here).
+// The drizzle-push path creates the table WITHOUT that default (healed in the
+// db.ts bootstrap), so the declaration carries the identity explicitly: fresh
+// installs get radpostauth_id_seq from the start and rlm_sql's id-omitting
+// INSERTs work everywhere. BY DEFAULT (not ALWAYS): restores and replication
+// re-insert rows with explicit ids.
+export const radpostauth = pgTable(
+  'radpostauth',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    username: text('username').notNull(),
+    pass: text('pass'),
+    // "Access-Accept" or "Access-Reject" (%{reply:Packet-Type}).
+    reply: text('reply'),
+    // NOTE: the raw DDL (and rlm_sql's INSERT) use UNQUOTED identifiers, so
+    // Postgres folded them to lowercase — drizzle must reference the folded
+    // names or every query fails with "column does not exist".
+    calledStationId: text('calledstationid'),
+    callingStationId: text('callingstationid'),
+    authdate: timestamp('authdate', { withTimezone: true }).notNull().defaultNow(),
+    // Stock FreeRADIUS schema column (mods-config/sql/main/postgresql/
+    // schema.sql) and present in the raw DDL; UNM's own writer (the
+    // unmauthlog exec script) never touches it, but the declaration must
+    // match so fresh installs and old installs converge on one shape.
+    class: text('class'),
+  },
+  (t) => [
+    index('radpostauth_username_idx').on(t.username),
+    // Honest name for the (id, authdate) pair the bootstrap historically
+    // mislabeled radpostauth_authdate_idx.
+    index('radpostauth_id_authdate_idx').on(t.id, t.authdate),
+    // authdate-LEADING: the 24h accept/reject counters (routes/backups.ts)
+    // and the retention DELETE (workers/radiusMonitor.ts) range-scan authdate.
+    index('radpostauth_authdate_idx').on(t.authdate),
+  ]
+);
+
+// RADIUS failover — per-SLAVE monitoring snapshot. ONE row per replication
+// target that carries the `radius` section (id = the target's id). Owned by the
+// radiusMonitor worker's slave-poll job: it fetches GET /replication/slave-status
+// from each peer and stores the latest probe outcome + 24h counters here, so
+// the primary's webapp shows every failover slave's health without the user
+// having to log into the slave. `eventsCursor` is the authdate of the newest
+// radpostauth row already ingested into radius_slave_auth_events (strict >).
+export const radiusSlaveMonitor = pgTable('radius_slave_monitor', {
+  id: text('id').primaryKey(), // replication_targets.id
+  lastCheckAt: text('lastCheckAt'),
+  reachable: boolean('reachable'),
+  /** Whether RADIUS is enabled ON THE SLAVE (false → probe/counters are null, not a fault). */
+  radiusEnabled: boolean('radiusEnabled'),
+  probeOutcome: text('probeOutcome'), // ok | bad-auth | timeout (null when the peer has no data yet)
+  packetType: text('packetType'),
+  latencyMs: integer('latencyMs'),
+  detail: text('detail'),
+  accepts24h: integer('accepts24h'),
+  rejects24h: integer('rejects24h'),
+  lastAttemptAt: text('lastAttemptAt'),
+  eventsCursor: text('eventsCursor'), // ISO authdate of the newest ingested event (strict >)
+  error: text('error'), // set when the peer was unreachable / answered an error
+});
+
+// RADIUS failover — mirrored auth attempts from SLAVES. The primary's
+// radiusMonitor worker polls each slave's radpostauth (via
+// GET /replication/slave-status?since=…) and mirrors NEW rows here, so failed
+// logins on a failover slave are visible + alertable on the PRIMARY without any
+// shared storage. Best-effort mirror: the slave's own radpostauth stays the
+// system of record; this table feeds the webapp panel + notifications.
+export const radiusSlaveAuthEvents = pgTable(
+  'radius_slave_auth_events',
+  {
+    // BIGSERIAL — assigned by Postgres on INSERT (the worker inserts via raw SQL).
+    id: bigint('id', { mode: 'number' }).primaryKey(),
+    targetId: text('targetId').notNull(), // replication_targets.id the row came from
+    username: text('username').notNull(),
+    result: text('result'), // accept | reject (derived from the peer's `reply`)
+    calledStationId: text('calledStationId'),
+    callingStationId: text('callingStationId'),
+    authdate: timestamp('authdate', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('radius_slave_auth_events_target_idx').on(t.targetId, t.id), index('radius_slave_auth_events_date_idx').on(t.authdate)]
+);
+
 // Per-user, per-device session-credential defaults (SSH console / SFTP). Lets a
 // user rank WHICH of their eligible secrets is used when an interactive session
 // opens on a device — without prompting. `secretIds` is an ORDERED list: the
@@ -271,6 +465,20 @@ export const plugins = pgTable('plugins', {
   // Drives the webapp's visualization (gauge/plot/text/table) without any
   // webapp code changes per plugin.
   metricDescriptors: text('metricDescriptors'),
+  // Diagnostics descriptor declared by a capability-'diagnostics' plugin in
+  // /discover (JSON of PluginDiagnosticsDescriptor: { types: string[],
+  // limits?: Record<type, Record<string, number>> } — see
+  // packages/plugin-sdk/src/diagnostics.ts). Tells the API which
+  // device-originated tests (ping, port-check, traceroute, dns-check,
+  // route-lookup, capture) the plugin can run on its devices and with which
+  // per-type limits. NULL = plugin advertises no diagnostics capability.
+  diagnosticsDescriptor: text('diagnosticsDescriptor'),
+  // Workload-access descriptor (capability 'workloadAccess') — which app-
+  // observability primitives (resolve/logs/files/exec) the host plugin can
+  // serve for containerized workloads on its devices. JSON of
+  // WorkloadAccessDescriptor, cached verbatim from /discover. NULL = plugin
+  // advertises no workloadAccess capability.
+  workloadAccessDescriptor: text('workloadAccessDescriptor'),
   // Option descriptors declared by the plugin in /discover (JSON array of
   // PluginOptionDescriptor). The API persists user-set values for these in
   // `plugin_settings` and validates them; the webapp renders a generic form.
@@ -312,6 +520,11 @@ export const plugins = pgTable('plugins', {
   // templates alongside the API's built-in templates; the webapp opens the rule
   // builder pre-filled from one. NULL = none advertised.
   automationTemplates: text('automationTemplates'),
+  // Notification channel catalog declared by a notification-sender plugin in
+  // /discover (JSON array of { type, label, description?, fields[], secretTypes?
+  // }). Drives the webapp's channel-creation form (fields rendered dynamically)
+  // and API-side config validation. NULL = not a sender / no catalog.
+  notificationChannels: text('notificationChannels'),
   // mTLS state (Stage 1): true when discovery last confirmed this plugin is
   // serving TLS with a CA-signed leaf on its conventional port. The API's
   // pluginHttp factory uses https+client-cert for these, plain http otherwise.
@@ -350,9 +563,176 @@ export const caCertificates = pgTable(
     status: text('status').notNull().default('issued'),
     revokedAt: text('revokedAt'),
     createdAt: text('createdAt').notNull(),
+    // Which class of leaf this is. 'mtls' = plugin/api/mcp service leaves (the
+    // original ACME flow); 'wifi' = EAP-TLS client certs for WiFi enrollment
+    // (POST /ca/enroll). The private key for a wifi leaf lives in the separate
+    // wifi_client_certs table (encrypted), never here.
+    kind: text('kind').notNull().default('mtls'),
   },
   (table) => ({
     idxCaCertificatesSubject: index('idx_ca_certificates_subject').on(table.subject),
+  })
+);
+
+// WiFi (EAP-TLS) client certificates issued by UNM's own CA via POST /ca/enroll.
+// These are LONG-LIVED user/client certs (default 3 years, up to the CA chain
+// expiry) — distinct from the short-lived mTLS service leaves in ca_certificates.
+// The private key is stored ENCRYPTED (AES-256-GCM via ca/keyVault.ts) so it can
+// be re-downloaded for a supplicant at any time; only the cert bundle + metadata
+// are ever exposed unencrypted. `serial` mirrors the leaf's serial and is also
+// registered in ca_certificates (kind='wifi') so revocation/expiry tooling sees
+// one unified registry.
+export const wifiClientCerts = pgTable(
+  'wifi_client_certs',
+  {
+    id: text('id').primaryKey(),
+    // Human label chosen at enrollment (e.g. a device or person name). Unique —
+    // re-enrolling the same name is a new cert, not an overwrite.
+    name: text('name').notNull().unique(),
+    // Certificate subject CN (the EAP-TLS identity / SAN[0]).
+    cn: text('cn').notNull(),
+    organization: text('organization').notNull().default(''),
+    organizationalUnit: text('organizationalUnit').notNull().default(''),
+    // Extra SAN DNS names beyond the CN (JSON array).
+    sansJson: text('sansJson').notNull().default('[]'),
+    // Key type used for this leaf: ec-p256 | ec-p384 | rsa-2048 | rsa-3072 | rsa-4096.
+    keyType: text('keyType').notNull(),
+    // Hex serial of the issued leaf (matches ca_certificates.serial).
+    serial: text('serial').notNull().unique(),
+    issuer: text('issuer').notNull().default(''),
+    notBefore: text('notBefore').notNull(),
+    notAfter: text('notAfter').notNull(),
+    // issued | revoked. Mirrors ca_certificates.status for this leaf.
+    status: text('status').notNull().default('issued'),
+    revokedAt: text('revokedAt'),
+    // AES-256-GCM encrypted PKCS#8 private key (base64 iv‖tag‖ct). Decrypted only
+    // on download (GET /ca/wifi-certs/:serial/download) and never logged.
+    keyEncrypted: text('keyEncrypted').notNull(),
+    // AES-256-GCM encrypted PKCS#12 import password (base64 iv‖tag‖ct).
+    // Generated at the FIRST .p12 download and reused by every later download
+    // and the enrollment portal, so the password is recoverable (it used to be
+    // shown once and lost). Revealed only via GET /ca/wifi-certs/:serial/password
+    // (ca:passwords:read + fresh 2FA, audited). Never logged.
+    p12PasswordEncrypted: text('p12PasswordEncrypted'),
+    // Full PEM bundle: leaf + intermediate (+ root), ready to install on a supplicant.
+    certPem: text('certPem').notNull(),
+    createdAt: text('createdAt').notNull(),
+  },
+  (table) => ({
+    idxWifiClientCertsName: index('idx_wifi_client_certs_name').on(table.name),
+  })
+);
+
+// Security audit trail for sensitive CA operations: P12 password reveals,
+// enrollment-invite lifecycle (create/resend/revoke/link-view), portal
+// redemptions and OTP failures. Written best-effort by api/src/ca/audit.ts —
+// a failing audit write never breaks the request. Read via GET /ca/audit
+// (ca:read). This is NOT the syslog-derived security_events table.
+export const caSecurityAudit = pgTable(
+  'ca_security_audit',
+  {
+    id: text('id').primaryKey(),
+    // Epoch ms of the event — the queryable axis (list is newest-first).
+    tsMs: bigint('tsMs', { mode: 'number' }).notNull(),
+    // Actor: user sub on the admin side; 'portal' for public-endpoint events.
+    actor: text('actor').notNull(),
+    // e.g. password-reveal | invite-created | invite-resent | invite-revoked |
+    // invite-link-viewed | otp-sent | redeem-success | redeem-failed.
+    action: text('action').notNull(),
+    targetType: text('targetType').notNull(),
+    targetId: text('targetId').notNull(),
+    // Free-form JSON context (CN, failure reason, ...).
+    detail: text('detail'),
+    ip: text('ip'),
+    userAgent: text('userAgent'),
+  },
+  (table) => ({
+    idxCaSecurityAuditTs: index('idx_ca_security_audit_ts').on(table.tsMs),
+    idxCaSecurityAuditTarget: index('idx_ca_security_audit_target').on(table.targetType, table.targetId),
+  })
+);
+
+// Single-use enrollment links for EAP-TLS client certificates (F3): an admin
+// pre-enrolls a cert (existing plan action), mints an invite here and mails
+// the link; the end user opens the public portal page once and downloads the
+// bundle. The token is stored TWICE on purpose: sha256 hash for the lookup
+// index + keyVault-encrypted copy so admins can re-show/resend a pending link
+// (hash-only would force revoke+reissue). Never log the plaintext token.
+export const wifiCertInvites = pgTable(
+  'wifi_cert_invites',
+  {
+    id: text('id').primaryKey(),
+    // Human label for the admin list ("phone-alice", "laptop-bob").
+    name: text('name').notNull(),
+    // The pre-enrolled wifi_client_certs row this link delivers.
+    serial: text('serial').notNull(),
+    // sha256(token) hex — the unique lookup index for portal redemption.
+    tokenHash: text('tokenHash').notNull(),
+    // AES-256-GCM encrypted token copy (base64 iv‖tag‖ct) for re-show/resend.
+    tokenEncrypted: text('tokenEncrypted').notNull(),
+    // pending | redeemed | revoked — 'expired' is COMPUTED from expiresAt.
+    status: text('status').notNull(),
+    // ISO timestamps (text — same convention as the wifi_client_certs rows).
+    createdAt: text('createdAt').notNull(),
+    expiresAt: text('expiresAt').notNull(),
+    redeemedAt: text('redeemedAt'),
+    redeemedIp: text('redeemedIp'),
+    redeemedUserAgent: text('redeemedUserAgent'),
+    revokedAt: text('revokedAt'),
+    revokedReason: text('revokedReason'),
+    // Delivery contacts — email drives the invite/OTP mail; phone is
+    // informational (no SMS sender plugin exists).
+    contactEmail: text('contactEmail'),
+    contactPhone: text('contactPhone'),
+    // Optional OTP second factor: 6 digits, sha256 at rest, short TTL,
+    // capped sends/attempts → invite revoked with reason 'otp-abuse'.
+    otpEnabled: boolean('otpEnabled').notNull().default(false),
+    otpTarget: text('otpTarget'),
+    otpCodeHash: text('otpCodeHash'),
+    otpExpiresAt: text('otpExpiresAt'),
+    // Last send timestamp (ISO) — drives the 60s resend cooldown.
+    otpLastSentAt: text('otpLastSentAt'),
+    otpSends: integer('otpSends').notNull().default(0),
+    otpAttempts: integer('otpAttempts').notNull().default(0),
+    // Notification channel used for the invite email + OTP mail (null = link-only).
+    channelId: text('channelId'),
+    createdBy: text('createdBy').notNull(),
+  },
+  (table) => ({
+    uniqWifiCertInvitesToken: uniqueIndex('uniq_wifi_cert_invites_token').on(table.tokenHash),
+    idxWifiCertInvitesSerial: index('idx_wifi_cert_invites_serial').on(table.serial),
+    idxWifiCertInvitesStatus: index('idx_wifi_cert_invites_status').on(table.status),
+  })
+);
+
+// Reusable enrollment presets for EAP-TLS client certificates — the "cert
+// templates" of the RADIUS page. A template stores EVERY field of an enroll
+// request (same shape as the ca.client-cert.enroll plan input) so enrolling a
+// new supplicant is one click: pick a template, optionally override the name /
+// CN (which default to the target host's hostname), done. Templates are pure
+// metadata — creating/deleting them never touches the CA and needs no 2FA;
+// only USING one (enrollment) is plan-gated like every other cert mutation.
+export const clientCertTemplates = pgTable(
+  'client_cert_templates',
+  {
+    id: text('id').primaryKey(),
+    // Display label (e.g. "Office APs", "Wired lab PCs"). Unique.
+    name: text('name').notNull().unique(),
+    // Subject CN override; empty = the enrollment name is used as CN.
+    cn: text('cn').notNull().default(''),
+    organization: text('organization').notNull().default(''),
+    organizationalUnit: text('organizationalUnit').notNull().default(''),
+    // Extra SAN DNS names beyond the CN (JSON array).
+    sansJson: text('sansJson').notNull().default('[]'),
+    // ec-p256 | ec-p384 | rsa-2048 | rsa-3072 | rsa-4096.
+    keyType: text('keyType').notNull(),
+    // Requested validity in days; null = the CA default (caWifiCertDefaultDays).
+    days: integer('days'),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => ({
+    idxClientCertTemplatesName: index('idx_client_cert_templates_name').on(table.name),
   })
 );
 
@@ -511,6 +891,248 @@ export const firewallEvents = pgTable(
   }
 );
 
+// Syslog security events pushed by the syslog-collector plugin via POST
+// /plugin/security-events (see routes/internal.ts) — append-only log of device
+// log lines. `level` is the RFC5424 severity normalized to UNM levels so the
+// automation log trigger's level filter works uniformly across all sources;
+// `severity`/`facility` keep the raw names for display. deviceId comes from a
+// per-row id, else the sender's top-level device scope (plugins that know
+// their own device), else ingest-time hostname resolution (NULL when
+// unresolvable). vendorEventId = plugin-computed stable hash of host+ts+message
+// → idempotent re-pushes.
+export const securityEvents = pgTable(
+  'security_events',
+  {
+    id: text('id').primaryKey(),
+    // Self-reported by the sender (its effectiveUuid); validated against the
+    // plugins table at ingest — unknown ids are rejected with a 400.
+    pluginId: text('pluginId').notNull(),
+    // Resolved from the syslog hostname at ingest; NULL when unresolvable.
+    deviceId: text('deviceId'),
+    // Epoch ms of the syslog timestamp (RFC5424 or BSD) — the queryable axis.
+    tsMs: bigint('tsMs', { mode: 'number' }).notNull(),
+    // debug | info | warn | error — normalized from the syslog severity.
+    level: text('level').notNull().default('info'),
+    // Raw RFC5424 severity name (emergency..debug) for display; NULL on BSD.
+    severity: text('severity'),
+    facility: text('facility'),
+    hostname: text('hostname'),
+    appname: text('appname'),
+    // Network-layer origin of the syslog packet (socket remote address, set by
+    // the collector) — distinct from srcIp/dstIp, which are IPs PARSED FROM THE
+    // MESSAGE CONTENT (e.g. a firewall log's own src/dst fields). NULL for
+    // senders that don't report it (legacy plugins, file-tail sources).
+    senderIp: text('senderIp'),
+    srcIp: text('srcIp'),
+    dstIp: text('dstIp'),
+    // Full parsed message text — what the log trigger's regex matches.
+    message: text('message').notNull(),
+    vendorEventId: text('vendorEventId').notNull(),
+  },
+  (table) => {
+    return {
+      // Partitioned tables require the partition key in every unique index —
+      // tsMs rides along; dedupe semantics are unchanged (vendorEventId is a
+      // host+ts+message hash, so re-sent batches still collide).
+      uqSecurityEventsVendor: uniqueIndex('uq_security_events_vendor').on(table.pluginId, table.vendorEventId, table.tsMs),
+      idxSecurityEventsDeviceTsMs: index('idx_security_events_device_ts_ms').on(table.deviceId, table.tsMs),
+      // Epoch-ms index for the retention sweep (DELETE WHERE tsMs < cutoff).
+      idxSecurityEventsTsMs: index('idx_security_events_ts_ms').on(table.tsMs),
+    };
+  }
+);
+
+// One device-originated diagnostic run (ping / port-check / traceroute /
+// dns-check / route-lookup / capture) — a test executed BY the managed device
+// toward its own network, not a config push. Written by the diagnostics
+// broker (Plan 2 Task 3): a row is inserted when a run is accepted, then
+// updated with the device's result when it reports back. Retention is bounded
+// by DIAGNOSTIC_RETENTION_DAYS. Plain indexed text columns, NO foreign keys
+// (house style): device/plugin deletions must never cascade away the audit
+// trail of a run that already happened.
+export const diagnosticRuns = pgTable(
+  'diagnostic_runs',
+  {
+    id: text('id').primaryKey(),
+    // Device the test runs ON (the appliance executing it) — plain text, no FK.
+    deviceId: text('deviceId').notNull(),
+    // Plugin assignment that executes the test on the device — plain text, no FK.
+    pluginId: text('pluginId').notNull(),
+    // One of the PluginDiagnosticsDescriptor types: ping | port-check |
+    // traceroute | dns-check | route-lookup | capture.
+    testType: text('testType').notNull(),
+    // The validated request params (shape per testType — see
+    // packages/plugin-sdk/src/diagnostics.ts). Written once at accept time.
+    params: jsonb('params').notNull(),
+    // ok | error | timeout | rejected — 'rejected' = validation refused it
+    // (bad target, over-limit params), so no device round-trip happened.
+    status: text('status').notNull(),
+    // Parsed result payload (shape per testType); NULL until the run finishes.
+    result: jsonb('result'),
+    // Error message for status 'error'/'timeout'; NULL otherwise.
+    error: text('error'),
+    // File-repository file id of the capture artifact (capture runs only);
+    // NULL for every other test type.
+    artifactFileId: text('artifactFileId'),
+    // Who asked for the run (user id, or an automation/plan reference).
+    executedBy: text('executedBy'),
+    // ISO-8601 — when the run was accepted (row insert time).
+    startedAt: text('startedAt').notNull(),
+    // ISO-8601 — when the device's result arrived; NULL while running.
+    finishedAt: text('finishedAt'),
+    // finishedAt - startedAt in ms; NULL while running or when unknown.
+    durationMs: integer('durationMs'),
+  },
+  (table) => {
+    return {
+      // Per-device timeline (DeviceDetail diagnostics history).
+      idxDiagnosticRunsDeviceStarted: index('idx_diagnostic_runs_device_started')
+        .on(table.deviceId, table.startedAt),
+      // Per-type timeline (fleet-wide "how do tracers look" views + stats).
+      idxDiagnosticRunsTypeStarted: index('idx_diagnostic_runs_type_started')
+        .on(table.testType, table.startedAt),
+    };
+  }
+);
+
+// Threat-intel feed sources + fetched indicators (workers/threatIntel.ts).
+// `ioc` is INET so one column holds both host addresses and CIDR networks;
+// each fetch cycle is an authoritative snapshot per source (rows not
+// re-upserted are pruned by lastSeenAt). Findings from matching land in
+// flow_security_findings with kind 'ioc-hit'.
+export const threatIntelSources = pgTable(
+  'threat_intel_sources',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull().unique(),
+    url: text('url').notNull(),
+    // 'ip-list' (one IP/CIDR per line) | 'stix' (STIX 2.x bundle) |
+    // 'domain-list' (Pi-hole-style one-domain-per-line; indicators land in
+    // threat_domain_iocs, not the INET-typed threat_iocs).
+    format: text('format').notNull().default('ip-list'),
+    enabled: boolean('enabled').notNull().default(true),
+    /** Notification severity for findings raised by this feed (info/warning/critical). */
+    severity: text('severity').notNull().default('warning'),
+    iocCount: integer('iocCount').notNull().default(0),
+    lastSuccessAt: text('lastSuccessAt'),
+    lastError: text('lastError'),
+    // Central file-repo row holding the RAW feed snapshot of the last successful
+    // fetch (category 'threat-intel') — audit/download convenience; the parsed
+    // indicator tables remain authoritative for matching. NULL until the first
+    // successful fetch (or when no file-repo backend is available).
+    repoFileId: text('repoFileId'),
+    // Pasted list body for MANUAL sources (no URL): the pasted text IS the feed
+    // and is re-parsed on every fetch beat — same snapshot semantics as a URL
+    // download, no egress involved. NULL for URL feeds; url stores '' then.
+    content: text('content'),
+    // "Name: value" HTTP header sent with the feed download (e.g.
+    // "Authorization: Bearer *** or "X-Api-Key: ***"). NULL = none. Only used by
+    // URL sources — passed through the web-fetch broker to the plugin's origin request.
+    authHeader: text('authHeader'),
+    // Consecutive fetch failures — reset to 0 on success, +1 per failure. Drives
+    // the feed health pill and the auto-pause threshold (threatIntelAutoPauseAfterFailures).
+    failCount: integer('failCount').notNull().default(0),
+    createdAt: text('createdAt').notNull(),
+  },
+  (table) => {
+    return { uqThreatIntelSourcesName: uniqueIndex('uq_threat_intel_sources_name').on(table.name) };
+  }
+);
+
+export const threatIocs = pgTable(
+  'threat_iocs',
+  {
+    id: text('id').primaryKey(),
+    sourceId: text('sourceId')
+      .notNull()
+      .references(() => threatIntelSources.id, { onDelete: 'cascade' }),
+    ioc: inet('ioc').notNull(),
+    firstSeenAt: text('firstSeenAt').notNull(),
+    lastSeenAt: text('lastSeenAt').notNull(),
+  },
+  (table) => {
+    return {
+      uqThreatIocsSourceIoc: uniqueIndex('uq_threat_iocs_source_ioc').on(table.sourceId, table.ioc),
+      idxThreatIocsSource: index('idx_threat_iocs_source').on(table.sourceId),
+    };
+  }
+);
+
+// Domain indicators for 'domain-list' feed sources (Pi-hole-style blocklists).
+// threat_iocs.ioc is INET and cannot hold names, so domains live here with the
+// SAME snapshot semantics: each fetch upserts all parsed domains then prunes
+// rows not re-upserted by lastSeenAt. `domain` is normalized at parse time —
+// lowercase, trailing dot stripped, leading "*." wildcard removed (a listed
+// domain matches itself AND every subdomain).
+export const threatDomainIocs = pgTable(
+  'threat_domain_iocs',
+  {
+    id: text('id').primaryKey(),
+    sourceId: text('sourceId')
+      .notNull()
+      .references(() => threatIntelSources.id, { onDelete: 'cascade' }),
+    domain: text('domain').notNull(),
+    firstSeenAt: text('firstSeenAt').notNull(),
+    lastSeenAt: text('lastSeenAt').notNull(),
+  },
+  (table) => {
+    return {
+      uqThreatDomainIocsSourceDomain: uniqueIndex('uq_threat_domain_iocs_source_domain').on(table.sourceId, table.domain),
+      idxThreatDomainIocsSource: index('idx_threat_domain_iocs_source').on(table.sourceId),
+    };
+  }
+);
+
+// DNS query events pushed by plugins via POST /plugin/dns-queries (see
+// routes/internal.ts) — append-only per-query log from the appliance's resolver
+// (OPNsense unbound qstats: client, domain, action pass/block/drop, rcode, which
+// blocklist matched). `client` is verbatim as reported — an IP, or a hostname
+// when the appliance reverse-resolved it; consumers resolve hostnames against
+// the hosts table. Dedupe key = vendorEventId (the appliance's per-query uuid),
+// unique per device+plugin; growth bounded by the dnsQueryRetentionDays sweep
+// (workers/dnsQueryRetention.ts).
+export const dnsQueryEvents = pgTable(
+  'dns_query_events',
+  {
+    id: text('id').primaryKey(),
+    // Self-reported by the sender (its effectiveUuid); validated against the
+    // plugins table at ingest — unknown ids are rejected with a 400.
+    pluginId: text('pluginId').notNull(),
+    deviceId: text('deviceId').notNull(),
+    // Epoch ms of the appliance's per-query timestamp (unix seconds × 1000).
+    tsMs: bigint('tsMs', { mode: 'number' }).notNull(),
+    client: text('client').notNull(),
+    // Lowercase, trailing dot stripped — the matchable form.
+    domain: text('domain').notNull(),
+    qtype: text('qtype'),
+    // pass | block | drop (normalized from the appliance's Pass/Block/Drop).
+    action: text('action').notNull().default('pass'),
+    // recursion | local | local-data | cache — where the answer came from.
+    source: text('source'),
+    // NOERROR | NXDOMAIN | SERVFAIL | … (normalized names for display/filtering).
+    rcode: text('rcode'),
+    // The appliance's own DNSBL list that blocked this query (null when none).
+    blocklist: text('blocklist'),
+    // unchecked | bogus | indeterminate | insecure | secure.
+    dnssecStatus: text('dnssecStatus'),
+    resolveTimeMs: integer('resolveTimeMs'),
+    ttl: integer('ttl'),
+    // The appliance's per-query uuid — dedupe key at ingest.
+    vendorEventId: text('vendorEventId').notNull(),
+  },
+  (table) => {
+    return {
+      uqDnsQueryEventsVendor: uniqueIndex('uq_dns_query_events_vendor').on(
+        table.deviceId,
+        table.pluginId,
+        table.vendorEventId,
+      ),
+      idxDnsQueryEventsTsMs: index('idx_dns_query_events_ts_ms').on(table.tsMs),
+      idxDnsQueryEventsDeviceTsMs: index('idx_dns_query_events_device_ts_ms').on(table.deviceId, table.tsMs),
+    };
+  }
+);
+
 // Per-host firewall state-table snapshots pushed by plugins via POST
 // /plugin/host-states (see routes/internal.ts) — one row per (device, host IP)
 // per state-table walk. Powers the "States" columns on the Hosts + Networks
@@ -551,6 +1173,48 @@ export const hostStates = pgTable(
       ),
       // Epoch-ms index for the retention sweep (DELETE WHERE walkedAtMs < cutoff).
       idxHostStatesWalkedAt: index('idx_host_states_walked_at').on(table.walkedAtMs),
+    };
+  }
+);
+
+// Live firewall session rows replicated from every firewall-capable device
+// (see POST /plugin/firewall-sessions in routes/internal.ts). Unlike
+// host_states (append-only per-walk snapshots) this table holds each device's
+// CURRENT state-table snapshot: the API replaces the device's whole row set on
+// every push, so growth is bounded by sum(per-plugin replication caps) and no
+// retention worker is needed. `collectedAtMs` is stamped by the API at ingest
+// (the plugin clock is not trusted) — it tells the UI how fresh each row is.
+// Row fields are the union of what OPNsense's query_states and RouterOS's
+// /ip/firewall/connection expose; a field a platform doesn't report stays NULL
+// (e.g. timeoutSec is OPNsense-only, queue is pf-only).
+export const firewallSessions = pgTable(
+  'firewall_sessions',
+  {
+    id: text('id').primaryKey(),
+    // Self-reported by the sender (its effectiveUuid); validated against the
+    // plugins table at ingest — unknown ids are rejected with a 400.
+    pluginId: text('pluginId').notNull(),
+    deviceId: text('deviceId').notNull(),
+    // Epoch ms of the walk that produced this snapshot, stamped at ingest.
+    collectedAtMs: bigint('collectedAtMs', { mode: 'number' }).notNull(),
+    srcIp: text('srcIp').notNull().default(''),
+    dstIp: text('dstIp').notNull().default(''),
+    srcPort: integer('srcPort'),
+    dstPort: integer('dstPort'),
+    proto: text('proto'),
+    // Connection state as reported by the platform ("ESTABLISHED", "established", …).
+    state: text('state').notNull().default(''),
+    // Remaining connection timeout in seconds (OPNsense pf; NULL elsewhere).
+    timeoutSec: integer('timeoutSec'),
+    iface: text('iface'),
+    queue: text('queue'),
+  },
+  (table) => {
+    return {
+      idxFirewallSessionsDeviceCollectedAt: index('idx_firewall_sessions_device_collected_at').on(
+        table.deviceId,
+        table.collectedAtMs,
+      ),
     };
   }
 );
@@ -705,6 +1369,8 @@ export const networks = pgTable(
       uqNetworks: uniqueIndex('uq_networks')
         .on(table.deviceId, table.pluginId, table.name, table.ip),
       idxNetworksDevice: index('idx_networks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxNetworksCollectedAt: index('idx_networks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -740,6 +1406,8 @@ export const hosts = pgTable(
       uqHosts: uniqueIndex('uq_hosts')
         .on(table.deviceId, table.pluginId, table.mac, table.ip, table.source),
       idxHostsDevice: index('idx_hosts_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE lastSeenAt < cutoff).
+      idxHostsLastSeenAt: index('idx_hosts_last_seen_at').on(table.lastSeenAt),
       // For the future topology view: "which devices see this MAC / IP".
       idxHostsMac: index('idx_hosts_mac').on(table.mac),
       idxHostsIp: index('idx_hosts_ip').on(table.ip),
@@ -789,6 +1457,8 @@ export const tunnels = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.type],
       }),
       idxTunnelsDevice: index('idx_tunnels_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxTunnelsCollectedAt: index('idx_tunnels_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -803,7 +1473,7 @@ export const routes = pgTable(
   {
     deviceId: text('deviceId').notNull(),
     pluginId: text('pluginId').notNull(),
-    // Destination network as CIDR (e.g. "10.25.0.0/16", "default" → "0.0.0.0/0").
+    // Destination network as CIDR (e.g. "198.51.100.0/16", "default" → "0.0.0.0/0").
     destination: text('destination').notNull(),
     // Next-hop gateway address or name ('' = directly connected / unknown).
     gateway: text('gateway').notNull().default(''),
@@ -829,6 +1499,8 @@ export const routes = pgTable(
         columns: [table.deviceId, table.pluginId, table.destination, table.protocol],
       }),
       idxRoutesDevice: index('idx_routes_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxRoutesCollectedAt: index('idx_routes_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -869,6 +1541,8 @@ export const deviceDnsEntries = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.ip],
       }),
       idxDnsEntriesDevice: index('idx_device_dns_entries_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDnsEntriesCollectedAt: index('idx_device_dns_entries_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -912,6 +1586,8 @@ export const deviceDhcpNetworks = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.rangeStart],
       }),
       idxDhcpNetworksDevice: index('idx_device_dhcp_networks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDhcpNetworksCollectedAt: index('idx_device_dhcp_networks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -951,6 +1627,8 @@ export const deviceDhcpReservations = pgTable(
         columns: [table.deviceId, table.pluginId, table.mac],
       }),
       idxDhcpReservationsDevice: index('idx_device_dhcp_reservations_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDhcpReservationsCollectedAt: index('idx_device_dhcp_reservations_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -993,6 +1671,11 @@ export const firewallRules = pgTable(
     description: text('description').notNull().default(''),
     // Where the rule applies (OPNsense interface, RouterOS chain + iface lists).
     scope: text('scope').notNull().default(''),
+    // Per-rule policy routing (OPNsense filter rules): gateway or gateway
+    // group this rule's traffic is routed through ('' = default/unset).
+    gateway: text('gateway').notNull().default(''),
+    // Reply-to gateway override ('' = unset); OPNsense filter rules only.
+    replyTo: text('replyTo').notNull().default(''),
     // Live per-rule traffic counters (null when the vendor doesn't expose them):
     // packets/bytes matched by this rule since boot; states = active pf states
     // (OPNsense only — RouterOS/LCOS have no stateful counter).
@@ -1012,6 +1695,82 @@ export const firewallRules = pgTable(
         columns: [table.deviceId, table.pluginId, table.ruleType, table.vendorRuleId],
       }),
       idxFirewallRulesDevice: index('idx_firewall_rules_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxFirewallRulesCollectedAt: index('idx_firewall_rules_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// One row per gateway group on one device, as reported by a plugin's
+// `gatewayGroups` metric. Same upsert-per-poll + delete-on-absent + 24h-sweep
+// lifecycle as firewall_rules. OPNsense pre-joins per-member live health into
+// the tier structure at collection time (GroupSettingsController::searchAction);
+// `tiers` is the plugin-normalized JSON array-of-arrays (tiers[tierIdx] = member
+// objects with {name, tier, status, loss, delay, statusTranslated, label}) —
+// the API's read-time verdict join parses it.
+export const gatewayGroups = pgTable(
+  'gateway_groups',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Group name (OPNsense gateway_group name). Part of the PK.
+    name: text('name').notNull(),
+    // Failover trigger: down | downloss | downlatency | downlosslatency; '' = unknown (appliance did not report one).
+    trigger: text('trigger').notNull().default('down'),
+    // Pool mode: '' (default) | roundrobin | roundrobinsticky.
+    poolopts: text('poolopts').notNull().default(''),
+    // Group description ('' = none).
+    descr: text('descr').notNull().default(''),
+    // JSON: tiers[tierIdx][] = member objects with live health; '[]' = no members.
+    tiers: text('tiers').notNull().default('[]'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkGatewayGroups: primaryKey({
+        name: 'gateway_groups_pkey',
+        columns: [table.deviceId, table.pluginId, table.name],
+      }),
+      idxGatewayGroupsDevice: index('idx_gateway_groups_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxGatewayGroupsCollectedAt: index('idx_gateway_groups_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// One row per configured gateway on one device, as reported by a plugin's
+// `gateways` metric. Same lifecycle as gateway_groups. `extra` is a JSON object
+// with the live status joined in at collection time ({status, loss, delay,
+// statusTranslated}; '' / null when the status endpoint failed or the gateway
+// has no live state). Lets rule.gateway/replyTo references that name a plain
+// gateway resolve (and dangling references be called out) at read time.
+export const gateways = pgTable(
+  'gateways',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Gateway name (OPNsense gateway_item name). Part of the PK.
+    name: text('name').notNull(),
+    // Interface the gateway is bound to ('' = unknown).
+    iface: text('iface').notNull().default(''),
+    // Next-hop gateway address.
+    gateway: text('gateway').notNull().default(''),
+    // v4 | v6 | '' (unknown).
+    ipProtocol: text('ipProtocol').notNull().default(''),
+    disabled: boolean('disabled').notNull().default(false),
+    // JSON object: {status, loss, delay, statusTranslated} ('' / null = no live data).
+    extra: text('extra').notNull().default('{}'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkGateways: primaryKey({
+        name: 'gateways_pkey',
+        columns: [table.deviceId, table.pluginId, table.name],
+      }),
+      idxGatewaysDevice: index('idx_gateways_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxGatewaysCollectedAt: index('idx_gateways_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1052,6 +1811,8 @@ export const deviceServices = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.type],
       }),
       idxDeviceServicesDevice: index('idx_device_services_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceServicesCollectedAt: index('idx_device_services_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1088,6 +1849,8 @@ export const mailDomains = pgTable(
         columns: [table.deviceId, table.pluginId, table.domain],
       }),
       idxMailDomainsDevice: index('idx_mail_domains_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxMailDomainsCollectedAt: index('idx_mail_domains_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1120,6 +1883,8 @@ export const mailMailboxes = pgTable(
         columns: [table.deviceId, table.pluginId, table.username],
       }),
       idxMailMailboxesDevice: index('idx_mail_mailboxes_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxMailMailboxesCollectedAt: index('idx_mail_mailboxes_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1155,6 +1920,8 @@ export const mailAliases = pgTable(
         columns: [table.deviceId, table.pluginId, table.address],
       }),
       idxMailAliasesDevice: index('idx_mail_aliases_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxMailAliasesCollectedAt: index('idx_mail_aliases_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1221,6 +1988,8 @@ export const certificates = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxCertificatesDevice: index('idx_certificates_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxCertificatesCollectedAt: index('idx_certificates_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1302,6 +2071,8 @@ export const wifiSsids = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.band],
       }),
       idxWifiSsidsDevice: index('idx_wifi_ssids_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiSsidsCollectedAt: index('idx_wifi_ssids_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1328,6 +2099,8 @@ export const wifiChannels = pgTable(
         columns: [table.deviceId, table.pluginId, table.channel],
       }),
       idxWifiChannelsDevice: index('idx_wifi_channels_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiChannelsCollectedAt: index('idx_wifi_channels_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1357,6 +2130,8 @@ export const wifiRadios = pgTable(
         columns: [table.deviceId, table.pluginId, table.ifc],
       }),
       idxWifiRadiosDevice: index('idx_wifi_radios_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiRadiosCollectedAt: index('idx_wifi_radios_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1384,6 +2159,8 @@ export const wifiNeighbors = pgTable(
         columns: [table.deviceId, table.pluginId, table.bssid],
       }),
       idxWifiNeighborsDevice: index('idx_wifi_neighbors_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxWifiNeighborsCollectedAt: index('idx_wifi_neighbors_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1415,6 +2192,8 @@ export const wifiClients = pgTable(
         columns: [table.deviceId, table.pluginId, table.mac],
       }),
       idxWifiClientsDevice: index('idx_wifi_clients_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE lastSeenAt < cutoff).
+      idxWifiClientsLastSeenAt: index('idx_wifi_clients_last_seen_at').on(table.lastSeenAt),
     };
   }
 );
@@ -1450,6 +2229,8 @@ export const devicePorts = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxDevicePortsDevice: index('idx_device_ports_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDevicePortsCollectedAt: index('idx_device_ports_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1519,6 +2300,8 @@ export const storageFilesystems = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxStorageFilesystemsDevice: index('idx_storage_filesystems_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxStorageFilesystemsCollectedAt: index('idx_storage_filesystems_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1554,6 +2337,8 @@ export const storageDisks = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxStorageDisksDevice: index('idx_storage_disks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxStorageDisksCollectedAt: index('idx_storage_disks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1593,6 +2378,8 @@ export const shares = pgTable(
         columns: [table.deviceId, table.pluginId, table.name, table.type],
       }),
       idxSharesDevice: index('idx_shares_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxSharesCollectedAt: index('idx_shares_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1624,8 +2411,177 @@ export const shareSessions = pgTable(
   (table) => {
     return {
       idxShareSessionsDevice: index('idx_share_sessions_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxShareSessionsCollectedAt: index('idx_share_sessions_collected_at').on(table.collectedAt),
     };
   }
+);
+
+// App-profile catalog: image matchers → declared capabilities (health checks,
+// log sources, metrics, credential schema). DATA, not code — the observability
+// engine (Plan 2) interprets these declarations. Seeded from BUILTIN_PROFILES
+// idempotently (insert-if-absent, so user edits to existing rows are never
+// clobbered) and user-editable. Capability columns are JSON arrays stored as
+// text per the repo convention. See spec §6.1.
+export const appProfiles = pgTable('app_profiles', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  // container | vm | service
+  kind: text('kind').notNull().default('container'),
+  // JSON array of regex source strings, matched against the normalized image
+  // ref and its basename (see applications/catalog.ts matchProfile).
+  imageMatchers: text('imageMatchers').notNull().default('[]'),
+  healthChecks: text('healthChecks').notNull().default('[]'),
+  logSources: text('logSources').notNull().default('[]'),
+  metrics: text('metrics').notNull().default('[]'),
+  credentialSchema: text('credentialSchema').notNull().default('[]'),
+  // True for shipped builtin presets; false for user-created/edited profiles.
+  builtin: boolean('builtin').notNull().default(false),
+  extra: text('extra').notNull().default('{}'),
+  createdAt: text('createdAt').notNull(),
+  updatedAt: text('updatedAt').notNull(),
+});
+
+// A durable application identity seeded from a host's container/VM inventory
+// (see applications/rows.ts). Keyed on the v1 locator (sourceDeviceId,
+// sourcePluginId, sourceLocator): a rename/move creates a new row and the old
+// one goes STALE — rows are NEVER delete-on-absent (unlike containers/vms), so
+// per-app credentials and history survive restarts. profileId/sourceDeviceId are
+// logical FKs (no Drizzle .references(), matching containers/devicePlugins — an
+// enforced FK would fight the STALE-not-delete lifecycle when a device is removed).
+export const applications = pgTable(
+  'applications',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    // Logical FK → app_profiles.id. NULL = no catalog match yet.
+    profileId: text('profileId'),
+    // container | vm | service
+    sourceKind: text('sourceKind').notNull(),
+    // Logical FK → devices.id. NULL = workload not tied to a managed device.
+    sourceDeviceId: text('sourceDeviceId'),
+    sourcePluginId: text('sourcePluginId').notNull(),
+    // Workload identity on its host (container name, VM name, …).
+    sourceLocator: text('sourceLocator').notNull(),
+    image: text('image'),
+    // UNKNOWN | HEALTHY | UNHEALTHY | STALE — health checks land in Plan 2.
+    status: text('status').notNull().default('UNKNOWN'),
+    // JSON array of human-readable health reasons.
+    healthReasons: text('healthReasons').notNull().default('[]'),
+    lastSeenAt: text('lastSeenAt'),
+    // Set when the workload disappears (STALE); cleared when it reappears.
+    staleSince: text('staleSince'),
+    extra: text('extra').notNull().default('{}'),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // v1 identity: one application per (device, plugin, locator).
+      uqApplicationsSource: uniqueIndex('uq_applications_source').on(
+        table.sourceDeviceId,
+        table.sourcePluginId,
+        table.sourceLocator,
+      ),
+      idxApplicationsDevice: index('idx_applications_device').on(table.sourceDeviceId),
+      idxApplicationsProfile: index('idx_applications_profile').on(table.profileId),
+      idxApplicationsStatus: index('idx_applications_status').on(table.status),
+    };
+  },
+);
+
+// Durable per-source collection watermark for the app-log tier-2 (Plan 3
+// Task 8). One row per (application, declared log source); the appLogCollect
+// worker advances `offset`/`inode` (file channel, rotation-aware) or
+// `lastTsMs` (docker stdout channel) after each successful pull. Keyed on the
+// STABLE application identity — never on an ephemeral inventory row — so
+// watermarks survive container restarts and inventory churn. `id` is the
+// deterministic `${applicationId}\u0000${sourceKey}` (upsert target).
+// bigint(mode:'number') for inode/offset/lastTsMs: ms epochs and 64-bit
+// filesystem inodes both exceed 2^31.
+export const appLogCursors = pgTable(
+  'app_log_cursors',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId').notNull(),
+    // Stable per-source key within the profile's logSources: 'docker' for the
+    // stdout channel, `file:<path>` for file sources, 'push' for network push.
+    sourceKey: text('sourceKey').notNull(),
+    // File channel only: inode of the last-read file (rotation detector) and
+    // the byte offset the next read continues from.
+    inode: bigint('inode', { mode: 'number' }),
+    offset: bigint('offset', { mode: 'number' }),
+    // Highest log timestamp ingested for this source (docker channel cursor;
+    // also kept for file sources so the read API can bound re-reads).
+    lastTsMs: bigint('lastTsMs', { mode: 'number' }),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      idxAppLogCursorsApplication: index('idx_app_log_cursors_application').on(table.applicationId),
+    };
+  },
+);
+
+// Per-application metric samples (Plan 3b / SD1). Low-volume core table —
+// apps x collection-interval snapshots, NOT log-scale, so no tier-2
+// partitioning (the migration path stays open if volume ever demands it).
+// `metrics` is a JSON object of name -> number produced by the declared
+// collector (app_profiles.metrics); malformed values are dropped upstream,
+// so readers can JSON.parse defensively but never expect garbage.
+export const appMetricSamples = pgTable(
+  'app_metric_samples',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    // ISO-8601 UTC collection timestamp (matches the telemetry table's
+    // convention); text sorts correctly at this fixed width.
+    collectedAt: text('collectedAt').notNull(),
+    // JSON object: metric name -> numeric value.
+    metrics: text('metrics').notNull().default('{}'),
+  },
+  (table) => {
+    return {
+      // Newest-first reads per application (read API + retention sweeps).
+      idxAppMetricSamplesAppCollected: index('idx_app_metric_samples_app_collected').on(
+        table.applicationId,
+        table.collectedAt,
+      ),
+    };
+  },
+);
+
+// Per-application plugin bindings + credentials (spec §6.2). Mirrors
+// device_plugins but keyed to an application: which app-plugin (e.g.
+// nginxproxymanager) attaches to which application and which secret supplies its
+// credentials. Schema-only in Plan 1; the per-app credential flow lands later.
+// applicationId cascades on delete (a binding cannot outlive its application).
+export const applicationPlugins = pgTable(
+  'application_plugins',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    pluginId: text('pluginId').notNull(),
+    // Credential source for THIS binding (NULL = called without credentials).
+    secretId: text('secretId'),
+    // Named credential slots (mirrors device_plugins.extraCredentials).
+    extraCredentials: text('extraCredentials').notNull().default('{}'),
+    isPrimary: boolean('isPrimary').notNull().default(false),
+    order: integer('order').notNull().default(0),
+    createdAt: text('createdAt').notNull(),
+  },
+  (table) => {
+    return {
+      uqApplicationPlugins: uniqueIndex('uq_application_plugins').on(
+        table.applicationId,
+        table.pluginId,
+      ),
+    };
+  },
 );
 
 // One row per App/container workload as reported by a plugin's `containers`
@@ -1667,6 +2623,8 @@ export const containers = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxContainersDevice: index('idx_containers_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxContainersCollectedAt: index('idx_containers_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1705,6 +2663,8 @@ export const dockerImages = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxDockerImagesDevice: index('idx_docker_images_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDockerImagesCollectedAt: index('idx_docker_images_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1759,6 +2719,8 @@ export const gpus = pgTable(
         columns: [table.deviceId, table.pluginId, table.slot],
       }),
       idxGpusDevice: index('idx_gpus_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxGpusCollectedAt: index('idx_gpus_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1799,6 +2761,8 @@ export const vms = pgTable(
         columns: [table.deviceId, table.pluginId, table.name],
       }),
       idxVmsDevice: index('idx_vms_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxVmsCollectedAt: index('idx_vms_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1848,6 +2812,8 @@ export const deviceUpdates = pgTable(
         columns: [table.deviceId, table.pluginId, table.kind, table.name],
       }),
       idxDeviceUpdatesDevice: index('idx_device_updates_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceUpdatesCollectedAt: index('idx_device_updates_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -1881,6 +2847,8 @@ export const deviceSecurityChecks = pgTable(
         columns: [table.deviceId, table.pluginId, table.kind, table.name],
       }),
       idxDeviceSecurityChecksDevice: index('idx_device_security_checks_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceSecurityChecksCollectedAt: index('idx_device_security_checks_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2048,7 +3016,7 @@ export const webauthnCredentials = pgTable(
     publicKey: text('publicKey').notNull(),
     // Signature counter (clamped to 64-bit by WebAuthn); replay protection.
     counter: bigint('counter', { mode: 'number' }).notNull().default(0),
-    // User-assigned label, e.g. "Michael's MacBook" — display only.
+    // User-assigned label, e.g. "Martin's MacBook" — display only.
     label: text('label'),
     // JSON string array of transports (e.g. ["platform","hybrid"]).
     transports: text('transports'),
@@ -2165,6 +3133,111 @@ export const notificationPrefs = pgTable(
   }
 );
 
+// Notification SENDER channels — one row per configured delivery endpoint
+// (an SMTP account, a webhook URL, a Telegram chat, …). The API owns ALL of
+// this metadata; the actual transport is a notification-sender plugin
+// (capability 'notificationSender') resolved via `pluginId`. `config` holds
+// the NON-SECRET fields declared by the plugin's channel catalog (validated
+// against it on write); credentials live in the pluggable secrets provider,
+// referenced by `secretId` and decrypted on demand at dispatch time — never
+// stored here. See notificationDispatch.ts for the delivery path.
+export const notificationChannels = pgTable(
+  'notification_channels',
+  {
+    id: text('id').primaryKey(),
+    // User-facing name (e.g. "Ops team email") — shown in rule pickers + UI.
+    name: text('name').notNull(),
+    // The notification-sender plugin that delivers this channel type.
+    pluginId: text('pluginId').notNull(),
+    // Channel-type id from the plugin's catalog (e.g. 'smtp', 'webhook').
+    channelType: text('channelType').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    // JSON object of non-secret config fields (validated against the
+    // plugin-declared field schema at write time).
+    config: text('config').notNull().default('{}'),
+    // Bound secret id (secrets table) carrying this channel's credentials,
+    // or NULL when the channel type needs none.
+    secretId: text('secretId'),
+    // Personal-channel owner (users.id), or NULL for a SHARED channel visible
+    // to everyone. Personal channels are only listed/managed by their owner and
+    // are the fan-out targets of rule audiences (see notification_rules.audience).
+    ownerId: text('ownerId'),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      idxNotificationChannelsPlugin: index('idx_notification_channels_plugin').on(table.pluginId),
+      idxNotificationChannelsOwner: index('idx_notification_channels_owner').on(table.ownerId),
+    };
+  }
+);
+
+// Notification RULES — which notifications fire where. A rule is a filter over
+// the notification center (severity, source, device tags/vendors/types,
+// title/message regex) plus the target channels and the message templates.
+// Evaluation happens in JS at dispatch time (notificationDispatch.ts), so the
+// filter is stored as one JSON document — same shape convention as automations'
+// trigger/action blocks. `channelIds` references notification_channels rows;
+// a rule with no matching channel simply never delivers.
+export const notificationRules = pgTable(
+  'notification_rules',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    // JSON filter document (see NotificationRuleFilter in notificationDispatch.ts):
+    // { severities?, sources?, deviceTags?, vendors?, deviceTypes?, titleRegex?,
+    // messageRegex? } — all optional; absent = no constraint on that dimension.
+    filter: text('filter').notNull().default('{}'),
+    // JSON string array of notification_channels ids this rule delivers to.
+    channelIds: text('channelIds').notNull().default('[]'),
+    // WHO the rule targets (see NotificationRuleAudience in
+    // notificationDispatch.ts): { type: 'all' } (default — everyone, shared
+    // channels only) | { type:'roles', roleNames:[…] } | { type:'users',
+    // userIds:[…] }, plus optional fanOutTypes: channel types delivered to each
+    // audience member's PERSONAL channels of those types. Absent/empty = no
+    // per-user fan-out (shared channels fire for everyone, as before).
+    audience: text('audience').notNull().default('{"type":"all"}'),
+    // {{token}} templates rendered per firing (see renderNotificationTemplate).
+    titleTemplate: text('titleTemplate').notNull(),
+    bodyTemplate: text('bodyTemplate').notNull().default(''),
+    // Minimum seconds between two deliveries of THIS rule (any severity) —
+    // checked against notification_deliveries. 0 = no cooldown.
+    cooldownSec: integer('cooldownSec').notNull().default(300),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  }
+);
+
+// Notification DELIVERY audit log — one row per (rule, channel) delivery
+// attempt. Powers the UI's "last delivery" status, the rule cooldown check,
+// and debugging of failed senders. Pruned by age like other logs.
+export const notificationDeliveries = pgTable(
+  'notification_deliveries',
+  {
+    id: text('id').primaryKey(),
+    // NULL for manual "Send test" deliveries (no rule involved).
+    ruleId: text('ruleId'),
+    channelId: text('channelId').notNull(),
+    // The notification row that triggered this delivery (null for test sends).
+    notificationId: text('notificationId'),
+    // sent | failed
+    status: text('status').notNull(),
+    // Human-readable failure reason (plugin error / transport error), null on success.
+    error: text('error'),
+    sentAt: text('sentAt').notNull(),
+  },
+  (table) => {
+    return {
+      idxNotificationDeliveriesRule: index('idx_notification_deliveries_rule').on(table.ruleId, table.sentAt),
+      idxNotificationDeliveriesChannel: index('idx_notification_deliveries_channel').on(table.channelId, table.sentAt),
+      // Delivery-log prune time axis (DELETE WHERE sentAt < cutoff); the composites can't serve it.
+      idxNotificationDeliveriesSentAt: index('idx_notification_deliveries_sent_at').on(table.sentAt),
+    };
+  }
+);
+
 // Per-user UI preferences (navigation order + hidden pages). One row per user;
 // missing row = defaults. Values are ADDITIVE over the webapp's NAV_ITEMS —
 // only paths that exist in the client are honored, so adding/removing a page
@@ -2277,13 +3350,13 @@ export const documentedNetworks = pgTable(
   'documented_networks',
   {
     id: text('id').primaryKey(),
-    // Primary label / identity of the network ("VLAN 30", "10.40.0.0/16",
+    // Primary label / identity of the network ("VLAN 30", "198.51.100.0/16",
     // "Mgmt LAN"). UNIQUE (case-insensitive uniqueness enforced at the API
     // layer) — makes import matching deterministic and prevents duplicate rows
     // (the merge endpoint still handles subnet-overlap duplicates that carry
     // different names).
     name: text('name').notNull(),
-    // JSON string array of validated CIDR blocks ("10.40.0.0/16", "fd00::/64").
+    // JSON string array of validated CIDR blocks ("198.51.100.0/16", "fd00::/64").
     // May be empty — a name-only row (e.g. "VLAN 30" before the subnet is
     // known) mirrors the live inventory's VLAN-only/SSID groups.
     subnets: text('subnets').notNull().default('[]'),
@@ -2345,12 +3418,59 @@ export const repoFiles = pgTable(
     // NULL = legacy row on the api-local volume (FILE_REPO_PATH) — read path falls
     // back to local storage. Set for every new upload when a provider is online.
     providerId: text('providerId'),
+    // Retention policy governing this file's lifetime (repo_retention_policies.id).
+    // NULL = NO policy → the file is kept FOREVER (the retention worker only ever
+    // touches rows that carry a policy id — see workers/fileRepoRetention.ts).
+    retentionPolicyId: text('retentionPolicyId'),
+    // Flat feature tags (e.g. 'log-rules', 'threat-intel') — pure metadata for
+    // grouping/filtering in the Files page and by plugins. NEVER part of
+    // storagePath or blob keys, so it stays portable across filesystem/S3/cloud
+    // file-repo backends (no folder structure).
+    tags: text('tags').array().notNull().default([]),
   },
   (table) => {
     return {
       uqRepoFilesSha256: uniqueIndex('uq_repo_files_sha256').on(table.sha256),
       idxRepoFilesCategory: index('idx_repo_files_category').on(table.category),
       idxRepoFilesProvider: index('idx_repo_files_provider').on(table.providerId),
+      idxRepoFilesRetentionPolicy: index('idx_repo_files_retention_policy').on(table.retentionPolicyId),
+      idxRepoFilesTags: index('idx_repo_files_tags').using('gin', table.tags),
+    };
+  }
+);
+
+// Retention lifecycle templates for repo files (see src/fileRepoRetention.ts).
+// A policy controls how long its ASSIGNED files are kept — two optional
+// dimensions, both enforced by the hourly retention worker:
+//   - maxAgeDays          → delete files older than this many days
+//   - keepLatestPerDevice → per device key (name before "__", else name minus
+//                           extension), keep only the newest N matching files
+// A file with NO assigned policy is kept forever — policies never match
+// implicitly, they are ASSIGNED (explicitly in the UI or automatically at
+// plugin-upload time via the default-policy setting). `category`/`namePattern`
+// describe WHICH files a policy is meant for: they gate the automatic default
+// assignment and the bulk "apply to matching files" backfill — never the sweep.
+export const repoRetentionPolicies = pgTable(
+  'repo_retention_policies',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description'),
+    // Exact category slug this policy applies to (null = any category).
+    category: text('category'),
+    // JS regex source matched against the file NAME (null = any name).
+    namePattern: text('namePattern'),
+    // Delete files older than this many days (null/0 = no age limit).
+    maxAgeDays: integer('maxAgeDays'),
+    // Per device key, keep only the newest N matching files (null/0 = no count limit).
+    keepLatestPerDevice: integer('keepLatestPerDevice'),
+    enabled: boolean('enabled').notNull().default(true),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      uqRepoRetentionPoliciesName: uniqueIndex('uq_repo_retention_policies_name').on(table.name),
     };
   }
 );
@@ -2445,6 +3565,18 @@ export const replicationTargets = pgTable(
     // section during sync — stack-dependent values that must stay per-instance
     // (instanceName, updateFeedUrl, …). Defaults are applied at creation time.
     excludeKeys: text('excludeKeys').notNull().default('[]'),
+    // JSON string array of backup sections to sync; NULL/empty = all portable
+    // sections. Lets a target carry only what it needs — e.g. a RADIUS failover
+    // slave uses ["radius"] (+ the secrets envelope when includeSecrets is on).
+    sections: text('sections'),
+    // Ship the passphrase-encrypted `secrets` section too (NAS shared secrets,
+    // device credentials, …). Push direction only — wrapping needs a passphrase
+    // that lives on THIS instance's target row. Requires secretsPassphrase.
+    includeSecrets: boolean('includeSecrets').notNull().default(false),
+    // Passphrase for the secrets envelope (plaintext in DB like `token` — peer
+    // trust already implies admin; never returned by list responses). Used to
+    // wrap on push and passed to the peer's /replication/inbound for unwrapping.
+    secretsPassphrase: text('secretsPassphrase'),
     lastSyncAt: text('lastSyncAt'),
     // 'ok' | 'error' — plus the human-readable failure in `lastError`.
     lastSyncStatus: text('lastSyncStatus'),
@@ -2467,16 +3599,23 @@ export const replicationTargets = pgTable(
 
 // ── CVE vulnerability tracking (Security page) ───────────────────────────────
 // One row per installed package as reported by a plugin's `installedPackages`
-// metric — the fleet-wide inventory the CVE worker matches advisories against.
-// Same upsert-per-poll + delete-on-absent lifecycle as containers: an uninstalled
-// package must vanish on the next poll, not linger until the 24h sweep. PK is
-// (device, plugin, name) so two plugins watching one device keep separate rows;
-// a device without package data contributes no rows. Swept like other inventory.
+// metric — the fleet-wide BOM (bill of materials) the CVE worker matches
+// advisories against. Same upsert-per-poll + delete-on-absent lifecycle as
+// containers: an uninstalled package must vanish on the next poll, not linger
+// until the 24h sweep. PK is (device, plugin, component, componentName, name)
+// so two plugins watching one device keep separate rows AND the same package
+// can exist at different versions in the host and in each container; a device
+// without package data contributes no rows. Swept like other inventory.
 export const devicePackages = pgTable(
   'device_packages',
   {
     deviceId: text('deviceId').notNull(),
     pluginId: text('pluginId').notNull(),
+    // BOM component type: 'host' (the OS the plugin monitors directly) or
+    // 'container' (software inside a container, probed via exec). Part of the PK.
+    component: text('component').notNull().default('host'),
+    // Component identity for non-host rows (the container name); '' for host rows.
+    componentName: text('componentName').notNull().default(''),
     // Package name as reported (e.g. "openssl", "nginx", "node").
     name: text('name').notNull(),
     // Installed version string, verbatim ("1.1.1n-0ubuntu3.9", "2.4.5-r0", …).
@@ -2495,9 +3634,11 @@ export const devicePackages = pgTable(
     return {
       pkDevicePackages: primaryKey({
         name: 'device_packages_pkey',
-        columns: [table.deviceId, table.pluginId, table.name],
+        columns: [table.deviceId, table.pluginId, table.component, table.componentName, table.name],
       }),
       idxDevicePackagesDevice: index('idx_device_packages_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDevicePackagesCollectedAt: index('idx_device_packages_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2549,17 +3690,22 @@ export const cveAdvisories = pgTable(
   }
 );
 
-// One row per (device × vulnerable package) match — the join of device_packages
-// with cve_advisories computed by the CVE worker on every fetch cycle. This is
-// what the Security page renders: which devices are exposed to which CVEs, at
-// what severity. Recomputed WHOLESALE each beat (delete-all + re-insert per
-// device set) — the table is a pure derived view and must never drift from its
-// inputs. Swept like other inventory so offline devices drop out of the views.
+// One row per (component × vulnerable package) match — the join of
+// device_packages with cve_advisories computed by the CVE worker on every fetch
+// cycle. This is what the Security page renders: which devices/containers are
+// exposed to which CVEs, at what severity. Recomputed WHOLESALE each beat
+// (delete-all + re-insert per device set) — the table is a pure derived view and
+// must never drift from its inputs. Swept like other inventory so offline
+// devices drop out of the views.
 export const deviceCves = pgTable(
   'device_cves',
   {
     deviceId: text('deviceId').notNull(),
     pluginId: text('pluginId').notNull(),
+    // Denormalized from device_packages — which component carries the match
+    // ('host' or a specific container), so the UI can say "nginx in mailcow".
+    component: text('component').notNull().default('host'),
+    componentName: text('componentName').notNull().default(''),
     ecosystem: text('ecosystem').notNull(),
     packageName: text('packageName').notNull(),
     cveId: text('cveId').notNull(),
@@ -2577,9 +3723,11 @@ export const deviceCves = pgTable(
     return {
       pkDeviceCves: primaryKey({
         name: 'device_cves_pkey',
-        columns: [table.deviceId, table.pluginId, table.ecosystem, table.packageName, table.cveId],
+        columns: [table.deviceId, table.pluginId, table.component, table.componentName, table.ecosystem, table.packageName, table.cveId],
       }),
       idxDeviceCvesDevice: index('idx_device_cves_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceCvesCollectedAt: index('idx_device_cves_collected_at').on(table.collectedAt),
     };
   }
 );
@@ -2663,6 +3811,214 @@ export const automationState = pgTable(
         name: 'automation_state_pkey',
         columns: [table.automationId, table.triggerId, table.stateKey],
       }),
+    };
+  }
+);
+
+// ── WLAN SSID surface (phase 0) ───────────────────────────────────────────────
+// Canonical WLAN configuration imported from LANCOM WLC controllers, shown
+// read-only in the UI. wlan_imports keeps the full canonical snapshot of every
+// import — that snapshot is the drift baseline; wlan_drift_events is the
+// append-only per-field diff log. Plain text ids, no FKs (house style — see
+// diagnosticRuns).
+
+export const wlanSsids = pgTable(
+  'wlan_ssids',
+  {
+    id: text('id').primaryKey(),
+    // Device the WLAN config was imported from — plain text, no FK.
+    deviceId: text('deviceId').notNull(),
+    // Vendor-stable id: wlan:lancom-lcos:logical-network:<name>.
+    vendorSsidId: text('vendorSsidId').notNull(),
+    name: text('name').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    hidden: text('hidden'),
+    bands: jsonb('bands').$type<string[]>(),
+    vlanMode: text('vlanMode'),
+    vlanId: integer('vlanId'),
+    tunnelMode: text('tunnelMode'),
+    security: text('security'),
+    wpaVersions: jsonb('wpaVersions').$type<string[]>(),
+    // RADIUS profile name; NULL = none.
+    radiusProfile: text('radiusProfile'),
+    clientIsolation: boolean('clientIsolation'),
+    maxClients: integer('maxClients'),
+    // RSSI thresholds; NULL = not configured.
+    minRssi: integer('minRssi'),
+    disassocRssi: integer('disassocRssi'),
+    timeframe: text('timeframe'),
+    // Name as it appears in the vendor config (pre-normalization).
+    rawName: text('rawName'),
+    // Unmapped vendor columns; passphrase-like values are stripped before
+    // storage and never land here.
+    vendorExt: jsonb('vendorExt').$type<Record<string, string>>(),
+    // Epoch ms — when an import last wrote this row.
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+    // Epoch ms — last change to this row.
+    updatedAt: bigint('updatedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      // Per-device WLAN views.
+      idxWlanSsidsDevice: index('idx_wlan_ssids_device').on(table.deviceId),
+      // One row per (device, vendor SSID).
+      uqWlanSsidsDeviceVendorSsid: uniqueIndex('uq_wlan_ssids_device_vendor_ssid').on(
+        table.deviceId,
+        table.vendorSsidId,
+      ),
+    };
+  }
+);
+
+// SSID→secret credential binding (plan 2026-12-18-wifi-mobileconfig, Task 4):
+// which secrets-provider secret backs each SSID. The secret itself lives ONLY
+// in the plugin secrets system (POST /secrets) — this table stores the binding
+// and nothing decryptable. Mirrors radius_nas_clients.secretId: validated at
+// write time (404 if the referenced secret does not exist), decrypted only at
+// use time. ssidKey references wlanSsids.rawName (the broadcast SSID,
+// case-sensitive). Plain text ids, no FKs (house style).
+export const wlanSsidCredentials = pgTable(
+  'wlan_ssid_credentials',
+  {
+    id: text('id').primaryKey(),
+    // The SSID rawName this binding applies to (wlanSsids.rawName).
+    ssidKey: text('ssidKey').notNull(),
+    // Reference to secrets.id (validated at write time; decrypted only at use).
+    secretId: text('secretId').notNull(),
+    // 'psk' | 'peap' — resolved to a secret type at assembly time (Task 5).
+    credentialType: text('credentialType').notNull(),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // One binding per SSID — the PUT upsert's conflict target.
+      uqWlanSsidCredentialsSsid: uniqueIndex('uq_wlan_ssid_credentials_ssid').on(table.ssidKey),
+    };
+  }
+);
+
+export const wlanRadioProfiles = pgTable(
+  'wlan_radio_profiles',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    name: text('name').notNull(),
+    country: text('country'),
+    channelProfile: text('channelProfile'),
+    mgmtVlanId: integer('mgmtVlanId'),
+    clientSteering: text('clientSteering'),
+    txPower: text('txPower'),
+    bandsEnabled: jsonb('bandsEnabled').$type<string[]>(),
+    rawName: text('rawName'),
+    vendorExt: jsonb('vendorExt').$type<Record<string, string>>(),
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      idxWlanRadioProfilesDevice: index('idx_wlan_radio_profiles_device').on(table.deviceId),
+      // One row per (device, profile name).
+      uqWlanRadioProfilesDeviceName: uniqueIndex('uq_wlan_radio_profiles_device_name').on(
+        table.deviceId,
+        table.name,
+      ),
+    };
+  }
+);
+
+export const wlanAssignments = pgTable(
+  'wlan_assignments',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    // 'ap' | 'default'.
+    targetType: text('targetType').notNull(),
+    // AP MAC address, or 'default' when targetType is 'default'.
+    targetRef: text('targetRef').notNull(),
+    targetLabel: text('targetLabel'),
+    profileName: text('profileName').notNull(),
+    ssidRefs: jsonb('ssidRefs').$type<string[]>(),
+    radioProfileName: text('radioProfileName'),
+    apActive: boolean('apActive'),
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      idxWlanAssignmentsDevice: index('idx_wlan_assignments_device').on(table.deviceId),
+      // One row per (device, target).
+      uqWlanAssignmentsDeviceTargetTypeRef: uniqueIndex(
+        'uq_wlan_assignments_device_target_type_ref',
+      ).on(table.deviceId, table.targetType, table.targetRef),
+    };
+  }
+);
+
+// wlan_imports.drift stores the WlanDriftDiff shape (added[]/removed[]/
+// changed[] object arrays + total) from ../wlan/types — the drift engine's
+// output, stored as-is. (Task 5 brief ruling; the former count-shaped
+// WlanDriftSummary alias was a mislabel — corrected in the final review.)
+
+export const wlanImports = pgTable(
+  'wlan_imports',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    // Epoch ms — when the import ran.
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+    // Who triggered the import.
+    importedBy: text('importedBy'),
+    // 'ok' | 'failed'.
+    status: text('status').notNull(),
+    counts: jsonb('counts').$type<Record<string, unknown>>(),
+    // Full canonical payload of this import — the drift baseline that
+    // consecutive snapshots are compared against.
+    snapshot: jsonb('snapshot').$type<Record<string, unknown>>(),
+    // Drift vs. the previous snapshot: WlanDriftDiff — added[]/removed[]
+    // (object identities), changed[] (field-level), total. First import
+    // (no baseline) lists everything under added.
+    drift: jsonb('drift').$type<WlanDriftDiff>(),
+    // Error message for status 'failed'; NULL otherwise.
+    error: text('error'),
+  },
+  (table) => {
+    return {
+      // Per-device import history, newest first.
+      idxWlanImportsDeviceImportedAt: index('idx_wlan_imports_device_imported_at').on(
+        table.deviceId,
+        table.importedAt.desc(),
+      ),
+    };
+  }
+);
+
+// Append-only drift log — a row is written once per detected change (added or
+// removed object, or changed field) and never updated.
+export const wlanDriftEvents = pgTable(
+  'wlan_drift_events',
+  {
+    id: text('id').primaryKey(),
+    // Epoch ms — when the drift was detected.
+    tsMs: bigint('tsMs', { mode: 'number' }).notNull(),
+    deviceId: text('deviceId').notNull(),
+    // wlan_imports row the drift was computed against — plain text, no FK.
+    importId: text('importId').notNull(),
+    // 'added' | 'removed' | 'changed'.
+    kind: text('kind').notNull(),
+    // 'ssid' | 'radioProfile' | 'assignment'.
+    objectType: text('objectType').notNull(),
+    objectName: text('objectName').notNull(),
+    // For kind 'changed': the field that differs and its before/after values.
+    field: text('field'),
+    before: text('before'),
+    after: text('after'),
+  },
+  (table) => {
+    return {
+      // Per-device drift timeline, newest first.
+      idxWlanDriftEventsDeviceTsMs: index('idx_wlan_drift_events_device_ts_ms').on(
+        table.deviceId,
+        table.tsMs.desc(),
+      ),
     };
   }
 );

@@ -12,6 +12,7 @@ import { VirtualSwitch } from '../components/VirtualSwitch';
 import { EnclosureTray } from '../components/EnclosureTray';
 import { api, CatalogEntry, DeviceStateResponse, StateItem, StateSection } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * DeviceConfig — the per-device "Config" page. Renders the DYNAMIC device-state
@@ -109,7 +110,7 @@ export default function DeviceConfig() {
             <select
               value={activePluginId ?? ''}
               onChange={(e) => setSelectedPluginId(e.target.value)}
-              className="rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+              className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
             >
               {configAssignments.map((a) => (
                 <option key={a.pluginId} value={a.pluginId}>
@@ -123,7 +124,7 @@ export default function DeviceConfig() {
               type="button"
               onClick={() => stateQuery.refetch()}
               disabled={stateQuery.isFetching}
-              className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-40"
+              className={btnSecondaryCls}
             >
               <RefreshCw className={clsx('h-4 w-4', stateQuery.isFetching && 'animate-spin')} /> Refresh
             </button>
@@ -140,7 +141,7 @@ export default function DeviceConfig() {
           No assigned plugin supports live device configuration for this device.
         </div>
       ) : stateQuery.isError ? (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`text-danger-fg ${bannerDangerCls}`}>
           {(stateQuery.error as Error).message}
         </div>
       ) : !state ? (
@@ -263,7 +264,7 @@ function TableSection({
 
   return (
     <table className="w-full text-left text-sm">
-      <thead className="border-b border-border bg-card text-[11px] uppercase tracking-wide text-muted-foreground">
+      <thead className="border-b border-border bg-card text-xs uppercase tracking-wide text-muted-foreground">
         <tr>
           <th className="px-4 py-2">Name</th>
           {columns.map((c) => (
@@ -539,11 +540,11 @@ function formatField(value: string | number | null | unknown[] | undefined): Rea
       return (
         <span className="flex flex-wrap gap-1">
           {macs.slice(0, 6).map((m) => (
-            <span key={m} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-secondary" title={m}>
+            <span key={m} className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary" title={m}>
               {m}
             </span>
           ))}
-          {macs.length > 6 && <span className="text-[10px] text-faint">+{macs.length - 6}</span>}
+          {macs.length > 6 && <span className="text-xs text-faint">+{macs.length - 6}</span>}
         </span>
       );
     }

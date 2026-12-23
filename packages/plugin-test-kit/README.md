@@ -82,7 +82,7 @@ below is available by name in any `test/config.mjs`.
 enough of that appliance's REST/session API to make a `/monitoring` poll report
 health `ok`. Configs force plain HTTP via an explicit `http://…` address or a
 `transport:'http'` setting so no in-process TLS/cert generation is needed):
-- `startOpnsenseMock()` — Basic auth; health from `GET /api/core/system/status`.
+- `startOpnsenseMock()` — Basic auth; health from `GET /api/core/system/status`; also emulates the Diagnostics → Ping job API (`set/` → `start/<uuid>` → `search_jobs/` → `stop` → `remove`, trailing slash optional) so the T9a device-originated ping contract can pass — a started job reports a completed run (send=received, 0% loss).
 - `startMailcowMock()` — `X-API-Key`; decisive `GET /api/v1/get/status/version`.
 - `startZabbixMock()` — JSON-RPC over POST `/zabbix/api_jsonrpc.php` (answers by method).
 - `startFboxMock()` — classic-UI session flow (`/login_sid.lua` → SID cookie) + `/systeminfo64.json`.

@@ -5,6 +5,7 @@ import { DataTable } from '../components/DataTable';
 import { Layout } from '../components/Layout';
 import { can, getUsername } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** Secret types that can authenticate an interactive SSH/SFTP session. */
 const SESSION_CAPABLE_TYPES = new Set(['usernamePassword', 'sshKeyPair']);
@@ -303,32 +304,24 @@ export default function Secrets() {
     const msg = `Re-generate the key material for ${targets.length} secret${targets.length === 1 ? '' : 's'}?\nThe secrets keep their IDs (assignments stay valid), but devices still holding the OLD keys will stop authenticating.` +
       (skipped > 0 ? `\n\n(${skipped} non-generatable selection${skipped === 1 ? '' : 's'} skipped.)` : '');
     if (!confirm(msg)) return;
-    const errors: string[] = [];
-    for (const s of targets) {
-      try {
-        await api.regenerateSecret(s.id);
-      } catch (err) {
-        errors.push(`${s.label ?? s.id}: ${(err as Error).message}`);
-      }
-    }
+    const out = await api.bulkRegenerateSecrets(targets.map((s) => s.id));
     await loadSecrets();
-    if (errors.length > 0) alert(`Regenerated ${targets.length - errors.length} of ${targets.length}.\n${errors.join('\n')}`);
+    if (out.errors.length > 0) {
+      const labelOf = new Map(selected.map((s) => [s.id, s.label ?? s.id]));
+      alert(`Regenerated ${out.regenerated.length} of ${targets.length}.\n${out.errors.map((e) => `${labelOf.get(e.id) ?? e.id}: ${e.error}`).join('\n')}`);
+    }
   }
 
   /** Bulk: delete every selected secret. No FK cascade — devices still bound to
    *  a deleted secret will fail authentication on their next poll, so the
    *  confirm warns to unbind/reassign first. */
   async function handleBulkDelete(selected: Secret[]) {
-    const errors: string[] = [];
-    for (const s of selected) {
-      try {
-        await api.deleteSecret(s.id);
-      } catch (err) {
-        errors.push(`${s.label ?? s.id}: ${(err as Error).message}`);
-      }
-    }
+    const out = await api.bulkDeleteSecrets(selected.map((s) => s.id));
     await loadSecrets();
-    if (errors.length > 0) alert(`Deleted ${selected.length - errors.length} of ${selected.length}.\n${errors.join('\n')}`);
+    if (out.errors.length > 0) {
+      const labelOf = new Map(selected.map((s) => [s.id, s.label ?? s.id]));
+      alert(`Deleted ${out.deleted.length} of ${selected.length}.\n${out.errors.map((e) => `${labelOf.get(e.id) ?? e.id}: ${e.error}`).join('\n')}`);
+    }
   }
 
   async function copyText(text: string): Promise<boolean> {
@@ -350,7 +343,7 @@ export default function Secrets() {
           <button
             type="button"
             onClick={() => (showForm ? closeForm() : openCreateForm())}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             {showForm ? 'Cancel' : 'Add Secret'}
@@ -377,13 +370,13 @@ export default function Secrets() {
                   value={providers.some((p) => p.id === editing?.providerId) ? (activeProvider?.name ?? '') : 'Unknown provider'}
                   disabled
                   title="The provider that created the secret cannot be changed"
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-muted-foreground"
+                  className="w-full rounded-md border border-strong bg-transparent px-3 py-2 text-sm text-muted-foreground"
                 />
               ) : (
                 <select
                   value={providerId}
                   onChange={(e) => handleProviderChange(e.target.value)}
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 >
                   {providers.map((p) => (
                     <option key={p.id} value={p.id} disabled={!p.online}>
@@ -401,13 +394,13 @@ export default function Secrets() {
                   value={formType?.label ?? editing?.type ?? ''}
                   disabled
                   title="The secret type cannot be changed — create a new secret instead"
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-muted-foreground"
+                  className="w-full rounded-md border border-strong bg-transparent px-3 py-2 text-sm text-muted-foreground"
                 />
               ) : (
                 <select
                   value={type}
                   onChange={(e) => handleTypeChange(e.target.value)}
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 >
                   {(activeProvider?.secretTypes ?? []).map((t) => (
                     <option key={t.type} value={t.type}>
@@ -423,14 +416,14 @@ export default function Secrets() {
                 type="text"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                 placeholder="e.g. OPNsense Core"
                 required
               />
             </div>
 
             {mode === 'edit' && !formType && (
-              <p className="col-span-full rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+              <p className={`col-span-full text-warning-fg ${bannerWarningCls}`}>
                 The owning provider is not reachable right now, so the field values can't be loaded. Label and
                 expiration can still be edited; try again once the provider is back online.
               </p>
@@ -444,7 +437,7 @@ export default function Secrets() {
                   <select
                     value={fields[f.name] ?? ''}
                     onChange={(e) => handleFieldChange(f.name, e.target.value)}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong px-3 py-2 text-sm"
                   >
                     <option value="">Select...</option>
                     {(f.options ?? []).map((opt) => (
@@ -462,7 +455,7 @@ export default function Secrets() {
                     spellCheck={false}
                     value={fields[f.name] ?? ''}
                     onChange={(e) => handleFieldChange(f.name, e.target.value)}
-                    className="w-full rounded-md border border-border px-3 py-2 font-mono text-xs"
+                    className="w-full rounded-md border border-strong px-3 py-2 font-mono text-xs"
                     required={f.required}
                   />
                 ) : (
@@ -483,7 +476,7 @@ export default function Secrets() {
                 type="datetime-local"
                 value={expiresAt}
                 onChange={(e) => setExpiresAt(e.target.value)}
-                className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm"
               />
             </div>
 
@@ -524,7 +517,7 @@ export default function Secrets() {
                   type="submit"
                   disabled={savingEdit}
                   title="Saves in place — the secret keeps its ID, so bound assignments keep working"
-                  className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   <Save className="h-4 w-4" />
                   {savingEdit ? 'Saving…' : 'Save Changes'}
@@ -534,7 +527,7 @@ export default function Secrets() {
                   <button
                     type="submit"
                     title="Enter the key material yourself instead of generating it"
-                    className="flex items-center gap-1.5 rounded-md border border-border bg-card px-4 py-2 text-sm font-medium text-secondary hover:bg-background"
+                    className={btnSecondaryCls}
                   >
                     <Save className="h-4 w-4" />
                     Save Manually
@@ -544,7 +537,7 @@ export default function Secrets() {
                     onClick={handleGenerate}
                     disabled={generating || !label.trim()}
                     title="The provider creates the key material for you — no manual entry needed. Context fields (e.g. username) are kept."
-                    className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     <Wand2 className="h-4 w-4" />
                     {generating ? 'Generating…' : 'Generate Key Material'}
@@ -553,7 +546,7 @@ export default function Secrets() {
               ) : (
                 <button
                   type="submit"
-                  className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover"
+                  className={btnPrimaryCls}
                 >
                   <Save className="h-4 w-4" />
                   Save Secret
@@ -565,7 +558,7 @@ export default function Secrets() {
       )}
 
       {generatedInfo && (
-        <div className="mb-4 rounded-md border border-success-border bg-success p-3">
+        <div className={`mb-4 ${bannerSuccessCls}`}>
           <div className="flex items-start justify-between gap-3">
             <p className="text-sm font-medium text-success-fg">
               Secret “{generatedInfo.label}” created — the provider generated this public material. Copy it to the device
@@ -590,7 +583,7 @@ export default function Secrets() {
       )}
 
       {loading && <div className="text-center text-muted-foreground">Loading secrets...</div>}
-      {error && <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>}
+      {error && <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{error}</div>}
       
       {!loading && !error && (
         <DataTable
@@ -608,12 +601,12 @@ export default function Secrets() {
                 s.interactiveLoginAllowed || s.fileAccessAllowed ? (
                   <div className="flex flex-wrap items-center gap-1">
                     {s.interactiveLoginAllowed && (
-                      <span title="May be used for interactive SSH console logins" className="rounded-full bg-accent-sky px-2 py-0.5 text-[10px] font-semibold text-accent-sky-fg">
+                      <span title="May be used for interactive SSH console logins" className="rounded-full bg-accent-sky px-2 py-0.5 text-xs font-semibold text-accent-sky-fg">
                         SSH console
                       </span>
                     )}
                     {s.fileAccessAllowed && (
-                      <span title="May be used for SFTP file-access sessions" className="rounded-full bg-success px-2 py-0.5 text-[10px] font-semibold text-success-fg">
+                      <span title="May be used for SFTP file-access sessions" className="rounded-full bg-success px-2 py-0.5 text-xs font-semibold text-success-fg">
                         File access
                       </span>
                     )}
@@ -644,7 +637,7 @@ export default function Secrets() {
                         aria-label={`Edit secret ${s.label ?? s.id}`}
                         title="Edit secret fields"
                         onClick={() => openEdit(s)}
-                        className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                        className={btnIconCls}
                       >
                         <Pencil className="h-4 w-4" />
                       </button>
@@ -654,7 +647,7 @@ export default function Secrets() {
                         aria-label={`Regenerate key material for ${s.label ?? s.id}`}
                         title="Re-generate key material (same ID — bound assignments keep working)"
                         onClick={() => handleRegenerate(s)}
-                        className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                        className={btnIconCls}
                       >
                         <RefreshCw className="h-4 w-4" />
                       </button>

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ChevronDown, ChevronUp, Wifi as WifiIcon } from 'lucide-react';
+import { ChevronDown, ChevronUp, Radar, Wifi as WifiIcon } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { PageTabs } from '../components/PageTabs';
+import WifiManagedWlan from '../components/WifiManagedWlan';
 import { api, WifiBandView, WifiNeighborRef, WifiSsidGroup } from '../api/client';
 
 /** Color scale for airtime utilization (green → amber → red). */
@@ -105,7 +107,7 @@ function BandPanel({
         {[0, 50, 100].map((v) => (
           <div key={v} className="absolute left-0 right-0" style={{ bottom: 20 + (v / 100) * 76 }}>
             <div className="h-px bg-muted" />
-            <span className="absolute -top-1.5 left-0 text-[9px] font-mono text-faint">{v}%</span>
+            <span className="absolute -top-1.5 left-0 text-xs font-mono text-faint">{v}%</span>
           </div>
         ))}
         {/* One bar per channel — height ∝ airtime utilization (worst case across devices). */}
@@ -137,13 +139,13 @@ function BandPanel({
         {/* Noise floor line (annotation — dBm is not on the % axis). */}
         {view.noiseFloorDbm !== null && view.noiseFloorDbm !== undefined && !empty && (
           <div className="absolute left-0 right-0 border-t border-dashed border-status-warn/70" style={{ bottom: 21 }}>
-            <span className="absolute -top-3.5 right-0 text-[9px] font-mono text-warning-fg">noise {Math.round(view.noiseFloorDbm)} dBm</span>
+            <span className="absolute -top-3.5 right-0 text-xs font-mono text-warning-fg">noise {Math.round(view.noiseFloorDbm)} dBm</span>
           </div>
         )}
         {/* Channel axis + ticks */}
         <div className="absolute bottom-0 left-0 right-0 h-px bg-muted" />
         {ticks.map((ch) => (
-          <div key={ch} className="absolute -bottom-4 -translate-x-1/2 text-[9px] font-mono text-faint" style={{ left: leftPct(ch) }}>
+          <div key={ch} className="absolute -bottom-4 -translate-x-1/2 text-xs font-mono text-faint" style={{ left: leftPct(ch) }}>
             {ch}
           </div>
         ))}
@@ -179,18 +181,18 @@ function NeighborList({ neighbors }: { neighbors: WifiNeighborRef[] }) {
                 <span className={clsx('w-40 truncate text-xs', n.ssid ? 'font-medium text-secondary' : 'italic text-faint')}>
                   {n.ssid || `hidden (${n.bssid.slice(-5)})`}
                 </span>
-                <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-secondary">
+                <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
                   {n.band || '—'}G · ch {n.channel ?? '?'}
                 </span>
-                <span className="w-12 shrink-0 text-right font-mono text-[10px] text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[10px] text-faint">{n.deviceName ?? n.managementAddress ?? ''}</span>
+                <span className="w-12 shrink-0 text-right font-mono text-xs text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-xs text-faint">{n.deviceName ?? n.managementAddress ?? ''}</span>
               </li>
             );
           })}
         </ul>
       )}
       {neighbors.length > MAX_SHOWN && (
-        <p className="mt-2 text-center text-[10px] text-faint">+{neighbors.length - MAX_SHOWN} more (weakest signals hidden)</p>
+        <p className="mt-2 text-center text-xs text-faint">+{neighbors.length - MAX_SHOWN} more (weakest signals hidden)</p>
       )}
     </div>
   );
@@ -204,6 +206,26 @@ export default function Wifi() {
     queryFn: () => api.wifi(),
     refetchInterval: 30_000,
   });
+
+  // --- Tabs ------------------------------------------------------------------
+  // Scanner (radio-level view) vs Managed WLAN (canonical controller mirror).
+  // The managed tab is per-device: the page owns the device selection so the
+  // tab badge can track the SSID count; the wlan queries themselves live in
+  // WifiManagedWlan (identical cache keys → deduplicated fetches).
+  const [tab, setTab] = useState<'scanner' | 'managed'>('scanner');
+  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: () => api.devices() });
+  const [managedDeviceId, setManagedDeviceId] = useState('');
+  const managedOverview = useQuery({
+    queryKey: ['wlan-overview', managedDeviceId],
+    queryFn: () => api.wlanOverview({ deviceId: managedDeviceId }),
+    enabled: !!managedDeviceId,
+  });
+
+  // Default the managed tab to the first registered device once the list lands.
+  useEffect(() => {
+    const first = devicesQuery.data?.[0];
+    if (!managedDeviceId && first) setManagedDeviceId(first.id);
+  }, [managedDeviceId, devicesQuery.data]);
 
   // Shared hover state: table rows and spectrum bars both set it; the non-matching
   // SSIDs dim in the diagram while something is hovered.
@@ -299,7 +321,7 @@ export default function Wifi() {
         <div className="flex flex-wrap gap-1">
           {row.channels.length === 0 && <span className="text-faint">—</span>}
           {row.channels.map((c, i) => (
-            <span key={i} className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-secondary">
+            <span key={i} className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
               ch {c.channel ?? '?'} · {c.band || '—'}G
             </span>
           ))}
@@ -377,9 +399,25 @@ export default function Wifi() {
 
   return (
     <Layout title="WiFi">
+      <PageTabs
+        tabs={[
+          { id: 'scanner' as const, label: 'Scanner', icon: <Radar size={14} /> },
+          {
+            id: 'managed' as const,
+            label: 'Managed WLAN',
+            icon: <WifiIcon size={14} />,
+            count: managedOverview.data?.ssids.length ?? null,
+            loading: managedOverview.isLoading,
+          },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
       {/* Full-height column: table / spectrum split by a horizontal splitter —
           collapsing the spectrum gives its space back to the table instead of
           leaving it empty below. */}
+      {tab === 'scanner' && (
       <div className="flex h-full min-h-0 flex-col">
         {wifiQuery.isLoading && <p className="shrink-0 text-sm text-muted-foreground">Loading WiFi networks...</p>}
         {wifiQuery.isError && (
@@ -471,7 +509,7 @@ export default function Wifi() {
                     onClick={() => setBandsOpen((o) => !o)}
                     title={bandsOpen ? 'Collapse the band diagrams' : 'Show the band diagrams'}
                     aria-label={bandsOpen ? 'Collapse the band diagrams' : 'Show the band diagrams'}
-                    className={clsx('rounded px-1.5 py-0.5 text-[11px] font-medium', bandsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
+                    className={clsx('rounded px-1.5 py-0.5 text-xs font-medium', bandsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
                   >
                     {bandsOpen ? '▸ Diagrams' : '◂ Diagrams'}
                   </button>
@@ -480,7 +518,7 @@ export default function Wifi() {
                     onClick={() => setNeighborsOpen((o) => !o)}
                     title={neighborsOpen ? 'Collapse the neighbor list' : 'Show the neighbor list'}
                     aria-label={neighborsOpen ? 'Collapse the neighbor list' : 'Show the neighbor list'}
-                    className={clsx('rounded px-1.5 py-0.5 text-[11px] font-medium', neighborsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
+                    className={clsx('rounded px-1.5 py-0.5 text-xs font-medium', neighborsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
                   >
                     {neighborsOpen ? 'Neighbors ▸' : '◂ Neighbors'}
                   </button>
@@ -526,6 +564,15 @@ export default function Wifi() {
           </div>
         </div>
       </div>
+      )}
+
+      {tab === 'managed' && (
+        <WifiManagedWlan
+          deviceId={managedDeviceId}
+          devices={devicesQuery.data ?? []}
+          onDeviceChange={setManagedDeviceId}
+        />
+      )}
     </Layout>
   );
 }

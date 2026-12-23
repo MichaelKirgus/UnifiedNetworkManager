@@ -103,6 +103,14 @@ describe('validateAutomationDraft', () => {
     expect(good).toEqual([]);
   });
 
+  it('accepts metric trigger applicationId (app-scoped metric)', () => {
+    // Typed literal: fails to compile until MetricTrigger gains applicationId.
+    const withApp: MetricTrigger = { id: 't1', type: 'metric', metricKey: 'cpu.load', mode: 'compare', comparator: '>', value: 80, applicationId: 'app-1' };
+    const errors = validateAutomationDraft({ ...validDraft, triggers: [withApp] });
+    // The validator must pass the new field through (no rejection).
+    expect(errors).toEqual([]);
+  });
+
   it('validates log and deviceStatus triggers', () => {
     const badLog = validateAutomationDraft({
       ...validDraft,
@@ -122,6 +130,20 @@ describe('validateAutomationDraft', () => {
       triggers: [{ id: 't1', type: 'deviceStatus', toStatuses: ['offline'] } as never],
     });
     expect(good).toEqual([]);
+  });
+
+  it('accepts log trigger source "app" and names the full source set in rejections', () => {
+    const good = validateAutomationDraft({
+      ...validDraft,
+      triggers: [{ id: 't1', type: 'log', source: 'app', pattern: 'failed' } as never],
+    });
+    expect(good).toEqual([]);
+
+    const bad = validateAutomationDraft({
+      ...validDraft,
+      triggers: [{ id: 't1', type: 'log', source: 'bogus', pattern: 'failed' } as never],
+    });
+    expect(bad.some((e) => e.includes('source must be "plugin", "firewall", "security" or "app"'))).toBe(true);
   });
 
   it('validates action blocks per type', () => {
@@ -389,10 +411,11 @@ describe('evaluateMetricCondition', () => {
 // ── Scope matching ───────────────────────────────────────────────────────────
 
 describe('scopeMatchesDevice', () => {
-  const dev = (over: Partial<{ id: string; siteId: string | null; tags: string[] | null }> = {}) => ({
+  const dev = (over: Partial<{ id: string; siteId: string | null; tags: string[] | null; groupId: string | null }> = {}) => ({
     id: over.id ?? 'd1',
     siteId: over.siteId !== undefined ? over.siteId : 's1',
     tags: over.tags !== undefined ? over.tags : ['edge'],
+    groupId: over.groupId !== undefined ? over.groupId : null,
   });
 
   it('empty or absent scope matches everything', () => {
@@ -418,6 +441,29 @@ describe('scopeMatchesDevice', () => {
     expect(scopeMatchesDevice({ siteIds: ['s1'], tags: ['edge'] }, bare)).toBe(false);
     expect(scopeMatchesDevice({ deviceIds: ['d2'] }, bare)).toBe(true);
   });
+
+  it('matches by device group membership (OR semantics)', () => {
+    const member = dev({ id: 'd3', groupId: 'g1' });
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, member)).toBe(true);
+    expect(scopeMatchesDevice({ groupIds: ['g2'] }, member)).toBe(false);
+    // group matches even when site/tag/id do not
+    expect(scopeMatchesDevice({ siteIds: ['other'], tags: ['core'], groupIds: ['g1'] }, member)).toBe(true);
+    // union with other dimensions still works
+    expect(scopeMatchesDevice({ siteIds: ['s1'], groupIds: ['g1'] }, member)).toBe(true);
+  });
+
+  it('does not match when device has no group and scope lists one', () => {
+    const noGroup = dev({ id: 'd4', groupId: null });
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, noGroup)).toBe(false);
+  });
+
+  it('groupIds-only scope is not treated as empty', () => {
+    // empty scope = all; groupIds=[g1] must NOT match a device outside g1
+    const member = dev({ id: 'd5', groupId: 'g1' });
+    const outsider = dev({ id: 'd6', groupId: 'g2' });
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, member)).toBe(true);
+    expect(scopeMatchesDevice({ groupIds: ['g1'] }, outsider)).toBe(false);
+  });
 });
 
 // ── Template rendering ───────────────────────────────────────────────────────
@@ -426,13 +472,13 @@ describe('renderTemplate / templateVarsFor', () => {
   it('substitutes known tokens and leaves unknown ones literal', () => {
     const vars = templateVarsFor('Nightly check', {
       triggerType: 'metric',
-      device: { name: 'GWBN01', address: '192.168.1.1' },
+      device: { name: 'router-01', address: '192.168.1.1' },
       metricKey: 'cpu.load',
       metricValue: 97,
       firedAtIso: '2026-10-18T12:00:00Z',
     });
     const out = renderTemplate('{{device.name}} at {{metric.value}}% ({{automation.name}}, {{trigger.type}}) — {{run.at}} [{{unknown.token}}]', vars);
-    expect(out).toBe('GWBN01 at 97% (Nightly check, metric) — 2026-10-18T12:00:00Z [{{unknown.token}}]');
+    expect(out).toBe('router-01 at 97% (Nightly check, metric) — 2026-10-18T12:00:00Z [{{unknown.token}}]');
   });
 
   it('omits device/metric/log tokens when the context has none', () => {
@@ -443,6 +489,24 @@ describe('renderTemplate / templateVarsFor', () => {
   it('renders log message tokens for log triggers', () => {
     const vars = templateVarsFor('X', { triggerType: 'log', logMessage: 'auth failure from 10.0.0.5', firedAtIso: 't' });
     expect(renderTemplate('{{log.message}}', vars)).toBe('auth failure from 10.0.0.5');
+  });
+
+  it('renders log.application tokens for app-source log triggers', () => {
+    const vars = templateVarsFor('X', { triggerType: 'log', logMessage: 'x', logApplication: 'Nextcloud', firedAtIso: 't' });
+    expect(renderTemplate('{{log.application}}', vars)).toBe('Nextcloud');
+
+    const without = templateVarsFor('X', { triggerType: 'log', logMessage: 'x', firedAtIso: 't' });
+    expect(without['log.application']).toBeUndefined();
+    expect(renderTemplate('{{log.application}}', without)).toBe('{{log.application}}');
+  });
+
+  it('renders metric.application tokens for app-scoped metric triggers', () => {
+    const vars = templateVarsFor('X', { triggerType: 'metric', metricKey: 'cpu.usage', metricValue: 95, applicationName: 'Nextcloud', firedAtIso: 't' });
+    expect(renderTemplate('{{metric.application}}', vars)).toBe('Nextcloud');
+
+    const without = templateVarsFor('X', { triggerType: 'metric', metricKey: 'cpu.usage', metricValue: 95, firedAtIso: 't' });
+    expect(without['metric.application']).toBeUndefined();
+    expect(renderTemplate('{{metric.application}}', without)).toBe('{{metric.application}}');
   });
 
   it('returns empty string for non-string templates and never throws', () => {

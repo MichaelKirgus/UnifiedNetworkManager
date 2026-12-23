@@ -37,6 +37,8 @@ export interface DeviceScope {
   tags?: string[];
   /** Explicitly visible device ids. */
   deviceIds?: string[];
+  /** Visible devices belonging to ANY of these device groups. */
+  groupIds?: string[];
 }
 
 /** Permission that bypasses all device-scope checks. */
@@ -125,7 +127,7 @@ export function mergeDeviceScopes(scopes: DeviceScope[]): DeviceScope {
   const merged: DeviceScope = {};
   for (const scope of scopes) {
     if (!scope || typeof scope !== 'object') continue;
-    for (const key of ['siteIds', 'tags', 'deviceIds'] as const) {
+    for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
       const values = scope[key];
       if (!Array.isArray(values)) continue;
       merged[key] ??= [];

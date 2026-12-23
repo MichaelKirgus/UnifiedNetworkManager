@@ -6,11 +6,9 @@ import {
   clampInt,
   createPluginLogger,
   createPluginServer,
-  createTerminalPool,
   errorDescriptor,
   hostFromAddress,
   INVENTORY_INTERVAL_MS,
-  makeConsoleUpgrade,
   isTransientTransportError,
   quickActionHandler,
   buildWebUiUrl,
@@ -18,7 +16,6 @@ import {
   readSettings,
   resolvePluginIdentity,
   resolveSshCredentials,
-  createSftpPool,
   TtlCache,
   createPinningGuard,
   dynamicSshHostVerifier,
@@ -34,7 +31,13 @@ import {
   catalogFirmwareRow,
   CertificateRow,
   type QuickAction,
+  type AutomationTemplate,
 } from '@unm/plugin-sdk';
+import {
+  createTerminalPool,
+  makeConsoleUpgrade,
+  createSftpPool,
+} from '@unm/plugin-sdk/ssh';
 import { LANCOM_LCOS_DEVICE_SUPPORT } from './deviceSupport';
 import { SnmpCredentials, buildSnmpCredentials } from '@unm/snmp-client';
 
@@ -88,7 +91,14 @@ const identity = resolvePluginIdentity({
   // was removed: per-SSID operating state is runtime-only, not expressible in the
   // config document. SSID name changes remain unsupported — broadcast names are
   // stored nowhere in the LCF (verified exhaustively), only in the status MIB.
-  version: '0.4.0',
+  // 0.5.0 — WLC WLAN configuration surface (SSID phase 0): new read action
+  // wlan.wlc.read pulls the eight /Setup/WLAN-Management configuration tables
+  // (Network/Radio/Channel/Common/Encryption/RADIUS profiles, Accesspoints,
+  // Config-Assignment-Groups) over ONE batched interactive-CLI session and
+  // returns the typed SSID/radio/assignment payload the core SSID import
+  // mapper consumes. First jest harness for this plugin: ts-jest + parser
+  // goldens driven by the real-device WLC fixtures (test/fixtures/wlc/).
+  version: '0.5.0',
   vendors: ['lancom'],
   // All four capabilities: monitoring (SNMP walks), inventory (networks/hosts),
   // configuration (SNMP SET actions) + planning (multi-device fan-out). Plus an
@@ -279,6 +289,27 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
 ];
 
+/** Ready-made automation rule drafts — served by GET /automations/templates. */
+const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
+  {
+    id: 'daily-config-backup',
+    name: 'Daily config backup (03:00)',
+    description:
+      "Every day at 03:00, download the running configuration of every LANCOM LCOS router managed by this plugin into UNM's central file repository — read-only on the routers. Requires a bound SSH credential per device (the virtual /config SFTP file). Adjust the time or scope before saving.",
+    draft: {
+      name: 'Daily config backup — LANCOM LCOS',
+      description: 'Fleet-wide scheduled config backup (read-only) via config.backup.download.',
+      enabled: true,
+      cooldownSec: 3600,
+      triggers: [{ id: 't-sched', type: 'schedule', schedule: { kind: 'dailyAt', time: '03:00' } }],
+      actions: [
+        // Empty scope = every device; the engine narrows it to devices this plugin is assigned to.
+        { id: 'a-backup', type: 'intent', pluginId: PLUGIN_UUID, actionId: 'config.backup.download', devices: {} },
+      ],
+    },
+  },
+];
+
 // Pre-wired app: cors + json (32mb — plan-step inputs can carry a substituted
 // ${steps[N].result.details.backupBase64} token) + /healthz + /discover (+ static
 // icons, mDNS on listen) come from @unm/plugin-sdk — this file only registers
@@ -325,6 +356,7 @@ const server = createPluginServer({
     deviceModels: DEVICE_MODELS,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: LANCOM_LCOS_DEVICE_SUPPORT,
+    automationTemplates: AUTOMATION_TEMPLATES,
   },
 });
 const app = server.app;

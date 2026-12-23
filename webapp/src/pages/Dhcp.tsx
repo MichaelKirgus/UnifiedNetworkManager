@@ -9,6 +9,8 @@ import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
+import { PageTabs } from '../components/PageTabs';
+import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Validation patterns (mirror the plugins' action input schemas)
@@ -274,7 +276,7 @@ function AddReservationDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -292,7 +294,7 @@ function AddReservationDialog({
       {devices.length > 1 && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Device</label>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className={`${fieldCls} mb-3`}>
             {devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
             ))}
@@ -303,7 +305,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">MAC address</label>
           <input value={mac} onChange={(e) => setMac(e.target.value)} autoFocus placeholder="aa:bb:cc:dd:ee:ff" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', mac !== '' && !macOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', mac !== '' && !macOk ? fieldErrorCls : fieldCls)} />
           {mac !== '' && !macOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid MAC address</p>}
         </>
       )}
@@ -311,7 +313,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Fixed IP</label>
           <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.0.50" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', ip !== '' && !ipOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', ip !== '' && !ipOk ? fieldErrorCls : fieldCls)} />
           {ip !== '' && !ipOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -320,7 +322,7 @@ function AddReservationDialog({
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Network{deviceNetworks.length === 0 ? ' / interface' : ''}</label>
           {deviceNetworks.length > 0 ? (
             <>
-              <select value={networkKey} onChange={(e) => setNetworkKey(e.target.value)} disabled={busy} className="mb-2 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+              <select value={networkKey} onChange={(e) => setNetworkKey(e.target.value)} disabled={busy} className={`${fieldCls} mb-2`}>
                 <option value="">Other… (type the interface)</option>
                 {deviceNetworks.map((n) => (
                   <option key={`${n.name}|${n.rangeStart}`} value={`${n.name}|${n.rangeStart}`}>
@@ -330,12 +332,12 @@ function AddReservationDialog({
               </select>
               {networkKey === '' && (
                 <input value={freeIface} onChange={(e) => setFreeIface(e.target.value)} placeholder="lan" disabled={busy}
-                  className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+                  className={`${fieldCls} mb-3 font-mono`} />
               )}
             </>
           ) : (
             <input value={freeIface} onChange={(e) => setFreeIface(e.target.value)} placeholder="lan" disabled={busy}
-              className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+              className={`${fieldCls} mb-3 font-mono`} />
           )}
         </>
       )}
@@ -343,7 +345,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Hostname (optional)</label>
           <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="printer" disabled={busy}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm" />
+            className={fieldCls} />
         </>
       )}
     </DialogShell>
@@ -390,7 +392,7 @@ function EditReservationDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -407,15 +409,15 @@ function EditReservationDialog({
       </p>
       <label className="mb-1 block text-xs font-medium text-muted-foreground">MAC address</label>
       <input value={mac} onChange={(e) => setMac(e.target.value)} autoFocus placeholder="aa:bb:cc:dd:ee:ff" disabled={busy}
-        className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', mac !== '' && !macOk ? 'border-danger-border' : 'border-border')} />
+        className={clsx('mb-3 font-mono', mac !== '' && !macOk ? fieldErrorCls : fieldCls)} />
       {mac !== '' && !macOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid MAC address</p>}
       <label className="mb-1 block text-xs font-medium text-muted-foreground">Fixed IP</label>
       <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.0.50" disabled={busy}
-        className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', ip !== '' && !ipOk ? 'border-danger-border' : 'border-border')} />
+        className={clsx('mb-3 font-mono', ip !== '' && !ipOk ? fieldErrorCls : fieldCls)} />
       {ip !== '' && !ipOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
       <label className="mb-1 block text-xs font-medium text-muted-foreground">Hostname (optional)</label>
       <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="printer" disabled={busy}
-        className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm" />
+        className={fieldCls} />
     </DialogShell>
   );
 }
@@ -482,7 +484,7 @@ function AddNetworkDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -500,7 +502,7 @@ function AddNetworkDialog({
       {devices.length > 1 && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Device</label>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className={`${fieldCls} mb-3`}>
             {devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
             ))}
@@ -511,14 +513,14 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Interface</label>
           <input value={iface} onChange={(e) => setIface(e.target.value)} placeholder="bridge1 / lan" disabled={busy}
-            className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} mb-3 font-mono`} />
         </>
       )}
       {fields.includes('cidr') && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Subnet CIDR (optional — the range is derived from it)</label>
           <input value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.0.0.0/24" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !cidrOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !cidrOk ? fieldErrorCls : fieldCls)} />
           {!cidrOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid CIDR</p>}
         </>
       )}
@@ -526,7 +528,7 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Range start{rangeRequired ? '' : ' (optional when a CIDR is set)'}</label>
           <input value={rangeStart} onChange={(e) => setRangeStart(e.target.value)} placeholder="10.0.0.2" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !startOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !startOk ? fieldErrorCls : fieldCls)} />
           {!startOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -534,7 +536,7 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Range end{rangeRequired ? '' : ' (optional when a CIDR is set)'}</label>
           <input value={rangeEnd} onChange={(e) => setRangeEnd(e.target.value)} placeholder="10.0.0.254" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !endOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !endOk ? fieldErrorCls : fieldCls)} />
           {!endOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -542,14 +544,14 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Lease time (optional)</label>
           <input value={leaseTime} onChange={(e) => setLeaseTime(e.target.value)} placeholder="30m / 2h" disabled={busy}
-            className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} mb-3 font-mono`} />
         </>
       )}
       {fields.includes('dnsServers') && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">DNS servers (optional, comma-separated)</label>
           <input value={dnsServers} onChange={(e) => setDnsServers(e.target.value)} placeholder="1.1.1.1, 9.9.9.9" disabled={busy}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} font-mono`} />
         </>
       )}
     </DialogShell>
@@ -575,10 +577,14 @@ export default function Dhcp() {
   });
 
   // Live leases (hosts table, source 'dhcp') — joined by MAC to badge which
-  // reservations are currently handed out and show lease expiry.
+  // reservations are currently handed out and show lease expiry. Legacy call
+  // (no page/pageSize) → the API answers with a plain array; normalize for safety.
   const hostsQuery = useQuery({
     queryKey: ['hosts', 'dhcp-source'],
-    queryFn: () => api.hosts({ source: 'dhcp' }),
+    queryFn: async () => {
+      const res = await api.hosts({ source: 'dhcp' });
+      return Array.isArray(res) ? res : res.rows;
+    },
     refetchInterval: 60_000,
   });
   const liveByMac = useMemo(() => {
@@ -621,6 +627,11 @@ export default function Dhcp() {
   const [addingReservation, setAddingReservation] = useState<{ prefill?: Partial<{ mac: string; ip: string; hostname: string; interface: string }>; fixedDevice?: { deviceId: string; pluginId: string } } | null>(null);
   const [editingReservation, setEditingReservation] = useState<DhcpReservationRow | null>(null);
   const [addingNetwork, setAddingNetwork] = useState(false);
+
+  // --- Tabs ---------------------------------------------------------------------
+  // Networks / Reservations / Dynamic leases each get their own tab (shared
+  // PageTabs design, same as Mail / Firewall / Notifications).
+  const [tab, setTab] = useState<'networks' | 'reservations' | 'leases'>('networks');
 
   /** Collected DHCP networks grouped by device — powers the network dropdown. */
   const networksByDevice = useMemo(() => {
@@ -991,10 +1002,10 @@ export default function Dhcp() {
         return (
           <span className="flex flex-wrap items-center gap-1">
             {row.status && (
-              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide', row.status === 'bound' ? 'bg-success/20 text-success-fg' : 'bg-muted text-secondary')}>{row.status}</span>
+              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide', row.status === 'bound' ? 'bg-success/20 text-success-fg' : 'bg-muted text-secondary')}>{row.status}</span>
             )}
             {live && (
-              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${new Date(live.expiry).toLocaleString()}` : 'Active DHCP lease'}>
+              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${new Date(live.expiry).toLocaleString()}` : 'Active DHCP lease'}>
                 leased{live.expiry ? ` · exp ${new Date(live.expiry).toLocaleDateString()}` : ''}
               </span>
             )}
@@ -1112,33 +1123,7 @@ export default function Dhcp() {
   ];
 
   return (
-    <Layout
-      title="DHCP"
-      actions={
-        <>
-          {reservationAddDevices.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setAddingReservation({})}
-              disabled={isReadOnly || busy}
-              className={clsx('inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
-            >
-              <Plus className="h-4 w-4" /> Add reservation
-            </button>
-          )}
-          {networkCreateDevices.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setAddingNetwork(true)}
-              disabled={isReadOnly || busy}
-              className={clsx('inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
-            >
-              <Network className="h-4 w-4" /> Add network
-            </button>
-          )}
-        </>
-      }
-    >
+    <Layout title="DHCP">
       {dhcpQuery.isLoading && <p className="text-sm text-muted-foreground">Loading DHCP inventory...</p>}
       {dhcpQuery.isError && (
         <p className="text-sm text-danger-fg">Failed to load DHCP inventory: {(dhcpQuery.error as Error).message}</p>
@@ -1158,18 +1143,50 @@ export default function Dhcp() {
       )}
 
       {busy && (
-        <div className="mb-3 flex items-center gap-2 rounded-md border border-info-border bg-info px-3 py-2 text-sm text-info-fg">
+        <div className={`mb-3 text-info-fg ${bannerInfoCls}`}>
           <Loader2 className="h-4 w-4 animate-spin" />
           Waiting for plan execution to settle — the tables refresh automatically.
         </div>
       )}
 
+      {/* Tab bar (shared PageTabs design) — per-tab create buttons in the actions slot */}
+      <PageTabs
+        tabs={[
+          { id: 'networks' as const, label: 'Networks', icon: <Network size={14} />, count: dhcpQuery.data?.networks.length ?? null },
+          { id: 'reservations' as const, label: 'Reservations', icon: <Wifi size={14} />, count: dhcpQuery.data?.reservations.length ?? null },
+          { id: 'leases' as const, label: 'Dynamic leases', icon: <Wifi size={14} />, count: dynamicLeases.length },
+        ]}
+        value={tab}
+        onChange={setTab}
+        actions={
+          <>
+            {(tab === 'networks' || tab === 'leases') && reservationAddDevices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAddingReservation({})}
+                disabled={isReadOnly || busy}
+                className={clsx('inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-white hover:bg-primary-hover', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
+              >
+                <Plus size={12} /> Add reservation
+              </button>
+            )}
+            {tab === 'networks' && networkCreateDevices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAddingNetwork(true)}
+                disabled={isReadOnly || busy}
+                className={clsx('inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-muted', (isReadOnly || busy) && 'cursor-not-allowed opacity-40')}
+              >
+                <Network size={12} /> Add network
+              </button>
+            )}
+          </>
+        }
+      />
+
       {dhcpQuery.data && (
         <>
-          <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Network className="h-4 w-4 text-primary" /> Networks ({dhcpQuery.data.networks.length})
-          </h2>
-          <div className="mb-6">
+          {tab === 'networks' && (
             <DataTable
               columns={networkColumns}
               rows={dhcpQuery.data.networks}
@@ -1179,33 +1196,31 @@ export default function Dhcp() {
               searchPlaceholder="Search DHCP networks…"
               emptyMessage="No DHCP server networks collected yet — assign a dhcp-capable plugin (RouterOS, OPNsense or OpenWrt) to a device and wait for the next poll."
             />
-          </div>
+          )}
 
-          <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Wifi className="h-4 w-4 text-primary" /> Reservations ({dhcpQuery.data.reservations.length})
-          </h2>
-          <DataTable
-            columns={reservationColumns}
-            rows={dhcpQuery.data.reservations}
-            rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.mac}`}
-            storageKey="dhcp-reservations"
-            autoRefresh={{ intervalMs: 30_000, queries: [dhcpQuery] }}
-            searchPlaceholder="Search DHCP reservations…"
-            emptyMessage="No static DHCP reservations collected yet — add one with “Add reservation”, or wait for the next poll after configuring them on a device."
-          />
+          {tab === 'reservations' && (
+            <DataTable
+              columns={reservationColumns}
+              rows={dhcpQuery.data.reservations}
+              rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.mac}`}
+              storageKey="dhcp-reservations"
+              autoRefresh={{ intervalMs: 30_000, queries: [dhcpQuery] }}
+              searchPlaceholder="Search DHCP reservations…"
+              emptyMessage="No static DHCP reservations collected yet — add one with “Add reservation”, or wait for the next poll after configuring them on a device."
+            />
+          )}
 
-          <h2 className="mb-2 mt-6 flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Wifi className="h-4 w-4 text-primary" /> Dynamic leases without a static reservation ({dynamicLeases.length})
-          </h2>
-          <DataTable
-            columns={leaseColumns}
-            rows={dynamicLeases}
-            rowKey={(entry) => entry.host.mac}
-            storageKey="dhcp-dynamic-leases"
-            autoRefresh={{ intervalMs: 60_000, queries: [hostsQuery] }}
-            searchPlaceholder="Search dynamic leases…"
-            emptyMessage="No DHCP clients without a static reservation right now — hosts seen via DHCP appear here until you convert one to a fixed binding."
-          />
+          {tab === 'leases' && (
+            <DataTable
+              columns={leaseColumns}
+              rows={dynamicLeases}
+              rowKey={(entry) => entry.host.mac}
+              storageKey="dhcp-dynamic-leases"
+              autoRefresh={{ intervalMs: 60_000, queries: [hostsQuery] }}
+              searchPlaceholder="Search dynamic leases…"
+              emptyMessage="No DHCP clients without a static reservation right now — hosts seen via DHCP appear here until you convert one to a fixed binding."
+            />
+          )}
         </>
       )}
 

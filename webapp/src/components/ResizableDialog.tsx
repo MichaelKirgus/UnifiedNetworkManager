@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { ExternalLink, X } from 'lucide-react';
 import { RESIZE_HANDLES, useDragResize } from '../hooks/useDragResize';
+import { btnIconCls } from './styles';
 
 /**
  * Reusable draggable + resizable dialog shell. Every "big" dialog in the app
@@ -49,16 +50,18 @@ export function ResizableDialog({
   children,
   footer,
 }: ResizableDialogProps) {
-  // Draggable + resizable geometry (centered by default).
-  const [geom] = useState(() => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const w = Math.min(defaultSize.w, vw - 48);
-    const h = Math.min(defaultSize.h, vh - 96);
-    return { x: (vw - w) / 2, y: Math.max(16, (vh - h) / 2), w, h };
-  });
-  const { startDrag, onDragMove, endDrag, startResize, onResizeMove, endResize } = useDragResize({
-    initialGeom: () => geom,
+  // Draggable + resizable geometry (centered by default). The hook OWNS this state —
+  // its drag/resize handlers update it on every pointer move and the panel style
+  // below is bound to it. (A local useState here would be dead: the setters live
+  // inside the hook, so the panel could never follow the cursor.)
+  const { geom, startDrag, onDragMove, endDrag, startResize, onResizeMove, endResize } = useDragResize({
+    initialGeom: () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = Math.min(defaultSize.w, vw - 48);
+      const h = Math.min(defaultSize.h, vh - 96);
+      return { x: (vw - w) / 2, y: Math.max(16, (vh - h) / 2), w, h };
+    },
     minW: MIN_W,
     minH: MIN_H,
   });
@@ -88,11 +91,11 @@ export function ResizableDialog({
           <div className="flex shrink-0 items-center gap-2">
             {headerExtra}
             {onOpenInWindow && (
-              <button type="button" aria-label={`Open ${title} in a new window`} title="Open in a new window" onClick={onOpenInWindow} className="rounded p-1 text-faint hover:bg-muted">
+              <button type="button" aria-label={`Open ${title} in a new window`} title="Open in a new window" onClick={onOpenInWindow} className={btnIconCls}>
                 <ExternalLink size={16} />
               </button>
             )}
-            <button type="button" aria-label={`Close ${title}`} onClick={onClose} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label={`Close ${title}`} onClick={onClose} className={btnIconCls}>
               <X size={16} />
             </button>
           </div>

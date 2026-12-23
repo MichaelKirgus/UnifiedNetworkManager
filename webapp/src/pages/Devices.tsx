@@ -15,6 +15,7 @@ import { OptionForm } from '../components/OptionForm';
 import { useNavLock } from '../components/NavLock';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls, helpCls, labelCls } from '../components/styles';
 
 // Derive the list of selectable vendors from the discovered plugins so that
 // adding/renaming a plugin is reflected in the GUI without code changes.
@@ -60,7 +61,7 @@ export default function Devices() {
   // firmwareVersion are optional — chosen from the assigned plugins' catalogs.
   // deviceTypes is a multi-value list (a box can be router AND firewall);
   // tags are free-form user labels for future filtering / plan targeting.
-  const emptyIdentity = { name: '', vendor: '', deviceTypes: ['firewall'] as string[], tags: [] as string[], managementAddress: '', siteId: '', model: '', firmwareVersion: '', layerOverride: '', pollIntervalMs: '' };
+  const emptyIdentity = { name: '', vendor: '', deviceTypes: ['firewall'] as string[], tags: [] as string[], managementAddress: '', siteId: '', groupId: '', model: '', firmwareVersion: '', layerOverride: '', pollIntervalMs: '' };
   const [identity, setIdentity] = useState(emptyIdentity);
 
   // Telemetry polling toggle (create + edit modes). Default enabled — disabled
@@ -106,6 +107,8 @@ export default function Devices() {
   const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets, enabled: canWriteDevices && can('secrets:read') });
   // Site picker options (the Sites page owns creation; this is read-only here).
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites, enabled: can('sites:read') && canWriteDevices });
+  // Group picker options — the Groups page owns creation; this is read-only here.
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: can('groups:read') && canWriteDevices });
   // Layer registry — drives the manual topology-layer override select.
   const layersQuery = useQuery({ queryKey: ['layers'], queryFn: () => api.layers() });
 
@@ -215,27 +218,25 @@ export default function Devices() {
     cloneDevice.mutate(row.id);
   }
 
-  // Bulk delete (selection bar). Devices referenced by plans fail with 409 —
-  // the rest still go through, so report per-device outcomes.
+  // Bulk delete (selection bar) — one server-side round-trip. The batch is
+  // all-or-nothing: if ANY device is still referenced by plan steps, nothing is
+  // deleted and every blocker is reported (409).
   const bulkDeleteDevices = useMutation({
     mutationFn: async (rows: Device[]) => {
-      const blockedByPlans: string[] = [];
-      const otherErrors: string[] = [];
-      for (const row of rows) {
-        try {
-          await api.deleteDevice(row.id);
-        } catch (err) {
-          if ((err as { status?: number }).status === 409) blockedByPlans.push(row.name);
-          else otherErrors.push(`${row.name}: ${(err as Error).message}`);
-        }
+      try {
+        const out = await api.bulkDeleteDevices(rows.map((r) => r.id));
+        return { total: rows.length, deleted: out.deleted, blockedByPlans: [] as string[], otherErrors: [] as string[] };
+      } catch (err) {
+        const e = err as { status?: number; blockers?: string[]; message?: string };
+        if (e.status === 409 && Array.isArray(e.blockers)) return { total: rows.length, deleted: 0, blockedByPlans: e.blockers, otherErrors: [] as string[] };
+        return { total: rows.length, deleted: 0, blockedByPlans: [] as string[], otherErrors: [e.message ?? 'Internal server error'] };
       }
-      return { total: rows.length, blockedByPlans, otherErrors };
     },
-    onSuccess: ({ total, blockedByPlans, otherErrors }) => {
+    onSuccess: ({ total, deleted, blockedByPlans, otherErrors }) => {
       queryClient.invalidateQueries({ queryKey: ['devices'] });
       if (blockedByPlans.length > 0 || otherErrors.length > 0) {
         const parts = [
-          `Deleted ${total - blockedByPlans.length - otherErrors.length} of ${total} device(s).`,
+          `Deleted ${deleted} of ${total} device(s).`,
           ...blockedByPlans.length > 0 ? [`Not deleted — still referenced by plans (delete those plans first):\n${blockedByPlans.join(', ')}`] : [],
           ...otherErrors.length > 0 ? [`Other errors:\n${otherErrors.join('\n')}`] : [],
         ];
@@ -287,6 +288,7 @@ export default function Devices() {
         tags: identity.tags,
         managementAddress: identity.managementAddress.trim(),
         siteId: identity.siteId || null,
+        groupId: identity.groupId || null,
         model: identity.model.trim() || null,
         firmwareVersion: identity.firmwareVersion.trim() || null,
         layerOverride: identity.layerOverride || null,
@@ -371,6 +373,7 @@ export default function Devices() {
       createDevice.mutate({
         ...identity,
         siteId: identity.siteId || null,
+        groupId: identity.groupId || null,
         ips: additionalIps.length > 0 ? additionalIps : undefined,
         plugins: assignments,
         model: identity.model.trim() || null,
@@ -407,6 +410,7 @@ export default function Devices() {
       tags: device.tags ?? [],
       managementAddress: device.managementAddress,
       siteId: device.siteId ?? '',
+      groupId: device.groupId ?? '',
       model: device.model ?? '',
       firmwareVersion: device.firmwareVersion ?? '',
       layerOverride: device.layerOverride ?? '',
@@ -499,6 +503,7 @@ export default function Devices() {
       render: (row) => row.serialNumber ? <span className="font-mono text-xs">{row.serialNumber}</span> : <span className="text-faint">—</span>,
     },
     { header: 'Site', key: 'siteName', render: (row) => row.siteName ?? <span className="text-faint">—</span> },
+    { header: 'Group', key: 'groupName', render: (row) => row.groupName ?? <span className="text-faint">—</span> },
     {
       // Manual topology-layer override — most devices stay on "Auto" (the
       // plugin suggestion / heuristic decides); a badge shows the pinned layer.
@@ -511,7 +516,7 @@ export default function Devices() {
         if (!l) return <span className="text-xs text-faint">Auto</span>;
         return (
           <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide"
             style={{ color: l.color, backgroundColor: `${l.color}1a` }}
           >
             {l.name}
@@ -531,7 +536,7 @@ export default function Devices() {
           <span className="font-mono text-xs">
             {row.managementAddress}
             {secondaryCount > 0 && (
-              <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-secondary">+{secondaryCount}</span>
+              <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">+{secondaryCount}</span>
             )}
           </span>
         );
@@ -565,20 +570,20 @@ export default function Devices() {
     {
       header: 'Status',
       key: 'status',
-      render: (row) => (
-        <span className="inline-flex items-center gap-1.5">
-          {/* Tooltip lists which plugin is non-ok and why (worst-wins rollup). */}
+      render: (row) =>
+        row.enabled === false ? (
+          // Polling disabled → the last status is stale and misleading; show
+          // ONLY the disabled tag.
+          <span
+            title="Telemetry polling disabled — live status hidden, historical data and last metrics are preserved"
+            className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-secondary"
+          >
+            disabled
+          </span>
+        ) : (
+          // Tooltip lists which plugin is non-ok and why (worst-wins rollup).
           <StatusBadge status={row.status} title={statusReasonsTitle(row.status, row.healthReasons)} />
-          {row.enabled === false && (
-            <span
-              title="Telemetry polling disabled — historical data and last metrics are preserved"
-              className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary"
-            >
-              disabled
-            </span>
-          )}
-        </span>
-      ),
+        ),
     },
     {
       header: 'Metrics',
@@ -621,7 +626,7 @@ export default function Devices() {
           <button
             aria-label={`View ${row.name}`}
             title="View details"
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
             onClick={() => navigate(`/devices/${row.id}`)}
           >
             <Eye className="h-4 w-4" />
@@ -630,7 +635,7 @@ export default function Devices() {
             <button
               aria-label={`Configure ${row.name}`}
               title="Open config page"
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+              className={btnIconCls}
               onClick={() => navigate(`/devices/${row.id}/config`)}
             >
               <Settings2 className="h-4 w-4" />
@@ -641,7 +646,7 @@ export default function Devices() {
               <button
                 aria-label={`Refresh ${row.name}`}
                 title="Force refresh — re-poll metrics + inventory now (diagnostics)"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40"
+                className={btnIconCls}
                 onClick={() => handleRefresh(row)}
                 disabled={refreshDevices.isPending && refreshDevices.variables?.includes(row.id)}
               >
@@ -650,7 +655,7 @@ export default function Devices() {
               <button
                 aria-label={`Edit ${row.name}`}
                 title="Edit device"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                className={btnIconCls}
                 onClick={() => openEdit(row)}
               >
                 <Pencil className="h-4 w-4" />
@@ -658,7 +663,7 @@ export default function Devices() {
               <button
                 aria-label={`Clone ${row.name}`}
                 title="Clone device (reuses all settings)"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                className={btnIconCls}
                 onClick={() => handleClone(row)}
               >
                 <Copy className="h-4 w-4" />
@@ -687,7 +692,7 @@ export default function Devices() {
         canWriteDevices && (
           <button
             type="button"
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
             onClick={() => { setShowForm((v) => !v); if (showForm) resetForm(); }}
           >
             {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
@@ -698,7 +703,7 @@ export default function Devices() {
     >
 
       {deleteDevice.error && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 ${bannerDangerCls}`}>
           {(deleteDevice.error as Error).message}
         </div>
       )}
@@ -711,24 +716,24 @@ export default function Devices() {
             {editingId ? `Edit device` : 'Register device'}
           </h2>
           {formError && (
-            <div className="col-span-full rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`col-span-full ${bannerDangerCls}`}>
               {formError}
             </div>
           )}
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Name</label>
+            <label className={labelCls}>Name</label>
             <input
               required
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.name}
               onChange={(e) => setIdentity({ ...identity, name: e.target.value })}
             />
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Vendor</label>
+            <label className={labelCls}>Vendor</label>
             <select
               required
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.vendor}
               // Changing the vendor invalidates any model/firmware selection.
               onChange={(e) => setIdentity({ ...identity, vendor: e.target.value, model: '', firmwareVersion: '' })}
@@ -744,7 +749,7 @@ export default function Devices() {
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Device types</label>
+            <label className={labelCls}>Device types</label>
             <ChipInput
               values={identity.deviceTypes}
               onChange={(deviceTypes) => setIdentity({ ...identity, deviceTypes })}
@@ -752,17 +757,17 @@ export default function Devices() {
               placeholder="e.g. router, firewall — press Enter"
               ariaLabel="Device types"
             />
-            <p className="mt-1 text-xs text-faint">A device can have several roles (e.g. a routed switch is both).</p>
+            <p className={helpCls}>A device can have several roles (e.g. a routed switch is both).</p>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Tags</label>
+            <label className={labelCls}>Tags</label>
             <ChipInput
               values={identity.tags}
               onChange={(tags) => setIdentity({ ...identity, tags })}
               placeholder="e.g. dmz, lab — press Enter"
               ariaLabel="Device tags"
             />
-            <p className="mt-1 text-xs text-faint">Optional free-form labels for filtering and targeted changes.</p>
+            <p className={helpCls}>Optional free-form labels for filtering and targeted changes.</p>
           </div>
 
           {/* Model + Firmware — only offered when an assigned plugin advertises a
@@ -771,9 +776,9 @@ export default function Devices() {
           {modelEntries.length > 0 && (
             <>
               <div>
-                <label className="mb-1 block text-sm font-medium text-secondary">Model</label>
+                <label className={labelCls}>Model</label>
                 <select
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                  className={fieldCls}
                   value={identity.model}
                   onChange={(e) => {
                     const nextModel = e.target.value;
@@ -796,13 +801,13 @@ export default function Devices() {
                     </option>
                   ))}
                 </select>
-                <p className="mt-1 text-xs text-faint">Optional — enables firmware-specific data collection.</p>
+                <p className={helpCls}>Optional — enables firmware-specific data collection.</p>
               </div>
               {firmwareOptions.length > 0 && (
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-secondary">Firmware version</label>
+                  <label className={labelCls}>Firmware version</label>
                   <select
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className={fieldCls}
                     value={identity.firmwareVersion}
                     onChange={(e) => setIdentity({ ...identity, firmwareVersion: e.target.value })}
                   >
@@ -820,9 +825,9 @@ export default function Devices() {
           {/* Manual topology-layer override — "Auto" lets the plugin suggestion /
               heuristic decide; picking a layer pins this device to that band. */}
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Topology layer</label>
+            <label className={labelCls}>Topology layer</label>
             <select
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.layerOverride}
               onChange={(e) => setIdentity({ ...identity, layerOverride: e.target.value })}
             >
@@ -833,17 +838,13 @@ export default function Devices() {
                 </option>
               ))}
             </select>
-            <p className="mt-1 text-xs text-faint">Which horizontal band the topology view draws this device in.</p>
+            <p className={helpCls}>Which horizontal band the topology view draws this device in.</p>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Primary IP / Address</label>
+            <label className={labelCls}>Primary IP / Address</label>
             <input
               required
-              className={`w-full rounded-md border px-3 py-2 text-sm ${
-                identity.managementAddress.trim() && !isValidAddress(identity.managementAddress)
-                  ? 'border-danger-border'
-                  : 'border-border'
-              }`}
+              className={identity.managementAddress.trim() && !isValidAddress(identity.managementAddress) ? fieldErrorCls : fieldCls}
               value={identity.managementAddress}
               onChange={(e) => setIdentity({ ...identity, managementAddress: e.target.value })}
               placeholder="10.0.0.1 or gw.local"
@@ -853,9 +854,9 @@ export default function Devices() {
             )}
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Site</label>
+            <label className={labelCls}>Site</label>
             <select
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.siteId}
               onChange={(e) => setIdentity({ ...identity, siteId: e.target.value })}
             >
@@ -868,21 +869,36 @@ export default function Devices() {
               ))}
             </select>
           </div>
+          <div>
+            <label className={labelCls}>Group</label>
+            <select
+              className={fieldCls}
+              value={identity.groupId}
+              onChange={(e) => setIdentity({ ...identity, groupId: e.target.value })}
+            >
+              <option value="">— unassigned —</option>
+              {(groupsQuery.data ?? []).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.memberCount} device{g.memberCount === 1 ? '' : 's'})
+                </option>
+              ))}
+            </select>
+          </div>
 
           {/* Per-device metrics poll window — overrides the plugin/system default. */}
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Metrics poll interval (seconds, optional)</label>
+            <label className={labelCls}>Metrics poll interval (seconds, optional)</label>
             <input
               type="number"
               min={5}
               max={3600}
               step={5}
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.pollIntervalMs}
               onChange={(e) => setIdentity({ ...identity, pollIntervalMs: e.target.value })}
               placeholder="inherit default"
             />
-            <p className="mt-1 text-xs text-faint">
+            <p className={helpCls}>
               How often this device's metrics are collected. Leave empty to inherit the plugin or system default.
             </p>
           </div>
@@ -904,10 +920,10 @@ export default function Devices() {
           </div>
 
           <div className="col-span-full">
-            <label className="mb-1 block text-sm font-medium text-secondary">Additional IPs (optional)</label>
+            <label className={labelCls}>Additional IPs (optional)</label>
             <div className="flex gap-2">
               <input
-                className={`w-full rounded-md border px-3 py-2 text-sm ${ipError ? 'border-danger-border' : 'border-border'}`}
+                className={ipError ? fieldErrorCls : fieldCls}
                 value={newIpInput}
                 onChange={(e) => { setNewIpInput(e.target.value); setIpError(null); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSecondaryIp(); } }}
@@ -916,7 +932,7 @@ export default function Devices() {
               <button
                 type="button"
                 onClick={addSecondaryIp}
-                className="rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 Add
               </button>
@@ -942,7 +958,7 @@ export default function Devices() {
           </div>
 
           <div className="col-span-full">
-            <label className="mb-1 block text-sm font-medium text-secondary">
+            <label className={labelCls}>
               Plugins (each with its own credentials — the first becomes primary)
             </label>
             {/* No built-in submit button here — the single central Save bar at
@@ -975,7 +991,7 @@ export default function Devices() {
               preserved and the central Save can still flush pending edits. */}
           {editingId && initialAssignments.length > 0 && (
             <div className="col-span-full space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-faint">Plugin settings (per-device overrides)</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-secondary">Plugin settings (per-device overrides)</h3>
               {initialAssignments.map((a) => {
                 const expanded = expandedOptions.has(a.pluginId);
                 return (
@@ -1030,7 +1046,7 @@ export default function Devices() {
               type="button"
               onClick={resetForm}
               disabled={createDevice.isPending || updateDevice.isPending}
-              className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-background disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
@@ -1051,7 +1067,7 @@ export default function Devices() {
                 builderRef.current?.submit();
               }}
               disabled={createDevice.isPending || updateDevice.isPending}
-              className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Save className="h-4 w-4" />
               {createDevice.isPending || updateDevice.isPending ? 'Saving…' : editingId ? 'Save Changes' : 'Create Device'}
@@ -1079,18 +1095,18 @@ export default function Devices() {
               confirm: (count) =>
                 `Stop polling ${count} device(s)?\nTheir historical data and last metrics are preserved — re-enable any time to resume polling.`,
               onClick: async (rows) => {
-                const { errors } = await api.setDevicesEnabled(rows.map((r) => r.id), false);
+                const out = await api.setDevicesEnabled(rows.map((r) => r.id), false);
                 queryClient.invalidateQueries({ queryKey: ['devices'] });
-                if (errors.length > 0) window.alert(`Some devices could not be disabled:\n${errors.join('\n')}`);
+                if (out.missing.length > 0) window.alert(`Skipped — no such device(s):\n${out.missing.join('\n')}`);
               },
             },
             {
               label: 'Enable selected',
               confirm: (count) => `Resume polling ${count} device(s)?`,
               onClick: async (rows) => {
-                const { errors } = await api.setDevicesEnabled(rows.map((r) => r.id), true);
+                const out = await api.setDevicesEnabled(rows.map((r) => r.id), true);
                 queryClient.invalidateQueries({ queryKey: ['devices'] });
-                if (errors.length > 0) window.alert(`Some devices could not be enabled:\n${errors.join('\n')}`);
+                if (out.missing.length > 0) window.alert(`Skipped — no such device(s):\n${out.missing.join('\n')}`);
               },
             },
             {

@@ -7,6 +7,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { WizardLayout } from '../components/Wizard';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, Device, InputSchema } from '../api/client';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnGhostCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from '../components/styles';
 
 /**
  * CreateVmPage — "Create VM" as a full-page wizard on the shared <WizardLayout>
@@ -64,7 +65,7 @@ function SizeSelect({ value, presets, format, onChange }: { value: number | unde
   const opts = value !== undefined && !presets.some((p) => p.value === value) ? [{ value, label: format(value) }, ...presets] : presets;
   return (
     <select value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))}
-      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+      className={fieldCls}>
       <option value="">Select a size…</option>
       {opts.map((o) => (<option key={o.value} value={o.value}>{o.label}</option>))}
     </select>
@@ -151,7 +152,7 @@ export default function CreateVmPage() {
               first — the wizard will appear here automatically.
             </p>
             <div className="flex justify-end border-t border-border pt-3">
-              <button type="button" onClick={() => navigate(from)} className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+              <button type="button" onClick={() => navigate(from)} className={btnPrimaryCls}>
                 Back to VMs
               </button>
             </div>
@@ -172,7 +173,7 @@ export default function CreateVmPage() {
       {step === 2 && result && (
         <div className="space-y-4">
           {result.kind === 'saved' ? (
-            <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-sm text-success-fg">
+            <div className={`text-success-fg ${bannerSuccessCls}`}>
               <Monitor size={16} className="mt-0.5 shrink-0" />
               <span>
                 VM creation for <span className="font-mono font-medium">{result.name}</span> on {result.deviceName} was saved as a plan — it was NOT executed.
@@ -180,7 +181,7 @@ export default function CreateVmPage() {
               </span>
             </div>
           ) : (
-            <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-sm text-success-fg">
+            <div className={`text-success-fg ${bannerSuccessCls}`}>
               <Monitor size={16} className="mt-0.5 shrink-0" />
               <span>
                 VM creation for <span className="font-mono font-medium">{result.name}</span> on {result.deviceName} started — the plan is running in the background.
@@ -200,14 +201,14 @@ export default function CreateVmPage() {
             <button
               type="button"
               onClick={() => { setResult(null); setFormKey((k) => k + 1); setStep(1); }}
-              className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+              className={btnGhostCls}
             >
               Create another VM
             </button>
             <button
               type="button"
               onClick={() => navigate(from)}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
             >
               Back to VMs
             </button>
@@ -394,7 +395,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
       </p>
 
       {isReadOnly && (
-        <div className="flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+        <div className={`text-warning-fg ${bannerWarningCls}`}>
           Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
         </div>
       )}
@@ -402,7 +403,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
         <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading VM creation form…</p>
       )}
       {error && !reauth && (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+        <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
       )}
 
       {!loading && !error && schema && target && (
@@ -412,7 +413,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
             <div>
               <label className="mb-1 block text-xs font-medium text-secondary">Appliance</label>
               <select value={targetIdx} onChange={(e) => setTargetIdx(Number(e.target.value))}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                className={fieldCls}>
                 {targets.map((t, i) => (
                   <option key={`${t.device.id}|${t.pluginId}`} value={i}>{t.device.name}</option>
                 ))}
@@ -440,7 +441,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
           <div className="space-y-2 rounded-md border border-border bg-background/60 p-3">
             <label className="block text-xs font-medium text-secondary">Disk</label>
             <select value={diskMode} onChange={(e) => setField('diskMode', e.target.value)}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+              className={fieldCls}>
               <option value="zvol">New ZVOL (recommended)</option>
               <option value="path">Existing disk path</option>
             </select>
@@ -451,7 +452,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
                   <div>
                     <label className="mb-1 block text-xs font-medium text-secondary">Disk dataset</label>
                     <select value={datasetValue} onChange={(e) => setField('dataset', e.target.value || undefined)}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                      className={fieldCls}>
                       <option value="">Select a dataset…</option>
                       {datasets.map((d) => (<option key={d.name} value={d.name}>{d.name}</option>))}
                     </select>
@@ -467,7 +468,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
                   <label className="mb-1 block text-xs font-medium text-secondary">ZVOL name (optional)</label>
                   <input type="text" value={zvolNameVal} onChange={(e) => setField('zvolName', e.target.value || undefined)}
                     placeholder={vmName ? vmName.replace(/[^a-zA-Z0-9_]/g, '') : 'derived from VM name'}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                    className={`${fieldCls} font-mono`} />
                   {datasetValue && zvolLeaf && (
                     <p className="mt-1 text-xs text-faint">Will create ZVOL <span className="font-mono">{datasetValue}/{zvolLeaf}</span></p>
                   )}
@@ -478,7 +479,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
                 <label className="mb-1 block text-xs font-medium text-secondary">Disk path</label>
                 <input type="text" value={typeof values['diskPath'] === 'string' ? (values['diskPath'] as string) : ''} onChange={(e) => setField('diskPath', e.target.value || undefined)}
                   placeholder="/dev/zvol/POOL/disk" pattern="^/dev/zvol/.+"
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                  className={`${fieldCls} font-mono`} />
                 {fieldErrors['diskPath'] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors['diskPath']}</p>}
               </div>
             )}
@@ -486,7 +487,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
             <div>
               <label className="mb-1 block text-xs font-medium text-secondary">Controller</label>
               <select value={diskTypeVal} onChange={(e) => setField('diskType', e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                className={fieldCls}>
                 <option value="VIRTIO">VIRTIO (performance)</option>
                 <option value="AHCI">AHCI (compatibility)</option>
               </select>
@@ -502,7 +503,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
               <label className="mb-1 block text-xs font-medium text-secondary">Interface</label>
               <select value={nicAttach} onChange={(e) => setField('nicAttach', e.target.value || undefined)}
                 disabled={bridges.length === 0 && macvlans.length === 0}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50">
+                className={fieldCls}>
                 <option value="">No NIC — attach later</option>
                 {bridges.length > 0 && (<optgroup label="Bridges">{bridges.map((b) => (<option key={b} value={b}>{b}</option>))}</optgroup>)}
                 {macvlans.length > 0 && (<optgroup label="MACVLANs">{macvlans.map((m) => (<option key={m} value={m}>{m}</option>))}</optgroup>)}
@@ -512,9 +513,9 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
               <div className="flex items-center gap-2">
                 <input type="text" value={macValue} onChange={(e) => setField('mac', e.target.value || undefined)}
                   pattern="^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$" placeholder="MAC address (auto-generated)"
-                  className="flex-1 rounded-md border border-border bg-background px-3 py-1.5 font-mono text-sm text-foreground placeholder:text-faint" />
+                  className="flex-1 rounded-md border border-strong bg-transparent px-3 py-1.5 font-mono text-sm text-foreground placeholder:text-faint" />
                 <button type="button" onClick={() => setField('mac', generateMac())} title="Generate a new MAC address" aria-label="Generate a new MAC address"
-                  className="rounded-md border border-border bg-background p-1.5 text-secondary hover:bg-muted">
+                  className={btnSecondaryCls}>
                   <RefreshCw size={13} />
                 </button>
               </div>
@@ -525,7 +526,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
 
       {/* Step footer — Cancel (top bar has one too) + primary CTA. */}
       <div className="flex justify-end gap-2 border-t border-border pt-3">
-        <button type="button" onClick={onCancel} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+        <button type="button" onClick={onCancel} className={btnGhostCls}>
           Cancel
         </button>
         <button
@@ -533,7 +534,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
           disabled={!schema || saving || isReadOnly}
           title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
           onClick={() => void submit()}
-          className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+          className={btnPrimaryCls}
         >
           {saving && <Loader2 size={14} className="animate-spin" />}
           {isPlanMode ? 'Save as plan' : 'Create VM'}

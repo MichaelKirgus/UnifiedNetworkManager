@@ -1,7 +1,8 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 import { db } from './db';
 import * as schema from './db/schema';
+import { invalidateDeviceIndex } from './deviceIndex';
 import { isValidAddress, addressError } from './utils/address';
 import type { DeviceAddressView } from './types/deviceAddressView';
 
@@ -69,6 +70,22 @@ export async function listDeviceAddresses(deviceId: string): Promise<DeviceAddre
   ];
 }
 
+/** Secondary addresses for many devices in ONE query (GET /devices). */
+export async function listDeviceIpsForMany(deviceIds: string[]): Promise<Map<string, DeviceIp[]>> {
+  const out = new Map<string, DeviceIp[]>();
+  if (deviceIds.length === 0) return out;
+  const rows = await db.query.deviceIps.findMany({
+    where: inArray(schema.deviceIps.deviceId, deviceIds),
+    orderBy: [asc(schema.deviceIps.createdAt)],
+  });
+  for (const row of rows) {
+    const list = out.get(row.deviceId);
+    if (list) list.push(row);
+    else out.set(row.deviceId, [row]);
+  }
+  return out;
+}
+
 /**
  * Adds a secondary IP to a device.
  * - Invalid format → 400 (with the validator's message).
@@ -107,6 +124,10 @@ export async function addDeviceIp(input: {
     createdAt: now,
   });
 
+  // Refresh the in-memory syslog attribution index so the new address is
+  // usable for sender-IP resolution immediately (not on the next 60s beat).
+  invalidateDeviceIndex();
+
   return (await findDeviceIp(deviceId, address))!;
 }
 
@@ -120,6 +141,9 @@ export async function removeDeviceIp(deviceId: string, ipId: string): Promise<vo
     throw new IpError(404, 'Address is not registered for this device');
   }
   await db.delete(schema.deviceIps).where(eq(schema.deviceIps.id, row.id));
+
+  // Drop the address from the syslog attribution index immediately.
+  invalidateDeviceIndex();
 }
 
 async function findDeviceIp(deviceId: string, address: string) {

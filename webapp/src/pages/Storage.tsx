@@ -12,6 +12,7 @@ import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
+import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Badges + usage cells (unchanged visual language)
@@ -82,7 +83,7 @@ function BootBadges({ row }: { row: StorageFilesystemRow }) {
   return (
     <span className="ml-2 inline-flex items-center gap-1">
       {active && (
-        <span className="inline-flex rounded bg-success px-1.5 py-0.5 text-xs font-medium text-success-fg" title="This OS version is running right now">
+        <span className={`inline-flex ${chipSuccessCls}`} title="This OS version is running right now">
           running
         </span>
       )}
@@ -254,12 +255,12 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Snapshot saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -282,7 +283,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
               disabled={saving || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : 'Create snapshot'}
@@ -309,9 +310,9 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
               max={3650}
               value={retentionDays}
               onChange={(e) => setRetentionDays(Math.max(1, Number(e.target.value) || 1))}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+              className={fieldCls}
             />
-            <p className="mt-1 text-[11px] text-faint">Older UNM-created snapshots of this dataset older than N days are pruned.</p>
+            <p className="mt-1 text-xs text-faint">Older UNM-created snapshots of this dataset older than N days are pruned.</p>
           </div>
           <label className="flex items-center gap-2 text-xs text-secondary">
             <input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} />
@@ -385,12 +386,12 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Quota change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -413,7 +414,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
               disabled={saving || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : 'Apply quota'}
@@ -439,7 +440,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
               value={value}
               onChange={(e) => setValue(e.target.value)}
               placeholder='Bytes (e.g. 5368709120) or a size like "10 GB". Leave empty to clear.'
-              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+              className={`${fieldCls} font-mono`}
             />
           </div>
         </div>
@@ -768,7 +769,7 @@ export default function Storage() {
             aria-label={`Browse contents of ${row.name}`}
             title={`Browse the files in ${row.name}${row.mountpoint ? ` (${row.mountpoint})` : ''}`}
             onClick={() => setBrowseTarget(row)}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
           >
             <FolderOpen size={14} />
           </button>

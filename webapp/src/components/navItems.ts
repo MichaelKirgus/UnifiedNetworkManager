@@ -1,8 +1,11 @@
 import type { ComponentType } from 'react';
 import {
   Activity,
+  AppWindow,
   BellRing,
+  BrainCircuit,
   Box,
+  Boxes,
   Cable,
   Radio,
   KeyRound,
@@ -25,6 +28,7 @@ import {
   ShieldHalf,
   ShieldCheck,
   Radar,
+  Stethoscope,
   FileKey2,
   Globe,
   Globe2,
@@ -84,15 +88,26 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/services', label: 'Services', icon: Cog, requiresPermission: 'services:read' },
   // Cross-device mail inventory — domains, mailboxes and aliases (mailcow).
   { to: '/mail', label: 'Mail', icon: MailIcon, requiresPermission: 'mail:read' },
+  // Cross-device LLM gateway inventory — LiteLLM proxy health, deployments, keys
+  // and model groups with per-row Test + Block/Unblock actions. Phase-1 read gate
+  // is devices:read (spec §6); phase 2 switches this to a dedicated llm:read.
+  { to: '/llm', label: 'LLM', icon: BrainCircuit, requiresPermission: 'devices:read' },
   // Firewall rules across devices (filter + NAT kinds) — ShieldHalf reads as a
   // protective barrier and is distinct from the Roles (Shield) entry.
   { to: '/firewall', label: 'Firewall', icon: ShieldHalf, requiresPermission: 'firewall:read' },
   // Firewall event log — which traffic is allowed and which is blocked.
   { to: '/firewall-events', label: 'Firewall Events', icon: Radar, requiresPermission: 'firewall:read' },
+  // Diagnostics run history — the AI/human audit trail over all probe/capture
+  // runs, and the download point for capture pcaps.
+  { to: '/diagnostics', label: 'Diagnostics', icon: Stethoscope, requiresPermission: 'diagnostics:execute' },
   // TLS certs + SSH host keys across devices (expiry/chain validation). The
   // badge counts endpoints that are NOT healthy right now — expired leaf or
   // issuer, chain-invalid, or presenting a different key than trusted.
   { to: '/certificates', label: 'Certificates', icon: FileKey2, requiresPermission: 'certificates:read', countKey: 'certificates' },
+  // RADIUS server (unm-radius sidecar) — 802.1X for WiFi EAP-TLS and wired
+  // clients: self-monitoring probe, auth-fail audit trail, NAS allowlist,
+  // per-user reply profiles + CA-issued client certificates.
+  { to: '/radius', label: 'RADIUS', icon: KeyRound, requiresPermission: 'radius:read' },
   // Waypoints — Route is already used by the Plans item.
   { to: '/routes', label: 'Routes', icon: Waypoints, requiresPermission: 'routes:read' },
   // Structured log entries shipped by plugins (gated — logs can carry critical details).
@@ -106,6 +121,9 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/shares', label: 'Shares', icon: Share2, requiresPermission: 'shares:read' },
   // Cross-device container/App workloads (TrueNAS SCALE Apps — docker under the hood).
   { to: '/containers', label: 'Containers', icon: Box, requiresPermission: 'containers:read' },
+  // Applications — the durable app identity layer (auto-seeded from container
+  // images via the app-profile catalog); the unified health/log view over apps.
+  { to: '/applications', label: 'Applications', icon: AppWindow, requiresPermission: 'apps:read' },
   // Cross-device clock overview — each device's local time + drift vs UNM's own clock.
   { to: '/time', label: 'Time', icon: Clock, requiresPermission: 'time:read' },
   // Cross-device virtual machines (TrueNAS SCALE VMs today; generic key for future hypervisor plugins).
@@ -132,6 +150,7 @@ export const NAV_ITEMS: NavItem[] = [
   // Layer registry — the topology view's horizontal bands (open to all users).
   { to: '/layers', label: 'Layers', icon: LayersIcon },
   { to: '/sites', label: 'Sites', icon: MapPin, requiresPermission: 'sites:read' },
+  { to: '/groups', label: 'Groups', icon: Boxes, requiresPermission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { to: '/secrets', label: 'Secrets', icon: KeyRound, requiresPermission: ['secrets:read', 'secrets:self-write'] },
   // Multi-device execution plans (create/execute additionally require configs:apply + 2FA).

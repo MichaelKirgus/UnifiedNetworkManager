@@ -19,6 +19,7 @@ import { DialogShell } from './DialogShell';
 import { formatBytes } from './formatMetric';
 import { ResizableDialog } from './ResizableDialog';
 import { useTimeFormat } from '../utils/time';
+import { btnIconCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /**
  * A generic, root-scoped file manager dialog driven by the API's filesystem broker
@@ -253,7 +254,7 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
             onClick={() => navigate(parentOf(dir))}
             disabled={!canGoUp || busy}
             title={canGoUp ? 'Go up one level' : 'Already at the root'}
-            className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-secondary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+            className={btnSecondaryCls}
           >
             <ArrowUp size={13} /> Up
           </button>
@@ -261,13 +262,13 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
             {dir ? `/${dir}` : '/ (root)'}
           </span>
           <div className="flex items-center gap-1">
-            <button type="button" onClick={() => void refresh()} disabled={loading} title="Refresh listing" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40">
+            <button type="button" onClick={() => void refresh()} disabled={loading} title="Refresh listing" className={btnIconCls}>
               {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             </button>
-            <button type="button" onClick={() => void createFolder()} disabled={busy} title="Create a new folder here" className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-secondary hover:bg-muted disabled:opacity-40">
+            <button type="button" onClick={() => void createFolder()} disabled={busy} title="Create a new folder here" className={btnSecondaryCls}>
               <FolderPlus size={13} /> New folder
             </button>
-            <button type="button" onClick={() => void uploadFile()} disabled={busy} title="Upload a file here" className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-secondary hover:bg-muted disabled:opacity-40">
+            <button type="button" onClick={() => void uploadFile()} disabled={busy} title="Upload a file here" className={btnSecondaryCls}>
               {busy ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} Upload
             </button>
           </div>
@@ -321,11 +322,11 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
                     <td className="px-3 py-2">
                       <div className="flex items-center justify-end gap-0.5">
                         {!entry.isDirectory && (
-                          <button type="button" onClick={() => void openFile(entry)} title={`View / edit ${entry.name}`} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+                          <button type="button" onClick={() => void openFile(entry)} title={`View / edit ${entry.name}`} className={btnIconCls}>
                             <Eye size={14} />
                           </button>
                         )}
-                        <button type="button" onClick={() => void renameEntry(entry)} title={`Rename ${entry.name}`} className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
+                        <button type="button" onClick={() => void renameEntry(entry)} title={`Rename ${entry.name}`} className={btnIconCls}>
                           <Pencil size={13} />
                         </button>
                         <button type="button" onClick={() => void deleteEntry(entry)} title={`Delete ${entry.name}`} className="rounded-md p-1.5 text-danger-fg hover:bg-muted">
@@ -349,10 +350,10 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
             maxWidth="max-w-2xl"
             footer={
               <div className="flex items-center justify-end gap-2">
-                <button type="button" onClick={() => setEditing(null)} disabled={savingEdit} className="rounded-md border border-border px-3 py-1.5 text-sm text-secondary hover:bg-muted disabled:opacity-40">
+                <button type="button" onClick={() => setEditing(null)} disabled={savingEdit} className={btnSecondaryCls}>
                   Cancel
                 </button>
-                <button type="button" onClick={() => void saveEdit()} disabled={savingEdit} className="flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-fg hover:opacity-90 disabled:opacity-40">
+                <button type="button" onClick={() => void saveEdit()} disabled={savingEdit} className={btnPrimaryCls}>
                   {savingEdit && <Loader2 size={14} className="animate-spin" />} Save file
                 </button>
               </div>
@@ -362,7 +363,7 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
               value={editing.content}
               onChange={(e) => setEditing({ ...editing, content: e.target.value })}
               spellCheck={false}
-              className="h-[50vh] w-full resize-none rounded-md border border-border bg-background p-3 font-mono text-xs text-foreground"
+              className="h-[50vh] w-full resize-none rounded-md border border-strong bg-transparent p-3 font-mono text-xs text-foreground"
             />
           </DialogShell>
         )}
@@ -409,7 +410,7 @@ export function FileBrowserDialog({ deviceId, pluginId, context, title, subtitle
       onOpenInWindow={openInWindow}
       defaultSize={{ w: 896, h: 560 }}
       footer={
-        <span className="text-[11px] text-faint">
+        <span className="text-xs text-faint">
           Double-click a folder to open it. Click a file (or the eye icon) to view/edit it. All operations are scoped to this location — you cannot navigate outside of it.
         </span>
       }

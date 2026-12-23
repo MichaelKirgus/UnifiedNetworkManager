@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { pluginAxios } from '../utils/pluginHttp';
 import { desc, eq } from 'drizzle-orm';
-import { db } from '../db';
+import {db, dbTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { getRequiredSecretTypes } from '../secretsProvider';
@@ -69,6 +69,41 @@ function serializePlugin(row: any) {
     deviceModels,
     credentialSlots: parseCredentialSlots(row.credentialSlots),
     deviceSupport: parseDeviceSupport(row.deviceSupport),
+    // Diagnostics descriptor (capability 'diagnostics') — cached verbatim from
+    // /discover; drives the webapp's test-type picker + form limits.
+    diagnosticsDescriptor: (() => {
+      if (typeof row.diagnosticsDescriptor !== 'string' || row.diagnosticsDescriptor.length === 0) return null;
+      try {
+        const parsed = JSON.parse(row.diagnosticsDescriptor);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    })(),
+    // Workload-access descriptor (capability 'workloadAccess') — cached
+    // verbatim from /discover; tells the webapp which app-observability
+    // primitives (resolve/logs/files/exec) the plugin can serve for
+    // containerized workloads. Null for plugins without the capability.
+    workloadAccessDescriptor: (() => {
+      if (typeof row.workloadAccessDescriptor !== 'string' || row.workloadAccessDescriptor.length === 0) return null;
+      try {
+        const parsed = JSON.parse(row.workloadAccessDescriptor);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    })(),
+    // Notification channel catalog (capability 'notificationSender') — the webapp's
+    // channel-creation form renders fields from it. Null for non-sender plugins.
+    notificationChannels: (() => {
+      if (typeof row.notificationChannels !== 'string' || row.notificationChannels.length === 0) return null;
+      try {
+        const parsed = JSON.parse(row.notificationChannels);
+        return Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    })(),
     // Number of metric descriptors the plugin declared in /discover — the
     // "how many metrics can this plugin emit" figure for the Plugins page.
     declaredMetricCount: (() => {
@@ -320,7 +355,7 @@ router.get('/plugins/:id/self-metrics', requireAuth, requirePermission('plugins:
   const rawLimit = Number(req.query.limit ?? 120); // default: last hour at the 30s poll cadence
   const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 120, 1), 576);
 
-  const samples = await db.query.pluginMetrics.findMany({
+  const samples = await dbTelemetry.query.pluginMetrics.findMany({
     where: (metrics, { eq }) => eq(metrics.pluginId, id),
     orderBy: [desc(schema.pluginMetrics.sampledAt)],
     limit,

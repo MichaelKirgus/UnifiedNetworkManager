@@ -5,6 +5,7 @@ import { can, getUsername } from '../auth/permissions';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { Layout } from '../components/Layout';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, btnPrimaryCls } from '../components/styles';
 
 /**
  * API tokens — long-lived bearer credentials for agents/scripts (MCP server).
@@ -219,7 +220,7 @@ export default function Tokens() {
           <button
             type="button"
             onClick={() => setShowForm(!showForm)}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             {showForm ? 'Cancel' : 'Create Token'}
@@ -260,7 +261,7 @@ export default function Tokens() {
               <select
                 value={targetUserId}
                 onChange={(e) => setTargetUserId(e.target.value)}
-                className="w-full rounded-md border border-border px-2 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong px-2 py-1.5 text-sm"
               >
                 <option value="">{selfUsername ?? 'me'} (the caller)</option>
                 {users
@@ -295,7 +296,7 @@ export default function Tokens() {
                 type="datetime-local"
                 value={expiresAt}
                 onChange={(e) => setExpiresAt(e.target.value)}
-                className="w-full rounded-md border border-border px-2 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong px-2 py-1.5 text-sm"
               />
             </div>
           </div>
@@ -332,7 +333,7 @@ export default function Tokens() {
           <div className="mt-4 flex justify-end">
             <button
               type="submit"
-              className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
             >
               Create Token
             </button>
@@ -341,7 +342,7 @@ export default function Tokens() {
       )}
 
       {error && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{error}</div>
       )}
 
       <DataTable
@@ -349,6 +350,7 @@ export default function Tokens() {
         rows={tokens}
         rowKey={(row) => row.id}
         storageKey="unm:tokens"
+        isFetching={loading}
         emptyMessage={loading ? 'Loading…' : 'No API tokens yet — create one to connect an agent (MCP server).'}
       />
     </Layout>

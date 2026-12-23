@@ -39,9 +39,15 @@ build:
 	@echo "Building @unm/lancom-shared..."
 	cd packages/lancom-shared && npm run build
 	@echo "Refreshing file:-linked copies in dependent plugins + api..."
+# The SDK copy KEEPS its prod (runtime) deps and drops only devDeps —
+# mirroring the Dockerfile SDK stage (install + prune). Plugins rely on
+# the SDK copy's own axios/bonjour-service/cors/express via walk-up
+# resolution, so a blanket node_modules strip breaks plugins that do not
+# declare those deps themselves.
 	for p in $(PLUGINS); do \
 	  rm -rf plugins/$$p/node_modules/@unm/plugin-sdk; \
 	  cp -r packages/plugin-sdk plugins/$$p/node_modules/@unm/plugin-sdk; \
+	  (cd plugins/$$p/node_modules/@unm/plugin-sdk && npm install --omit=dev --legacy-peer-deps --no-audit --no-fund >/dev/null) || exit 1; \
 	done
 	# SNMP-based plugins (depend on @unm/snmp-client) — derived from PLUGINS so a
 	# new snmp plugin only needs to be added to this one filter list.
@@ -55,7 +61,8 @@ build:
 	  cp -r packages/lancom-shared plugins/$$p/node_modules/@unm/lancom-shared; \
 	done
 	rm -rf api/node_modules/@unm/plugin-sdk; \
-	cp -r packages/plugin-sdk api/node_modules/@unm/plugin-sdk
+	cp -r packages/plugin-sdk api/node_modules/@unm/plugin-sdk; \
+	(cd api/node_modules/@unm/plugin-sdk && npm install --omit=dev --legacy-peer-deps --no-audit --no-fund >/dev/null) || exit 1
 	# POSIX sh (no arrays): PIDs are collected as a space-separated string and
 	# each one is waited on individually — a bare `wait` would return 0 if ANY
 	# job succeeded, silently hiding type errors in the other jobs.
@@ -95,7 +102,7 @@ plugin-tests:
 # Docker daemon directly (docker group) and only escalates when truly needed.
 up:
 	@echo "Starting infrastructure..."
-	@if command -v docker-compose &> /dev/null; then \
+	@if command -v docker-compose >/dev/null 2>&1; then \
 		docker-compose -f docker-compose.dev.yml up -d postgres mcp $(addsuffix -plugin,$(PLUGINS)); \
 	else \
 		docker compose -f docker-compose.dev.yml up -d postgres mcp $(addsuffix -plugin,$(PLUGINS)); \
@@ -104,9 +111,9 @@ up:
 
 down:
 	@echo "Stopping infrastructure..."
-	@if docker compose version &> /dev/null; then \
+	@if docker compose version >/dev/null 2>&1; then \
 		docker compose -f docker-compose.dev.yml down; \
-	elif command -v docker-compose &> /dev/null; then \
+	elif command -v docker-compose >/dev/null 2>&1; then \
 		docker-compose -f docker-compose.dev.yml down; \
 	else \
 		echo "Error: No docker-compose or docker compose found"; \
@@ -114,6 +121,55 @@ down:
 	fi
 
 restart: down up
+
+# Sync this checkout to GitHub's main and redeploy: pull --ff-only (fails loudly
+# instead of merging when the tree has local edits — this VM/build machine is
+# expected to stay a clean mirror), rebuild everything, then recreate only the
+# containers whose source actually changed. The dev loop is: edit + test on the
+# workstation -> git push -> make sync here.
+sync:
+	@echo "Checking working tree..."
+	@if [ -n "$$(git status --porcelain | grep -v 'package-lock.json' || true)" ]; then \
+	  echo "Error: uncommitted changes present (see above) — commit or stash them first."; \
+	  exit 1; \
+	fi
+	@echo "Pulling origin/main (ff-only)..."
+	git pull --ff-only origin main
+	# NOTE: make runs each recipe line in its OWN /bin/sh — a variable set on
+	# one line is NOT visible on the next. The whole decision block below is
+	# therefore ONE logical line (one shell): read marker + HEAD, decide, and
+	# write .sync-services. Do not split it across recipe lines again.
+	@rm -f .sync-changed-files .sync-services .sync-services-final; \
+	LAST=$$(cat .last-synced-commit 2>/dev/null || echo ""); \
+	HEAD=$$(git rev-parse HEAD); \
+	if [ -z "$$LAST" ]; then \
+	  echo "First sync — rebuilding everything."; \
+	  echo "api webapp mcp $(addsuffix -plugin,$(PLUGINS))" > .sync-services; \
+	elif [ "$$LAST" != "$$HEAD" ]; then \
+	  echo "Changes since last sync ($$LAST -> $$HEAD):"; \
+	  git diff --name-only $$LAST..$$HEAD | grep -v '^package-lock.json$$' > .sync-changed-files || true; \
+	  cat .sync-changed-files; \
+	  sh scripts/sync-map-services.sh < .sync-changed-files > .sync-services; \
+	else \
+	  echo "Already at $$(git log -1 --format='%h') — nothing to deploy."; \
+	fi
+	@echo "Building..."
+	$(MAKE) build
+	@if [ -f .sync-services ]; then \
+	  cat .sync-services | sort -u | tr '\n' ' ' > .sync-services-final; \
+	  if grep -qx ALL .sync-services 2>/dev/null; then \
+	    echo "api webapp mcp $(addsuffix -plugin,$(PLUGINS))" > .sync-services-final; \
+	  fi; \
+	else \
+	  : > .sync-services-final; \
+	fi
+	SERVICES=$$(cat .sync-services-final); \
+	echo "Recreating: $$SERVICES"; \
+	if [ "$$SERVICES" != "" ]; then \
+	  docker compose -f docker-compose.dev.yml up -d --build $$SERVICES; \
+	fi
+	git rev-parse HEAD > .last-synced-commit
+	@echo "Sync complete at $$(git log -1 --format='%h %s')"
 
 stop-api:
 	@echo "Stopping API server..."
@@ -138,9 +194,9 @@ web-dev:
 # Clean up everything
 clean:
 	@echo "Cleaning up..."
-	@if docker compose version &> /dev/null; then \
+	@if docker compose version >/dev/null 2>&1; then \
 		docker compose -f docker-compose.dev.yml down -v; \
-	elif command -v docker-compose &> /dev/null; then \
+	elif command -v docker-compose >/dev/null 2>&1; then \
 		docker-compose -f docker-compose.dev.yml down -v; \
 	else \
 		echo "Error: No docker-compose or docker compose found"; \

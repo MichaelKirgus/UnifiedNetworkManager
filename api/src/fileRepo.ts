@@ -4,8 +4,8 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import { Readable } from 'stream';
-import { desc, eq, inArray } from 'drizzle-orm';
-import { db } from './db';
+import { and, arrayContains, desc, eq, inArray, SQL } from 'drizzle-orm';
+import { db, pool } from './db';
 import * as schema from './db/schema';
 import { deleteBlobViaProvider, openBlobFromProvider, resolveFileRepoProvider, storeBlobViaProvider } from './fileRepoBroker';
 
@@ -37,17 +37,32 @@ export class FileRepoError extends Error {
   }
 }
 
+/** Hard cap for a (re)named file — same limit the upload route enforces. */
+export const MAX_FILE_NAME_LEN = 256;
+
+/** Max files per bulk operation (webapp selection bar). */
+const BULK_MAX_IDS = 200;
+
+/** The bulk operations supported by `bulkRepoFiles`. */
+export type RepoFileBulkOp = 'add-tags' | 'remove-tags' | 'set-category' | 'delete';
+
 /** One repo file (the row shape the webapp + plugin client consume). */
 export interface RepoFileEntry {
   id: string;
   name: string;
   category: string;
+  /** Flat feature tags (e.g. 'log-rules', 'threat-intel') — metadata for grouping/filtering only, NEVER part of the storage path or blob key (portable across filesystem/S3/cloud backends). */
+  tags: string[];
   sizeBytes: number;
   sha256: string;
   uploadedBy: string | null;
   createdAt: string;
   /** The file-repo plugin storing the bytes (null = api-local volume, legacy). */
   providerId: string | null;
+  /** Assigned retention policy (null = NO policy → kept forever). */
+  retentionPolicyId: string | null;
+  /** Display name for `retentionPolicyId` — resolved in list calls. */
+  retentionPolicyName?: string | null;
   /** Display name for `uploadedBy` — user id resolved to username ('plugin' passes through). */
   uploadedByName?: string | null;
 }
@@ -86,6 +101,7 @@ function toEntry(row: typeof schema.repoFiles.$inferSelect): RepoFileEntry {
     id: row.id,
     name: row.name,
     category: row.category,
+    tags: row.tags ?? [],
     sizeBytes: Number(row.sizeBytes ?? 0),
     sha256: row.sha256,
     uploadedBy: row.uploadedBy,
@@ -93,6 +109,7 @@ function toEntry(row: typeof schema.repoFiles.$inferSelect): RepoFileEntry {
     // Which file-repo plugin stores the bytes (null = api-local volume). The
     // webapp uses this to show a per-file repo badge; device plugins ignore it.
     providerId: row.providerId ?? null,
+    retentionPolicyId: row.retentionPolicyId ?? null,
   };
 }
 
@@ -117,10 +134,14 @@ async function resolveUploaders(entries: RepoFileEntry[]): Promise<Map<string, s
   return usernamesByIds(entries.map((e) => e.uploadedBy));
 }
 
-/** Lists repo files (newest first), optionally filtered by category. */
-export async function listRepoFiles(category?: string): Promise<RepoFileEntry[]> {
+/** Lists repo files (newest first), optionally filtered by category and/or tag. */
+export async function listRepoFiles(category?: string, tag?: string): Promise<RepoFileEntry[]> {
+  const conds: SQL[] = [];
+  if (category) conds.push(eq(schema.repoFiles.category, category));
+  const cleanTag = sanitizeTags([tag ?? ''])[0];
+  if (cleanTag) conds.push(arrayContains(schema.repoFiles.tags, [cleanTag]));
   const rows = await db.query.repoFiles.findMany({
-    where: category ? (t) => eq(t.category, category) : undefined,
+    where: conds.length > 0 ? (t) => and(...conds) : undefined,
     orderBy: [desc(schema.repoFiles.createdAt)],
   });
   const entries = rows.map(toEntry);
@@ -128,6 +149,18 @@ export async function listRepoFiles(category?: string): Promise<RepoFileEntry[]>
   for (const e of entries) {
     if (!e.uploadedBy || e.uploadedBy === 'plugin') continue;
     e.uploadedByName = usernames.get(e.uploadedBy) ?? e.uploadedBy;
+  }
+
+  // Batch-resolve retention policy ids to names (one query).
+  const policyIds = new Set<string>();
+  for (const e of entries) if (e.retentionPolicyId) policyIds.add(e.retentionPolicyId);
+  if (policyIds.size > 0) {
+    const policies = await db.query.repoRetentionPolicies.findMany({ where: (t, { inArray }) => inArray(t.id, [...policyIds]) });
+    const byId = new Map(policies.map((p) => [p.id, p.name]));
+    for (const e of entries) {
+      if (!e.retentionPolicyId) continue;
+      e.retentionPolicyName = byId.get(e.retentionPolicyId) ?? null; // policy deleted → unassigned look
+    }
   }
   return entries;
 }
@@ -166,13 +199,28 @@ export async function addRepoFile(args: {
   uploadedBy?: string | null;
   /** Explicit file-repo provider id (e.g. from an x-file-provider header). Omitted = default provider or local fallback. */
   providerId?: string | null;
+  /** Retention policy to assign at insert time (null/omitted = no policy → kept forever). */
+  retentionPolicyId?: string | null;
+  /** Flat feature tags (sanitized on store) — metadata for grouping/filtering, never part of the storage path. */
+  tags?: string[];
 }): Promise<{ entry: RepoFileEntry; deduplicated: boolean }> {
   const category = sanitizeCategory(args.category);
   const base = sanitizeFileName(args.name);
+  const tags = sanitizeTags(args.tags);
 
   // Resolve where the bytes live. An explicit provider is honored even if it's a
   // different instance (multi-segment repos); otherwise the default, else local.
   const provider = await resolveFileRepoProvider(args.providerId ?? null);
+
+  // An EXPLICIT provider that resolves to no registered fileRepo plugin is a
+  // hard 400 — never a silent fallback to the local volume: the caller asked
+  // for a specific repo, and quietly storing the bytes elsewhere would misplace
+  // them. An explicit id that IS registered but offline proceeds to the
+  // provider path and fails there with the provider's own error.
+  const explicit = typeof args.providerId === 'string' ? args.providerId.trim() : '';
+  if (explicit && !provider) {
+    throw new FileRepoError(400, `File repo instance "${explicit}" is not registered as a file-repo plugin`);
+  }
 
   let sha256: string;
   let sizeBytes = 0;
@@ -240,9 +288,16 @@ export async function addRepoFile(args: {
   }
 
   // Dedupe — identical content already stored (in ANY repo). The bytes are
-  // idempotent either way; we just return the existing row.
+  // idempotent either way; we just return the existing row. Tags are descriptive
+  // metadata though — a re-upload may carry NEW tags for the same content, so
+  // union them into the existing row (idempotent enrichment, never lossy).
   const existing = await findRepoFileBySha256(sha256);
   if (existing) {
+    const mergedTags = [...new Set([...(existing.tags ?? []), ...tags])];
+    if (mergedTags.length !== (existing.tags ?? []).length) {
+      await db.update(schema.repoFiles).set({ tags: mergedTags }).where(eq(schema.repoFiles.id, existing.id));
+      return { entry: { ...existing, tags: mergedTags }, deduplicated: true };
+    }
     return { entry: existing, deduplicated: true };
   }
 
@@ -252,12 +307,14 @@ export async function addRepoFile(args: {
     id,
     name: (args.name ?? '').trim() || base,
     category,
+    tags,
     sizeBytes,
     sha256,
     storagePath,
     uploadedBy: args.uploadedBy ?? null,
     createdAt,
     providerId: rowProviderId,
+    retentionPolicyId: args.retentionPolicyId ?? null,
   });
 
   const stored = await db.query.repoFiles.findFirst({ where: (t) => eq(t.id, id) });
@@ -356,7 +413,145 @@ export async function listRepoFileUses(fileId: string): Promise<RepoFileUse[]> {
 }
 
 /** Normalizes a category string for on-disk use (lowercase slug). */
-function sanitizeCategory(category?: string): string {
+export function sanitizeCategory(category?: string): string {
   const c = (category ?? '').trim().toLowerCase().replace(/[^a-z0-9\-_]+/g, '-').replace(/^-+|-+$/g, '');
   return c.length > 0 && c.length <= 40 ? c : 'other';
+}
+
+/** Normalizes a tag list for storage — lowercase slugs (same rules as categories), deduped, capped at 10 tags × 64 chars. */
+export function sanitizeTags(tags?: Iterable<string> | null): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags ?? []) {
+    if (typeof raw !== 'string') continue;
+    const t = raw.trim().toLowerCase().replace(/[^a-z0-9\-_]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+/** Replaces the tag list of one repo file (sanitized). Returns the updated entry. */
+export async function setRepoFileTags(id: string, tags?: Iterable<string> | null): Promise<RepoFileEntry> {
+  const row = await db.query.repoFiles.findFirst({ where: (t) => eq(t.id, id) });
+  if (!row) throw new FileRepoError(404, 'File not found');
+  const clean = sanitizeTags(tags);
+  await db.update(schema.repoFiles).set({ tags: clean }).where(eq(schema.repoFiles.id, id));
+  return { ...toEntry(row), tags: clean };
+}
+
+/**
+ * Renames and/or recategorizes one repo file — METADATA ONLY. The stored bytes
+ * are never touched: provider blobs are content-addressed by sha256 (the blob
+ * key is independent of name/category) and legacy local files resolve through
+ * the row's storagePath, so both backends stay consistent after a rename or
+ * recategorization. 404 when unknown; 400 on an empty/overlong name.
+ */
+export async function updateRepoFileMeta(
+  id: string,
+  meta: { name?: string; category?: string }
+): Promise<RepoFileEntry> {
+  const row = await db.query.repoFiles.findFirst({ where: (t) => eq(t.id, id) });
+  if (!row) throw new FileRepoError(404, 'File not found');
+
+  const patch: Partial<typeof schema.repoFiles.$inferInsert> = {};
+  if (meta.name !== undefined) {
+    const name = meta.name.trim();
+    if (!name) throw new FileRepoError(400, 'Name must not be empty');
+    if (name.length > MAX_FILE_NAME_LEN) throw new FileRepoError(400, `Name must be at most ${MAX_FILE_NAME_LEN} characters`);
+    patch.name = name;
+  }
+  if (meta.category !== undefined) {
+    patch.category = sanitizeCategory(meta.category);
+  }
+  if (Object.keys(patch).length === 0) throw new FileRepoError(400, 'Provide name and/or category');
+
+  await db.update(schema.repoFiles).set(patch).where(eq(schema.repoFiles.id, id));
+  const updated = await db.query.repoFiles.findFirst({ where: (t) => eq(t.id, id) });
+  if (!updated) throw new FileRepoError(404, 'File not found');
+  return toEntry(updated);
+}
+
+/**
+ * Bulk operations on repo files (the Files page selection bar). `ids` are
+ * deduped and capped at BULK_MAX_IDS; rows that vanished in the meantime are
+ * tolerated (skipped), so a stale selection never fails the whole batch.
+ * Returns how many files were actually changed/deleted.
+ */
+export async function bulkRepoFiles(
+  ids: string[],
+  op: RepoFileBulkOp,
+  opts: { tags?: string[]; category?: string } = {}
+): Promise<{ affected: number }> {
+  const cleanIds = [...new Set((ids ?? []).map((i) => String(i).trim()).filter(Boolean))];
+  if (cleanIds.length === 0) throw new FileRepoError(400, 'No file ids given');
+  if (cleanIds.length > BULK_MAX_IDS) throw new FileRepoError(400, `At most ${BULK_MAX_IDS} files per bulk operation`);
+
+  switch (op) {
+    case 'add-tags': {
+      const add = sanitizeTags(opts.tags);
+      if (add.length === 0) throw new FileRepoError(400, 'No valid tags given');
+      // Merged lists always CONTAIN the existing ones (existing tags are already
+      // sanitized slugs), so an unchanged length means nothing to write.
+      const rows = await db.query.repoFiles.findMany({ where: (t) => inArray(t.id, cleanIds) });
+      let affected = 0;
+      for (const row of rows) {
+        const merged = sanitizeTags([...(row.tags ?? []), ...add]);
+        if (merged.length !== (row.tags ?? []).length) {
+          await db.update(schema.repoFiles).set({ tags: merged }).where(eq(schema.repoFiles.id, row.id));
+          affected++;
+        }
+      }
+      return { affected };
+    }
+    case 'remove-tags': {
+      const remove = new Set(sanitizeTags(opts.tags));
+      if (remove.size === 0) throw new FileRepoError(400, 'No valid tags given');
+      const rows = await db.query.repoFiles.findMany({ where: (t) => inArray(t.id, cleanIds) });
+      let affected = 0;
+      for (const row of rows) {
+        const kept = (row.tags ?? []).filter((t) => !remove.has(t));
+        if (kept.length !== (row.tags ?? []).length) {
+          await db.update(schema.repoFiles).set({ tags: kept }).where(eq(schema.repoFiles.id, row.id));
+          affected++;
+        }
+      }
+      return { affected };
+    }
+    case 'set-category': {
+      if (!opts.category || !String(opts.category).trim()) throw new FileRepoError(400, 'No category given');
+      const category = sanitizeCategory(String(opts.category));
+      // One read + one write — only rows whose category actually changes count.
+      const rows = await db.query.repoFiles.findMany({ where: (t) => inArray(t.id, cleanIds) });
+      const changed = rows.filter((r) => r.category !== category).map((r) => r.id);
+      if (changed.length > 0) {
+        await db.update(schema.repoFiles).set({ category }).where(inArray(schema.repoFiles.id, changed));
+      }
+      return { affected: changed.length };
+    }
+    case 'delete': {
+      let affected = 0;
+      for (const id of cleanIds) {
+        try {
+          await deleteRepoFile(id);
+          affected++;
+        } catch (err) {
+          if (!(err instanceof FileRepoError && err.status === 404)) throw err; // vanished — skip
+        }
+      }
+      return { affected };
+    }
+    default:
+      throw new FileRepoError(400, `Unknown bulk op: ${String(op)}`);
+  }
+}
+
+/** Distinct tags across all repo files (feeds the Files page filter chips). */
+export async function listRepoFileTags(): Promise<string[]> {
+  const res = await pool.query<{ t: string[] | null }>(
+    `SELECT array_agg(DISTINCT tag) AS t FROM (SELECT unnest("tags") AS tag FROM repo_files WHERE cardinality("tags") > 0) s`
+  );
+  return res.rows[0]?.t ?? [];
 }

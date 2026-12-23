@@ -3,7 +3,8 @@
  *
  * Every tick the leader loads all enabled rules and evaluates their triggers:
  *   - schedule     → pure due-check via engine.evaluateSchedules (cron/interval/dailyAt)
- *   - metric       → latest-telemetry condition check (+ sustained window in automation_state)
+ *   - metric       → latest-telemetry condition check (+ sustained window in automation_state);
+ *                    app-scoped (applicationId) → newest app_metric_samples row per app
  *   - log          → new-rows-since-watermark scan (Phase 3)
  *   - deviceStatus → direct hook from the telemetry worker's commit point (onDeviceStatusTransition)
  * When a trigger fires, ALL of the rule's actions run sequentially and ONE
@@ -12,12 +13,15 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
+import { TtlCache } from '@unm/plugin-sdk';
 import { and, eq, lt } from 'drizzle-orm';
-import { db, pool } from '../db';
+import {db, pool, poolTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { cachedResponse, settingTtlMs } from '../responseCache';
 import { emitNotification } from '../notifications';
 import { evaluateFlowCondition, evaluateMetricCondition, evaluateSchedules, hashLogLine, parseJsonField, pendingWindowState, scopeMatchesDevice, splitLogLines, updatePendingStateKey, updateRowMatches } from '../automations/engine';
 import type { UpdateTransition } from '../automations/engine';
@@ -30,6 +34,21 @@ const TICK_INTERVAL_MS = 15_000; // how often the leader scans for due triggers
 /** Run history retention — rows older than this are swept (hourly). */
 const RUN_RETENTION_DAYS = 30;
 const SWEEP_INTERVAL_MS = 60 * 60_000;
+
+/**
+ * Short-TTL cache for the rule set loaded by every tick AND event hook. The TTL
+ * (automationRulesCacheTtlSec, default 10 s) is shorter than the 15 s tick, so a
+ * fresh read still happens at least once per tick; the cache saves the
+ * between-tick event hooks (device-status / update transitions) from re-reading.
+ * It is invalidated immediately on rule writes and after every firing — a fired
+ * rule's lastFiredAt moves, and cooldown checks must see the new value.
+ */
+const rulesCache = new TtlCache<Automation[]>({ maxSize: 4 });
+
+/** Drops the cached rule set — call after any write to the automations table. */
+export function invalidateRulesCache(): void {
+  rulesCache.clear();
+}
 
 interface RuleRow {
   id: string;
@@ -44,6 +63,12 @@ interface RuleRow {
 
 /** Loads every rule (the tick filters by `enabled` — cheap at this scale). */
 async function loadRules(): Promise<Automation[]> {
+  const ttlMs = await settingTtlMs('automationRulesCacheTtlSec');
+  return cachedResponse(rulesCache, ttlMs, 'rules', fetchRules);
+}
+
+/** The actual database read — only runs on a cache miss (or when the TTL is 0). */
+async function fetchRules(): Promise<Automation[]> {
   const rows = await db.query.automations.findMany();
   return (rows as unknown as RuleRow[]).map((r) => ({
     id: r.id,
@@ -106,6 +131,7 @@ export async function fireRule(automation: Automation, trigger: TriggerBlock, co
       planIds: JSON.stringify(planIds),
     });
     await db.update(schema.automations).set({ lastFiredAt: nowIso }).where(eq(schema.automations.id, automation.id));
+    invalidateRulesCache(); // cooldown state moved — the cached copy is stale
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(`[automations] failed to record run for rule ${automation.id}:`, err);
@@ -146,7 +172,7 @@ interface LatestTelemetry {
  * Bounded by fleet size × assignments-per-device, which is small at this scale.
  */
 async function loadLatestTelemetry(): Promise<LatestTelemetry[]> {
-  const { rows } = await pool.query<{ deviceId: string; pluginId: string | null; collectedAt: string; metrics: string }>(
+  const { rows } = await poolTelemetry.query<{ deviceId: string; pluginId: string | null; collectedAt: string; metrics: string }>(
     `SELECT t."deviceId", t."pluginId", t."collectedAt", t."metrics"
        FROM telemetry t
       WHERE t.id IN (
@@ -163,6 +189,38 @@ async function loadLatestTelemetry(): Promise<LatestTelemetry[]> {
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metrics = parsed as Record<string, unknown>;
     } catch { /* malformed snapshot — treat as empty */ }
     out.push({ deviceId: r.deviceId, pluginId: r.pluginId, collectedAt: r.collectedAt, metrics });
+  }
+  return out;
+}
+
+/** One latest app-metric sample per application (app_metric_samples — CORE table). */
+export interface LatestAppMetric {
+  applicationId: string;
+  collectedAt: string;
+  metrics: Record<string, unknown>;
+}
+
+/**
+ * Loads the newest app_metric_samples row for every application that has ever
+ * reported — DISTINCT ON over the (applicationId, collectedAt) index. Metrics
+ * JSON is parsed defensively (malformed or non-object → empty), mirroring
+ * loadLatestTelemetry's contract. app_metric_samples is a CORE table (Plan 3b
+ * SD1) — this reads `pool`, never poolTelemetry.
+ */
+export async function loadLatestAppMetrics(): Promise<LatestAppMetric[]> {
+  const { rows } = await pool.query<{ applicationId: string; collectedAt: string; metrics: string }>(
+    `SELECT DISTINCT ON ("applicationId") "applicationId", "collectedAt", metrics
+       FROM app_metric_samples
+      ORDER BY "applicationId", "collectedAt" DESC`
+  );
+  const out: LatestAppMetric[] = [];
+  for (const r of rows) {
+    let metrics: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(r.metrics);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metrics = parsed as Record<string, unknown>;
+    } catch { /* malformed sample — treat as empty */ }
+    out.push({ applicationId: r.applicationId, collectedAt: r.collectedAt, metrics });
   }
   return out;
 }
@@ -264,6 +322,17 @@ async function tick(): Promise<void> {
     }
   }
 
+  // Security-finding triggers — new open findings since the per-trigger watermark.
+  const securityFindingRules = rules.filter((r) => r.enabled && r.triggers.some((t) => t.type === 'securityFinding'));
+  if (securityFindingRules.length > 0) {
+    try {
+      await evaluateSecurityFindingTriggers(securityFindingRules, nowMs);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[automations] security-finding trigger evaluation failed:', err);
+    }
+  }
+
   // Container-log triggers — tail the app's containers via the plugin read action.
   const containerLogRules = rules.filter((r) => r.enabled && r.triggers.some((t) => t.type === 'containerLog'));
   if (containerLogRules.length > 0) {
@@ -296,6 +365,17 @@ async function tick(): Promise<void> {
  * long (window start persisted in automation_state, cleared on recovery).
  */
 async function evaluateMetricTriggers(rules: Automation[], nowMs: number): Promise<void> {
+  // App-scoped metric triggers (applicationId set) evaluate against
+  // app_metric_samples — a data path independent of telemetry volume, so they
+  // must run even when the telemetry scan below would early-return (SD2′).
+  const appRules = rules.filter((r) => r.triggers.some((t) => t.type === 'metric' && t.applicationId));
+  if (appRules.length > 0) {
+    await evaluateAppMetricTriggers(appRules, nowMs);
+  }
+
+  const telemetryRules = rules.filter((r) => r.triggers.some((t) => t.type === 'metric' && !t.applicationId));
+  if (telemetryRules.length === 0) return;
+
   const latest = await loadLatestTelemetry();
   if (latest.length === 0) return;
 
@@ -303,7 +383,7 @@ async function evaluateMetricTriggers(rules: Automation[], nowMs: number): Promi
   const deviceRows = await db.query.devices.findMany();
   const devicesById = new Map(deviceRows.map((d) => [d.id, toScopeDevice(d)]));
 
-  for (const rule of rules) {
+  for (const rule of telemetryRules) {
     if (!rule.enabled) continue;
     // Cooldown — same semantics as schedule triggers (any recent firing throttles).
     if (rule.cooldownSec > 0 && rule.lastFiredAt) {
@@ -312,12 +392,47 @@ async function evaluateMetricTriggers(rules: Automation[], nowMs: number): Promi
     }
 
     for (const t of rule.triggers) {
-      if (t.type !== 'metric') continue;
+      if (t.type !== 'metric' || t.applicationId) continue; // app-scoped triggers handled above
       try {
         await evaluateOneMetricTrigger(rule, t, latest, devicesById, nowMs);
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error(`[automations] metric trigger ${t.id} of rule ${rule.id} failed:`, err);
+      }
+    }
+  }
+}
+
+/**
+ * Evaluates app-scoped metric triggers (applicationId set) against the newest
+ * app_metric_samples row per application. Same per-rule cooldown, per-trigger
+ * error isolation and firing semantics as the telemetry path — exact app
+ * lookup instead of a scope scan; scope/pluginId are ignored in this mode.
+ */
+async function evaluateAppMetricTriggers(rules: Automation[], nowMs: number): Promise<void> {
+  const latestApps = await loadLatestAppMetrics();
+
+  // Application identity + host-device lookup for the firing context.
+  const appRows = await db.query.applications.findMany();
+  const appsById = new Map(appRows.map((a) => [a.id, a]));
+  const deviceRows = await db.query.devices.findMany();
+  const devicesById = new Map(deviceRows.map((d) => [d.id, toScopeDevice(d)]));
+
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    // Cooldown — identical semantics to the telemetry metric path.
+    if (rule.cooldownSec > 0 && rule.lastFiredAt) {
+      const last = new Date(rule.lastFiredAt).getTime();
+      if (Number.isFinite(last) && nowMs - last < rule.cooldownSec * 1000) continue;
+    }
+
+    for (const t of rule.triggers) {
+      if (t.type !== 'metric' || !t.applicationId) continue;
+      try {
+        await evaluateOneAppMetricTrigger(rule, t, latestApps, appsById, devicesById, nowMs);
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`[automations] app metric trigger ${t.id} of rule ${rule.id} failed:`, err);
       }
     }
   }
@@ -394,6 +509,71 @@ async function evaluateOneMetricTrigger(
   }
 }
 
+/**
+ * Evaluates one app-scoped metric trigger against the application's newest
+ * app_metric_samples row; at most ONE firing per tick. Deleted applications,
+ * missing samples and absent metric keys all clear any open sustained window
+ * and never fire (the app's samples are the only candidate — no scope scan).
+ */
+async function evaluateOneAppMetricTrigger(
+  rule: Automation,
+  t: MetricTrigger,
+  latestApps: LatestAppMetric[],
+  appsById: Map<string, { id: string; name: string; sourceDeviceId: string | null }>,
+  devicesById: Map<string, ScopeDeviceRow>,
+  nowMs: number
+): Promise<void> {
+  const applicationId = t.applicationId;
+  if (!applicationId) return; // caller filters — defensive only
+
+  const clearWindow = async (): Promise<void> => {
+    const startMs = await readMetricWindowStart(rule.id, t.id);
+    if (startMs !== null) await setMetricWindowStart(rule.id, t.id, null);
+  };
+
+  const app = appsById.get(applicationId);
+  const snap = app ? latestApps.find((a) => a.applicationId === applicationId) : undefined;
+  if (!app || !snap) {
+    // Deleted application (or no samples ever reported) — never fires.
+    await clearWindow();
+    return;
+  }
+
+  const rawDuration = t.durationSec;
+  const durationSec = typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
+
+  const value: unknown = lookupDotted(snap.metrics, t.metricKey);
+  if (typeof value !== 'number' && typeof value !== 'string' && typeof value !== 'boolean') {
+    await clearWindow(); // metric key absent from this app's samples — condition unmet
+    return;
+  }
+  if (!evaluateMetricCondition(t, value)) {
+    await clearWindow(); // condition stopped holding — recovery clears the window
+    return;
+  }
+
+  // The app's host device supplies the template context; an unbound or deleted
+  // device fires with device: null ({{device.*}} tokens stay literal).
+  const dev = app.sourceDeviceId ? devicesById.get(app.sourceDeviceId) : undefined;
+  const deviceCtx = dev ? { id: dev.id, name: dev.name, address: dev.managementAddress ?? null } : null;
+  const runContext = { kind: 'metric', metricKey: t.metricKey, value, applicationId: app.id, applicationName: app.name, deviceId: app.sourceDeviceId ?? null };
+  const trigCtx: TriggerContext = { trigger: t, device: deviceCtx, metric: { key: t.metricKey, value }, applicationName: app.name };
+
+  if (durationSec > 0) {
+    // Sustained-condition window — identical semantics to the telemetry path.
+    const startMs = await readMetricWindowStart(rule.id, t.id);
+    if (startMs === null) {
+      await setMetricWindowStart(rule.id, t.id, nowMs); // first observation — start the window
+      return;
+    }
+    if (nowMs - startMs < durationSec * 1000) return; // still accumulating
+    await fireRule(rule, t, runContext, trigCtx);
+    await setMetricWindowStart(rule.id, t.id, null); // re-arm — next breach accumulates fresh
+  } else {
+    await fireRule(rule, t, runContext, trigCtx);
+  }
+}
+
 /** Resolves a dotted metric key ("a.b.c") against the flat metrics blob. */
 function lookupDotted(metrics: Record<string, unknown>, key: string): unknown {
   // The telemetry metrics blob is FLAT (dot-notation keys are literal), so an
@@ -415,10 +595,11 @@ interface ScopeDeviceRow {
   siteId?: string | null;
   tags: string[];
   managementAddress?: string | null;
+  groupId?: string | null;
 }
 
 /** Parses a device row's JSON `tags` column into the shape scopeMatchesDevice expects. */
-function toScopeDevice(row: { id: string; name: string; siteId?: string | null; tags?: unknown; managementAddress?: string | null }): ScopeDeviceRow {
+function toScopeDevice(row: { id: string; name: string; siteId?: string | null; tags?: unknown; managementAddress?: string | null; groupId?: string | null }): ScopeDeviceRow {
   let tags: string[] = [];
   if (Array.isArray(row.tags)) {
     tags = row.tags.filter((t): t is string => typeof t === 'string');
@@ -428,7 +609,7 @@ function toScopeDevice(row: { id: string; name: string; siteId?: string | null; 
       if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === 'string');
     } catch { /* malformed → no tags */ }
   }
-  return { id: row.id, name: row.name, siteId: row.siteId ?? null, tags, managementAddress: row.managementAddress ?? null };
+  return { id: row.id, name: row.name, siteId: row.siteId ?? null, tags, managementAddress: row.managementAddress ?? null, groupId: row.groupId ?? null };
 }
 
 // ── Log triggers (new-rows-since-watermark scan) ─────────────────────────────
@@ -442,6 +623,8 @@ export interface LogMatch {
   message: string;
   /** The time-axis value of the row (ISO for plugin logs, epoch ms for firewall). */
   axisValue: string | number;
+  /** Application id — set for 'app'-source matches (app_log_micro rows). */
+  applicationId?: string | null;
 }
 
 /** Reads a log trigger's watermark from automation_state. */
@@ -497,7 +680,7 @@ export async function scanLogMatches(t: LogTrigger, watermark: string | null): P
     const params: unknown[] = [since];
     if (t.pluginId) { conds.push(`"pluginId" = $${n++}`); params.push(t.pluginId); }
     if (levels) { conds.push(`"level" = ANY($${n})`); params.push(levels); }
-    const { rows } = await pool.query<{ deviceId: string | null; message: string; emittedAt: string; level: string }>(
+    const { rows } = await poolTelemetry.query<{ deviceId: string | null; message: string; emittedAt: string; level: string }>(
       `SELECT "deviceId", "message", "emittedAt", "level"
          FROM plugin_logs
         WHERE ${conds.join(' AND ')}
@@ -516,18 +699,54 @@ export async function scanLogMatches(t: LogTrigger, watermark: string | null): P
     return { matches, newWatermark };
   }
 
-  // firewall_events — tsMs epoch-ms axis (NULL rows are skipped by the > filter).
+  if (t.source === 'app') {
+    // app_log_micro — tier-2, tsMs epoch-ms axis; rows carry a normalized level
+    // column, so the levels filter applies here too (same as 'security').
+    const firstRunFloor = Date.now() - 24 * 3600_000;
+    const since = watermark !== null ? Number(watermark) : firstRunFloor;
+    let n3 = 1;
+    const conds3: string[] = [`"tsMs" > $${n3++}`];
+    const params3: unknown[] = [since];
+    if (t.pluginId) { conds3.push(`"pluginId" = $${n3++}`); params3.push(t.pluginId); }
+    if (levels) { conds3.push(`level = ANY($${n3})`); params3.push(levels); }
+    const { rows } = await poolTelemetry.query<{ deviceId: string | null; message: string; tsMs: number | null; applicationId: string | null }>(
+      `SELECT "deviceId", message, "tsMs", "applicationId"
+         FROM app_log_micro
+        WHERE ${conds3.join(' AND ')}
+        ORDER BY "tsMs" ASC
+        LIMIT ${LOG_SCAN_LIMIT}`,
+      params3
+    );
+    const matches: LogMatch[] = [];
+    let newWatermark: number | null = watermark !== null ? Number(watermark) : null;
+    for (const r of rows) {
+      if (r.tsMs === null) continue; // unparseable ts — no axis position to advance past
+      if (newWatermark === null || r.tsMs > newWatermark) newWatermark = r.tsMs;
+      try {
+        if (new RegExp(t.pattern).test(r.message)) matches.push({ deviceId: r.deviceId, message: r.message, axisValue: r.tsMs, applicationId: r.applicationId });
+      } catch { /* invalid pattern — validation should have caught it at write time */ }
+    }
+    return { matches, newWatermark };
+  }
+
+  // firewall_events / security_events — tsMs epoch-ms axis (NULL rows are skipped by the > filter).
+  const isSecurity = t.source === 'security';
+  const table = isSecurity ? 'security_events' : 'firewall_events';
   const firstRunFloor = Date.now() - 24 * 3600_000;
   const since = watermark !== null ? Number(watermark) : firstRunFloor;
   let n2 = 1;
   const conds2: string[] = [`"tsMs" > $${n2++}`];
   const params2: unknown[] = [since];
   if (t.pluginId) { conds2.push(`"pluginId" = $${n2++}`); params2.push(t.pluginId); }
-  const { rows } = await pool.query<{ deviceId: string; message: string; tsMs: number | null }>(
-    `SELECT "deviceId",
-            COALESCE("reason", '') || ' ' || "action" || ': ' || "srcIp" || ':' || COALESCE("srcPort", 0) || ' -> ' || "dstIp" || ':' || COALESCE("dstPort", 0) AS message,
-            "tsMs"
-       FROM firewall_events
+  // security_events carries a normalized level column — apply the same levels
+  // filter plugin_logs gets. firewall_events has no level concept.
+  if (isSecurity && levels) { conds2.push(`level = ANY($${n2})`); params2.push(levels); }
+  const messageExpr = isSecurity
+    ? 'message'
+    : `COALESCE("reason", '') || ' ' || "action" || ': ' || "srcIp" || ':' || COALESCE("srcPort", 0) || ' -> ' || "dstIp" || ':' || COALESCE("dstPort", 0)`;
+  const { rows } = await pool.query<{ deviceId: string | null; message: string; tsMs: number | null }>(
+    `SELECT "deviceId", ${messageExpr} AS message, "tsMs"
+       FROM ${table}
       WHERE ${conds2.join(' AND ')}
       ORDER BY "tsMs" ASC
       LIMIT ${LOG_SCAN_LIMIT}`,
@@ -581,14 +800,30 @@ async function evaluateLogTriggers(rules: Automation[], nowMs: number): Promise<
         if (inScope.length === 0) continue;
         const newest = inScope[inScope.length - 1]; // scan is ordered by time ASC
         const dev = newest.deviceId ? devicesById.get(newest.deviceId) : undefined;
+        // App-source matches carry the application's identity — batch-resolve
+        // names once per trigger scan (CORE pool; never in the tier-2 statement)
+        // and pass the newest match's name as the {{log.application}} token.
+        let applicationId: string | null = null;
+        let applicationName: string | null = null;
+        if (t.source === 'app' && newest.applicationId) {
+          applicationId = newest.applicationId;
+          const appIds = [...new Set(inScope.map((m) => m.applicationId).filter((x): x is string => Boolean(x)))];
+          const appNamesRes = await pool.query<{ id: string; name: string }>(
+            `SELECT id, name FROM applications WHERE id = ANY($1)`,
+            [appIds]
+          );
+          const appNames = new Map(appNamesRes.rows.map((r) => [String(r.id), String(r.name)]));
+          applicationName = appNames.get(newest.applicationId) ?? null;
+        }
         await fireRule(
           rule,
           t,
-          { kind: 'log', source: t.source, deviceId: newest.deviceId, message: newest.message.slice(0, 500), matchCount: inScope.length },
+          { kind: 'log', source: t.source, deviceId: newest.deviceId, message: newest.message.slice(0, 500), matchCount: inScope.length, applicationId, applicationName },
           {
             trigger: t,
             device: dev ? { id: dev.id, name: dev.name, address: dev.managementAddress ?? null } : null,
             logMessage: newest.message,
+            logApplication: applicationName,
           }
         );
       } catch (err) {
@@ -673,7 +908,7 @@ async function queryFlowWindow(t: FlowTrigger, nowMs: number): Promise<FlowTuple
           FROM flow_agg_5m WHERE ${conds} GROUP BY ${ipCol})`
     );
   }
-  const { rows } = await pool.query<{ ip: string; est_bytes: string | number; device_id: string | null }>(
+  const { rows } = await poolTelemetry.query<{ ip: string; est_bytes: string | number; device_id: string | null }>(
     `SELECT w.ip, SUM(w.est_bytes)::bigint AS est_bytes, MAX(w.device_id) AS device_id
        FROM (${parts.join(' UNION ALL ')}) w
       GROUP BY w.ip ORDER BY est_bytes DESC LIMIT ${FLOW_TUPLE_LIMIT}`,
@@ -744,6 +979,92 @@ async function evaluateFlowTriggers(rules: Automation[], nowMs: number): Promise
       } catch (err) {
         // eslint-disable-next-line no-console
         console.error(`[automations] flow trigger ${t.id} of rule ${rule.id} failed:`, err);
+      }
+    }
+  }
+}
+
+// ── Security-finding triggers (new open findings since watermark) ────────────
+
+const FINDING_WATERMARK_KEY = 'findingWatermark';
+/** Max findings considered per trigger per tick (bounded work). */
+const FINDING_SCAN_LIMIT = 200;
+
+/**
+ * Evaluates every securityFinding trigger of the given rules. Each trigger keeps
+ * an ISO-timestamp watermark in automation_state: only OPEN findings first seen
+ * after it are candidates, and a null/invalid watermark seeds to "now" without
+ * firing (a freshly created rule never replays finding history). At most ONE
+ * firing per trigger per tick — the NEWEST in-scope finding is the
+ * representative context (matchCount carries how many new findings were seen),
+ * same burst semantics as log triggers. The watermark advances past everything
+ * scanned, so each finding row is examined exactly once.
+ */
+async function evaluateSecurityFindingTriggers(rules: Automation[], nowMs: number): Promise<void> {
+  const deviceRows = await db.query.devices.findMany();
+  const devicesById = new Map(deviceRows.map((d) => [d.id, toScopeDevice(d)]));
+
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    // Cooldown — same semantics as the other trigger types.
+    if (rule.cooldownSec > 0 && rule.lastFiredAt) {
+      const last = new Date(rule.lastFiredAt).getTime();
+      if (Number.isFinite(last) && nowMs - last < rule.cooldownSec * 1000) continue;
+    }
+
+    for (const t of rule.triggers) {
+      if (t.type !== 'securityFinding') continue;
+      try {
+        const watermark = await readState(rule.id, t.id, FINDING_WATERMARK_KEY);
+        if (!watermark || Number.isNaN(Date.parse(watermark))) {
+          // First run — seed the watermark so history is never replayed.
+          await writeState(rule.id, t.id, FINDING_WATERMARK_KEY, new Date(nowMs).toISOString());
+          continue;
+        }
+
+        const params: unknown[] = [watermark];
+        let sql = `SELECT id, kind, severity, "srcIp", "dstIp", detail, "deviceId", "firstSeenAt"
+                     FROM flow_security_findings
+                    WHERE status = 'open' AND "firstSeenAt" > $1`; // ISO strings compare lexicographically
+        if (t.kinds && t.kinds.length > 0) {
+          params.push(t.kinds);
+          sql += ` AND kind = ANY($${params.length})`;
+        }
+        sql += ` ORDER BY "lastSeenAt" ASC LIMIT ${FINDING_SCAN_LIMIT}`;
+        // Quoted DDL column names keep their case in pg result rows (srcIp/dstIp/deviceId).
+        const { rows } = await pool.query<{ id: string; kind: string; severity: string; srcIp: string; dstIp: string | null; detail: string | null; deviceId: string | null }>(sql, params);
+
+        // In-scope finding: its device matches the scope. A finding without a
+        // known device (e.g. a scan from an unknown source) only matches an
+        // EMPTY scope — same convention as log triggers.
+        const inScope = rows.filter((r) => {
+          if (!t.scope) return true;
+          const dev = r.deviceId ? devicesById.get(String(r.deviceId)) : undefined;
+          return scopeMatchesDevice(t.scope, dev ?? { id: '', siteId: null, tags: [] });
+        });
+        if (inScope.length === 0) {
+          await writeState(rule.id, t.id, FINDING_WATERMARK_KEY, new Date(nowMs).toISOString()); // advance past scanned rows
+          continue;
+        }
+
+        const newest = inScope[inScope.length - 1]; // scan is ordered by time ASC
+        const dev = newest.deviceId ? devicesById.get(String(newest.deviceId)) : undefined;
+        await fireRule(
+          rule,
+          t,
+          { kind: 'securityFinding', findingId: String(newest.id), srcIp: String(newest.srcIp), dstIp: newest.dstIp ? String(newest.dstIp) : null, matchCount: inScope.length },
+          {
+            trigger: t,
+            device: dev ? { id: dev.id, name: dev.name, address: dev.managementAddress ?? null } : null,
+            finding: { kind: String(newest.kind), srcIp: String(newest.srcIp), dstIp: newest.dstIp ? String(newest.dstIp) : null, severity: String(newest.severity), detail: String(newest.detail ?? '') },
+          }
+        );
+
+        // Advance the watermark past everything scanned — even non-matching rows.
+        await writeState(rule.id, t.id, FINDING_WATERMARK_KEY, new Date(nowMs).toISOString());
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`[automations] security-finding trigger ${t.id} of rule ${rule.id} failed:`, err);
       }
     }
   }
@@ -1167,7 +1488,7 @@ export async function manualTriggerRule(rule: Automation): Promise<void> {
 export interface SimulatedFiring {
   /** The trigger block this firing is for. */
   trigger: TriggerBlock;
-  /** Human label — e.g. "update web09" or "schedule". */
+  /** Human label — e.g. "update router-01" or "schedule". */
   label: string;
   actions: SimulatedAction[];
 }
@@ -1341,12 +1662,22 @@ export function startAutomationEvaluatorWorker(): () => void {
   console.log(`[automations] evaluator started, scanning every ${TICK_INTERVAL_MS / 1000}s`);
 
   let chain: Promise<void> = Promise.resolve();
-  const timer = setInterval(() => {
+  const runTick = (): Promise<void> => {
     chain = chain.then(() => trackBeat('automationEvaluator', () => tick())).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[automations] tick failed:', err);
     });
+    return chain;
+  };
+
+  const timer = setInterval(() => {
+    void runTick();
   }, TICK_INTERVAL_MS);
 
-  return () => clearInterval(timer);
+  registerWorkerTrigger('automationEvaluator', () => runTick(), TICK_INTERVAL_MS);
+
+  return () => {
+    unregisterWorkerTrigger('automationEvaluator');
+    clearInterval(timer);
+  };
 }

@@ -9,6 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { useTimeFormat } from '../utils/time';
 import RuleBuilderDialog from './RuleBuilderDialog';
+import { btnPrimaryCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 
 /** Dry-run result panel — what a manual apply would do, per simulated firing. */
 function DryRunResults({ firings }: { firings: SimulatedFiring[] }) {
@@ -69,6 +70,10 @@ function triggerSummary(t: AutomationTriggerBlock): string {
       const defer = t.defer ? (t.defer.schedule.kind === 'dailyAt' ? `, deferred to ${t.defer.schedule.time}` : ', deferred') : '';
       return `update ${t.condition} (${kinds}${t.namePattern ? `~ /${t.namePattern}/` : ''})${defer}`;
     }
+    case 'securityFinding': {
+      const kinds = t.kinds?.length ? `${t.kinds.join('/')} ` : '';
+      return `new ${kinds}finding`;
+    }
   }
 }
 
@@ -76,7 +81,10 @@ function triggerSummary(t: AutomationTriggerBlock): string {
 function actionSummary(a: AutomationActionBlock): string {
   switch (a.type) {
     case 'intent': {
-      const what = a.resolveFromTrigger === 'update' ? 'apply update (from trigger)' : `${a.actionId ?? '?'} on ${a.devices.deviceIds?.length ?? 'scope'} device(s)`;
+      const s = a.devices.scope;
+      const scopeEmpty = !s || ((s.siteIds?.length ?? 0) === 0 && (s.tags?.length ?? 0) === 0 && (s.deviceIds?.length ?? 0) === 0);
+      const allMode = a.devices.all === true || (((a.devices.deviceIds ?? []).length === 0) && scopeEmpty);
+      const what = a.resolveFromTrigger === 'update' ? 'apply update (from trigger)' : `${a.actionId ?? '?'} on ${allMode ? 'ALL assigned devices' : `${a.devices.deviceIds?.length ?? 'scope'} device(s)`}`;
       return a.requireNoReboot ? `${what} (no-reboot only)` : what;
     }
     case 'webhook':
@@ -84,7 +92,9 @@ function actionSummary(a: AutomationActionBlock): string {
     case 'notification':
       return `notify (${a.severity})`;
     case 'internal':
-      return a.kind === 'backup' ? `backup ${a.preset ?? 'config'}` : `replication sync`;
+      if (a.kind === 'backup') return `backup ${a.preset ?? 'config'}`;
+      if (a.kind === 'retentionSweep') return 'file retention sweep';
+      return `replication sync`;
   }
 }
 
@@ -104,6 +114,7 @@ const TRIGGER_CHIP: Record<AutomationTriggerBlock['type'], string> = {
   log: 'bg-muted text-secondary',
   deviceStatus: 'bg-status-warning/20 text-status-warning',
   flow: 'bg-accent-sky/60 text-accent-sky-fg',
+  securityFinding: 'bg-status-critical/20 text-status-critical',
   containerLog: 'bg-accent-teal/60 text-accent-teal-fg',
   updateAvailable: 'bg-status-warning/20 text-status-warning',
 };
@@ -112,7 +123,7 @@ const TRIGGER_CHIP: Record<AutomationTriggerBlock['type'], string> = {
 function RunHistory({ runs, loading, formatDateTime }: { runs: AutomationRun[]; loading: boolean; formatDateTime: (iso: string) => string }) {
   return (
     <div className="px-4 py-2">
-      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Recent runs</div>
+      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Recent runs</div>
       {loading ? (
         <div className="text-sm text-faint">Loading…</div>
       ) : runs.length === 0 ? (
@@ -394,7 +405,7 @@ export default function Automations() {
     <Layout
       title="Actions & Schedules"
       actions={canWrite ? (
-        <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+        <button type="button" onClick={openCreate} className={btnPrimaryCls}>
           <Plus className="h-4 w-4" /> New Rule
         </button>
       ) : undefined}
@@ -414,10 +425,10 @@ export default function Automations() {
               <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-secondary hover:bg-muted/50">Templates — start from a ready-made rule (built-in + plugin-advertised)</summary>
               <div className="grid grid-cols-1 gap-2 border-t border-border p-3 md:grid-cols-2 xl:grid-cols-3">
                 {templatesQuery.data.templates.map((t) => (
-                  <button key={`${t.source}:${t.id}`} type="button" onClick={() => openFromTemplate(t)} className="rounded-md border border-border bg-muted/30 p-3 text-left hover:border-focus-ring hover:bg-muted/60">
+                  <button key={`${t.source}:${t.id}`} type="button" onClick={() => openFromTemplate(t)} className={btnSecondaryCls}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-foreground">{t.name}</span>
-                      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint">{t.sourceName}</span>
+                      <span className={`shrink-0 ${chipNeutralCls}`}>{t.sourceName}</span>
                     </div>
                     {t.description && <p className="mt-1 line-clamp-3 text-xs text-secondary">{t.description}</p>}
                   </button>

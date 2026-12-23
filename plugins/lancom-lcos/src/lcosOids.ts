@@ -173,7 +173,7 @@ export const DHCP = {
 /* ------------------------------------------------------------------ *
  * DNS setup mirror — 11.2.17 (Setup/DNS group)
  *
- * The Setup/DNS config subtree IS SNMP-readable (verified live on GW_Ralf,
+ * The Setup/DNS config subtree IS SNMP-readable (verified live on a physical box,
  * LCOS 10.x, 2026-10): .2.17.5 is the static DNS host-entry table
  * (CLI `cd /Setup/DNS/DNS-List` — banner OID [1.3.6.1.4.1.2356.11][2.17.5]).
  * Column-first, index = length-prefixed hostname text (case preserved).
@@ -193,8 +193,8 @@ export const DNS_LIST = {
 /* ------------------------------------------------------------------ *
  * DHCP setup mirror — 11.2.10 (Setup/DHCP group)
  *
- * The Setup/DHCP config subtree IS SNMP-readable (verified live on WLC01 +
- * GW_Ralf, LCOS 10.94, 2026-10): .2.10.9 is the static-host table
+ * The Setup/DHCP config subtree IS SNMP-readable (verified live on a vRouter and
+ * a physical box, LCOS 10.94, 2026-10): .2.10.9 is the static-host table
  * (CLI `cd /Setup/DHCP/Hosts` — banner OID [1.3.6.1.4.1.2356.11][2.10.9]),
  * i.e. DHCP reservations (MAC → fixed IP, scoped to a network/pool).
  * Column-first; index = COMPOSITE [MAC text, network-name text], both length-
@@ -206,7 +206,7 @@ export const DNS_LIST = {
 
 /** lcsSetupDhcpHostTable (TABLE node 11.2.10.9) — DHCP static hosts / reservations. */
 export const DHCP_HOSTS = {
-  base: `${LCOS_BASE}.2.10.9`, // index: [MAC text, network-name text] — both length-prefixed; MAC is bare lowercase hex "00a0574c1acf"
+  base: `${LCOS_BASE}.2.10.9`, // index: [MAC text, network-name text] — both length-prefixed; MAC is bare lowercase hex "021122334455"
   COL_MAC: 1, // DisplayString — MAC-Address (echoes the index)
   COL_IP: 2, // DisplayString — IP-Address (dotted v4; '' when absent)
   COL_HOSTNAME: 3, // DisplayString — Hostname ('' when unset)

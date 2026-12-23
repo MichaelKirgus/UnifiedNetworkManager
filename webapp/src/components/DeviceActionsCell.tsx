@@ -9,6 +9,7 @@ import { DialogShell } from './DialogShell';
 import { ConsoleDialog } from './ConsoleDialog';
 import { FileBrowserDialog } from './FileBrowserDialog';
 import { runAction, useExecutionMode, READONLY_MESSAGE } from '../executionMode';
+import { btnIconCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /**
  * DeviceActionsCell — the "Device Actions" column of the Devices page. Renders a
@@ -247,7 +248,7 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
             aria-label={`${qa.label} — ${device.name}`}
             title={mode === 'readonly' ? READONLY_MESSAGE : qa.description || qa.label}
             disabled={mode === 'readonly' || runningId === qa.id}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40"
+            className={btnIconCls}
             onClick={() => onMenuClick(qa)}
           >
             {runningId === qa.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QuickActionIcon qa={qa} />}
@@ -260,7 +261,7 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
             aria-label={`More device actions for ${device.name}`}
             title="More device actions"
             disabled={mode === 'readonly'}
-            className={clsx('rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground', menuOpen && 'bg-muted text-foreground')}
+            className={clsx(btnIconCls, menuOpen && 'bg-muted text-foreground')}
             onClick={toggleMoreMenu}
           >
             <MoreHorizontal className="h-4 w-4" />
@@ -384,7 +385,7 @@ function ActionQuickDialog({
       onClose={onClose}
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             Cancel
           </button>
           {entry && (
@@ -392,7 +393,7 @@ function ActionQuickDialog({
               type="button"
               disabled={!entry}
               onClick={submit}
-              className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-40"
+              className={btnPrimaryCls}
             >
               <CheckCircle2 className="h-4 w-4" />
               {entry.riskLevel === 'write' ? 'Apply change' : 'Run'}

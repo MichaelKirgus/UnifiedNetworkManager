@@ -1,0 +1,30 @@
+{
+  "name": "unm-plugin-basic-notifications",
+  "version": "0.1.0",
+  "license": "EUPL-1.2",
+  "private": true,
+  "description": "UNM Basic Notification Plugin (capability `notificationSender`) — stateless transport for rendered UNM notifications over the three most common easy-to-implement channels: email (SMTP), generic webhooks and Telegram bot messages. The API owns rules/channels/templates; this plugin only delivers one already-rendered title+body per channel type.",
+  "main": "dist/src/index.js",
+  "scripts": {
+    "dev": "ts-node-dev --respawn src/index.ts",
+    "build": "tsc",
+    "start": "node dist/src/index.js"
+  },
+  "dependencies": {
+    "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
+    "axios": "^1.22.0",
+    "nodemailer": "^10.6.7",
+    "express": "^5.2.1",
+    "cors": "^2.8.5",
+    "bonjour-service": "^1.2.1"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/nodemailer": "^8.0.2",
+    "ts-node": "^10.9.2",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^7.0.2"
+  }
+}

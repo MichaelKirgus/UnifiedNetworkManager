@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { db, Device, Plugin, Telemetry } from '../db';
+import {db, Device, Plugin, Telemetry, dbTelemetry} from '../db';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
 import { allowedDeviceIds, invalidateDeviceAccessCache } from '../deviceAccess';
+import { cachedResponse, devicesListCache, devicesListCacheBust, scopeKey, settingTtlMs } from '../responseCache';
 import { mintConsoleTicket } from '../consoleTickets';
 import { DeviceConsoleError, resolveConsoleTarget } from '../deviceConsole';
 import { asc, eq, and, desc, inArray } from 'drizzle-orm';
@@ -22,6 +23,7 @@ import {
   AssignmentError,
   addAssignment,
   listAssignmentViews,
+  listAssignmentViewsForDevices,
   removeAssignment,
   reorderAssignments,
   setPrimary,
@@ -37,6 +39,7 @@ import {
   IpError,
   addDeviceIp,
   listDeviceAddresses,
+  listDeviceIpsForMany,
   removeDeviceIp,
 } from '../deviceIps';
 import { parseExtraCredentials } from '../types/credentialSlots';
@@ -45,6 +48,12 @@ import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
 import { forceRefreshDevices } from '../workers/telemetry';
 
 const router = Router();
+
+// Any device write (create/edit/delete/clone/bulk/IPs/plugins/refresh/…) busts
+// the GET /devices response cache, so the UI's invalidate-refetch after a
+// mutation lands on fresh data instead of a ≤TTL-old entry (2026-12-19 fix).
+// Pinned by routes/devices.cacheBust.test.ts — keep this BEFORE any route.
+router.use(devicesListCacheBust);
 
 // readStringArray / parseStringArrayField come from utils/stringArrays (shared).
 
@@ -85,7 +94,7 @@ function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
   }
 }
 
-function serializeDevice(row: Device, siteName?: string | null) {
+function serializeDevice(row: Device, siteName?: string | null, groupName?: string | null) {
   const deviceTypes = readStringArray(row.deviceTypes);
   return {
     id: row.id,
@@ -100,6 +109,8 @@ function serializeDevice(row: Device, siteName?: string | null) {
     managementAddress: row.managementAddress,
     siteId: row.siteId ?? undefined,
     siteName: siteName ?? null,
+    groupId: row.groupId ?? undefined,
+    groupName: groupName ?? null,
     status: row.status,
     // Human-readable reasons for a non-ok status (worst-wins rollup of the
     // last poll outcomes) — rendered as a tooltip on the webapp's badge.
@@ -146,6 +157,13 @@ function normalizeOptionalModelField(field: 'model' | 'firmwareVersion', raw: un
 }
 
 /** Batch-loads the names of the sites referenced by a set of devices. */
+async function groupNamesFor(devices: Device[]): Promise<Map<string, string>> {
+  const ids = [...new Set(devices.map((d) => d.groupId).filter((v): v is string => !!v))];
+  if (ids.length === 0) return new Map();
+  const rows = await db.query.deviceGroups.findMany({ where: inArray(schema.deviceGroups.id, ids) });
+  return new Map(rows.map((g) => [g.id, g.name]));
+}
+
 async function siteNamesFor(devices: Device[]): Promise<Map<string, string>> {
   const ids = [...new Set(devices.map((d) => d.siteId).filter((v): v is string => !!v))];
   if (ids.length === 0) return new Map();
@@ -166,6 +184,17 @@ async function validateLayerRef(layerId: unknown): Promise<{ value?: string | nu
 }
 
 /** Validates a siteId reference; returns the id or an error message. */
+async function validateGroupRef(groupId: unknown): Promise<{ value?: string | null; error?: string }> {
+  if (groupId === undefined) return {};
+  if (groupId === null) return { value: null };
+  if (typeof groupId !== 'string' || groupId.trim().length === 0) {
+    return { error: '"groupId" must be a non-empty string or null' };
+  }
+  const found = await db.query.deviceGroups.findFirst({ where: eq(schema.deviceGroups.id, groupId.trim()) });
+  if (!found) return { error: `Unknown group: ${groupId}` };
+  return { value: groupId.trim() };
+}
+
 async function validateSiteRef(siteId: unknown): Promise<{ value?: string | null; error?: string }> {
   if (siteId === undefined || siteId === null) return { value: null };
   if (typeof siteId !== 'string' || siteId.trim().length === 0) {
@@ -218,6 +247,7 @@ function summaryMetricsFor(telemetry: { metrics: unknown; metricDescriptors: unk
     visualization: string;
     min?: number;
     max?: number;
+    showMax?: boolean;
     color?: string;
   }[] = [];
   for (const d of descriptors) {
@@ -231,6 +261,7 @@ function summaryMetricsFor(telemetry: { metrics: unknown; metricDescriptors: unk
       visualization: d.visualization,
       min: d.min,
       max: d.max,
+      showMax: d.showMax === true ? true : undefined,
       color: d.color,
     });
   }
@@ -238,10 +269,11 @@ function summaryMetricsFor(telemetry: { metrics: unknown; metricDescriptors: unk
 }
 
 // Firmware version + serial number for the overview table's at-a-glance columns.
-// Plugins report these under different metric keys:
-//   lancom-lx/lcos/sx → system.swVersion, mikrotik-swos → system.detectedFirmwareVersion,
-//   opnsense → version. Serial is system.serialNumber (lancom-*, swos).
-const FIRMWARE_METRIC_KEYS = ['system.swVersion', 'system.detectedFirmwareVersion', 'system.version', 'version'];
+// Canonical contract (docs/PLUGIN-DEVELOPMENT.md §5): every device-monitoring
+// plugin emits the running firmware/software version under system.swVersion on
+// EVERY poll, so reading exactly this one key from each plugin's latest telemetry
+// row is sufficient — no name-pattern matching, no history scans.
+const FIRMWARE_METRIC_KEYS = ['system.swVersion'];
 const SERIAL_METRIC_KEYS = ['system.serialNumber'];
 
 function parseTelemetryMetrics(row: { metrics: unknown } | undefined): Record<string, unknown> {
@@ -268,7 +300,7 @@ function firstMetricValue(rows: ({ metrics: unknown } | undefined)[], keys: stri
 
 // All device read routes require devices:read.
 router.get('/devices', requireAuth, requirePermission('devices:read'), async (req, res) => {
-  const { vendor, siteId } = req.query;
+  const { vendor, siteId, groupId } = req.query;
 
   // Device-level access control: scoped callers only ever see their devices.
   // `null` = unrestricted (devices:all or no scope rules); an empty set means
@@ -280,61 +312,67 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
     return;
   }
 
-  const filters = [];
-  if (typeof vendor === 'string' && vendor.length > 0) {
-    filters.push(eq(schema.devices.vendor, vendor));
-  }
-  if (typeof siteId === 'string' && siteId.length > 0) {
-    filters.push(eq(schema.devices.siteId, siteId));
-  }
-  if (allowed !== null) {
-    filters.push(inArray(schema.devices.id, [...allowed]));
-  }
+  // Short-TTL response cache (B1): the Devices page polls every 30 s and each
+  // poll re-ran the full enrichment fan-out. Identical scope + filters share one
+  // computed list for devicesListCacheTtlSec seconds (0 = query every request).
+  const cacheKey = [req.user!.sub, scopeKey(allowed), typeof vendor === 'string' ? vendor : '', typeof siteId === 'string' ? siteId : '', typeof groupId === 'string' ? groupId : ''].join('|');
+  const withPlugins = await cachedResponse(devicesListCache, await settingTtlMs('devicesListCacheTtlSec'), cacheKey, async () => {
+    const filters = [];
+    if (typeof vendor === 'string' && vendor.length > 0) {
+      filters.push(eq(schema.devices.vendor, vendor));
+    }
+    if (typeof siteId === 'string' && siteId.length > 0) {
+      filters.push(eq(schema.devices.siteId, siteId));
+    }
+    if (typeof groupId === 'string' && groupId.length > 0) {
+      filters.push(eq(schema.devices.groupId, groupId));
+    }
+    if (allowed !== null) {
+      filters.push(inArray(schema.devices.id, [...allowed]));
+    }
 
-  const result = await db.query.devices.findMany({
-    where: filters.length > 0 ? and(...filters) : undefined,
-    orderBy: [desc(schema.devices.createdAt)],
-  });
-  const siteNames = await siteNamesFor(result);
+    const result = await db.query.devices.findMany({
+      where: filters.length > 0 ? and(...filters) : undefined,
+      orderBy: [desc(schema.devices.createdAt)],
+    });
+    const [siteNames, groupNames] = await Promise.all([siteNamesFor(result), groupNamesFor(result)]);
 
-  // Attach the plugin assignments + each assignment's latest summary metrics
-  // so the overview table can render headline values (CPU, memory, ...) inline.
-  const withPlugins = await Promise.all(
-    result.map(async (device) => {
-      const plugins = await listAssignmentViews(device.id);
-      const perPluginTelemetry = await Promise.all(
-        plugins.map((p) =>
-          db.query.telemetry
-            .findFirst({
-              where: and(eq(schema.telemetry.deviceId, device.id), eq(schema.telemetry.pluginId, p.pluginId)),
-              orderBy: [desc(schema.telemetry.collectedAt)],
-            })
-            .catch(() => undefined)
-        )
-      );
+    // Attach the plugin assignments + each assignment's latest summary metrics
+    // so the overview table can render headline values (CPU, memory, ...) inline.
+    // Batched enrichment (B1): one query each for assignments, plugins, secrets,
+    // latest telemetry (LATERAL join) and secondary IPs — instead of ~6 per
+    // device plus one findFirst per plugin.
+    const [enrichment, ipsByDevice] = await Promise.all([
+      listAssignmentViewsForDevices(result),
+      listDeviceIpsForMany(result.map((d) => d.id)),
+    ]);
+
+    return result.map((device) => {
+      const plugins = enrichment.viewsByDevice.get(device.id) ?? [];
+      const perPluginTelemetry = plugins.map((p) => enrichment.latestTelemetry.get(`${device.id}|${p.pluginId}`));
       const summaryMetrics = perPluginTelemetry.flatMap((t) => summaryMetricsFor(t));
-      let ips: { address: string; isPrimary: boolean }[] = [];
-      try {
-        ips = await listDeviceAddresses(device.id);
-      } catch {
-        /* device exists — treat as no secondaries */
-      }
+      const ips: { address: string; isPrimary: boolean }[] = [
+        { address: device.managementAddress, isPrimary: true },
+        ...(ipsByDevice.get(device.id) ?? []).map((ip) => ({ address: ip.address, isPrimary: false })),
+      ];
       // Firmware/serial come from the latest telemetry, primary plugin first.
       const primaryPluginId = plugins.find((p) => p.isPrimary)?.pluginId ?? plugins[0]?.pluginId;
       const orderedTelemetry = [...perPluginTelemetry].sort(
         (a, b) => Number(b?.pluginId === primaryPluginId) - Number(a?.pluginId === primaryPluginId)
       );
+
       return {
-        ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null),
+        ...serializeDevice(device, siteNames.get(device.siteId ?? '') ?? null, groupNames.get(device.groupId ?? '') ?? null),
         plugins,
         summaryMetrics,
         ips,
+        // Canonical contract: every plugin emits system.swVersion on every poll.
         detectedFirmwareVersion: firstMetricValue(orderedTelemetry, FIRMWARE_METRIC_KEYS),
         serialNumber: firstMetricValue(orderedTelemetry, SERIAL_METRIC_KEYS),
       };
-    })
-  );
+    });
 
+  });
   res.status(200).json(withPlugins);
 });
 
@@ -347,7 +385,7 @@ interface DevicePluginRef {
 }
 
 router.post('/devices', requireAuth, requirePermission('devices:write'), async (req, res) => {
-  const { name, vendor, managementAddress, siteId, plugins, ips } = req.body ?? {};
+  const { name, vendor, managementAddress, siteId, groupId, plugins, ips } = req.body ?? {};
 
   if (!Array.isArray(plugins) || plugins.length === 0) {
     res.status(400).json({ error: 'At least one plugin assignment is required ("plugins": [{ "pluginId", ... }])' });
@@ -392,6 +430,8 @@ router.post('/devices', requireAuth, requirePermission('devices:write'), async (
 
   // Optional site reference (must point at an existing site, or null/omitted).
   const siteRef = await validateSiteRef(siteId);
+  const groupRef = await validateGroupRef(groupId);
+  if (groupRef.error) { res.status(400).json({ error: groupRef.error }); return; }
   if (siteRef.error) {
     res.status(400).json({ error: siteRef.error });
     return;
@@ -452,6 +492,7 @@ router.post('/devices', requireAuth, requirePermission('devices:write'), async (
     tags: JSON.stringify(tags),
     managementAddress,
     siteId: siteRef.value ?? null,
+    groupId: groupRef.value ?? null,
     status: 'unknown',
     model: modelRef.value ?? null,
     firmwareVersion: firmwareRef.value ?? null,
@@ -498,11 +539,11 @@ router.post('/devices', requireAuth, requirePermission('devices:write'), async (
   } catch {
     /* device exists — treat as no secondaries */
   }
-  const createdSiteNames = await siteNamesFor([created]);
+  const [createdSiteNames, createdGroupNames] = await Promise.all([siteNamesFor([created]), groupNamesFor([created])]);
   // A new device may match a scoped caller's tag/site rules — refresh caches.
   invalidateDeviceAccessCache();
   res.status(201).json({
-    ...serializeDevice(created, createdSiteNames.get(created.siteId ?? '') ?? null),
+    ...serializeDevice(created, createdSiteNames.get(created.siteId ?? '') ?? null, createdGroupNames.get(created.groupId ?? '') ?? null),
     plugins: pluginsView,
     ips: ipsView,
   });
@@ -570,6 +611,17 @@ router.patch('/devices/:id', requireAuth, requirePermission('devices:write'), as
       return;
     }
     updates.siteId = ref.value ?? null;
+  }
+
+  // groupId is handled separately: null clears the assignment, a string must
+  // reference an existing group.
+  if ('groupId' in body) {
+    const ref = await validateGroupRef(body.groupId);
+    if (ref.error) {
+      res.status(400).json({ error: ref.error });
+      return;
+    }
+    updates.groupId = ref.value ?? null;
   }
 
   // model / firmwareVersion are handled separately too: unlike the identity
@@ -647,9 +699,9 @@ router.patch('/devices/:id', requireAuth, requirePermission('devices:write'), as
   } catch {
     /* device exists — treat as no secondaries */
   }
-  const updatedSiteNames = await siteNamesFor([updated]);
+  const [updatedSiteNames, updatedGroupNames] = await Promise.all([siteNamesFor([updated]), groupNamesFor([updated])]);
   res.status(200).json({
-    ...serializeDevice(updated, updatedSiteNames.get(updated.siteId ?? '') ?? null),
+    ...serializeDevice(updated, updatedSiteNames.get(updated.siteId ?? '') ?? null, updatedGroupNames.get(updated.groupId ?? '') ?? null),
     plugins,
     ips,
   });
@@ -689,6 +741,7 @@ router.post('/devices/:id/clone', requireAuth, requirePermission('devices:write'
       tags: source.tags,
       managementAddress: source.managementAddress,
       siteId: source.siteId ?? null,
+      groupId: source.groupId ?? null,
       status: 'unknown',
       model: source.model ?? null,
       firmwareVersion: source.firmwareVersion ?? null,
@@ -753,11 +806,11 @@ router.post('/devices/:id/clone', requireAuth, requirePermission('devices:write'
     } catch {
       /* device exists — treat as no secondaries */
     }
-    const siteNames = await siteNamesFor([created]);
+    const [siteNames, groupNames] = await Promise.all([siteNamesFor([created]), groupNamesFor([created])]);
     // The clone inherits the source's tags/site — refresh access caches.
     invalidateDeviceAccessCache();
     res.status(201).json({
-      ...serializeDevice(created, siteNames.get(created.siteId ?? '') ?? null),
+      ...serializeDevice(created, siteNames.get(created.siteId ?? '') ?? null, groupNames.get(created.groupId ?? '') ?? null),
       plugins: pluginsView,
       ips: ipsView,
     });
@@ -788,12 +841,12 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
     }
 
     // No FK constraints in this schema — cascade manually, children first.
-    await db.delete(schema.telemetry).where(eq(schema.telemetry.deviceId, deviceId));
+    await dbTelemetry.delete(schema.telemetry).where(eq(schema.telemetry.deviceId, deviceId));
     await db.delete(schema.configJobs).where(eq(schema.configJobs.deviceId, deviceId));
     await db.delete(schema.pluginSettings).where(eq(schema.pluginSettings.deviceId, deviceId));
     await db.delete(schema.networks).where(eq(schema.networks.deviceId, deviceId));
     await db.delete(schema.hosts).where(eq(schema.hosts.deviceId, deviceId));
-    await db.delete(schema.deviceTimes).where(eq(schema.deviceTimes.deviceId, deviceId));
+    await dbTelemetry.delete(schema.deviceTimes).where(eq(schema.deviceTimes.deviceId, deviceId));
     await db.delete(schema.devicePorts).where(eq(schema.devicePorts.deviceId, deviceId));
     // Cross-device inventory rows (Containers/Storage pages) — without these a
     // deleted device leaves orphaned rows behind (they only carry deviceId +
@@ -818,6 +871,111 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
     // caches so tag/site-scoped callers see the change immediately.
     invalidateDeviceAccessCache();
     res.status(204).send();
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
+// POST /devices/bulk-delete — delete many devices in one round-trip. Body:
+// { ids: string[] }. Same per-device rules as DELETE /devices/:id (plans that
+// reference a device block it), but the batch is all-or-nothing: if ANY device
+// is still referenced by plan steps, NOTHING is deleted and every blocker is
+// reported — so a bulk delete can never leave a half-deleted selection behind.
+router.post('/devices/bulk-delete', requireAuth, requirePermission('devices:write'), async (req, res) => {
+  const body = req.body ?? {};
+  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
+  if (ids.length === 0) {
+    res.status(400).json({ error: '"ids" must be a non-empty array of device ids' });
+    return;
+  }
+  if (ids.length > 5000) {
+    res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
+    return;
+  }
+
+  try {
+    const unique = Array.from(new Set(ids));
+    const existing = await db.query.devices.findMany({ where: inArray(schema.devices.id, unique) });
+    if (existing.length === 0) {
+      res.status(404).json({ error: 'No matching devices found' });
+      return;
+    }
+
+    // Plans referencing ANY of these devices block the whole batch (plan_steps
+    // .deviceId has no FK — checked explicitly, one query for all ids).
+    const refs = await db.query.planSteps.findMany({ where: inArray(schema.planSteps.deviceId, unique) });
+    if (refs.length > 0) {
+      const blockedIds = new Set(refs.map((r) => r.deviceId));
+      const names = existing.filter((d) => blockedIds.has(d.id)).map((d) => d.name);
+      res.status(409).json({ error: `Device(s) still referenced by plan steps — delete those plans first.`, blockers: names });
+      return;
+    }
+
+    // No FK constraints in this schema — cascade manually, children first (same
+    // table list + order as the single-device route above).
+    for (const d of existing) {
+      await dbTelemetry.delete(schema.telemetry).where(eq(schema.telemetry.deviceId, d.id));
+      await db.delete(schema.configJobs).where(eq(schema.configJobs.deviceId, d.id));
+      await db.delete(schema.pluginSettings).where(eq(schema.pluginSettings.deviceId, d.id));
+      await db.delete(schema.networks).where(eq(schema.networks.deviceId, d.id));
+      await db.delete(schema.hosts).where(eq(schema.hosts.deviceId, d.id));
+      await dbTelemetry.delete(schema.deviceTimes).where(eq(schema.deviceTimes.deviceId, d.id));
+      await db.delete(schema.devicePorts).where(eq(schema.devicePorts.deviceId, d.id));
+      // Cross-device inventory rows (Containers/Storage pages) — without these a
+      // deleted device leaves orphaned rows behind (they only carry deviceId +
+      // pluginId, no FK to devices).
+      await db.delete(schema.containers).where(eq(schema.containers.deviceId, d.id));
+      await db.delete(schema.dockerImages).where(eq(schema.dockerImages.deviceId, d.id));
+      await db.delete(schema.vms).where(eq(schema.vms.deviceId, d.id));
+      await db.delete(schema.deviceUpdates).where(eq(schema.deviceUpdates.deviceId, d.id));
+      await db.delete(schema.deviceSecurityChecks).where(eq(schema.deviceSecurityChecks.deviceId, d.id));
+      // Generic plugin state scoped to this device (file-integrity baselines, …) —
+      // rows carry a nullable deviceId; only the device-scoped ones cascade.
+      await db.delete(schema.pluginState).where(eq(schema.pluginState.deviceId, d.id));
+      await db.delete(schema.certificates).where(eq(schema.certificates.deviceId, d.id));
+      await db.delete(schema.certificateHistory).where(eq(schema.certificateHistory.deviceId, d.id));
+      await db.delete(schema.storageFilesystems).where(eq(schema.storageFilesystems.deviceId, d.id));
+      await db.delete(schema.storageDisks).where(eq(schema.storageDisks.deviceId, d.id));
+      await db.delete(schema.deviceIps).where(eq(schema.deviceIps.deviceId, d.id));
+      await db.delete(schema.devicePlugins).where(eq(schema.devicePlugins.deviceId, d.id));
+      await db.delete(schema.devices).where(eq(schema.devices.id, d.id));
+    }
+
+    // The device set changed — drop the in-memory snapshot + per-user allowed-id
+    // caches so tag/site-scoped callers see the change immediately.
+    invalidateDeviceAccessCache();
+    res.status(200).json({ deleted: existing.length, missing: ids.filter((id) => !existing.some((d) => d.id === id)) });
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
+// POST /devices/bulk-set-enabled — toggle telemetry polling for many devices in
+// one round-trip. Body: { deviceIds: string[], enabled: boolean }. One UPDATE
+// (WHERE id = ANY(…)) instead of N sequential PATCHes; unknown ids are reported,
+// never fatal. Requires devices:write like the single-device update.
+router.post('/devices/bulk-set-enabled', requireAuth, requirePermission('devices:write'), async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const deviceIds = Array.isArray(body.deviceIds) ? (body.deviceIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
+  if (deviceIds.length === 0) {
+    res.status(400).json({ error: '"deviceIds" must be a non-empty array of device ids' });
+    return;
+  }
+  const enabled = body.enabled;
+  if (typeof enabled !== 'boolean') {
+    res.status(400).json({ error: '"enabled" must be a boolean' });
+    return;
+  }
+
+  try {
+    const unique = Array.from(new Set(deviceIds));
+    const result = await db.update(schema.devices)
+      .set({ enabled })
+      .where(inArray(schema.devices.id, unique))
+      .returning({ id: schema.devices.id });
+    res.status(200).json({ updated: result.length, missing: deviceIds.filter((id) => !result.some((r) => r.id === id)) });
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
@@ -1045,7 +1203,7 @@ router.get('/devices/:id/monitoring', requireAuth, requirePermission('devices:re
 
   const snapshots = await Promise.all(
     assignments.map(async (a) => {
-      const telemetry = await db.query.telemetry.findFirst({
+      const telemetry = await dbTelemetry.query.telemetry.findFirst({
         where: and(eq(schema.telemetry.deviceId, deviceId), eq(schema.telemetry.pluginId, a.pluginId)),
         orderBy: [desc(schema.telemetry.collectedAt)],
       });
@@ -1494,7 +1652,7 @@ router.get('/devices/:id/telemetry', requireAuth, requirePermission('devices:rea
     return;
   }
 
-  const rows = await db.query.telemetry.findMany({
+  const rows = await dbTelemetry.query.telemetry.findMany({
     where: (telemetry, { eq }) => eq(telemetry.deviceId, deviceId),
     orderBy: [desc(schema.telemetry.collectedAt)],
     limit,

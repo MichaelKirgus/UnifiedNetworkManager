@@ -1,9 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
-import { db, pool } from '../db';
+import { db, pool, getEffectivePermissions } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
-import { ALL_PERMISSIONS } from '../auth/permissions';
 import { parseDeviceScope, invalidateDeviceAccessCache } from '../deviceAccess';
 
 const router = Router();
@@ -29,10 +28,10 @@ function serializeRole(row: typeof schema.roles.$inferSelect) {
 function validateDeviceScopeField(raw: unknown): { value?: Record<string, string[]>; error?: string } {
   if (raw === null) return { value: {} }; // explicit clear
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds arrays' };
+    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds/groupIds arrays' };
   }
   const out: Record<string, string[]> = {};
-  for (const key of ['siteIds', 'tags', 'deviceIds'] as const) {
+  for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
     if (!(key in raw)) continue;
     const arr = (raw as Record<string, unknown>)[key];
     if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string' || String(v).trim() === '')) {
@@ -45,7 +44,7 @@ function validateDeviceScopeField(raw: unknown): { value?: Record<string, string
 }
 
 /** Validates a role payload; returns values or an error message. */
-function validateRolePayload(body: Record<string, unknown>, partial: boolean) {
+async function validateRolePayload(body: Record<string, unknown>, partial: boolean) {
   const values: { name?: string; description?: string | null; permissions?: string[]; deviceScope?: Record<string, string[]> } = {};
 
   if (body.name !== undefined || !partial) {
@@ -67,7 +66,10 @@ function validateRolePayload(body: Record<string, unknown>, partial: boolean) {
       return { error: '"permissions" must be an array of permission ids' };
     }
     const cleaned = (body.permissions as string[]).map((p) => p.trim()).filter(Boolean);
-    const unknown = cleaned.filter((p) => !ALL_PERMISSIONS.includes(p));
+    // Ruling C8: validate against the EFFECTIVE catalog — core permissions plus
+    // the ones plugin action catalogs declare (they are grantable like core ones).
+    const effective = await getEffectivePermissions();
+    const unknown = cleaned.filter((p) => !effective.includes(p));
     if (unknown.length > 0) {
       return { error: `Unknown permission id(s): ${unknown.join(', ')}` };
     }
@@ -96,7 +98,7 @@ router.get('/roles', requireAuth, async (_req: Request, res: Response) => {
 // POST /roles — create a role (requires users:write).
 router.post('/roles', requireAuth, requirePermission('users:write'), async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const check = validateRolePayload(body, false);
+  const check = await validateRolePayload(body, false);
   if ('error' in check) {
     res.status(400).json({ error: check.error });
     return;
@@ -123,7 +125,7 @@ router.post('/roles', requireAuth, requirePermission('users:write'), async (req:
 // PATCH /roles/:name — update a role's description/permissions (requires users:write).
 router.patch('/roles/:name', requireAuth, requirePermission('users:write'), async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const check = validateRolePayload(body, true);
+  const check = await validateRolePayload(body, true);
   if ('error' in check) {
     res.status(400).json({ error: check.error });
     return;

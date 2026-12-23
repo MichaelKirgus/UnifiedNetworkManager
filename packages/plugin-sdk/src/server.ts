@@ -23,6 +23,7 @@ import {
   FilesystemRequestBody,
   FilesystemResponseBody,
   MetricDescriptor,
+  NotificationChannelDescriptor,
   PluginOptionDescriptor,
   ProbeRequestBody,
   QuickAction,
@@ -65,7 +66,12 @@ export interface DiscoveryExtras {
    *  informational for the webapp's repo picker. */
   fileRepo?: Record<string, unknown>;  /** Ready-made automation rule drafts (see automations.ts) — advertised in
    *  /discover and served by GET /automations/templates alongside built-ins. */
-  automationTemplates?: AutomationTemplate[];}
+  automationTemplates?: AutomationTemplate[];
+  /** Notification-sender plugins: the channel catalog this plugin can deliver
+   *  to (capability 'notificationSender'). The API persists it on the plugin row
+   *  and renders per-channel config forms from `fields`; delivery goes through
+   *  POST /notify with a rendered title+body. */
+  notificationChannels?: NotificationChannelDescriptor[];}
 
 export interface PluginServerOptions {
   identity: PluginIdentity;
@@ -134,6 +140,15 @@ export function buildDiscoverPayload(identity: PluginIdentity, extras?: Discover
     // Image build tag (CI-baked UNM_BUILD_TAG) — '' for local/dev builds; the
     // API persists it on the plugin row and the webapp shows it next to version.
     ...(identity.buildTag ? { buildTag: identity.buildTag } : {}),
+    // Diagnostics descriptor (capability 'diagnostics') — which device-originated
+    // test types the plugin supports + its hard limits; the API validates request
+    // params against these before forwarding. Absent when not served.
+    ...(identity.diagnostics ? { diagnostics: identity.diagnostics } : {}),
+    // Workload-access descriptor (capability 'workloadAccess') — which app-
+    // observability primitives (resolve/logs/files/exec) the plugin can serve
+    // for containerized workloads; the API gates + validates against these.
+    // Absent when not served.
+    ...(identity.workloadAccess ? { workloadAccess: identity.workloadAccess } : {}),
     ...(e.requiredSecretType !== undefined ? { requiredSecretType: e.requiredSecretType } : {}),
     ...(Array.isArray(e.requiredSecretTypes) && e.requiredSecretTypes.length > 0 ? { requiredSecretTypes: e.requiredSecretTypes } : {}),
     ...(e.metrics !== undefined ? { metrics: e.metrics } : {}),
@@ -150,6 +165,9 @@ export function buildDiscoverPayload(identity: PluginIdentity, extras?: Discover
     ...(e.fileRepo !== undefined ? { fileRepo: e.fileRepo } : {}),
     ...(Array.isArray(e.automationTemplates) && e.automationTemplates.length > 0
       ? { automationTemplates: e.automationTemplates }
+      : {}),
+    ...(Array.isArray(e.notificationChannels) && e.notificationChannels.length > 0
+      ? { notificationChannels: e.notificationChannels }
       : {}),
   };
 }

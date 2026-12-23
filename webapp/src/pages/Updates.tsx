@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowUpCircle, CheckCircle2, ExternalLink, Layers, Loader2, Lock, RefreshCw, Rocket, ShieldCheck, Unlock, Zap, Workflow } from 'lucide-react';
+import { ArrowUpCircle, CheckCircle2, ExternalLink, Layers, Loader2, Lock, RefreshCw, Rocket, ShieldCheck, Unlock, X, Zap, Workflow } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, type ExpandChildContext } from '../components/DataTable';
@@ -10,6 +10,8 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, UpdateRow, FixesSummary } from '../api/client';
 import { can } from '../auth/permissions';
+import { updateRowsForRepoFiles } from '../utils/updateRows';
+import { btnIconCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // Kind badge + helpers (same visual language as the other inventory pages)
@@ -35,7 +37,7 @@ function KindBadge({ kind }: { kind: string }) {
  * pages (no text label; the tooltip + aria-label carry it). */
 function ActionIconButton({ label, onClick, icon }: { label: string; onClick: () => void; icon: ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} onClick={onClick} className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground">
+    <button type="button" aria-label={label} title={label} onClick={onClick} className={btnIconCls}>
       {icon}
     </button>
   );
@@ -379,8 +381,27 @@ export default function Updates() {
     refetchInterval: 30_000,
   });
 
-  const rows: UpdateRow[] = updatesQuery.data?.rows ?? [];
+  // Deep link from the Files page ("Flash devices…" on a firmware file):
+  // ?file=<repoFileId> (repeatable) restricts the view to update rows whose
+  // apply input points at one of those files.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const fileFilterIds = useMemo(() => searchParams.getAll('file').filter((v) => v !== ''), [searchParams]);
+
+  const allRows: UpdateRow[] = updatesQuery.data?.rows ?? [];
+  const rows = useMemo(() => updateRowsForRepoFiles(allRows, fileFilterIds), [allRows, fileFilterIds]);
   const stack = updatesQuery.data?.stack;
+
+  // File names for the filter chip (only fetched while a file filter is active).
+  const fileNamesQuery = useQuery({
+    queryKey: ['repoFiles', 'firmware'],
+    queryFn: () => api.repoFiles('firmware'),
+    enabled: fileFilterIds.length > 0,
+    staleTime: 60_000,
+  });
+  const fileNameOf = (id: string): string => {
+    const f = fileNamesQuery.data?.files.find((x) => x.id === id);
+    return f ? f.name : `${id.slice(0, 8)}…`;
+  };
 
   // Action catalogs of the plugins reporting updates — used to offer actions a
   // plugin actually advertises (e.g. generic-ssh's `packages.dist-upgrade`).
@@ -710,7 +731,9 @@ export default function Updates() {
   const [checking, setChecking] = useState(false);
   async function checkNow() {
     // 'unm-stack' is the synthetic UNM-itself row — it has no device to poll.
-    const deviceIds = Array.from(new Set(rows.map((r) => r.deviceId))).filter((id) => id !== 'unm-stack');
+    // allRows (not the file-filtered rows): with a filter active we don't know
+    // which devices will match until they report, so refresh every reporter.
+    const deviceIds = Array.from(new Set(allRows.map((r) => r.deviceId))).filter((id) => id !== 'unm-stack');
     if (deviceIds.length === 0) return;
     setChecking(true);
     try {
@@ -793,7 +816,7 @@ export default function Updates() {
       render: (n) => {
         const b = branchOf(n);
         return b ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-secondary" title={`Current update branch of ${n.isDevice ? n.deviceName ?? 'device' : n.row?.name}`}>{b}</span>
+          <span className={chipNeutralCls} title={`Current update branch of ${n.isDevice ? n.deviceName ?? 'device' : n.row?.name}`}>{b}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -896,17 +919,17 @@ export default function Updates() {
           <span className="inline-flex items-center gap-1.5">
             <span className="font-medium text-foreground">{row.name}</span>
             {held && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
+              <span className={chipNeutralCls} title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
                 held
               </span>
             )}
             {phased && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
+              <span className={chipNeutralCls} title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
                 phased
               </span>
             )}
             {keptBack && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
+              <span className={chipNeutralCls} title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
                 kept back
               </span>
             )}
@@ -922,7 +945,7 @@ export default function Updates() {
       case 'branch': {
         const b = row.branch ?? null;
         return b ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-secondary" title={`Current update branch of ${row.name}`}>{b}</span>
+          <span className={chipNeutralCls} title={`Current update branch of ${row.name}`}>{b}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -958,12 +981,12 @@ export default function Updates() {
     <Layout
       title="Updates"
       actions={
-        rows.length > 0 ? (
+        allRows.length > 0 ? (
           <button
             type="button"
             onClick={() => void checkNow()}
             disabled={checking}
-            className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-60"
+            className={btnSecondaryCls}
           >
             {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Check now
           </button>
@@ -1014,6 +1037,26 @@ export default function Updates() {
           </div>
         )}
 
+        {/* File filter chip — deep link from the Files page ("Flash devices…"). */}
+        {fileFilterIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-accent-indigo/40 bg-accent-indigo/10 px-3 py-2 text-sm">
+            <Rocket size={14} className="text-secondary" />
+            <span className="font-medium text-secondary">Flash target:</span>
+            {fileFilterIds.map((id) => (
+              <span key={id} className="rounded bg-card px-2 py-0.5 font-mono text-xs">{fileNameOf(id)}</span>
+            ))}
+            <button
+              type="button"
+              aria-label="Clear file filter — show all updates"
+              title="Show all updates"
+              onClick={() => setSearchParams({}, { replace: true })}
+              className={btnIconCls}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {/* Summary strip */}
         {rows.length > 0 && (
           <div className="flex flex-wrap items-center gap-3 text-sm text-secondary">
@@ -1049,7 +1092,7 @@ export default function Updates() {
                 type="button"
                 onClick={createAutomationFromSelection}
                 title="Open the Automations page with a pre-filled rule for these updates (editable before saving)"
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 <Workflow className="h-3.5 w-3.5" /> Create automation
               </button>
@@ -1071,8 +1114,11 @@ export default function Updates() {
           rows={devices}
           rowKey={(n) => n.key}
           storageKey="updates"
+          isFetching={updatesQuery.isFetching}
           searchPlaceholder="Search devices or updates…"
-          emptyMessage="No available updates — all devices are up to date."
+          emptyMessage={fileFilterIds.length > 0
+            ? 'No device has reported an update for this file yet. Rows appear after each matching device\'s next telemetry poll (within a minute); "Check now" forces a fresh poll once any device reports.'
+            : 'No available updates — all devices are up to date.'}
           selectable={canApply && !readOnly}
           bulkActions={[
             {

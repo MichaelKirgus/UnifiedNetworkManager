@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Globe } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
+import { LoadingBar } from '../components/LoadingBar';
 import { DeviceChip } from '../components/DeviceChip';
 import { IpGroupChips } from '../components/IpGroups';
 import { formatBytes } from '../components/formatMetric';
@@ -11,6 +12,7 @@ import { api, NetworkRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { ipInCidr } from '../utils/ip';
+import { btnPrimaryCls, chipNeutralCls } from '../components/styles';
 
 /** Fixed window for the traffic column — matches what the header advertises. */
 const TRAFFIC_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -135,7 +137,7 @@ export default function Networks() {
       width: 90,
       render: (row) =>
         row.vlanId !== null && row.vlanId !== undefined ? (
-          <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">
+          <span className={`inline-flex ${chipNeutralCls}`}>
             {row.vlanId}
           </span>
         ) : (
@@ -262,7 +264,7 @@ export default function Networks() {
           <button
             type="button"
             onClick={() => navigate('/networks/rollout', { state: { from: '/networks' } })}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Globe className="h-4 w-4" /> Roll out network
           </button>
@@ -270,7 +272,13 @@ export default function Networks() {
       }
     >
 
-      {networksQuery.isLoading && <p className="text-sm text-muted-foreground">Loading networks...</p>}
+      {/* Initial-load indicator (Flows pattern) — the table below is gated on
+          `networksQuery.data`, so this is the only thing shown pre-fetch. */}
+      {networksQuery.isLoading && (
+        <div className="mb-3 shrink-0">
+          <LoadingBar label="Loading networks…" />
+        </div>
+      )}
       {networksQuery.isError && (
         <p className="text-sm text-danger-fg">Failed to load networks: {(networksQuery.error as Error).message}</p>
       )}

@@ -5,6 +5,7 @@ import { CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react';
 import { api, ApiError, CatalogEntry, DeviceTimeRow } from '../api/client';
 import { ReauthDialog } from './ReauthDialog';
 import { DialogShell } from './DialogShell';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 // The single shared clock action id — every plugin that can change a device's
 // time exposes it under this exact id (see the actions modules in plugins/).
@@ -245,14 +246,14 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
         zIndex="z-[70]"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>
               {done ? 'Done' : 'Cancel'}
             </button>
             {!done && (
               <button
                 type="submit"
                 disabled={busy || catalogsLoading || eligible.length === 0}
-                className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 <Clock className="h-4 w-4" />
                 {busy ? 'Executing…' : mode === 'sync' ? 'Re-sync clocks' : 'Apply time'}
@@ -301,7 +302,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
                     type="datetime-local"
                     value={localValue}
                     onChange={(e) => setLocalValue(e.target.value)}
-                    className="w-full rounded-md border border-border bg-card px-3 py-2 text-sm"
+                    className="w-full rounded-md border border-strong bg-card px-3 py-2 text-sm"
                   />
                   {targetUtcIso && (
                     <p className="text-xs text-faint">
@@ -321,7 +322,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
                   value={zoneText}
                   onChange={(e) => setZoneText(e.target.value)}
                   placeholder="Europe/Berlin"
-                  className="w-full rounded-md border border-border bg-card px-3 py-2 font-mono text-sm"
+                  className="w-full rounded-md border border-strong bg-card px-3 py-2 font-mono text-sm"
                 />
               )}
             </div>
@@ -353,7 +354,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
                   <input type="checkbox" checked={selected.has(r.deviceId)} onChange={() => toggleOne(r.deviceId)} className="h-4 w-4 accent-current" />
                   <span className="min-w-0 flex-1 truncate text-sm text-foreground">{r.name}</span>
                   {typeof r.driftMs === 'number' && (
-                    <span className={clsx('shrink-0 font-mono text-[11px] tabular-nums', Math.abs(r.driftMs) < 1_000 ? 'text-success-fg' : Math.abs(r.driftMs) < 60_000 ? 'text-warning-fg' : 'text-danger-fg')}>
+                    <span className={clsx('shrink-0 font-mono text-xs tabular-nums', Math.abs(r.driftMs) < 1_000 ? 'text-success-fg' : Math.abs(r.driftMs) < 60_000 ? 'text-warning-fg' : 'text-danger-fg')}>
                       {r.driftMs >= 0 ? '+' : '−'}{Math.round(Math.abs(r.driftMs))} ms
                     </span>
                   )}
@@ -361,7 +362,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
               ))}
             </div>
             {excludedCount > 0 && (
-              <p className="mt-1 text-[11px] text-faint">
+              <p className="mt-1 text-xs text-faint">
                 {excludedCount} device{excludedCount === 1 ? '' : 's'} hidden — their plugin has no clock action.
               </p>
             )}
@@ -385,7 +386,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
           )}
 
           {error && (
-            <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+            <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
           )}
 
       </DialogShell>

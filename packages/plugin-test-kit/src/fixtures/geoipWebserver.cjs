@@ -10,6 +10,10 @@
  *   GET /dpip.csv          — dp-ip-style single-IP CSV (Country Code + Name)
  *   GET /lite.zip          — IP2Location-LITE-style ZIP (FromIP/ToIP ranges)
  *   GET /archive.tar.gz    — tar.gz wrapping sample.mmdb (MaxMind-style archive)
+ *   GET /cidr.csv.gz       — ipinfo lite.csv-style CIDR feed, single-file gzip
+ *                             (bare network column, quoted as_name cell)
+ *   GET /country-bundle.zip— MaxMind GeoLite2-Country CSV edition: Blocks-IPv4/
+ *                             IPv6 + Locations-en members joined by geoname id
  *   anything else          — 404 (exercises the failure path)
  *
  * With --proxy it ALSO acts as a minimal forward proxy on the same port:
@@ -155,6 +159,33 @@ const LITE_CSV = [
   '134744064,134744319,US,Mountain View' // 8.8.8.0/24 → covers 8.8.8.8
 ].join('\n') + '\n';
 
+// ipinfo lite.csv-style CIDR feed — bare network column + quoted as_name cell
+// (exercises quote-aware CSV parsing through the full pipeline).
+const CIDR_CSV = [
+  'network,country_code,country_name,asn,as_name',
+  '8.8.8.0/24,US,United States,AS15169,Google LLC',
+  '1.0.0.0/8,AU,Australia,AS13335,"Cloudflare, Inc."',
+].join('\n') + '\n';
+
+// MaxMind GeoLite2-Country CSV edition bundle — Blocks-*.csv joined with
+// Locations-en.csv by geoname id (the multi-member zip path).
+const BLOCKS_V4 = [
+  'network,registered_country_geoname_id,represented_country_geoname_id',
+  '8.8.8.0/24,6252001,',      // → US via Locations join
+  '93.184.216.0/24,2922306,',  // → DE via Locations join
+].join('\n') + '\n';
+
+const BLOCKS_V6 = [
+  'network,registered_country_geoname_id,represented_country_geoname_id',
+  '2001:4860:4860::/48,,6252001', // represented-country fallback column
+].join('\n') + '\n';
+
+const LOCATIONS_EN = [
+  'geoname_id,country_iso_code,country_name',
+  '6252001,US,United States',
+  '2922306,DE,Germany',
+].join('\n') + '\n';
+
 // ── Minimal ZIP writer (store method — no compression needed) ────────────────
 
 let CRC_TABLE = null;
@@ -246,10 +277,16 @@ function buildTarGz(files) {
 const MMDB = buildMmdb();
 const LITE_ZIP = buildZip([{ name: 'geoip-lite-ipv4.csv', data: LITE_CSV }]);
 const TAR_GZ = buildTarGz([{ name: 'GeoLite2-City.mmdb', data: MMDB }]);
+const CIDR_GZ = zlib.gzipSync(Buffer.from(CIDR_CSV, 'utf8'));
+const BUNDLE_ZIP = buildZip([
+  { name: 'Blocks-IPv4.csv', data: BLOCKS_V4 },
+  { name: 'Blocks-IPv6.csv', data: BLOCKS_V6 },
+  { name: 'Locations-en.csv', data: LOCATIONS_EN },
+]);
 
 // Exported for scripts/e2e-geoip.cjs (fixture assertions) — requiring this file
 // does NOT start the server.
-module.exports = { buildMmdb, buildZip, buildTarGz, DPIP_CSV, LITE_CSV, MMDB, LITE_ZIP, TAR_GZ };
+module.exports = { buildMmdb, buildZip, buildTarGz, DPIP_CSV, LITE_CSV, CIDR_CSV, BLOCKS_V4, BLOCKS_V6, LOCATIONS_EN, MMDB, LITE_ZIP, TAR_GZ, CIDR_GZ, BUNDLE_ZIP };
 
 function serve(req, res) {
   const url = new URL(req.url, 'http://localhost');
@@ -273,6 +310,14 @@ function serve(req, res) {
     case '/archive.tar.gz':
       res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': TAR_GZ.length });
       res.end(TAR_GZ);
+      return;
+    case '/cidr.csv.gz':
+      res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': CIDR_GZ.length });
+      res.end(CIDR_GZ);
+      return;
+    case '/country-bundle.zip':
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': BUNDLE_ZIP.length });
+      res.end(BUNDLE_ZIP);
       return;
     default:
       res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -322,6 +367,6 @@ if (require.main === module) {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[mock] mock-webserver listening on :${PORT} (proxy=${PROXY_MODE})`);
-    console.log('[mock] fixtures: /sample.mmdb /dpip.csv /lite.zip /archive.tar.gz');
+    console.log('[mock] fixtures: /sample.mmdb /dpip.csv /lite.zip /archive.tar.gz /cidr.csv.gz /country-bundle.zip');
   });
 }

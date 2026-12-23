@@ -1,6 +1,7 @@
 import { TunnelRow } from './tunnels';
-import { RouteRow } from './routes';
+import { RouteRow, GatewayRow } from './routes';
 import { FirewallRuleRow } from './firewall';
+import { GatewayGroupRow } from './gatewayGroups';
 import type { CertificateRow, ServiceRow } from '@unm/plugin-sdk';
 
 /**
@@ -35,6 +36,14 @@ export interface InventorySnapshot {
    * transient failure never wipes previously stored rows (present-but-empty is
    * authoritative on the API side). */
   firewallRules: FirewallRuleRow[] | null;
+  /** Gateway groups (routing/groupsettings) with per-member live health — see
+   * collectGatewayGroups. null = collection failed this cycle → /monitoring must
+   * NOT emit the key, so a transient failure never wipes previously stored rows
+   * (present-but-empty is authoritative on the API side). */
+  gatewayGroups: GatewayGroupRow[] | null;
+  /** Configured gateways with live status joined in — see collectGateways.
+   * null = collection failed this cycle → /monitoring must NOT emit the key. */
+  gatewayList: GatewayRow[] | null;
   /** Configured gateways (routing/settings) — feeds the derived default-route rows. */
   gateways: Record<string, unknown>[];
   /** Storage inventory for the cross-device Storage page (see collectStorage).

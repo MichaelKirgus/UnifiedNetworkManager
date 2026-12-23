@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CredentialPolicy } from '../api/client';
+import { btnPrimaryCls } from './styles';
 
 /**
  * Editor for a credential policy: which 2nd factors are required at login
@@ -193,7 +194,29 @@ export function PolicyEditor({
               {m === 'totp' ? 'TOTP sessions' : 'Passkey sessions'}
             </label>
           ))}
+          <label
+            className={`inline-flex items-center gap-2 text-sm ${mode === 'perUser' ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'} text-secondary`}
+            title={mode === 'perUser' ? undefined : 'Per-user only — the global policy cannot grant token gate access'}
+          >
+            <input
+              type="checkbox"
+              disabled={mode !== 'perUser'}
+              checked={draftGate.has('token')}
+              onChange={() => {
+                toggle(draftGate, 'token', true, setDraftGate);
+              }}
+              className="h-4 w-4 rounded border-border text-foreground focus:ring-focus-ring"
+            />
+            Long-lived API token sessions
+          </label>
         </div>
+        {draftGate.has('token') && (
+          <p className="mt-2 text-xs leading-snug text-warning-fg">
+            ⚠️ Long-lived API tokens for this user pass the privileged-action gate (plan execution, config jobs) without
+            OTP/passkey. Intended for service accounts and agents — use permission-scoped, revocable tokens only, and
+            keep at least one interactive method checked.
+          </p>
+        )}
       </fieldset>
 
       <fieldset>
@@ -217,9 +240,9 @@ export function PolicyEditor({
                 placeholder={mode === 'perUser' ? 'inherit global' : f.key === 'minPasswordLength' ? 'default 8' : 'off'}
                 value={draftNums[f.key]}
                 onChange={(e) => setNum(f.key, e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none"
+                className="w-full rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none"
               />
-              <span className="mt-1 block text-[11px] leading-snug text-faint">{f.hint(mode)}</span>
+              <span className="mt-1 block text-xs leading-snug text-faint">{f.hint(mode)}</span>
             </label>
           ))}
         </div>
@@ -247,7 +270,7 @@ export function PolicyEditor({
         type="button"
         disabled={!dirty}
         onClick={() => onChange(next)}
-        className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+        className={btnPrimaryCls}
       >
         Save policy
       </button>

@@ -17,7 +17,7 @@ import { searchRoutes, getGatewayStatus, searchGateways } from './client/routes'
  */
 
 export interface RouteRow {
-  /** Destination network as CIDR ("10.25.0.0/16", "0.0.0.0/0" for default). */
+  /** Destination network as CIDR ("198.51.100.0/16", "0.0.0.0/0" for default). */
   destination: string;
   /** Next-hop gateway name or address ('' = unknown / directly connected). */
   gateway?: string;
@@ -225,6 +225,23 @@ export interface EnrichLogSink {
   log(level: 'warn' | 'error', message: string, context?: Record<string, unknown>): void;
 }
 
+/**
+ * Tolerant extraction of gateway-status entries from the gateway/status
+ * payload: `items` array, bare array, `gateways`-wrapped object, or object
+ * keyed by gateway name (name synthesized from the key). Real appliance
+ * shape (verified live): `{ items: [ { name, address, status, loss, delay
+ * ("9.2 ms"), stddev, monitor, status_translated ("Online") }, … ] }`.
+ */
+function gatewayStatusEntries(data: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(data)) return (data as unknown[]).filter(isObj) as Array<Record<string, unknown>>;
+  if (!isObj(data)) return [];
+  const d = data as Record<string, unknown>;
+  if (Array.isArray(d['items'])) return (d['items'] as unknown[]).filter(isObj) as Array<Record<string, unknown>>;
+  if (isObj(d['gateways'])) return Object.values(d['gateways'] as Record<string, unknown>).filter(isObj) as Array<Record<string, unknown>>;
+  // object keyed directly by gateway name — synthesize the name field
+  return Object.entries(d).filter(([, v]) => isObj(v)).map(([name, v]) => ({ name, ...(v as Record<string, unknown>) }));
+}
+
 export async function enrichRoutesWithGatewayStatus(
   client: AxiosInstance,
   routes: RouteRow[],
@@ -236,22 +253,7 @@ export async function enrichRoutesWithGatewayStatus(
   try {
     const res = await getGatewayStatus(client);
     if (res?.ok && isObj(res.data)) {
-      // Real appliance shape (verified live): `{ items: [ { name, address,
-      // status, loss, delay ("9.2 ms"), stddev, monitor, status_translated
-      // ("Online") }, … ] }`. Also accept a plain array or an object keyed by
-      // gateway name / wrapped in `gateways` for other versions.
-      const data = res.data as Record<string, unknown>;
-      let entries: Array<Record<string, unknown>> = [];
-      if (Array.isArray(data['items'])) {
-        entries = (data['items'] as unknown[]).filter(isObj) as Array<Record<string, unknown>>;
-      } else if (Array.isArray(res.data)) {
-        entries = (res.data as unknown[]).filter(isObj) as Array<Record<string, unknown>>;
-      } else if (isObj(data['gateways'])) {
-        entries = Object.values(data['gateways'] as Record<string, unknown>).filter(isObj) as Array<Record<string, unknown>>;
-      } else {
-        // object keyed directly by gateway name — synthesize the name field
-        entries = Object.entries(data).filter(([, v]) => isObj(v)).map(([name, v]) => ({ name, ...(v as Record<string, unknown>) }));
-      }
+      const entries = gatewayStatusEntries(res.data);
       for (const v of entries) {
         const name = str(v, ['name']);
         if (!name) continue;
@@ -309,4 +311,103 @@ export async function enrichRoutesWithGatewayStatus(
       },
     };
   });
+}
+
+// --- Gateway inventory (config rows + live status join) -------------------------
+
+/**
+ * One configured gateway with its live status joined in. `extra` carries the
+ * raw status code plus display-normalized loss/delay/translated verdict —
+ * the fuel for firewall-rule gateway verdicts (a rule referencing a plain
+ * gateway resolves here when it does not match a group).
+ */
+export interface GatewayRow {
+  name: string;
+  iface: string;
+  /** Gateway address (next-hop IP). */
+  gateway: string;
+  /** 'v4' | 'v6' — normalized from the vendor field, else inferred from the address. */
+  ipProtocol: string;
+  disabled: boolean;
+  extra: { status: string; loss: number | null; delay: number | null; statusTranslated: string };
+}
+
+/** Vendor ipprotocol values ('inet'/'inet6'/'v4'/'v6'/…) → canonical 'v4'|'v6'; '' when neither the field nor the address decides. */
+function normalizeIpProtocol(raw: string | undefined, address: string): string {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === 'inet' || v === 'ipv4' || v === 'v4') return 'v4';
+  if (v === 'inet6' || v === 'ipv6' || v === 'v6') return 'v6';
+  if (address.includes(':')) return 'v6';
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(address)) return 'v4';
+  return '';
+}
+
+/** Display string ('9.2 ms', '0.0') → number, or null for ''/garbage. */
+function numFromDisplay(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === '') return null;
+  const m = raw.match(/(-?\d+(?:\.\d+)?)/);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Collect the configured gateways with live status joined in. search_gateway
+ * failures propagate (the caller omits the metric key instead of wiping
+ * stored rows); a status-endpoint failure degrades to config-only rows —
+ * the metric must survive a transient outage.
+ */
+export async function collectGateways(
+  client: AxiosInstance,
+  /** Raw search_gateway response data already fetched this cycle (the
+   * inventory collector fetches it once for default-route derivation).
+   * Passing it skips the duplicate search_gateway call; the live-status
+   * call is still made by this collector. */
+  preFetchedData?: unknown,
+): Promise<GatewayRow[]> {
+  // Reuse the caller's already-fetched search_gateway response when present
+  // (same extraction the self-fetch path applies, incl. double-wrap unwraps);
+  // only query the appliance when nothing was handed in.
+  let rows: Record<string, unknown>[];
+  if (preFetchedData !== undefined) {
+    rows = extractRows(preFetchedData);
+  } else {
+    const res = await searchGateways(client);
+    if (!res?.ok) throw new Error(`search_gateway returned HTTP ${res?.status ?? '?'}`);
+    rows = extractRows(res.data);
+  }
+
+  // Live status — its own call once per inventory cycle.
+  const statusByName = new Map<string, Record<string, unknown>>();
+  try {
+    const sres = await getGatewayStatus(client);
+    if (sres?.ok) {
+      for (const v of gatewayStatusEntries(sres.data)) {
+        const name = str(v, ['name']);
+        if (name) statusByName.set(name, v);
+      }
+    }
+  } catch {
+    // best-effort — config rows survive a status outage (extra stays empty)
+  }
+
+  return rows
+    .map((r): GatewayRow | null => {
+      const name = str(r, ['name']) ?? '';
+      if (!name) return null;
+      const gateway = str(r, ['gateway']) ?? '';
+      const live = statusByName.get(name);
+      return {
+        name,
+        iface: str(r, ['interface']) ?? '',
+        gateway,
+        ipProtocol: normalizeIpProtocol(str(r, ['ipprotocol']), gateway),
+        disabled: bool(r, ['disabled']) === true,
+        extra: {
+          status: live ? (str(live, ['status']) ?? '') : '',
+          loss: live ? numFromDisplay(str(live, ['loss'])) : null,
+          delay: live ? numFromDisplay(str(live, ['delay'])) : null,
+          statusTranslated: live ? (str(live, ['status_translated']) ?? '') : '',
+        },
+      };
+    })
+    .filter((r): r is GatewayRow => r !== null);
 }

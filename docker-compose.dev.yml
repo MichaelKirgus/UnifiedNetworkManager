@@ -39,7 +39,7 @@ version: "3.9"
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-unm}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unm}
@@ -53,10 +53,65 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
+    # Postgres stop/resume tuning — lives HERE (single source of truth) and
+    # flows into the generated docker-compose.yml. Tune once, applies to both.
+    # TrueNAS app.update (containers.update) recreates all app containers with a
+    # hard stop; without an explicit grace period postgres only gets Docker's
+    # default 10s. A busy shutdown (checkpoint + WAL flush) can exceed that,
+    # ending in SIGKILL and a crash-recovery WAL replay on next boot.
+    # Measured on this host: with most of the 8GB shared_buffers dirty, the
+    # shutdown checkpoint alone takes ~9 min to write (~12 MB/s), so even a
+    # 360s grace period is not enough. 900s covers it with margin.
+    stop_grace_period: "900s"
+    # SIGTERM = *smart* shutdown: postgres waits for every client backend to
+    # disconnect before it even starts the shutdown checkpoint - with the API
+    # pool attached (5-minute write-back statements) that wait alone can blow
+    # past the grace period. SIGINT = *fast* shutdown instead: backends are
+    # aborted immediately, then the normal shutdown checkpoint runs (still a
+    # clean stop, no crash recovery).
+    stop_signal: SIGINT
+    # Docker default /dev/shm is 64MB; Postgres parallel query workers need ~16MB
+    # of DSM each, so under concurrent scan/enrichment load the segment resize
+    # fails with ENOSPC ("could not resize shared memory segment ... No space
+    # left on device") and kills the query. 256MB covers the default 8 worker
+    # processes with headroom.
+    shm_size: "256mb"
     # Accepting-connections check (no auth) with the initdb user/database.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-unm} -d ${POSTGRES_DB:-unm}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  # Tier-2 (telemetry) Postgres — the DB split from the UNM-SRV01 overload work
+  # (docs/TELEMETRY-DB-SPLIT.md). Starts ONLY with the "telemetry" compose
+  # profile; enable by setting DATABASE_URL_TELEMETRY in .env (see the api
+  # service below) and bringing the stack up with:
+  #   docker compose --profile telemetry up -d
+  # Unset/empty DATABASE_URL_TELEMETRY = single-instance mode (this service is
+  # then simply unused). Same stop/grace/shm tuning as `postgres` above.
+  postgres-telemetry:
+    image: postgres:19-alpine
+    profiles: ["telemetry"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-unm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unm}
+      POSTGRES_DB: ${POSTGRES_DB_TELEMETRY:-unm_telemetry}
+    # Loopback-only host port, mirroring `postgres` (dev tooling: psql against
+    # the tier-2 instance on localhost:5433). Dropped from the generated
+    # end-user compose by the registry generator.
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata-telemetry:/var/lib/postgresql
+    stop_grace_period: "900s"
+    stop_signal: SIGINT
+    shm_size: "256mb"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-unm} -d ${POSTGRES_DB_TELEMETRY:-unm_telemetry}"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -78,6 +133,23 @@ services:
       dockerfile: ca/Dockerfile
     environment:
       - TZ=${TZ:-UTC}
+      # CA name for first-boot PKI generation (see ca/entrypoint.sh). Left empty
+      # here; the entrypoint defaults it to "UNM CA". Renaming later uses the CA tab.
+      - UNM_CA_NAME=${UNM_CA_NAME:-}
+      # CA subject DN customization (plan docs/superpowers/plans/2026-12-15-ca-custom-dn.md):
+      # optional RDN attributes for the CA's own root + intermediate certificate
+      # subjects. Applied at first-boot generation and on re-bootstrap; empty =
+      # attribute omitted (all empty = the native step-ca init path, unchanged).
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
+      # Lets the CA container pull an imported CA chain directly from the
+      # secrets-provider at import time (keys never transit a shared volume).
+      # Same shared key every plugin service receives; requirePluginKey on the
+      # plugin side compares against it (skipped when unset — dev behavior).
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     volumes:
       - ${UNM_CA_PKI_VOLUME:-unm-ca-pki}:/pki
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca
@@ -95,6 +167,45 @@ services:
       timeout: 10s
       retries: 3
 
+  # RADIUS server (FreeRADIUS 3.x — see radius/Dockerfile) for WiFi EAP-TLS.
+  # Consumes the client certificates issued by unm-ca: the API renders clients/
+  # eap/sql config into the shared cfg volume, and the entrypoint copies it into
+  # the raddb + SIGHUPs radiusd on change (hot-apply). Accounting writes go
+  # straight to Postgres via rlm_sql; revocation is enforced per-auth through
+  # the revoked_serials table (step-ca has no CRL endpoint).
+  unm-radius:
+    build:
+      context: .
+      dockerfile: radius/Dockerfile
+    environment:
+      - TZ=${TZ:-UTC}
+      # macvlan default route — the sidecar must answer NAS requests from OTHER
+      # subnets (the APs). The entrypoint installs it (radius/entrypoint.sh step
+      # 0); Docker adds no default route to macvlan interfaces on its own.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+    # `ip route replace` needs CAP_NET_ADMIN, which Docker's default cap set drops.
+    # Without it the entrypoint logs a WARN and continues without the route.
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ${UNM_RADIUS_CONFIG_VOLUME:-unm-radius-cfg}:/data/radius
+      # CA shared volume, READ-ONLY — the entrypoint keeps root_ca.crt in sync
+      # from it into the raddb (EAP-TLS validates client certs against UNM's CA).
+      - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca:ro
+    depends_on:
+      - postgres
+      - unm-ca
+    restart: unless-stopped
+    # Process liveness only — a functional auth check needs the rendered client
+    # secret, which does not exist before the API's first render. The E2E suite
+    # (scripts/e2e-radius.ts) exercises real EAP-TLS authentication.
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f 'usr/sbin/freeradius' >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
   api:
     build:
       context: .
@@ -108,6 +219,13 @@ services:
       # Built from the same POSTGRES_* vars as the postgres service, so a custom
       # user/password/db set in .env reaches the API (empty/unset → unm/unm/unm).
       - DATABASE_URL=postgresql://${POSTGRES_USER:-unm}:${POSTGRES_PASSWORD:-unm}@postgres:5432/${POSTGRES_DB:-unm}
+      # Tier-2 (telemetry) instance for the DB split — EMPTY by default =
+      # single-instance mode, bit-identical to pre-split behavior (and the
+      # rollback switch: unset + restart = everything back on the core DB).
+      # To enable, set in .env AND start the "telemetry" profile:
+      #   DATABASE_URL_TELEMETRY=postgresql://<user>:<password>@postgres-telemetry:5432/unm_telemetry
+      #   docker compose --profile telemetry up -d
+      - DATABASE_URL_TELEMETRY=${DATABASE_URL_TELEMETRY:-}
       # Identity provider selection (the API is a pure auth broker).
       # AUTH_PLUGIN_ID names the active identity provider plugin; if unset or
       # offline the API falls back to the built-in basic-auth plugin.
@@ -169,6 +287,11 @@ services:
       # server's own /tls/renew endpoint (gated by its debug key).
       - MCP_DEBUG_KEY=${MCP_DEBUG_KEY:-dev-mcp-debug-key}
       - UNM_MCP_URL=http://mcp:3901
+      # RADIUS self-monitoring target (radiusMonitor worker): the host:port of
+      # the unm-radius sidecar as seen from THIS container. Defaults match the
+      # compose service name + standard auth port; override for custom layouts.
+      - UNM_RADIUS_HOST=${UNM_RADIUS_HOST:-unm-radius}
+      - UNM_RADIUS_PORT=${UNM_RADIUS_PORT:-1812}
       # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
       - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
       # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
@@ -179,9 +302,30 @@ services:
       - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
       - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
       # Runtime chown of pre-existing root-owned data volumes (first boot after
-      # the unprivileged switch; no-op once owned by uid 1001). /data/ca is
-      # deliberately EXCLUDED — it's shared with unm-ca and group-writable there.
-      - UNM_CHOWN_PATHS=/data/backups /data/file-repo /data/tls
+      # the unprivileged switch; no-op once owned by uid 1001). The /data/ca DIR
+      # is deliberately EXCLUDED — it's shared with unm-ca and group-writable
+      # there — but the two API-owned FILES inside it are chowned so legacy
+      # root-owned copies (pre-unprivileged switch) don't block reads/writes.
+      # /data/radius is the RADIUS config volume shared with unm-radius. It may be
+      # seeded root-owned (when the api container creates it before unm-radius has
+      # ever run), so chown it to the dropped app user like the CA files above —
+      # otherwise writeRadiusConfig() gets EACCES on first render.
+      # CA identity settings env defaults: the API needs UNM_CA_NAME + the
+      # subject DN fields so GET /ca/identity `configured` (and the CA tab
+      # dialog) reflect .env. The settings framework ignores blank env values
+      # (envDefault skips them), so unset vars keep the descriptor defaults —
+      # a re-bootstrap can never wipe env-configured attributes.
+      - UNM_CA_NAME=${UNM_CA_NAME:-}
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
+      - UNM_CHOWN_PATHS=/data/backups /data/file-repo /data/tls /data/ca/admin-jwk.pem /data/ca/ca.json /data/radius
+    # host.docker.internal — lets E2E fixture servers running on HOST ports be
+    # reached from inside this container (e.g. mock feed URLs for log-rule feeds).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # Stored UNM backups (Backups page) — local-destination archives live here.
       # Named volume by default; set UNM_BACKUP_VOLUME to a host path or another
@@ -194,6 +338,9 @@ services:
       # global settings and persists its own admin JWK key. The PKI volume is
       # deliberately NOT mounted — the API never sees CA signing keys.
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca
+      # RADIUS config volume (shared with unm-radius): the API renders the
+      # FreeRADIUS client/eap/sql/site files here from global settings + CA state.
+      - ${UNM_RADIUS_CONFIG_VOLUME:-unm-radius-cfg}:/data/radius
       # mTLS (Stage 1): the API's OWN ACME account + leaf keys persist here so a
       # container rebuild does not re-enroll (the old leaf stays valid until its
       # renewal window). Only UNM-owned material — no CA signing keys.
@@ -416,6 +563,48 @@ services:
     # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
     # so no client cert is needed. A dead process fails this; a broken TLS swap
     # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Gigaset DECT plugin: monitoring for Gigaset Nx70 DECT systems (N530/N610/
+  # N670/N770/N870) via the ein2MIB enterprise tree — per-base-station DECT
+  # statistics (connections, handovers, call drops, sync losses, LAN drops)
+  # with counter rates and health verdicts. SNMPv3 authPriv (SHA + AES-128).
+  gigaset-dect-plugin:
+    # Root context — the image also builds the shared @unm/snmp-client package.
+    build:
+      context: .
+      dockerfile: plugins/gigaset-dect/Dockerfile
+    ports:
+      - "4032:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://gigaset-dect-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — used for log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — same pattern as the other SNMP plugins.
     healthcheck:
       test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
       interval: 30s
@@ -781,6 +970,48 @@ services:
       - api
     restart: unless-stopped
 
+  # Nginx Proxy Manager plugin: proxy-host management (list/enable/disable/
+  # create/update/delete) through the NPM REST API — the same endpoints the web
+  # UI uses. Writes go through the plans system (plan → 2FA → npm:write).
+  nginxproxymanager-plugin:
+    build:
+      context: .
+      dockerfile: plugins/nginxproxymanager/Dockerfile
+    ports:
+      - "4033:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://nginxproxymanager-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — used for log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
   # Docker plugin: generic Docker Engine monitoring over the REST API — plain
   # TCP (2375), client-cert TLS (2376) or a locally mounted unix socket. Emits
   # the generic `containers[]` metric → Containers page, zero other changes.
@@ -888,6 +1119,51 @@ services:
       - PORT=4080
       # Endpoint the API (in its own container) uses to reach this plugin.
       - ADVERTISED_ENDPOINT=http://generic-ssh-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — used for log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Generic Windows plugin: agent-less Windows management over WinRM (NTLM,
+  # local admin). Windows Update detection/install with reboot handling,
+  # CPU/memory/swap/uptime monitoring, CIM inventory (interfaces/ARP/NDP/routes/
+  # services/volumes/disks), pending-reboot state, native reboot. No
+  # third-party software on the target — built-in WinRM/WMI/CIM only.
+  generic-windows-plugin:
+    # Root context — the image also builds the shared @unm/plugin-sdk package.
+    build:
+      context: .
+      dockerfile: plugins/generic-windows/Dockerfile
+    ports:
+      - "4033:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://generic-windows-plugin:4080
       # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
       - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
       # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
@@ -1141,6 +1417,52 @@ services:
       - api
     restart: unless-stopped
 
+  # NUT UPS plugin: monitors UPS health and NUT service state by speaking the
+  # Network UPS Tools protocol (RFC 9271) directly to upsd (TCP 3493) — one
+  # LIST VAR round-trip per poll. Status flags (OL/OB/LB/BYPASS/FAIL) map to
+  # ok/warning/critical verdicts; battery/load/voltage metrics are ingested as
+  # telemetry. One device = one UPS (upsName option); optional upsd.users
+  # credential slot for authenticated NUT servers.
+  nut-plugin:
+    # Root context — the image also builds the shared @unm/plugin-sdk package.
+    build:
+      context: .
+      dockerfile: plugins/nut/Dockerfile
+    ports:
+      - "4030:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://nut-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — used for log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
   # Flow collector plugin (sFlow/NetFlow feature): GLOBAL service — no device
   # assignment, no credentials. Listens on UDP for flow samples pushed by
   # network devices (LANCOM LX / OPNsense / …), pre-aggregates them into
@@ -1170,6 +1492,55 @@ services:
       - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
       - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
       # Base URL of the API's internal endpoints (plugin -> API) — flow batch pushes + logs.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  syslog-collector-plugin:
+    # Root context — the image also builds the shared @unm/plugin-sdk package.
+    build:
+      context: .
+      dockerfile: plugins/syslog-collector/Dockerfile
+    ports:
+      - "4027:4080"
+      # Standard syslog ports — devices forward RFC5424/BSD syslog here.
+      - "514:514/udp"
+      - "514:514/tcp"
+    environment:
+      - PORT=4080
+      # BSD syslog timestamps carry NO timezone — they are interpreted in the
+      # collector's local zone. Set SYSLOG_TZ to your fleet's zone (e.g.
+      # Europe/Berlin) so device stamps land at their true instant; RFC5424
+      # lines carry explicit offsets and are unaffected. Stamps >5 min ahead of
+      # now are clamped regardless (broken clock / TZ mismatch guard).
+      - TZ=${SYSLOG_TZ:-UTC}
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://syslog-collector-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Runs as root (no privilege drop): the collector must bind privileged
+      # port 514 INSIDE the container so it also works with direct L2/macvlan
+      # reachability, not just published ports.
+      - UNM_RUN_AS_ROOT=1
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — event batch pushes + logs.
       - UNM_API_URL=http://api:3000/v1
       # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
       # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
@@ -1233,6 +1604,278 @@ services:
       # fixed corporate-proxy topology, e.g. http://proxy.corp:3128 or
       # http://user:pass@proxy.corp:3128.
       - WEBFETCH_PROXY_URL=${WEBFETCH_PROXY_URL:-}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Basic Notification Plugin: stateless notification TRANSPORT (capability
+  # `notificationSender`). The API owns rules/channels/templates in Postgres;
+  # this plugin only delivers one already-rendered title+body per channel type
+  # (smtp / webhook / telegram) via POST /notify. Channel credentials are bound
+  # secrets, decrypted by the API on demand and passed with each request — the
+  # plugin stores nothing. Host port 4028 = HTTP control plane.
+  basic-notifications-plugin:
+    build:
+      context: .
+      dockerfile: plugins/basic-notifications/Dockerfile
+    ports:
+      - "4028:4080"
+    # Lets the plugin reach host-network services (e.g. a local SMTP sink or
+    # webhook receiver on :91xx during e2e) as http://host.docker.internal —
+    # plain Linux Docker has no such name by default.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://basic-notifications-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # WLED plugin: monitoring (heap/fps/WiFi metrics) + firmware updates for WLED
+  # light controllers over their plain-HTTP JSON API. Firmware images and the
+  # GitHub release feed are downloaded through the web-fetch broker — this
+  # service never opens outbound internet connections itself.
+  wled-plugin:
+    build:
+      context: .
+      dockerfile: plugins/wled/Dockerfile
+    ports:
+      - "4025:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://wled-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — used for log
+      # shipping AND the brokered web fetch (POST /v1/plugin/webfetch).
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Shelly plugin: monitoring (firmware/uptime/RAM/WLAN metrics) + firmware
+  # updates for Shelly smart devices across all generations — Gen1 legacy REST
+  # and Gen2+ JSON-RPC (batched). Generation is detected at runtime per device;
+  # the plugin only talks to the devices themselves, never outbound.
+  shelly-plugin:
+    build:
+      context: .
+      dockerfile: plugins/shelly/Dockerfile
+    ports:
+      - "4029:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://shelly-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — used for log
+      # shipping AND the brokered web fetch (POST /v1/plugin/webfetch).
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Home Assistant plugin: monitoring (state/friendly-name/last-changed
+  # metrics) + quick actions (ON/OFF/toggle, HA Web UI) for devices configured
+  # in a Home Assistant instance, plus firmware-update rows surfaced from HA's
+  # update.* entities. Talks to the HA REST API directly (LAN appliance — no
+  # web-fetch broker); one cached /api/states snapshot per ~10 s serves all
+  # devices.
+  homeassistant-plugin:
+    build:
+      context: .
+      dockerfile: plugins/homeassistant/Dockerfile
+    ports:
+      - "4031:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://homeassistant-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # LiteLLM plugin: monitoring (proxy health, model deployments, virtual keys,
+  # model groups) + plan-executed write actions (deployment block/unblock,
+  # connection test) for LiteLLM proxy instances. Talks to the LiteLLM
+  # management API directly (LAN appliance — no web-fetch broker); one device
+  # per proxy instance, URL derived from the device management address.
+  litellm-plugin:
+    build:
+      context: .
+      dockerfile: plugins/litellm/Dockerfile
+    ports:
+      - "4034:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://litellm-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 in .env to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    # Liveness check against the SDK's dedicated plain-HTTP health listener on
+    # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
+    # so no client cert is needed. A dead process fails this; a broken TLS swap
+    # or failed enrollment does NOT (the main API plane stays up independently).
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e ''require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})''']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # FreeRADIUS management plugin (capability `radius`): advertises RADIUS
+  # support so UNM's Certificates page shows its WiFi EAP-TLS section and the CA
+  # enrollment flow knows a RADIUS server exists. It adds NO control surface —
+  # the sidecar is driven entirely by the API's render + SIGHUP path, and a UDP
+  # liveness probe can't work (radiusd ignores requests from non-allowlisted
+  # source IPs). Sidecar process health comes from its own healthcheck below.
+  freeradius-plugin:
+    build:
+      context: .
+      dockerfile: plugins/freeradius/Dockerfile
+    ports:
+      - "4026:4080"
+    environment:
+      - PORT=4080
+      # Endpoint the API (in its own container) uses to reach this plugin.
+      - ADVERTISED_ENDPOINT=http://freeradius-plugin:4080
+      # Optional macvlan default gateway (scripts/docker-entrypoint.sh) — empty = no-op.
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      # Privilege drop (scripts/docker-entrypoint.sh): the app runs as uid/gid 1001
+      # by default. UNM_RUN_AS_ROOT=1 skips the drop, UNM_SKIP_CHOWN=1 skips the
+      # data-dir chown, UNM_DOCKER_GID/UID join a host group / set the uid.
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      # Base URL of the API's internal endpoints (plugin -> API) — used for log shipping.
+      - UNM_API_URL=http://api:3000/v1
+      # mTLS (Stage 1): enroll against the CA and serve TLS on :4080.
+      # Off by default — set UNM_TLS=1 to enable fleet-wide.
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     # Liveness check against the SDK's dedicated plain-HTTP health listener on
     # :4081 (HEALTH_PORT) — a minimal second server that never goes behind mTLS,
     # so no client cert is needed. A dead process fails this; a broken TLS swap
@@ -1327,13 +1970,13 @@ services:
   # Start on demand: `docker compose --profile test up -d mock-appliance`.
   mock-appliance:
     profiles: ["test"]
-    image: node:20-alpine
+    image: node:24-alpine
     network_mode: host
     entrypoint: ["node", "/mock/mock.js"]
     volumes:
       - ./packages/plugin-test-kit/src/fixtures/opnsenseAppliance.cjs:/mock/mock.js:ro
       # Self-signed TLS material generated on the host (openssl req -x509);
-      # node:20-alpine has no openssl and apk access is unreliable here.
+      # node:24-alpine has no openssl and apk access is unreliable here.
       - ./packages/plugin-test-kit/src/fixtures/tls:/mock/tls:ro
     # Test-only fixture (profile "test", host network): plain-HTTP check of
     # the captured-request endpoint on :80.
@@ -1491,6 +2134,9 @@ services:
 
 volumes:
   pgdata:
+  # Tier-2 (telemetry) instance data — separate volume so the two databases
+  # can live on independent ZFS datasets/pools (the whole point of the split).
+  pgdata-telemetry:
   # CA PKI material (root/intermediate certs + intermediate key) — mounted on
   # the unm-ca service ONLY. Override with UNM_CA_PKI_VOLUME=<host-path> in .env
   # to back it up / migrate; losing this volume = re-keying the whole fleet.
@@ -1502,6 +2148,10 @@ volumes:
   unm-api-tls:
   # mounted on BOTH unm-ca and api. Override with UNM_CA_CONFIG_VOLUME if needed.
   unm-ca-cfg:
+  # RADIUS config volume — rendered by the API, consumed by unm-radius (which
+  # copies it into its raddb + SIGHUPs radiusd). Mounted on BOTH api and
+  # unm-radius. Override with UNM_RADIUS_CONFIG_VOLUME if needed.
+  unm-radius-cfg:
   # mTLS (Stage 2): the MCP server's own ACME account key + enrolled leaf,
   # persisted across container rebuilds. Same content rules as unm-api-tls —
   # only UNM-owned material, no CA signing keys.

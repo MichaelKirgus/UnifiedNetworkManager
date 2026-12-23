@@ -17,6 +17,8 @@
  */
 
 import { PluginCapability } from './types';
+import { PluginDiagnosticsDescriptor } from './diagnostics';
+import { WorkloadAccessDescriptor } from './workload';
 
 export interface PluginIdentity {
   /** Base UUID declared by the plugin (stable across instances). */
@@ -39,6 +41,17 @@ export interface PluginIdentity {
   endpoint: string;
   /** Image build tag (UNM_BUILD_TAG env) — '' when not baked in (local/dev). */
   buildTag: string;
+  /** Diagnostics descriptor (capability 'diagnostics'): which device-originated
+   * test types this plugin supports + its hard limits, advertised in the
+   * `diagnostics` block of /discover so the API can validate requests before
+   * forwarding. Absent when the plugin doesn't serve diagnostics. */
+  diagnostics?: PluginDiagnosticsDescriptor;
+  /** Workload-access descriptor (capability 'workloadAccess'): which app-
+   * observability primitives (resolve/logs/files/exec) this host plugin can
+   * serve for containerized workloads on its devices, advertised in the
+   * `workloadAccess` block of /discover. Absent when the plugin doesn't serve
+   * workload access. */
+  workloadAccess?: WorkloadAccessDescriptor;
 }
 
 /** The conventional internal port every UNM plugin listens on. */
@@ -53,6 +66,10 @@ export interface PluginIdentityInput {
   vendors: string[];
   capabilities: PluginCapability[];
   authType?: string;
+  /** Diagnostics descriptor to advertise in /discover (see PluginIdentity.diagnostics). */
+  diagnostics?: PluginDiagnosticsDescriptor;
+  /** Workload-access descriptor to advertise in /discover (see PluginIdentity.workloadAccess). */
+  workloadAccess?: WorkloadAccessDescriptor;
 }
 
 /** Resolves the effective identity from env + declared constants. */
@@ -74,5 +91,7 @@ export function resolvePluginIdentity(input: PluginIdentityInput): PluginIdentit
     port,
     endpoint: process.env.ADVERTISED_ENDPOINT ?? `http://localhost:${port}`,
     buildTag: process.env.UNM_BUILD_TAG?.trim() ?? '',
+    ...(input.diagnostics ? { diagnostics: input.diagnostics } : {}),
+    ...(input.workloadAccess ? { workloadAccess: input.workloadAccess } : {}),
   };
 }

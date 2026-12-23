@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { Bell, CheckCheck, Info, Link as LinkIcon, OctagonX, Settings2, TriangleAlert, X } from 'lucide-react';
 import { api, Notification, NotificationSeverity } from '../api/client';
 import { can } from '../auth/permissions';
+import { btnIconCls } from './styles';
 
 /**
  * Top-right notification bell with an unread badge + dropdown panel.
@@ -48,10 +49,14 @@ export function NotificationCenter() {
     enabled: allowed,
   });
 
-  // Panel rows — only fetched while open (cheap to re-open).
+  // Panel rows — only fetched while open (cheap to re-open). Legacy call (no
+  // page/pageSize) → the API answers with a plain array; normalize for safety.
   const listQuery = useQuery({
     queryKey: ['notifications', 'panel'],
-    queryFn: () => api.notifications({ status: 'open,acknowledged', limit: 30 }),
+    queryFn: async () => {
+      const res = await api.notifications({ status: 'open,acknowledged', limit: 30 });
+      return Array.isArray(res) ? res : res.rows;
+    },
     enabled: open,
     refetchInterval: open ? 15_000 : false,
   });
@@ -103,7 +108,7 @@ export function NotificationCenter() {
       >
         <Bell className="h-5 w-5" />
         {count > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-critical px-1 text-[10px] font-bold leading-none text-white">
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-status-critical px-1 text-xs font-bold leading-none text-white">
             {count > 99 ? '99+' : count}
           </span>
         )}
@@ -168,7 +173,7 @@ export function NotificationCenter() {
                     {n.message && (
                       <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{n.message}</p>
                     )}
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-faint">
+                    <div className="mt-1 flex items-center gap-2 text-xs text-faint">
                       <span>{timeAgo(n.lastSeenAt)}</span>
                       {n.occurrences > 1 && (
                         <span className="rounded bg-muted px-1 font-medium text-muted-foreground">×{n.occurrences}</span>
@@ -188,7 +193,7 @@ export function NotificationCenter() {
                         title="Mark as seen"
                         aria-label="Mark as seen"
                         onClick={() => ackMut.mutate({ ids: [n.id] })}
-                        className="rounded p-1 text-faint hover:bg-muted hover:text-secondary"
+                        className={btnIconCls}
                       >
                         <CheckCheck className="h-3.5 w-3.5" />
                       </button>
@@ -198,7 +203,7 @@ export function NotificationCenter() {
                       title="Resolve (condition fixed)"
                       aria-label="Resolve notification"
                       onClick={() => resolveMut.mutate(n.id)}
-                      className="rounded p-1 text-faint hover:bg-muted hover:text-success-fg"
+                      className={btnIconCls}
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>

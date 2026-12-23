@@ -37,7 +37,7 @@ function isIpLiteral(value: string): boolean {
 }
 
 /**
- * Normalizes a CIDR block ("10.40.0.5/23" → "10.40.0.0/23", host bits cleared).
+ * Normalizes a CIDR block ("198.51.100.5/23" → "198.51.100.4/23", host bits cleared).
  * Returns null when the value is not a valid CIDR (bare IPs are rejected —
  * subnets must carry an explicit prefix, mirroring the live inventory's rows).
  */
@@ -45,7 +45,7 @@ function normalizeCidr(value: string): string | null {
   const s = splitCidr(value);
   if (!s) return null;
   if (!isIpLiteral(s.net)) return null;
-  // Canonicalize — clear host bits so "10.40.0.5/23" and "10.40.0.0/23" dedupe.
+  // Canonicalize — clear host bits so "198.51.100.5/23" and "198.51.100.4/23" dedupe.
   const canonical = subnetOf(s.net, s.prefix);
   if (!canonical) return null;
   return canonical;
@@ -763,6 +763,39 @@ router.delete('/documented-networks/:id', requireAuth, requirePermission('docume
     }
     await db.delete(schema.documentedNetworks).where(eq(schema.documentedNetworks.id, existing.id));
     res.status(204).send();
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
+// POST /documented-networks/bulk-delete — remove many documented networks in
+// one round-trip (the page's "Delete selected"). Body: { ids }. Same per-row
+// rules as DELETE /documented-networks/:id; unknown ids are reported, never
+// fatal. At most 5000 ids per call (same contract as the update bulk).
+router.post('/documented-networks/bulk-delete', requireAuth, requirePermission('documented-networks:write'), async (req: Request, res: Response) => {
+  try {
+    const body = req.body ?? {};
+    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: '"ids" must be a non-empty array of documented network ids' });
+      return;
+    }
+    if (ids.length > 5000) {
+      res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
+      return;
+    }
+
+    const unique = Array.from(new Set(ids));
+    const existing = await db.query.documentedNetworks.findMany({ where: inArray(schema.documentedNetworks.id, unique) });
+    if (existing.length === 0) {
+      res.status(404).json({ error: 'No matching documented networks found' });
+      return;
+    }
+
+    await db.delete(schema.documentedNetworks).where(inArray(schema.documentedNetworks.id, unique));
+
+    res.status(200).json({ deleted: existing.length, missing: ids.filter((id) => !existing.some((n) => n.id === id)) });
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });

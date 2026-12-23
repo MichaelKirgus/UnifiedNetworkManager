@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- LiteLLM plugin icon: LLM gateway glyph — requests enter one side, the
+       proxy diamond routes them out to fan-out endpoints. Flat 64x64, matching
+       the sibling plugin icons (dark plate, single accent, no external assets). -->
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="#1a1f2e"/>
+  <!-- proxy diamond (the gateway itself) -->
+  <path d="M32 18 L46 32 L32 46 L18 32 Z" fill="none" stroke="#2dd4bf" stroke-width="4" stroke-linejoin="round"/>
+  <!-- inbound request link -->
+  <path d="M4 32 H18" fill="none" stroke="#2dd4bf" stroke-width="4" stroke-linecap="round"/>
+  <!-- routed fan-out to the upstream endpoints -->
+  <path d="M46 32 L58 22 M46 32 H60 M46 32 L58 42" fill="none" stroke="#2dd4bf" stroke-width="4" stroke-linecap="round"/>
+</svg>

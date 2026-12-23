@@ -3,15 +3,33 @@ import { Readable } from 'stream';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import {
   FileRepoError,
+  MAX_FILE_NAME_LEN,
+  RepoFileBulkOp,
   addRepoFile,
+  bulkRepoFiles,
   deleteRepoFile,
   getRepoFile,
   listRepoFiles,
+  listRepoFileTags,
   listRepoFileUses,
   openRepoFile,
   recordRepoFileUse,
+  sanitizeCategory,
+  setRepoFileTags,
+  updateRepoFileMeta,
 } from '../fileRepo';
 import { defaultFileRepoProviderId, listFileRepoProviders } from '../fileRepoBroker';
+import {
+  RetentionError,
+  applyPolicyToMatching,
+  createRetentionPolicy,
+  deleteRetentionPolicy,
+  listRetentionPolicies,
+  resolveDefaultPolicyId,
+  setFileRetentionPolicy,
+  sweepFileRepoRetention,
+  updateRetentionPolicy,
+} from '../fileRepoRetention';
 
 /**
  * Central file repository routes.
@@ -20,8 +38,11 @@ import { defaultFileRepoProviderId, listFileRepoProviders } from '../fileRepoBro
  *   - filesRouter (PUBLIC, mounted after the OpenAPI validator): JWT + page
  *     permissions. The webapp's Files page lists/uploads/downloads/deletes repo
  *     files here. Uploads are RAW octet-stream bodies with `x-file-name` /
- *     `x-file-category` headers — no multipart parser needed and multi-GB ISOs
- *     stream straight through (express.json only touches application/json).
+ *     `x-file-category` / `x-file-tags` headers — no multipart parser needed and
+ *     multi-GB ISOs stream straight through (express.json only touches
+ *     application/json). Tags are FLAT metadata for grouping/filtering by the
+ *     feature that produced a file — never part of the storage path, so they
+ *     stay portable across filesystem/S3/cloud file-repo backends.
  *   - internalFileRepoRouter (INTERNAL, mounted BEFORE the OpenAPI validator):
  *     gated by the shared x-plugin-api-key. Plugins do repo CRUD here (SDK
  *     createFileRepoClient) — they NEVER touch the volume or the database.
@@ -31,7 +52,8 @@ import { defaultFileRepoProviderId, listFileRepoProviders } from '../fileRepoBro
  * them through /plugin/files/:id/content.
  */
 
-const MAX_NAME_LEN = 256;
+/** The bulk ops accepted by POST /files/bulk (validated before hitting the service). */
+const BULK_OPS: readonly RepoFileBulkOp[] = ['add-tags', 'remove-tags', 'set-category', 'delete'];
 
 function readNameHeader(req: Request): string {
   const raw = req.headers['x-file-name'];
@@ -46,6 +68,14 @@ function readCategoryHeader(req: Request): string | undefined {
   return c.length > 0 ? c.slice(0, 40) : undefined;
 }
 
+/** Optional comma-separated flat tag list from an upload request (`x-file-tags`). */
+function readTagsHeader(req: Request): string[] | undefined {
+  const raw = req.headers['x-file-tags'];
+  const s = Array.isArray(raw) ? String(raw[0] ?? '') : String(raw ?? '');
+  const parts = s.split(',').map((p) => p.trim()).filter(Boolean);
+  return parts.length > 0 ? parts.slice(0, 20) : undefined;
+}
+
 /** Optional explicit file-repo provider id (multi-segment repos). Omitted = default. */
 function readProviderHeader(req: Request): string | null {
   const raw = req.headers['x-file-provider'];
@@ -58,17 +88,24 @@ function isJsonBody(req: Request): boolean {
   return ct.includes('application/json');
 }
 
+/** Maps a retention-module error to its HTTP status (same shape as FileRepoError). */
+function sendRetentionError(res: Response, err: unknown): void {
+  if (err instanceof RetentionError) res.status(err.status).json({ error: err.message });
+  else throw err;
+}
+
 // ---------------------------------------------------------------------------
 // PUBLIC — /files (webapp Files page)
 // ---------------------------------------------------------------------------
 
 export const filesRouter = Router();
 
-// GET /files — list repo files, newest first. Optional ?category= filter.
+// GET /files — list repo files, newest first. Optional ?category= and/or ?tag= filter.
 filesRouter.get('/files', requireAuth, requirePermission('files:read'), async (req: Request, res: Response) => {
   try {
     const category = typeof req.query.category === 'string' && req.query.category !== '' ? req.query.category : undefined;
-    const files = await listRepoFiles(category);
+    const tag = typeof req.query.tag === 'string' && req.query.tag !== '' ? req.query.tag : undefined;
+    const files = await listRepoFiles(category, tag);
     res.status(200).json({ files });
   } catch (err) {
     if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
@@ -78,11 +115,28 @@ filesRouter.get('/files', requireAuth, requirePermission('files:read'), async (r
 
 // GET /files/providers — the registered file-repo backends + online state, plus
 // the effective default (what new uploads go to when no repo is picked). Feeds
-// the Files page's upload-into picker. Read-only, files:read only.
-filesRouter.get('/files/providers', requireAuth, requirePermission('files:read'), async (_req: Request, res: Response) => {
+// the Files page's upload-into picker AND the webapp action-form/rule-builder
+// pickers, which render for users holding plugins:read but NOT files:read — so
+// this route is requireAuth only. The payload is plugin-registration metadata
+// (id/name/endpoint/online/default — no file names, sizes or paths), the same
+// visibility class GET /plugins already returns under plugins:read.
+filesRouter.get('/files/providers', requireAuth, async (_req: Request, res: Response) => {
   try {
     const [providers, defaultProviderId] = await Promise.all([listFileRepoProviders(), defaultFileRepoProviderId()]);
     res.status(200).json({ providers, defaultProviderId });
+  } catch (err) {
+    if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
+    throw err;
+  }
+});
+
+// GET /files/tags — distinct tags across all repo files (filter chips for the
+// Files page). MUST be registered before /files/:id so 'tags' is not captured
+// as a file id. Read-only, files:read only.
+filesRouter.get('/files/tags', requireAuth, requirePermission('files:read'), async (_req: Request, res: Response) => {
+  try {
+    const tags = await listRepoFileTags();
+    res.status(200).json({ tags });
   } catch (err) {
     if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
     throw err;
@@ -102,8 +156,8 @@ filesRouter.post('/files', requireAuth, requirePermission('files:write'), async 
     res.status(400).json({ error: 'Missing x-file-name header (the original file name)' });
     return;
   }
-  if (name.length > MAX_NAME_LEN) {
-    res.status(400).json({ error: `File name must be at most ${MAX_NAME_LEN} characters` });
+  if (name.length > MAX_FILE_NAME_LEN) {
+    res.status(400).json({ error: `File name must be at most ${MAX_FILE_NAME_LEN} characters` });
     return;
   }
   try {
@@ -114,10 +168,147 @@ filesRouter.post('/files', requireAuth, requirePermission('files:write'), async 
       data: req as unknown as Readable,
       name,
       category: readCategoryHeader(req),
+      tags: readTagsHeader(req),
       uploadedBy,
       providerId: readProviderHeader(req),
     });
     res.status(201).json({ file: entry, deduplicated });
+  } catch (err) {
+    if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
+    throw err;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PUBLIC — /files/retention* (retention lifecycle templates; MUST be registered
+// before the /files/:id routes so 'retention-policies' is not captured as :id)
+// ---------------------------------------------------------------------------
+
+// GET /files/retention-policies — all retention policies + assigned file counts.
+filesRouter.get('/files/retention-policies', requireAuth, requirePermission('files:read'), async (_req: Request, res: Response) => {
+  try {
+    const policies = await listRetentionPolicies();
+    res.status(200).json({ policies });
+  } catch (err) {
+    sendRetentionError(res, err);
+  }
+});
+
+// POST /files/retention-policies — create a policy template.
+filesRouter.post('/files/retention-policies', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    const policy = await createRetentionPolicy(req.body ?? {});
+    res.status(201).json({ policy });
+  } catch (err) {
+    sendRetentionError(res, err);
+  }
+});
+
+// PATCH /files/retention-policies/:id — update a policy (partial).
+filesRouter.patch('/files/retention-policies/:id', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    const policy = await updateRetentionPolicy(String(req.params.id ?? ''), req.body ?? {});
+    res.status(200).json({ policy });
+  } catch (err) {
+    sendRetentionError(res, err);
+  }
+});
+
+// DELETE /files/retention-policies/:id — delete a policy. Its files are UNASSIGNED
+// (kept forever), never deleted; the default pointer is cleared if it referenced it.
+filesRouter.delete('/files/retention-policies/:id', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    await deleteRetentionPolicy(String(req.params.id ?? ''));
+    res.status(204).end();
+  } catch (err) {
+    sendRetentionError(res, err);
+  }
+});
+
+// POST /files/retention-policies/:id/apply — bulk-assign the policy to currently
+// UNASSIGNED files matching its matchers (body may override category/namePattern).
+filesRouter.post('/files/retention-policies/:id/apply', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    const body = (req.body ?? {}) as { category?: string | null; namePattern?: string | null };
+    const result = await applyPolicyToMatching(String(req.params.id ?? ''), body);
+    res.status(200).json(result);
+  } catch (err) {
+    sendRetentionError(res, err);
+  }
+});
+
+// POST /files/retention/sweep — run the retention sweep NOW (same code path as
+// the hourly worker; also reachable from automations via internal kind 'retentionSweep').
+filesRouter.post('/files/retention/sweep', requireAuth, requirePermission('files:write'), async (_req: Request, res: Response) => {
+  try {
+    const result = await sweepFileRepoRetention();
+    res.status(200).json(result);
+  } catch (err) {
+    sendRetentionError(res, err);
+  }
+});
+
+// PATCH /files/:id/retention — assign (or clear with null) the retention policy of one file.
+filesRouter.patch('/files/:id/retention', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    const body = (req.body ?? {}) as { policyId?: string | null };
+    await setFileRetentionPolicy(String(req.params.id ?? ''), body.policyId ?? null);
+    const file = await getRepoFile(String(req.params.id ?? ''));
+    if (!file) return void res.status(404).json({ error: 'File not found' });
+    res.status(200).json({ file });
+  } catch (err) {
+    sendRetentionError(res, err);
+  }
+});
+
+// PATCH /files/:id/tags — replace the flat tag list of one file
+// (body { tags: string[] } — sanitized server-side; [] clears all).
+filesRouter.patch('/files/:id/tags', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    const body = (req.body ?? {}) as { tags?: unknown };
+    const tags = Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : [];
+    const file = await setRepoFileTags(String(req.params.id ?? ''), tags);
+    res.status(200).json({ file });
+  } catch (err) {
+    if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
+    throw err;
+  }
+});
+
+// POST /files/bulk — bulk operations on selected files (Files page selection
+// bar). Body: { ids: string[], op, tags?: string[], category?: string } with
+// op one of 'add-tags' | 'remove-tags' | 'set-category' | 'delete'. Returns
+// { affected } — how many files were actually changed/deleted.
+filesRouter.post('/files/bulk', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    const body = (req.body ?? {}) as { ids?: unknown; op?: unknown; tags?: unknown; category?: unknown };
+    const ids = Array.isArray(body.ids) ? body.ids.map((i) => String(i)) : [];
+    const op = typeof body.op === 'string' ? body.op : '';
+    if (!BULK_OPS.includes(op as RepoFileBulkOp)) {
+      res.status(400).json({ error: `op must be one of: ${BULK_OPS.join(', ')}` });
+      return;
+    }
+    const tags = Array.isArray(body.tags) ? body.tags.map((t) => String(t)) : undefined;
+    const category = typeof body.category === 'string' ? body.category : undefined;
+    const result = await bulkRepoFiles(ids, op as RepoFileBulkOp, { tags, category });
+    res.status(200).json(result);
+  } catch (err) {
+    if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
+    throw err;
+  }
+});
+
+// PATCH /files/:id — rename and/or recategorize one file. METADATA ONLY — the
+// stored bytes are never touched (provider blobs are content-addressed by
+// sha256, local files resolve via storagePath). Body { name?, category? }.
+filesRouter.patch('/files/:id', requireAuth, requirePermission('files:write'), async (req: Request, res: Response) => {
+  try {
+    const body = (req.body ?? {}) as { name?: unknown; category?: unknown };
+    const file = await updateRepoFileMeta(String(req.params.id ?? ''), {
+      name: typeof body.name === 'string' ? body.name : undefined,
+      category: typeof body.category === 'string' ? body.category : undefined,
+    });
+    res.status(200).json({ file });
   } catch (err) {
     if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
     throw err;
@@ -192,11 +383,12 @@ const pluginAuth = (req: Request, res: Response, next: () => void): void => {
   next();
 };
 
-// GET /plugin/files — list repo files for a plugin (optional ?category=).
+// GET /plugin/files — list repo files for a plugin (optional ?category= and/or ?tag=).
 internalFileRepoRouter.get('/plugin/files', pluginAuth, async (req: Request, res: Response) => {
   try {
     const category = typeof req.query.category === 'string' && req.query.category !== '' ? req.query.category : undefined;
-    const files = await listRepoFiles(category);
+    const tag = typeof req.query.tag === 'string' && req.query.tag !== '' ? req.query.tag : undefined;
+    const files = await listRepoFiles(category, tag);
     res.status(200).json({ files });
   } catch (err) {
     if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
@@ -207,7 +399,12 @@ internalFileRepoRouter.get('/plugin/files', pluginAuth, async (req: Request, res
 // POST /plugin/files — a plugin adds a file to the repo (raw octet-stream +
 // x-file-name header, same contract as the public upload). E.g. a firmware
 // image the plugin downloaded from a vendor feed on behalf of a device.
-internalFileRepoRouter.post('/plugin/files', pluginAuth, async (req: Request, res: Response) => {
+/**
+ * The internal upload handler — exported so route-level tests can pin the
+ * x-file-provider → providerId wiring without HTTP (house pattern: the
+ * diagnostics routes export their handler seams the same way).
+ */
+export async function pluginFileUploadHandler(req: Request, res: Response): Promise<void> {
   if (isJsonBody(req)) {
     res.status(400).json({ error: 'Uploads must be sent as application/octet-stream with an x-file-name header' });
     return;
@@ -218,18 +415,29 @@ internalFileRepoRouter.post('/plugin/files', pluginAuth, async (req: Request, re
     return;
   }
   try {
+    // Smart default retention — intent-created backups (and any other plugin
+    // upload) pick up the configured default policy when its matchers fit.
+    // Webapp uploads deliberately do NOT get this: manual files stay "no policy
+    // → kept forever" unless a policy is assigned explicitly.
+    const category = readCategoryHeader(req);
+    const retentionPolicyId = await resolveDefaultPolicyId(name, sanitizeCategory(category));
     const { entry, deduplicated } = await addRepoFile({
       data: req as unknown as Readable,
       name,
-      category: readCategoryHeader(req),
+      category,
+      tags: readTagsHeader(req),
       uploadedBy: null, // plugin upload — no user context on this hop
+      providerId: readProviderHeader(req),
+      retentionPolicyId,
     });
     res.status(201).json(entry);
   } catch (err) {
     if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
     throw err;
   }
-});
+}
+
+internalFileRepoRouter.post('/plugin/files', pluginAuth, pluginFileUploadHandler);
 
 // GET /plugin/files/:id — metadata for one repo file (name/category/size/sha256).
 internalFileRepoRouter.get('/plugin/files/:id', pluginAuth, async (req: Request, res: Response) => {

@@ -1,5 +1,5 @@
 /**
- * READ-ONLY probe of the LCOS router CLI over SSH (WLC01, 10.25.0.20).
+ * READ-ONLY probe of the LCOS router CLI over SSH (vRouter, 203.0.113.20).
  *
  * The web UI locked out repeated failed POSTs ("Access Forbidden"), so this
  * probes the interactive CLI instead: discovers the command syntax for config
@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
-const HOST = process.argv[2] ?? '10.25.0.20';
+const HOST = process.argv[2] ?? '10.99.0.20';
 const PORT = Number(process.env.LCOS_SSH_PORT ?? 22);
 const SECRET_ID = process.env.LCOS_WEB_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 

@@ -20,7 +20,18 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const YAML = require(path.join(__dirname, '..', 'api', 'node_modules', 'yaml'));
+
+// Resolve `yaml` from the api workspace first (the generator's home), then
+// fall back to plain module resolution (works via NODE_PATH in CI jobs that
+// don't carry a full api install — see the compose-sync job in ci.yml).
+function loadYaml() {
+  const candidates = [path.join(__dirname, '..', 'api', 'node_modules', 'yaml'), 'yaml'];
+  for (const c of candidates) {
+    try { return require(c); } catch { /* try next candidate */ }
+  }
+  throw new Error("cannot load the 'yaml' package — run `cd api && npm install` first");
+}
+const YAML = loadYaml();
 
 const root = path.join(__dirname, '..');
 const srcPath = path.join(root, 'docker-compose.dev.yml');
@@ -33,12 +44,13 @@ const kept = [];
 const skipped = [];
 for (const [name, svc] of Object.entries(services)) {
   if (!svc.build) {
-    // External images — keep verbatim, except Postgres: end users reach it only
-    // from inside the compose network (api/mcp), so drop its host port mapping.
-    // The dev file keeps a loopback-only bind for host-side tooling; re-add a
-    // "5432:5432" entry here if you want psql-from-host in an end-user deploy.
-    const out = name === 'postgres' ? { ...svc } : svc;
-    if (name === 'postgres') delete out.ports;
+    // External images — keep verbatim, except the Postgres services: end users
+    // reach them only from inside the compose network (api/mcp), so drop their
+    // host port mappings. The dev file keeps loopback-only binds for host-side
+    // tooling; re-add a "5432:5432" entry here if you want psql-from-host in an
+    // end-user deploy.
+    const out = { ...svc };
+    if (name === 'postgres' || name === 'postgres-telemetry') delete out.ports;
     kept.push([name, out]);
     continue;
   }
@@ -86,6 +98,22 @@ const header = `# UNM — standard deployment compose (END USERS: no local build
 `;
 
 const body = YAML.stringify(outDoc, { lineWidth: 0 });
-fs.writeFileSync(outPath, header + '\n' + body);
+const content = header + '\n' + body;
+
+// Compare-only mode (used by scripts/check-compose-sync.cjs / the compose-sync
+// CI job): the committed docker-compose.yml must be byte-identical to fresh
+// generator output, otherwise the gate fails and names the fix.
+if (process.argv.includes('--check')) {
+  const existing = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null;
+  if (existing === content) {
+    console.log('docker-compose.yml is in sync with docker-compose.dev.yml');
+    process.exit(0);
+  }
+  console.error('ERROR: docker-compose.yml is STALE — it does not match fresh generator output.');
+  console.error('Fix: run `node scripts/generate-registry-compose.cjs` and commit the result.');
+  process.exit(1);
+}
+
+fs.writeFileSync(outPath, content);
 console.log(`wrote ${path.relative(root, outPath)} — ${skipped.length} services switched to GHCR images`);
 for (const n of skipped) console.log('  ' + n);

@@ -1,9 +1,9 @@
 /**
  * Live verification of the gap-fill actions (2026-10-03):
- *  - OPNsense config.backup.download on OPNSENSE01 (READONLY — safe) + GWBN01
- *  - OPNsense system.users.read on OPNSENSE01 (readonly key, read-only action)
- *  - LCOS firewall.rules.read / routing.static.read / dhcp.networks.read on WLC01
- *  - OPNsense config.restore round-trip on GWBN01 ONLY (restore the SAME backup
+ *  - OPNsense config.backup.download on the main OPNsense box (READONLY — safe) + the write-test box
+ *  - OPNsense system.users.read on the main OPNsense box (readonly key, read-only action)
+ *  - LCOS firewall.rules.read / routing.static.read / dhcp.networks.read on vRouter
+ *  - OPNsense config.restore round-trip on the write-test box ONLY (restore the SAME backup
  *    we just downloaded — no net change; exercises staging + rc.reload_all).
  * Usage: tsx scripts/verify-gap-actions.ts
  */
@@ -18,7 +18,7 @@ const OPNSENSE_PLUGIN = 'b0e6c8a2-4f1e-4a3d-9c7b-1a2b3c4d5e6f';
 const LCOS_PLUGIN = '00000000-0000-4000-8000-000000000006';
 const OPNSENSE01 = '2eb40794-fd9c-4139-a381-184197b4f97a'; // PRODUCTION — reads only!
 const GWBN01 = '0add51bf-165f-461c-ad38-935b5f9eb1b3';     // test box — restore OK
-const WLC01 = '38cf30d7-e53e-47ae-9545-c79af2270751';
+const WLC_DEMO = '38cf30d7-e53e-47ae-9545-c79af2270751';
 
 let failures = 0;
 function check(label: string, cond: boolean, extra?: unknown): void {
@@ -81,32 +81,32 @@ async function main() {
     return step;
   };
 
-  // --- 1. OPNsense backup download on OPNSENSE01 (READONLY — safe) --------------
+  // --- 1. OPNsense backup download on the main OPNsense box (READONLY — safe) --------------
   const osBackup = await runPlan('OPNSENSE01 backup', OPNSENSE_PLUGIN, 'config.backup.download', OPNSENSE01, {});
   check('OPNSENSE01: config.backup.download succeeded', osBackup?.status === 'succeeded' || (osBackup?.result as Record<string, unknown>)?.['success'] !== false, osBackup?.result);
 
-  // --- 2. OPNsense users read on OPNSENSE01 (readonly key) ----------------------
+  // --- 2. OPNsense users read on the main OPNsense box (readonly key) ----------------------
   const osUsers = await runPlan('OPNSENSE01 users', OPNSENSE_PLUGIN, 'system.users.read', OPNSENSE01, {});
   check('OPNSENSE01: system.users.read succeeded', (osUsers?.result as Record<string, unknown>)?.['success'] === true || osUsers?.status === 'succeeded', osUsers?.result);
 
-  // --- 3. LCOS gap reads on WLC01 ------------------------------------------------
-  const lcFw = await runPlan('WLC01 firewall rules', LCOS_PLUGIN, 'firewall.rules.read', WLC01, {});
-  check('WLC01: firewall.rules.read succeeded', (lcFw?.result as Record<string, unknown>)?.['success'] === true || lcFw?.status === 'succeeded', lcFw?.result);
+  // --- 3. LCOS gap reads on vRouter ------------------------------------------------
+  const lcFw = await runPlan('WLC_DEMO firewall rules', LCOS_PLUGIN, 'firewall.rules.read', WLC_DEMO, {});
+  check('WLC_DEMO: firewall.rules.read succeeded', (lcFw?.result as Record<string, unknown>)?.['success'] === true || lcFw?.status === 'succeeded', lcFw?.result);
 
-  const lcRoutes = await runPlan('WLC01 static routes', LCOS_PLUGIN, 'routing.static.read', WLC01, {});
-  check('WLC01: routing.static.read succeeded', (lcRoutes?.result as Record<string, unknown>)?.['success'] === true || lcRoutes?.status === 'succeeded', lcRoutes?.result);
+  const lcRoutes = await runPlan('WLC_DEMO static routes', LCOS_PLUGIN, 'routing.static.read', WLC_DEMO, {});
+  check('WLC_DEMO: routing.static.read succeeded', (lcRoutes?.result as Record<string, unknown>)?.['success'] === true || lcRoutes?.status === 'succeeded', lcRoutes?.result);
 
-  const lcDhcp = await runPlan('WLC01 dhcp networks', LCOS_PLUGIN, 'dhcp.networks.read', WLC01, {});
-  check('WLC01: dhcp.networks.read succeeded', (lcDhcp?.result as Record<string, unknown>)?.['success'] === true || lcDhcp?.status === 'succeeded', lcDhcp?.result);
+  const lcDhcp = await runPlan('WLC_DEMO dhcp networks', LCOS_PLUGIN, 'dhcp.networks.read', WLC_DEMO, {});
+  check('WLC_DEMO: dhcp.networks.read succeeded', (lcDhcp?.result as Record<string, unknown>)?.['success'] === true || lcDhcp?.status === 'succeeded', lcDhcp?.result);
 
-  // --- 4. GWBN01 backup → restore round-trip (SAME file — no net change) --------
+  // --- 4. write-test box backup → restore round-trip (SAME file — no net change)
   const gwBackup = await runPlan('GWBN01 backup', OPNSENSE_PLUGIN, 'config.backup.download', GWBN01, {});
   const gwDetails = ((gwBackup?.result as Record<string, unknown>)?.['details'] ?? {}) as Record<string, unknown>;
   const repoFileId = gwDetails['repoFileId'];
   check('GWBN01: backup produced a repoFileId', typeof repoFileId === 'string' && (repoFileId as string).length > 0, gwBackup?.result);
 
   // The downloaded file is the appliance's LATEST LOCAL backup — restoring it
-  // rolls GWBN01 back to that instant. For a TRUE zero-net-change round trip we
+    // rolls the box back to that instant. For a TRUE zero-net-change round trip we
   // instead fetch the CURRENT /conf/config.xml over SSH (root slot) and restore
   // THAT inline: same code path, no rollback of recent changes at all.
   const source = String(gwDetails['source'] ?? '');

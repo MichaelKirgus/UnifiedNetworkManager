@@ -9,6 +9,10 @@ and implements the device-specific logic.
 
 Start from `plugins/_template/` — a complete, minimal monitoring plugin.
 
+Building a vendor adapter for a specific **application** (LiteLLM, Nginx Proxy Manager, …)?
+See [APP-PLUGINS.md](APP-PLUGINS.md) for the app-plugin guide — auth flows, the credential
+model, write actions, graduation triggers — plus a copy-paste template.
+
 ---
 
 ## 1. The port model (read this first)
@@ -74,7 +78,10 @@ self-registers independently. See the commented `icmp-site-a` example in
 
 ```bash
 cp -r plugins/_template plugins/my-plugin
-# edit: package.json (name), Dockerfile (folder name ×3), src/index.ts (UUID, name)
+# edit: package.json (name), Dockerfile (folder name in every COPY line), src/index.ts (UUID, name)
+# For SSH plugins (anything importing '@unm/plugin-sdk/ssh') also add BOTH
+# ssh2 and ws — see the commented block in plugins/_template/package.json
+# and the import rule in §2c.
 cd plugins/my-plugin && npm install --legacy-peer-deps && npx tsc --noEmit
 ```
 
@@ -127,6 +134,99 @@ Naming rules (enforced by review):
   a "client" (lancom-lx: `snmpCollector.ts` for the SNMP walk, `webapi.ts` for
   the real ubus web client).
 
+### 2b. Dependencies you declare
+
+`plugins/_template/package.json` already declares the **universal four** —
+every plugin in the repo carries exactly these and nothing more by default:
+
+| Dependency | Pin | Why |
+| --- | --- | --- |
+| `@unm/plugin-sdk` | `file:../../packages/plugin-sdk` | The SDK itself. `make build` re-copies a **slim** version (`package.json`, `dist/`, `src/`, `tsconfig.json`, plus a **prod-only `node_modules`** — runtime deps kept, devDeps stripped via `npm install --omit=dev`) into `node_modules/@unm/plugin-sdk`. Regardless of what the copy carries, **your plugin must declare every dependency it imports** — Node's walk-up resolution then finds them in your own tree. |
+| `express` | `^5.2.1` | The plugin's HTTP server (universal four). |
+| `cors` | `^2.8.5` | CORS for the plugin server (universal four). |
+| `bonjour-service` | `^1.2.1` | mDNS advertising for discovery (universal four). |
+
+Add only what your plugin actually imports:
+
+| Dependency | Pin | When |
+| --- | --- | --- |
+| `axios` | `^1.21.1` | When the plugin imports axios directly (its own outbound HTTP client). |
+| `ssh2` | `^1.16.0` | SSH-surface plugins — anything importing from `@unm/plugin-sdk/ssh` (§2c). |
+| `ws` | `^8.23.1` | **Also required by ANY `@unm/plugin-sdk/ssh` importer** — the `/ssh` barrel re-exports the console bridge, which statically imports `ws`, so every `/ssh` importer must declare `ssh2` **and** `ws` at runtime (console/terminal plugins are not a separate case). |
+
+`ssh2` and `ws` are **optional peerDependencies** of `@unm/plugin-sdk` — the
+root entry never loads them, so **non-SSH plugins never install them**. That is
+the whole point of the `/ssh` split: an SNMP/SNTP/HTTP plugin's `node_modules`
+stays free of SSH machinery. The template's `package.json` carries a commented
+block showing the exact lines to add.
+
+### 2c. The one import rule
+
+**SSH/console symbols → `@unm/plugin-sdk/ssh`; everything else →
+`@unm/plugin-sdk` root.**
+
+```ts
+import { resolveSshCredentials, shQuote } from '@unm/plugin-sdk';           // root — pure helpers
+import { SshClient, createSshPool, SftpSession } from '@unm/plugin-sdk/ssh'; // SSH surface
+```
+
+The SDK split moved the SSH *implementation* surface into the
+`@unm/plugin-sdk/ssh` subpath so the root entry stays loadable without
+`ssh2`/`ws` installed. Because the `/ssh` barrel statically loads the
+console-WS bridge (which imports `ws`), **any plugin importing
+`@unm/plugin-sdk/ssh` must declare both `ssh2` and `ws`** (§2b) — not just
+console/terminal plugins. The complete moved-vs-stayed list:
+
+**Moved to `@unm/plugin-sdk/ssh`** (import from the subpath):
+
+- `SshClient`, `createSshPool`, `SshPool`
+- `SftpSession`, `createSftpPool`, `resolvePath`, `SftpPathError`
+- `SshTerminalSession`, `SshTerminalConnection`, `createTerminalPool`, `TerminalPool`
+- `makeConsoleUpgrade`
+- …plus their option types (`SshClientOptions`, `SshPoolOptions`, …)
+
+**Stayed on the `@unm/plugin-sdk` root** (pure helpers — no `ssh2`/`ws` needed):
+
+- `ExecResult`, `SshCredentials`, `resolveSshPort`, `SshUpdatesOptions`
+- `SshError` family: `SshAuthError`, `SshHostKeyError`, `SshTimeoutError`
+- `resolveSshCredentials`, `dynamicSshHostVerifier`
+- `collectDeviceCertificates`, `parseProbeTarget`, `createPinningGuard`, `computeFingerprint`
+- `shQuote`, `collectGpuRows`
+
+### 2d. Dockerfile walkthrough (multi-stage — `plugins/_template/Dockerfile`)
+
+The template Dockerfile is already multi-stage; when you fork it, replace
+`_template` with your plugin's folder name in every COPY line (and adjust
+`EXPOSE` if needed). The build context is the **repo root**
+(`docker-compose.yml` uses `context: .`) so the shared SDK can be copied in
+alongside the plugin.
+
+**Build stage** (`node:24-alpine AS build`):
+
+1. Copy the SDK's `package.json`/`tsconfig.json`/`src/`, then
+   `npm install --legacy-peer-deps && npm run build && npm prune --omit=dev` —
+   the SDK's devDeps (~88 MB of typescript/jest/babel) never reach the image.
+2. Copy the plugin's `package*.json`/`tsconfig.json` and `npm install` (the
+   `file:` dep symlinks `@unm/plugin-sdk`), then **replace the symlink with a
+   real copy** of the built SDK — TypeScript fails type resolution through a
+   symlinked `file:` package, and `npm prune` later re-materializes the
+   symlink, so the copy is made twice (post-install and again post-prune/build).
+3. Copy `src/`, `npm run build`, `npm prune --omit=dev`, re-copy the SDK, then
+   smoke-test: `require()` the SDK and the built `dist/src/index.js`, failing
+   the build on `MODULE_NOT_FOUND`/`SyntaxError`.
+
+**Runtime stage** (`node:24-alpine`, slim):
+
+- Copy only what ships: the plugin's `dist/`, pruned `node_modules/`,
+  `package.json`, the SDK's `dist/` + `package.json`, plus `LICENSE.md`/`docs/`
+  static assets.
+- `WORKDIR /app/plugins/<name>`, `EXPOSE 4080`, non-root user (uid 1001),
+  `UNM_BUILD_TAG` baked in via `ARG`/`ENV`, the privdrop helper +
+  `unm-entrypoint.sh`, `CMD ["npm", "start"]`.
+
+The npm cache (~130 MB) and the SDK's devDeps never reach the runtime image —
+only the copies picked above do.
+
 ---
 
 ## 3. What the SDK gives you (`@unm/plugin-sdk`)
@@ -149,12 +249,102 @@ Naming rules (enforced by review):
 | `TtlCache<V>` (`{isFresh?, maxSize?}`) | TTL cache with a quality gate + oldest-first eviction. Pair it with a plain `Map` "lastKnown" fallback to serve stale data on blips instead of flapping health. |
 | `createApiClient()` / `isNotFound(err)` | Axios bootstrap for plugins that call BACK into the API's internal `/plugin/*` routes (basic-auth, secrets-provider). Reads `UNM_API_URL` + `PLUGIN_API_KEY`. |
 | `createFileRepoClient()` → `{list,getMeta,get,getStream,upload,remove,recordUse}` | The ONE client for UNM's central file repository (`/plugin/files/*`). Use it to store files you download on a device's behalf (config backups, firmware) or fetch repo files to push onto a device via your native transport. Never touch the repo volume directly — the API brokers everything. |
+| `FILE_REPO_PROVIDER_INPUT` | The shared input-schema fragment for repo-WRITING actions: embed it as the action's `providerId` property (`providerId: { ...FILE_REPO_PROVIDER_INPUT }` — SPREAD the fragment, never mutate/share the reference). Its `dynamicOptions: 'fileRepoProviders'` marker makes the webapp render a live picker of registered file-repo instances (`GET /files/providers`) instead of a text box; `''`/absent = the system default. See §3a. |
 | `configBackupFileName({device?, host?, ext?})` | The shared naming convention for config backups stored in the file repo: `<device>__config-backup-<YYYYMMDD-HHMMSS>.<ext>` (UTC). Use it so every vendor's backups follow one pattern on the Files page. Pair with `createFileRepoClient().upload(data, {name, category:'config-backup'})` and return `details.repoFileId`; restore actions should accept a `repoFileId` input (fetch via `get()`) in addition to legacy base64. |
 | `createPluginLogger(identity)` | Structured log shipping to the API (`POST /plugin/logs`). Fire-and-forget batching with drop-on-failure — see §9 Logging. Its queue depth is automatically exposed in `GET /metrics`. |
 | `createNotifier(identity)` | Notification-center pushes to the API (`POST /plugin/notifications`) — appliance-level events like vendor alerts. See §10 Notifications. |
 | `createSelfMetrics(opts?)` → `{trackMiddleware, handler, collect}` | The self-metrics collector behind the auto-mounted `GET /metrics` (CPU%, memory, event-loop lag, poll stats). Only needed if you build a server by hand instead of using `createPluginServer` — see §11. |
 | `requirePluginKey` | Middleware authenticating the calling API via `x-plugin-api-key` (skipped when unset = dev mode). |
 | Contract types | `Health`, `MetricDescriptor`, `PluginOptionDescriptor`, `DeviceModelEntry`, `CredentialSlotDescriptor`, `SecretField/SecretType`, `RiskLevel`, `InputSchema(Property)`, `CatalogEntry`, `ProvisionRequest`, `PlanStep`, `Plan`, `PlanDevice<C>`, `PlanRequest<C>`, `StepCredentials`, `MonitoringRequestBody/ResponseBody`, `ConfigRequestBody/ResponseBody`. |
+
+### 3a. File-repo instance selection (the `providerId` contract)
+
+The central file repository can be backed by MULTIPLE file-repo plugin
+instances — every plugin advertising the `fileRepo` capability is one instance
+with its own volume. Every action that WRITES to the repo therefore exposes an
+optional `providerId` input so the operator can pick which instance holds the
+bytes. The contract has three parts:
+
+**1. Declare the input.** Repo-writing actions embed the shared SDK fragment
+as their `providerId` property:
+
+```ts
+providerId: { ...FILE_REPO_PROVIDER_INPUT },
+```
+
+SPREAD it — the fragment is a shared object; mutating it leaks into every
+other action. Its `dynamicOptions: 'fileRepoProviders'` marker makes the
+webapp render a live picker of registered instances (names + online state from
+`GET /files/providers`) instead of a plain text box. Empty/absent = the system
+default.
+
+**2. Pass it through.** Normalize it the house way (trim; blank → absent) and
+hand it to the repo client's upload meta:
+
+```ts
+const entry = await fileRepo().upload(data, { name, category: 'config-backup', providerId });
+```
+
+The SDK sends `providerId` as the `x-file-provider` header ONLY when non-empty
+— no selection means no header at all, and the API falls back to today's
+default resolution chain (`resolveFileRepoProvider` in
+`api/src/fileRepoBroker.ts`: the `fileRepoDefaultProviderId` system setting
+(⊕ `FILE_REPO_PLUGIN_ID` env baseline) → the reserved built-in provider → any
+registered instance — each stage only when ONLINE → nothing available = the
+api-local volume).
+
+**3. Honor the failure semantics (locked).** The API's `addRepoFile`
+(`api/src/fileRepo.ts`) treats an explicit selection strictly:
+
+- **Explicit id that is not a registered file-repo plugin** → hard **400**
+  (`File repo instance "<id>" is not registered as a file-repo plugin`) —
+  never a silent fallback to the default/local repo. The caller asked for a
+  specific repo; quietly storing the bytes elsewhere would misplace them.
+- **Explicit id that IS registered but offline** → not a 400: the upload
+  proceeds down the provider path and fails there with the provider's own
+  error. Surface it as a clear upload failure.
+- **Identical content already stored (in ANY repo)** → the global sha256
+  dedupe wins: the existing row is returned (`deduplicated: true`) carrying
+  the `providerId` of the instance that ACTUALLY hosts the bytes. Selection
+  applies to NEW content — always report the real hosting instance
+  (`details.repoProviderId = entry.providerId ?? null`; `FileRepoEntry.providerId`
+  is `string | null`, null = api-local volume).
+
+**An explicit selection must never degrade to success-with-warning.** The
+eight vendor plugins' config-backup actions encode this — five are
+`config.backup.download` (opnsense, e.g.
+`plugins/opnsense/src/actions/configBackup.ts`; ix-truenas, lancom-lcos,
+lancom-lx, mikrotik-routeros) and three carry vendor-specific ids:
+`wled.config.backup` (`plugins/wled/src/actions.ts`), `shelly.config.backup`
+(`plugins/shelly/src/actions.ts`) and `swos.backup.download`
+(`plugins/mikrotik-swos/src/actions/registry.ts`).
+When the upload fails WITH an explicit `providerId`, return
+`{ success: false, error: 'Could not store the backup in file-repo instance "<id>": …' }`.
+With no selection the repo is a convenience — seven of the eight keep today's
+behavior on a failed store (success + a `warning` in `details` + the
+`backupBase64` fallback so the bytes are still available). **Exception:**
+shelly returns `success: false` with a detailed error and NO base64 fallback,
+because its config holds WiFi/MQTT credentials that must not land in the step
+result (`plugins/shelly/src/actions.ts:251-266`) — never base64 a
+credential-bearing config into results just to preserve the warning pattern.
+
+**Reads need no selector.** Bytes are read back by routing through the stored
+`repo_files.providerId` (`openRepoFile` in `api/src/fileRepo.ts`): rows with a
+`providerId` stream from that instance, `null` rows read from the legacy
+api-local volume. Restore/ISO/firmware-CONSUMPTION actions take a `repoFileId`
+and auto-route — never add a provider picker to a read-side action.
+
+**The best-effort-cache exception (`firmware.update` pattern).** When the repo
+write is a CACHE beside a primary operation (lancom-lx's firmware fleet cache,
+`plugins/lancom-lx/src/actions.ts`), the cache store must never fail the
+primary operation. Report the cache outcome separately instead:
+`details.repoProviderId` = the instance actually hosting the cached row
+(null = the default path stored it on the api-local volume), and
+`details.repoStoreWarning` = a rejection notice (only set when an explicit
+`providerId` was given). Plans that auto-prepend a `config.backup.download`
+rollback step inherit the action's `providerId` into the rollback step's input
+(`plugins/lancom-lx/src/plan.ts`), so the rollback lands in the same instance
+the user picked — the builder adds no fallback.
 
 ---
 
@@ -234,8 +424,10 @@ The API's telemetry worker polls every ~30 s with a **hard 10 s budget**.
   - `networks[]` (`{name, ip?, prefix?, version?, vlanId?, mac?, status?}`) → Networks page
   - `arp[]` / `ndp[]` / `dhcpLeases[]` / `wlanClients[]` / `macTable[]` → Hosts page
   - `tunnels[]`, `routes[]`, `ports[]` → Tunnels/Routes/Config pages
-  - **Firewall page:** `firewallRules[]` — one row per firewall rule (filter + NAT kinds), normalized by YOUR plugin to the unified shape so different vendors share one table: `{ruleType: 'filter'|'dnat'|'snat'|'one-to-one'|'npt', vendorRuleId, position, protocol, sourceIp, destIp, sourcePort?, destPort?, action: 'allow'|'deny'|'other', enabled, description, scope, ipVersion?: 'v4'|'v6'|'both', packets?, bytes?, states?, extra?}`. `vendorRuleId` is the stable vendor-side identity (OPNsense uuid / RouterOS `.id`) and part of the row key — `position` is display data only, so reordering rules never churns rows. Normalize protocol to lowercase names (`tcp`, `udp`, …; `''` = any), map filter verdicts to allow/deny (NAT actions → `other`), treat a missing `disabled` flag as enabled, and put vendor-specific leftovers (uuid/family/log/tag for OPNsense; connection-state/time/address-list/to-addresses for RouterOS) into the free-form `extra` object. Set `ipVersion` from your device's family field (OPNsense `family`/`ipprotocol`: inet→v4, inet6→v6, any/inet46→both) or derive it from the address text when there is no explicit field; emit live per-rule hit counters as `packets`/`bytes` when your API exposes them in the same response (RouterOS does), and `states` for connection-state counts where available. Emit even when EMPTY so removed rules vanish on the next poll; omit the key only if your device class has no firewall at all, or when collection FAILED (a failed cycle must not wipe previously stored rows).
+  - **Firewall page:** `firewallRules[]` — one row per firewall rule (filter + NAT kinds), normalized by YOUR plugin to the unified shape so different vendors share one table: `{ruleType: 'filter'|'dnat'|'snat'|'one-to-one'|'npt', vendorRuleId, position, protocol, sourceIp, destIp, sourcePort?, destPort?, action: 'allow'|'deny'|'other', enabled, description, scope, gateway?, replyTo?, ipVersion?: 'v4'|'v6'|'both', packets?, bytes?, states?, extra?}`. `vendorRuleId` is the stable vendor-side identity (OPNsense uuid / RouterOS `.id`) and part of the row key — `position` is display data only, so reordering rules never churns rows. Normalize protocol to lowercase names (`tcp`, `udp`, …; `''` = any), map filter verdicts to allow/deny (NAT actions → `other`), treat a missing `disabled` flag as enabled, and put vendor-specific leftovers (uuid/family/log/tag for OPNsense; connection-state/time/address-list/to-addresses for RouterOS) into the free-form `extra` object. Set `ipVersion` from your device's family field (OPNsense `family`/`ipprotocol`: inet→v4, inet6→v6, any/inet46→both) or derive it from the address text when there is no explicit field; emit live per-rule hit counters as `packets`/`bytes` when your API exposes them in the same response (RouterOS does), and `states` for connection-state counts where available. Emit `gateway`/`replyTo` when the vendor exposes per-rule policy routing — OPNsense filter rules carry raw `gateway`/`replyto` fields (gateway or gateway-group name; `''` = unset; NAT rules and vendors without the concept omit them; a RouterOS `routing-mark` mapping is a planned follow-up). Emit even when EMPTY so removed rules vanish on the next poll; omit the key only if your device class has no firewall at all, or when collection FAILED (a failed cycle must not wipe previously stored rows).
     - **Address resolution (API-side):** keep `sourceIp`/`destIp` as configured — alias names are fine. The API resolves them against the cross-device networks + hosts inventory at read time and attaches `sourceResolved`/`destResolved` to each row (matched subnets, carrying interfaces, discovered hostnames/MACs). If your vendor constrains rules via named address lists instead of inline addresses (RouterOS `src-address-list`/`dst-address-list`), store the list CONTENTS in `extra.srcAddressLists` / `extra.dstAddressLists` as `{listName: [address, …]}` — the API folds those into the resolution too.
+  - **Gateway groups:** `gatewayGroups[]` — one row per configured gateway group (failover pool): `{name, trigger, poolopts, descr, tiers}` — `trigger`: `down|downloss|downlatency|downlosslatency` (`''` = unknown); `poolopts`: `''|roundrobin|roundrobinsticky`; `tiers[tierIdx][]` = the members of that failover tier (tier 0 = highest priority), each member `{name, tier, status, loss, delay, statusTranslated, label}` — `loss`/`delay` are numbers (`null` = not reported; parse display strings like `9.2 ms` into numbers), `statusTranslated` = the appliance's human-facing verdict (`Online`/`Offline`/`Disabled or inactive`/…), `label` = the appliance's rollup (`success|warning|danger|default`).
+  - **Gateway inventory:** `gateways[]` — one row per configured gateway: `{name, iface, gateway, ipProtocol, disabled, extra}` — `ipProtocol` normalized to `v4|v6` (`''` = unknown); `extra` = the live-status join `{status?, loss?, delay?, statusTranslated?}` (`loss`/`delay` numbers, `null` = not reported). The API joins rule `gateway`/`replyTo` references against `gatewayGroups` + `gateways` at READ time and attaches `gatewayVerdict`/`replyToVerdict` to firewall rows (states `ok|degraded|unavailable|empty|unresolved`; `null` when the field is unset or the device reports no gateway data at all). The join is vendor-neutral — other vendors MAY emit both keys (canonical, optional; OPNsense is the first emitter: `groupsettings/search` + `search_gateway` + gateway status). Same emission rule as everywhere: emit even when EMPTY so deleted groups/gateways vanish on the next poll; omit the key only when your device class has no such concept, or when collection FAILED (a failed cycle must not wipe stored rows).
   - `wifiNetworks[]`, `wifiAirtime[]`, `wifiRadios[]`, `wifiNeighbors[]`, `wlanClients[]` → WiFi page
   - **Storage page:** `filesystems[]` (`{name, type?, mountpoint?, sizeBytes?, usedBytes?, freeBytes?, status?, parent?, extra?}` — types: `zfs-pool`, `zfs-dataset`, `ext4`, `squashfs`, `usb`, `other`) and `disks[]` (`{name, model?, serial?, capacityBytes?, rotationRate?, health?, poolName?, extra?}` — rotation: `hdd|ssd|flash|unknown`). Emit them even when EMPTY so removed datasets/disks vanish on the next poll; omit the key entirely only if your device class has no storage at all. Datasets set `parent` to their pool name — the webapp nests them under the pool row (expander). The optional `extra` JSON object carries plugin-specific details (ZFS dataset props like quota/compression/mount options, disk temperature) stored verbatim for expandable rows and future config/state endpoints.
   - **Containers page:** `containers[]` (`{name, state?, image?, version?, upgradeAvailable?, extra?}`) — one row per App/container workload on the device (TrueNAS SCALE Apps today; any plugin may emit it). `state` is normalized to UPPERCASE at ingest (`RUNNING`, `STOPPED`, …); put vendor-specific details in `extra`: `networks[] {name, driver?, subnets?}`, `ips[]` (static container IPs), `ports[]` (published host ports), `containerCount`, `containers[]` per-service detail `{service, image, state}`, `volumeMounts[]`. Emit even when EMPTY so uninstalled apps vanish on the next poll; omit the key only if your device class has no containers at all.
@@ -244,6 +436,26 @@ The API's telemetry worker polls every ~30 s with a **hard 10 s budget**.
 
 Health conventions: unreachable/bad creds → `critical`; stale snapshot or
 degraded state → `warning`; wrong device type → `unknown`.
+
+### 5c. Canonical identity metrics (the Devices page columns)
+
+Two metric keys are part of a cross-plugin **contract** — the API's Devices
+page reads exactly these keys from each plugin's LATEST telemetry row (no name
+pattern matching, no history look-back):
+
+- `system.swVersion` (string) — the device's RUNNING firmware/software version.
+  Every device-monitoring plugin MUST emit it on **EVERY poll** (not just during
+  the inventory window), so the latest row always carries it. If your version
+  comes from a slow read, serve it from your per-host cache on metrics-only
+  polls (see openwrt / generic-ssh). Omit it only while you genuinely cannot
+  determine one yet — absent = no wipe, and the column shows "—" until the first
+  value lands. Keep any vendor-specific alias (`wled.version`, `docker.version`,
+  …) for your own detail views; the canonical key is what the overview renders.
+- `system.serialNumber` (string) — hardware serial, when your device exposes one.
+
+Do NOT invent new version-like keys (`version`, `system.version`,
+`…detectedFirmwareVersion`) for the running version — they will not show up in
+the Devices page column.
 
 ### 5a. Security checks (capability `'securityChecks'`)
 
@@ -660,9 +872,19 @@ Samples are kept `LOG_RETENTION_DAYS` (default 7) and swept by the same retentio
 
 ```bash
 cd plugins/<your-plugin> && npx tsc --noEmit        # type-check
-# after ANY @unm/plugin-sdk edit: rebuild + refresh the file:-linked copies
-cd ../../packages/plugin-sdk && npm run build       # then re-run `make setup`/build or cp into each node_modules
+# after ANY @unm/plugin-sdk edit: rebuild the SDK, then re-copy it into the plugin
+cd ../../packages/plugin-sdk && npm run build
+cd ../.. && make build                              # re-copies the SLIM SDK (package.json,
+                                                    # dist/, src/, tsconfig.json + a
+                                                    # prod-only node_modules) into every
+                                                    # plugin's node_modules/@unm/plugin-sdk
 ```
+
+The SDK copy carries a **prod-only `node_modules`** (runtime deps kept via
+`npm install --omit=dev`, devDeps stripped — the same prune the Dockerfile SDK
+stage does), but a plugin must still declare every dependency it imports (§2b):
+Node's walk-up resolution finds them in the plugin's own tree, keeping the
+universal-four discipline explicit instead of leaning on the copy's deps.
 
 Then, from the repo root: `make build`, and for a live check
 `docker compose up -d --build <your-plugin> api` — confirm `/discover` returns

@@ -13,15 +13,23 @@
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
     "bonjour-service": "^1.2.1",
-    "express": "^5.2.1",
-    "cors": "^2.8.5"
+    "cors": "^2.8.5",
+    "express": "^5.2.1"
   },
   "devDependencies": {
-    "@types/express": "^5.0.6",
     "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.6",
     "@types/node": "^20.10.0",
-    "typescript": "^5.3.2",
+    "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "ts-node": "^10.9.2"
+    "typescript": "^7.0.2"
+  },
+  "// SSH-PLUGIN-DEPS": "The universal four above are all a non-SSH plugin needs. ANY plugin importing '@unm/plugin-sdk/ssh' must uncomment BOTH lines below and add them to \"dependencies\" (the /ssh barrel statically loads the console-WS bridge, which imports ws) — see docs/PLUGIN-DEVELOPMENT.md sections 2b/2c:",
+  "// ssh2": "\"ssh2\": \"^1.16.0\",   // required by every @unm/plugin-sdk/ssh importer (SshClient, pools, SFTP, terminals)",
+  "// ws": "\"ws\": \"^8.23.1\",      // ALSO required by every @unm/plugin-sdk/ssh importer (console-WS bridge is statically loaded)",
+  "// note": "ssh2/ws are OPTIONAL peerDeps of @unm/plugin-sdk — non-SSH plugins never install them. npm ignores these \"//\" keys; they are documentation only.",
+  "overrides": {
+    "brace-expansion@1": "^1.1.21",
+    "ws": "^8.23.0"
   }
 }

@@ -5,6 +5,7 @@ import { DatabaseZap, GitMerge, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, DocumentedHostInventoryImportResult } from '../api/client';
 import { WizardLayout } from '../components/Wizard';
+import { bannerDangerCls, btnGhostCls, btnPrimaryCls, chipInfoCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
 
 /**
  * DocumentedHostImportPage — "Import from live inventory" (documented hosts) as a
@@ -91,35 +92,35 @@ export default function DocumentedHostImportPage() {
 
   // The reusable filter controls — rendered full in step 1 and compact in step 2.
   const publicV4Select = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={publicIpv4Policy} onChange={(e) => setPublicIpv4Policy(e.target.value as PublicIpPolicy)}>
+    <select className={fieldCompactCls} value={publicIpv4Policy} onChange={(e) => setPublicIpv4Policy(e.target.value as PublicIpPolicy)}>
       <option value="keep">Keep (import all)</option>
       <option value="strip">Strip public, keep internal</option>
       <option value="skip-host">Skip whole host</option>
     </select>
   );
   const publicV6Select = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={publicIpv6Policy} onChange={(e) => setPublicIpv6Policy(e.target.value as PublicIpPolicy)}>
+    <select className={fieldCompactCls} value={publicIpv6Policy} onChange={(e) => setPublicIpv6Policy(e.target.value as PublicIpPolicy)}>
       <option value="keep">Keep (import all)</option>
       <option value="strip">Strip public, keep internal</option>
       <option value="skip-host">Skip whole host</option>
     </select>
   );
   const rangeSelect = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={rangeMode} onChange={(e) => setRangeMode(e.target.value as RangeMode)}>
+    <select className={fieldCompactCls} value={rangeMode} onChange={(e) => setRangeMode(e.target.value as RangeMode)}>
       <option value="keep-all">All networks (no filter)</option>
       <option value="include-only">Only selected ranges</option>
       <option value="exclude">Exclude selected ranges</option>
     </select>
   );
   const ageSelect = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={maxAgeHours} onChange={(e) => setMaxAgeHours(Number(e.target.value))}>
+    <select className={fieldCompactCls} value={maxAgeHours} onChange={(e) => setMaxAgeHours(Number(e.target.value))}>
       <option value={0}>all time (no age limit)</option>
       <option value={6}>last 6 hours</option>
       <option value={24}>last 24 hours</option>
     </select>
   );
   const macSyncSelect = (
-    <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={macSyncPolicy} onChange={(e) => setMacSyncPolicy(e.target.value as MacSyncPolicy)}>
+    <select className={fieldCompactCls} value={macSyncPolicy} onChange={(e) => setMacSyncPolicy(e.target.value as MacSyncPolicy)}>
       <option value="keep">No sync (flag mismatches only)</option>
       <option value="replace">Replace with inventory</option>
       <option value="add">Add new MAC to host</option>
@@ -172,7 +173,7 @@ export default function DocumentedHostImportPage() {
               </div>
               {rangeMode !== 'keep-all' && (
                 <textarea
-                  className="mt-2 w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs"
+                  className={`${fieldCompactCls} w-full mt-2 font-mono`}
                   rows={3}
                   placeholder={'One CIDR or range per line, e.g.\n192.168.10.0/24\n10.0.5.10-10.0.5.50\nfd00:1::/64'}
                   value={rangesText}
@@ -191,20 +192,20 @@ export default function DocumentedHostImportPage() {
           </div>
 
           {(previewMutation.isError || applyMutation.isError) && (
-            <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`text-danger-fg ${bannerDangerCls}`}>
               {((previewMutation.error ?? applyMutation.error) as Error).message}
             </div>
           )}
 
           <div className="flex justify-end gap-2 border-t border-border pt-3">
-            <button type="button" onClick={() => navigate(from)} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={() => navigate(from)} className={btnGhostCls}>
               Cancel
             </button>
             <button
               type="button"
               disabled={previewMutation.isPending}
               onClick={handlePreview}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <DatabaseZap className="h-4 w-4" /> Preview what would change
             </button>
@@ -272,7 +273,7 @@ export default function DocumentedHostImportPage() {
                 <label className="flex items-center gap-2 text-xs"><span className="text-faint">Ranges</span>{rangeSelect}</label>
                 {rangeMode !== 'keep-all' && (
                   <textarea
-                    className="w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs"
+                    className={`${fieldCompactCls} w-full font-mono`}
                     rows={2}
                     placeholder={'One CIDR or range per line'}
                     value={rangesText}
@@ -311,7 +312,7 @@ export default function DocumentedHostImportPage() {
                           {(p.mergedFrom ?? []).length > 0 && (
                             <span
                               title={`Folded into one host by hostname — also covers MAC ${p.mergedFrom!.join(', ')}`}
-                              className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg"
+                              className={`ml-1 inline-flex items-center gap-0.5 ${chipWarningCls}`}
                             >
                               <GitMerge className="h-3 w-3" /> +{p.mergedFrom!.length}
                             </span>
@@ -328,19 +329,19 @@ export default function DocumentedHostImportPage() {
                         </td>
                         <td className="px-2 py-1">
                           {(p.macReplaced ?? 0) > 0 && (
-                            <span title={`${p.macReplaced} documented MAC(s) would be replaced with the observed one`} className="mr-1 rounded bg-warning px-1.5 py-0.5 text-[10px] font-semibold text-warning-fg">
+                            <span title={`${p.macReplaced} documented MAC(s) would be replaced with the observed one`} className={`mr-1 ${chipWarningCls}`}>
                               {p.macReplaced} mac → replace
                             </span>
                           )}
                           {(p.macAdded ?? 0) > 0 && (
-                            <span title={`${p.macAdded} observed MAC(s) would be added as additional identities of this host`} className="rounded bg-info px-1.5 py-0.5 text-[10px] font-semibold text-info-fg">
+                            <span title={`${p.macAdded} observed MAC(s) would be added as additional identities of this host`} className={chipInfoCls}>
                               {p.macAdded} mac → add
                             </span>
                           )}
                         </td>
                         <td className="px-2 py-1">
-                          {p.action === 'create' && <span className="rounded bg-success px-1.5 py-0.5 text-[10px] font-semibold text-success-fg">create</span>}
-                          {p.action === 'update' && <span className="rounded bg-info px-1.5 py-0.5 text-[10px] font-semibold text-info-fg">merge</span>}
+                          {p.action === 'create' && <span className={chipSuccessCls}>create</span>}
+                          {p.action === 'update' && <span className={chipInfoCls}>merge</span>}
                           {p.action === 'skip' && (
                             <span title={p.reason} className="text-faint">skip{p.reason ? ` — ${p.reason}` : ''}</span>
                           )}
@@ -363,14 +364,14 @@ export default function DocumentedHostImportPage() {
                 </div>
               ) : (
                 <div className="flex justify-end gap-2 border-t border-border pt-3">
-                  <button type="button" onClick={() => setStep(1)} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+                  <button type="button" onClick={() => setStep(1)} className={btnGhostCls}>
                     Back to options
                   </button>
                   <button
                     type="button"
                     disabled={plannedCreates + plannedUpdates === 0}
                     onClick={() => applyMutation.mutate()}
-                    className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     <DatabaseZap className="h-4 w-4" /> Import {plannedCreates + plannedUpdates} host(s)
                   </button>
@@ -406,14 +407,14 @@ export default function DocumentedHostImportPage() {
             <button
               type="button"
               onClick={() => { setPlan(null); setApplied(null); setStep(1); }}
-              className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted"
+              className={btnGhostCls}
             >
               Import more
             </button>
             <button
               type="button"
               onClick={() => navigate(from)}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
             >
               Back to Documented Hosts
             </button>

@@ -9,6 +9,7 @@ import { PolicyEditor } from '../components/PolicyEditor';
 import { DeviceScopeEditor } from '../components/DeviceScopeEditor';
 import { api, User, TotpEnrollment, CredentialPolicy, DeviceScope } from '../api/client';
 import { can, getUsername } from '../auth/permissions';
+import { bannerDangerCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** Username of the initial seeded admin — protected from deletion/demotion. */
 const INITIAL_ADMIN_USERNAME = 'admin';
@@ -303,7 +304,7 @@ export default function Users() {
                     type="button"
                     aria-label={`Edit ${row.username}`}
                     title="Edit roles & permissions"
-                    className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                    className={btnIconCls}
                     onClick={() => openEdit(row)}
                   >
                     <Pencil className="h-4 w-4" />
@@ -314,7 +315,7 @@ export default function Users() {
                     type="button"
                     aria-label={`Credentials for ${row.username}`}
                     title={selfUsername === row.username ? 'Change own password / 2FA' : 'Reset password / manage 2FA'}
-                    className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                    className={btnIconCls}
                     onClick={() => openCreds(row)}
                   >
                     <KeyRound className="h-4 w-4" />
@@ -362,7 +363,7 @@ export default function Users() {
           <button
             type="button"
             onClick={() => setShowCreate(true)}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Plus className="h-4 w-4" /> New user
           </button>
@@ -371,7 +372,7 @@ export default function Users() {
     >
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* Inline create panel */}
@@ -379,7 +380,7 @@ export default function Users() {
         <div className="mb-4 rounded-md border border-border bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-foreground">New user</h2>
-            <button type="button" aria-label="Close form" onClick={resetCreateForm} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label="Close form" onClick={resetCreateForm} className={btnIconCls}>
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -404,7 +405,7 @@ export default function Users() {
               <label className="mb-1 block text-sm font-medium text-secondary">Initial password * (min 8 chars)</label>
               <input
                 type="password"
-                className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                 value={createPassword}
                 onChange={(e) => setCreatePassword(e.target.value)}
                 required
@@ -449,7 +450,7 @@ export default function Users() {
               <button
                 type="submit"
                 disabled={createUser.isPending}
-                className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 Create user
               </button>
@@ -466,7 +467,7 @@ export default function Users() {
         <div className="mb-4 rounded-md border border-border bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-foreground">Credentials — {credsUser.username}</h2>
-            <button type="button" aria-label="Close panel" onClick={closeCreds} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label="Close panel" onClick={closeCreds} className={btnIconCls}>
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -491,7 +492,7 @@ export default function Users() {
                   <label className="mb-1 block text-sm font-medium text-secondary">Current password *</label>
                   <input
                     type="password"
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                    className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                     value={currentPassword}
                     onChange={(e) => setCurrentPassword(e.target.value)}
                     required
@@ -502,7 +503,7 @@ export default function Users() {
                 <label className="mb-1 block text-sm font-medium text-secondary">New password * (min 8 chars)</label>
                 <input
                   type="password"
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   required
@@ -511,7 +512,7 @@ export default function Users() {
               <button
                 type="submit"
                 disabled={resetPassword.isPending}
-                className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 {selfUsername === credsUser.username ? 'Change my password' : 'Reset password'}
               </button>
@@ -530,7 +531,7 @@ export default function Users() {
                       type="button"
                       disabled={enrollTotp.isPending}
                       onClick={() => enrollTotp.mutate()}
-                      className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50"
+                      className={btnSecondaryCls}
                     >
                       Re-enroll (new QR code)
                     </button>
@@ -554,7 +555,7 @@ export default function Users() {
                     type="button"
                     disabled={enrollTotp.isPending}
                     onClick={() => enrollTotp.mutate()}
-                    className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     Enroll 2FA (show QR code)
                   </button>
@@ -598,7 +599,7 @@ export default function Users() {
                         if (!window.confirm(`Clear the per-user policy override for "${credsUser.username}"? The global default applies again.`)) return;
                         clearUserPolicy.mutate();
                       }}
-                      className="ml-2 rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50"
+                      className={`ml-2 ${btnSecondaryCls}`}
                     >
                       Use global default
                     </button>
@@ -617,7 +618,7 @@ export default function Users() {
         <div className="mb-4 rounded-md border border-border bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-foreground">Edit — {editingUser.username}</h2>
-            <button type="button" aria-label="Close form" onClick={resetEditForm} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label="Close form" onClick={resetEditForm} className={btnIconCls}>
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -665,7 +666,7 @@ export default function Users() {
                 {(() => {
                   const eff = effectivePermissions(editingUser);
                   return !eff.has('auth:interactive-login') ? (
-                    <p className="mt-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+                    <p className={`mt-2 text-warning-fg ${bannerWarningCls}`}>
                       This account is <strong>service-only</strong>: it cannot sign in to the web UI. Grant{' '}
                       <code className="rounded bg-card px-1">auth:interactive-login</code> (directly or via a role) to restore
                       interactive login.
@@ -687,7 +688,7 @@ export default function Users() {
                 <button
                   type="submit"
                   disabled={updateUser.isPending}
-                  className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   Save changes
                 </button>

@@ -1,0 +1,60 @@
+# Nginx Proxy Manager plugin
+
+UnifiedNetworkManager vendor plugin for [Nginx Proxy Manager](https://nginxproxymanager.com) — proxy-host management through the NPM REST API (the same endpoints the NPM web UI uses). Ships with Plan 4c (2026-12-22).
+
+## Capabilities
+
+| Action | Risk | Input | Notes |
+|---|---|---|---|
+| `npm.proxyhost.list` | read | — | Lists all proxy hosts (id, domains, forward target, enabled). |
+| `npm.proxyhost.enable` | write | `hostId` | `POST /{hostID}/enable`. Idempotent — already-enabled is a no-op. |
+| `npm.proxyhost.disable` | write | `hostId` | `POST /{hostID}/disable`. Idempotent — already-disabled is a no-op. |
+| `npm.proxyhost.create` | write | `domainNames[]`, `forwardScheme` (http\|https), `forwardHost`, `forwardPort` + optional passthroughs | `POST /api/nginx/proxy-hosts`. Idempotent on the domain set — an existing host with the same domains is reported `applied:false, verified:true`. |
+| `npm.proxyhost.update` | write | `hostId` + any subset of the create fields | `PUT /{hostID}` — only the provided fields change; verified by re-read comparison. Missing host → idempotent no-op. |
+| `npm.proxyhost.delete` | dangerous | `hostId` | `DELETE /{hostID}`. Already-absent is a verified no-op. |
+
+All actions are single-device (`deviceCount: 1`) and fan out to one step per device in a plan batch (the mailcow contract). Writes re-read state afterwards to set `verified:true`; "already exists" / "not found" outcomes are success-with-`applied:false` so re-running a plan never hard-fails.
+
+### Optional passthrough fields (create/update)
+
+`certificateId`, `accessListId`, `sslForced`, `cachingEnabled`, `blockExploits`, `allowWebsocketUpgrade`, `http2Support`, `hstsEnabled`, `hstsSubdomains`, `trustForwardedProto`, `advancedConfig` — mapped to the NPM wire fields (`certificate_id`, …), present-only.
+
+## Credentials (device-scoped — Plan 4c ruling C1)
+
+The NPM login is the **device's bound primary secret** (`requiredSecretType: usernamePassword`): username = email identity, password = NPM password. The plugin exchanges them for a JWT via `POST /api/tokens` and refreshes once on a mid-call 401 (never a retry storm).
+
+**Rationale:** the spec-literal `application_plugins` per-app credential table exists in the schema but has zero consumers; every proven action path today (`dispatchPluginAction`) resolves credentials from the device's `device_plugins` assignment. Device-scoped credentials are the REVERSIBLE choice — the plugin client is credential-source-agnostic, so a future per-app binding flow can feed the same slots with zero plugin rework.
+
+**2FA (ruling C4):** an NPM account with TOTP enforced answers the token request with `requires_2fa`. The TOTP challenge flow is deliberately NOT implemented — the plugin surfaces a critical/unusable state pointing operators at a dedicated non-2FA API account (NPM supports per-user API logins).
+
+## API permission gate
+
+Proxy-host mutations are plan-workflow writes gated by a permission the plugin declares **in its own action catalog** (`requiredPermission: 'npm:write'` on the five write/dangerous actions). The API core is vendor-agnostic: the plans gate (authoring + execute) enforces whatever permission the persisted catalog declares — no vendor strings in API core (ruling C8). The `npm:write` id shows up in the role picker alongside core permissions and flows into the built-in admin role/user **immediately when the plugin (re)registers with new declarations** (discovery-time resync; the API-startup backfill remains the safety net — an already-signed session JWT picks the permission up at its next refresh/re-login). Reads ride the plugin catalog — no separate `npm:read` in v1.
+
+## Monitoring / health
+
+`POST /monitoring` performs the token-auth probe (the auth request IS the reachability check) and emits one metric:
+
+- `npm.proxyHostCount` (number) — proxy hosts configured on the instance.
+
+The canonical `system.swVersion` metric is NOT emitted: NPM's API exposes no version endpoint without an authenticated call, and the health probe already performs authentication. Auth failure → critical with a credential message; 2FA challenge → critical with the ruling-C4 guidance; every transport candidate dead → critical (no hang).
+
+## Endpoint options
+
+| Option | Default | Notes |
+|---|---|---|
+| `transport` | `auto` | `auto` prefers HTTPS (accepting self-signed certs — common on NPM) and falls back to HTTP. |
+| `httpsPort` | `443` | Used when the management address carries no explicit port. |
+| `httpPort` | `81` | NPM's default web port. |
+| `timeoutMs` | `15000` | Per-request timeout (clamped 2000–60000). |
+| `logToApi` | `false` | Forward plugin logs to the UNM API log stream. |
+
+A full URL (`http://…`/`https://…`) in the management address passes through as-is; bracketed IPv6 addresses are not parsed — use a full URL for those.
+
+## Wire source
+
+Pinned against the NPM `develop` OpenAPI spec (fetched 2026-12-22, cached in the session scratch): `POST /api/tokens` (`{identity, secret}` → `{token, expires}` | `{requires_2fa, challenge_token}`), `GET|POST /api/nginx/proxy-hosts`, `GET|PUT|DELETE /api/nginx/proxy-hosts/{hostID}`, `POST …/{hostID}/enable|disable` (scope `proxy_hosts.manage`). Create requires `domain_names`, `forward_scheme` (http|https), `forward_host`, `forward_port`.
+
+## Why no canonical intents (layering rule)
+
+New management surfaces ship as vendor-specific plugins; canonical intent schemas exist only for abstractions that span vendors (firewall, DNS, mail, …). NPM proxy hosts have no cross-vendor equivalent in the catalog today, so `npm.proxyhost.*` actions live in this plugin's own catalog — promoted to canonical intents only when a second vendor surface justifies the abstraction.

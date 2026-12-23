@@ -34,18 +34,20 @@ import {
   Health,
   MetricDescriptor,
   PluginOptionDescriptor,
-  SshTerminalSession,
   clampInt,
   createPluginLogger,
   createPluginServer,
   errorDescriptor,
   isTransientTransportError,
-  makeConsoleUpgrade,
   probeHandler,
   readSettings,
   resolvePluginIdentity,
   validateInput,
 } from '@unm/plugin-sdk';
+import {
+  SshTerminalSession,
+  makeConsoleUpgrade,
+} from '@unm/plugin-sdk/ssh';
 import { GENERIC_IPMI_DEVICE_SUPPORT } from './deviceSupport';
 import { IpmiActionContext, registry as actionRegistry } from './actions';
 import { buildPlan, PlanningError } from './plan';

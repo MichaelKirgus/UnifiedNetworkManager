@@ -1,12 +1,18 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { BellRing, CheckCheck, Info, OctagonX, Settings2, TriangleAlert, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
+import { useServerTable } from '../components/useServerTable';
+import { PageTabs } from '../components/PageTabs';
+import { NotificationChannelsTab } from '../components/NotificationChannelsTab';
+import { NotificationRulesTab } from '../components/NotificationRulesTab';
+import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
 import { api, Notification, NotificationSeverity, NotificationSource } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { btnIconCls, btnPrimaryCls } from '../components/styles';
 
 /**
  * Full notification center — every row (all statuses) with filters: status,
@@ -66,8 +72,10 @@ export default function Notifications() {
   const [severity, setSeverity] = useState('');
   const [source, setSource] = useState('');
   const [deviceId, setDeviceId] = useState('');
-  const [search, setSearch] = useState('');
+  // Filter-bar search draft — debounced into the table's committed `q` below.
+  const [searchDraft, setSearchDraft] = useState('');
   const [showSettings, setShowSettings] = useState(false);
+  const [tab, setTab] = useState<'inbox' | 'rules' | 'channels'>('inbox');
 
   const queryClient = useQueryClient();
   const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices });
@@ -76,25 +84,52 @@ export default function Notifications() {
     [devicesQuery.data]
   );
 
-  // Full history — `all=true` ignores personal visibility prefs so the page is
-  // the complete audit view; the bell/panel apply the user's filters.
-  const listQuery = useQuery({
-    queryKey: ['notifications', 'page', status, severity, source, deviceId, search],
-    queryFn: () =>
-      api.notifications({
-        status: status || undefined,
-        severity: severity || undefined,
-        source: source || undefined,
-        deviceId: deviceId || undefined,
-        search: search.trim() || undefined,
+  // Page-owned filters; any change resets the table to page 1 (hook behavior).
+  const extra = useMemo(() => ({ status, severity, source, deviceId }), [status, severity, source, deviceId]);
+
+  // Server-side pagination — rows are fetched per page by the API. `all=true`
+  // ignores personal visibility prefs so the page is the complete audit view;
+  // it is a VISIBILITY switch here, not pagination (paged mode is always bounded).
+  const tablePageSizeOptions = useTablePageSizeOptions();
+  const table = useServerTable<{ status: string; severity: string; source: string; deviceId: string }, Notification>({
+    fetcher: async (p) => {
+      const res = await api.notifications({
+        status: p.status || undefined,
+        severity: p.severity || undefined,
+        source: p.source || undefined,
+        deviceId: p.deviceId || undefined,
+        search: p.q,
         all: true,
-        limit: 500,
-      }),
+        page: p.page,
+        pageSize: p.pageSize,
+        sort: p.sort?.key === 'lastSeenAt' ? 'lastSeenAt' : p.sort?.key === 'createdAt' ? 'createdAt' : undefined,
+        dir: p.sort?.dir,
+      });
+      // Paged mode always returns the envelope; guard for safety.
+      return Array.isArray(res) ? { rows: res, total: res.length } : { rows: res.rows, total: res.total };
+    },
+    extra,
+    storageKey: 'unm:notifications-table',
+  });
+
+  // Debounce the filter-bar search into the committed server query (300 ms).
+  useEffect(() => {
+    const t = setTimeout(() => table.setQ(searchDraft.trim()), 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchDraft]);
+
+  // Open-count badge for the Inbox tab — same cached query as the bell, so no
+  // extra request is made when both are mounted.
+  const countQuery = useQuery({
+    queryKey: ['notificationCount'],
+    queryFn: api.notificationCount,
     refetchInterval: 30_000,
   });
 
   const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    // The inbox table lives under the hook's own key (['serverTable', storageKey, …]).
+    void queryClient.invalidateQueries({ queryKey: ['serverTable', 'unm:notifications-table'] });
     void queryClient.invalidateQueries({ queryKey: ['notificationCount'] });
   };
 
@@ -124,7 +159,7 @@ export default function Notifications() {
           </span>
         );
       },
-      sortAccessor: (n) => n.severity,
+      sortable: false, // server only sorts by lastSeenAt/createdAt — severity has a filter select
     },
     {
       header: 'Source',
@@ -133,6 +168,7 @@ export default function Notifications() {
       render: (n) => (
         <span className={clsx('inline-flex rounded px-1.5 py-0.5 text-xs font-medium', SOURCE_STYLES[n.source])}>{n.source}</span>
       ),
+      sortable: false,
     },
     {
       header: 'Notification',
@@ -147,6 +183,7 @@ export default function Notifications() {
         </div>
       ),
       exportValue: (n) => `${n.title} ${n.message}`.trim(),
+      sortable: false,
     },
     {
       header: 'Device',
@@ -160,12 +197,14 @@ export default function Notifications() {
         ) : (
           <span className="text-faint">—</span>
         ),
+      sortable: false,
     },
     {
       header: 'Plugin',
       key: 'pluginName',
       width: 160,
       render: (n) => (n.pluginName ? <span className="text-xs text-muted-foreground">{n.pluginName}</span> : <span className="text-faint">—</span>),
+      sortable: false,
     },
     {
       header: 'Status',
@@ -174,6 +213,7 @@ export default function Notifications() {
       render: (n) => (
         <span className={clsx('inline-flex rounded px-1.5 py-0.5 text-xs font-medium capitalize', STATUS_STYLES[n.status])}>{n.status}</span>
       ),
+      sortable: false,
     },
     {
       header: 'Seen',
@@ -205,7 +245,7 @@ export default function Notifications() {
               title="Mark as seen"
               aria-label="Mark as seen"
               onClick={() => ackMut.mutate([n.id])}
-              className="rounded p-1.5 text-faint hover:bg-muted hover:text-secondary"
+              className={btnIconCls}
             >
               <CheckCheck className="h-4 w-4" />
             </button>
@@ -257,31 +297,43 @@ export default function Notifications() {
         )
       }
     >
+      {/* Inbox | Rules | Channels — the inbox is the notification center;
+          rules + channels configure where matching notifications get delivered. */}
+      <PageTabs
+        tabs={[
+          { id: 'inbox', label: 'Inbox', count: countQuery.data?.count ?? null },
+          { id: 'rules', label: 'Rules' },
+          { id: 'channels', label: 'Channels' },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
 
+      {tab === 'inbox' && (<>
         {showSettings && can('notifications:write') && (
           <VisibilitySettings onDone={() => setShowSettings(false)} />
         )}
 
         {/* Filter bar */}
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             {STATUSES.map((s) => (
               <option key={s.value} value={s.value}>{s.label}</option>
             ))}
           </select>
-          <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All severities</option>
             {SEVERITIES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
-          <select value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={source} onChange={(e) => setSource(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All sources</option>
             {SOURCES.map((s) => (
               <option key={s} value={s}>{s}</option>
             ))}
           </select>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="rounded-md border border-border bg-card px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm">
             <option value="">All devices</option>
             {devices.map((d) => (
               <option key={d.id} value={d.id}>{d.name}</option>
@@ -289,19 +341,38 @@ export default function Notifications() {
           </select>
           <input
             type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
             placeholder="Search title or message…"
-            className="w-64 rounded-md border border-border bg-card px-2 py-1.5 text-sm"
+            className="w-64 rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
           />
         </div>
 
+        {table.isError && (
+          <p className="text-sm text-danger-fg">Failed to load notifications: {table.error?.message}</p>
+        )}
+
         <DataTable<Notification>
           columns={columns}
-          rows={listQuery.data ?? []}
+          rows={table.data?.rows ?? []}
           rowKey={(n) => n.id}
           storageKey="unm:notifications-table"
-          searchPlaceholder="Search notifications…"
+          isFetching={table.isFetching}
+          showSearch={false} // the filter bar above owns search (debounced into table.q)
+          onSearch={table.setQ}
+          externalSearch={table.q || null}
+          serverPagination={{
+            total: table.data?.total ?? 0,
+            page: table.page,
+            pageSize: table.pageSize,
+            onPageChange: table.setPage,
+            onPageSizeChange: table.setPageSize,
+            // No "All" option — the API always bounds paged mode; use the global setting as-is.
+            pageSizeOptions: tablePageSizeOptions,
+            sort: table.sort,
+            onSortChange: table.setSort,
+          }}
+          autoRefresh={{ intervalMs: 30_000, queries: [table] }}
           emptyMessage="No notifications match the current filters."
           selectable
           bulkActions={[
@@ -334,6 +405,10 @@ export default function Notifications() {
             },
           ]}
         />
+      </>)}
+
+      {tab === 'rules' && <NotificationRulesTab />}
+      {tab === 'channels' && <NotificationChannelsTab />}
     </Layout>
   );
 }
@@ -398,7 +473,7 @@ function VisibilitySettings({ onDone }: { onDone: () => void }) {
           type="button"
           onClick={() => saveMut.mutate(visibility)}
           disabled={saveMut.isPending || !draft}
-          className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+          className={btnPrimaryCls}
         >
           {saveMut.isPending ? 'Saving…' : 'Save settings'}
         </button>

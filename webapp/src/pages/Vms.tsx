@@ -15,6 +15,7 @@ import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } fro
 import { api, ApiError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 import type { CreateVmTarget } from './CreateVmPage';
+import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
 
 // ---------------------------------------------------------------------------
 // State badge (case-tolerant — live probe states are lowercase libvirt strings)
@@ -132,7 +133,7 @@ function DevicesCell({ row }: { row: VmRow }) {
   return (
     <div className="flex flex-wrap items-center gap-1" title={`${devices.length} device(s) — expand for detail`}>
       {[...counts.entries()].map(([t, n]) => (
-        <span key={t} className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] leading-4 text-secondary">
+        <span key={t} className="rounded border border-border bg-background px-1.5 py-0.5 text-xs leading-4 text-secondary">
           {n > 1 ? `${n}× ` : ''}{t}
         </span>
       ))}
@@ -167,7 +168,7 @@ function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActi
       );
     case 'devices': {
       if (!node.detail) return <span className="text-faint">—</span>;
-      return <span className="font-mono text-[11px] text-muted-foreground">{node.detail}</span>;
+      return <span className="font-mono text-xs text-muted-foreground">{node.detail}</span>;
     }
     case 'actions': {
       if (!node.row || !actions) return null;
@@ -188,7 +189,7 @@ function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActi
                 title={blockedByReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : `Edit ${node.dtype?.toLowerCase() ?? 'device'} ${node.label ?? ''}`}
                 disabled={blockedByReadOnly}
                 onClick={() => actions.editDevice(node)}
-                className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                className={btnIconCls}
               >
                 <Pencil size={13} />
               </button>
@@ -619,10 +620,10 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Device attach saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -645,7 +646,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
               disabled={!selectedType || saving || isReadOnly || needsStopped}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : selectedType ? `Attach ${selectedType.label}` : 'Attach'}
@@ -687,7 +688,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       onClick={() => pickType(t)}
                       className={clsx(
                         'rounded-md border px-2.5 py-1 text-xs font-medium',
-                        t.dtype === dtype ? 'border-primary bg-primary text-primary-fg' : 'border-border bg-background text-secondary hover:bg-muted',
+                        t.dtype === dtype ? 'border-primary bg-primary text-white' : 'border-border bg-background text-secondary hover:bg-muted',
                         (blocked || isReadOnly) && 'cursor-not-allowed opacity-40',
                       )}
                     >
@@ -728,7 +729,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       }
                       setValues(next); setFieldErrors({});
                     }}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    className={fieldCls}
                   >
                     <option value="">Select a device…</option>
                     {choiceData.list.map((c) => (
@@ -746,7 +747,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                   <div>
                     <label className="mb-1 block text-xs font-medium text-secondary">ISO source</label>
                     <select value={String(values['source'] ?? 'repo')} onChange={(e) => { setValues({ ...values, source: e.target.value }); setCdromIsoPath(''); setCdromManualPath(''); setFieldErrors({}); }}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                      className={fieldCls}>
                       <option value="repo">From UNM file repo (Files page)</option>
                       <option value="dataset">Existing ISO on the appliance</option>
                       <option value="path">Manual path (/mnt/…)</option>
@@ -758,7 +759,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">File from repo</label>
                         <select value={typeof values['repoFileId'] === 'string' ? (values['repoFileId'] as string) : ''} onChange={(e) => { setValues({ ...values, repoFileId: e.target.value || undefined }); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a file…</option>
                           {cdromRepoFiles.map((f) => (
                             <option key={f.id} value={f.id}>{f.name} ({formatBytes(f.sizeBytes)})</option>
@@ -772,7 +773,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Target dataset</label>
                         <select value={typeof values['dataset'] === 'string' ? (values['dataset'] as string) : ''} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -789,7 +790,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Dataset</label>
                         <select value={cdromDataset} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -799,7 +800,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">ISO</label>
                         <select value={cdromIsoPath} onChange={(e) => { setCdromIsoPath(e.target.value); setFieldErrors({}); }} disabled={!cdromDataset}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50">
+                          className={fieldCls}>
                           <option value="">Select an ISO…</option>
                           {cdromIsoFiles.map((f) => (
                             <option key={f.path} value={f.path}>{f.name}{f.sizeBytes != null ? ` (${formatBytes(f.sizeBytes)})` : ''}</option>
@@ -814,7 +815,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                     <div>
                       <label className="mb-1 block text-xs font-medium text-secondary">ISO path</label>
                       <input type="text" value={cdromManualPath} onChange={(e) => { setCdromManualPath(e.target.value); setFieldErrors({}); }} placeholder="/mnt/POOL/VM/debian.iso"
-                        className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                        className={`${fieldCls} font-mono`} />
                       {fieldErrors['path'] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors['path']}</p>}
                     </div>
                   )}
@@ -1058,10 +1059,10 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Device edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -1084,7 +1085,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
               disabled={!descriptor?.editInputSchema || saving || isReadOnly || needsStopped || changedKeys.length === 0 || (isCdrom && !cdromCanSubmit)}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : `Edit ${descriptor?.label ?? 'device'}`}
@@ -1129,7 +1130,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                   <select
                     value={typeof values['nicAttach'] === 'string' ? (values['nicAttach'] as string) : ''}
                     onChange={(e) => { setValues({ ...values, nicAttach: e.target.value || undefined }); setFieldErrors({}); }}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    className={fieldCls}
                   >
                     <option value="">Select an interface…</option>
                     {choiceData.list.map((c) => (
@@ -1145,7 +1146,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                   <div>
                     <label className="mb-1 block text-xs font-medium text-secondary">ISO source</label>
                     <select value={String(values['source'] ?? 'path')} onChange={(e) => { setValues({ ...values, source: e.target.value }); setCdromIsoPath(''); setFieldErrors({}); }}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                      className={fieldCls}>
                       <option value="path">Existing ISO on the appliance</option>
                       <option value="repo">From UNM file repo (Files page)</option>
                       <option value="dataset">Pick from a dataset</option>
@@ -1156,7 +1157,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                     <div>
                       <label className="mb-1 block text-xs font-medium text-secondary">ISO path</label>
                       <input type="text" value={typeof values['path'] === 'string' ? (values['path'] as string) : ''} onChange={(e) => { setValues({ ...values, path: e.target.value }); setFieldErrors({}); }} placeholder="/mnt/POOL/VM/debian.iso"
-                        className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                        className={`${fieldCls} font-mono`} />
                       {fieldErrors['path'] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors['path']}</p>}
                     </div>
                   )}
@@ -1166,7 +1167,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">File from repo</label>
                         <select value={typeof values['repoFileId'] === 'string' ? (values['repoFileId'] as string) : ''} onChange={(e) => { setValues({ ...values, repoFileId: e.target.value || undefined }); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a file…</option>
                           {cdromRepoFiles.map((f) => (
                             <option key={f.id} value={f.id}>{f.name} ({formatBytes(f.sizeBytes)})</option>
@@ -1177,7 +1178,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Target dataset</label>
                         <select value={typeof values['dataset'] === 'string' ? (values['dataset'] as string) : ''} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -1193,7 +1194,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Dataset</label>
                         <select value={cdromDataset} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -1203,7 +1204,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">ISO</label>
                         <select value={cdromIsoPath} onChange={(e) => { setCdromIsoPath(e.target.value); setFieldErrors({}); }} disabled={!cdromDataset}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50">
+                          className={fieldCls}>
                           <option value="">Select an ISO…</option>
                           {cdromIsoFiles.map((f) => (
                             <option key={f.path} value={f.path}>{f.name}{f.sizeBytes != null ? ` (${formatBytes(f.sizeBytes)})` : ''}</option>
@@ -1407,10 +1408,10 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           VM edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
         </div>
@@ -1431,7 +1432,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         {f.description && <p className="mb-1 text-xs text-faint">{f.description}</p>}
         {f.enum && f.enum.length > 0 ? (
           <select value={v === undefined || v === null ? '' : String(v)} onChange={(e) => set(e.target.value === '' ? undefined : e.target.value)}
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
             <option value="" disabled>— select —</option>
             {f.enum.map((opt) => (<option key={String(opt)} value={String(opt)}>{String(opt)}</option>))}
           </select>
@@ -1444,11 +1445,11 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         ) : f.type === 'number' ? (
           <input type="number" step="any" inputMode="decimal" value={v === undefined || v === null ? '' : String(v)}
             onChange={(e) => set(e.target.value === '' ? (f.clearable ? '' : undefined) : Number(e.target.value))}
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring" />
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring" />
         ) : (
           <input type="text" value={v === undefined || v === null ? '' : String(v)}
             onChange={(e) => set(f.clearable ? e.target.value : (e.target.value === '' ? undefined : e.target.value))}
-            className={`w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring ${f.key === 'nodeset' || f.key === 'cpuset' ? 'font-mono' : ''}`} />
+            className={`w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring ${f.key === 'nodeset' || f.key === 'cpuset' ? 'font-mono' : ''}`} />
         )}
         {fieldErrors[f.key] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors[f.key]}</p>}
       </div>
@@ -1470,7 +1471,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
               disabled={saving || isReadOnly || needsStopped || pinVcpusBroken || changedKeys.length === 0}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first (renaming requires it)' : pinVcpusBroken ? 'Set a cpuset for Pin vCPUs, or untick it' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : 'Edit VM'}
@@ -1890,7 +1891,7 @@ export default function Vms() {
           <div className="flex flex-col gap-0.5">
             <span className="font-medium text-foreground">{node.row.name}</span>
             {typeof desc === 'string' && desc !== '' && (
-              <span className="truncate text-[11px] text-faint" title={desc}>{desc}</span>
+              <span className="truncate text-xs text-faint" title={desc}>{desc}</span>
             )}
           </div>
         );
@@ -2055,7 +2056,7 @@ export default function Vms() {
                 disabled={!serialEligible}
                 onClick={() => setSerialConsoleRow(r)}
                 className={clsx(
-                  'rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground',
+                  btnIconCls,
                   !serialEligible && 'cursor-not-allowed opacity-30',
                 )}
               >
@@ -2159,7 +2160,7 @@ export default function Vms() {
           <button
             type="button"
             onClick={() => navigate('/vms/create-vm?from=/vms')}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Monitor size={14} />
             Create VM

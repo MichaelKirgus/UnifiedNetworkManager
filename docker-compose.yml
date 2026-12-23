@@ -24,13 +24,16 @@
 version: "3.9"
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-unm}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unm}
       POSTGRES_DB: ${POSTGRES_DB:-unm}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
+    stop_grace_period: 900s
+    stop_signal: SIGINT
+    shm_size: 256mb
     healthcheck:
       test:
         - CMD-SHELL
@@ -40,9 +43,38 @@ services:
       retries: 3
       start_period: 15s
     restart: unless-stopped
+  postgres-telemetry:
+    image: postgres:19-alpine
+    profiles:
+      - telemetry
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-unm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-unm}
+      POSTGRES_DB: ${POSTGRES_DB_TELEMETRY:-unm_telemetry}
+    volumes:
+      - pgdata-telemetry:/var/lib/postgresql
+    stop_grace_period: 900s
+    stop_signal: SIGINT
+    shm_size: 256mb
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:-unm} -d ${POSTGRES_DB_TELEMETRY:-unm_telemetry}
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
   unm-ca:
     environment:
       - TZ=${TZ:-UTC}
+      - UNM_CA_NAME=${UNM_CA_NAME:-}
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
     volumes:
       - ${UNM_CA_PKI_VOLUME:-unm-ca-pki}:/pki
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca
@@ -57,6 +89,28 @@ services:
       timeout: 10s
       retries: 3
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/unm-ca:${UNM_IMAGE_TAG:-dev}
+  unm-radius:
+    environment:
+      - TZ=${TZ:-UTC}
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ${UNM_RADIUS_CONFIG_VOLUME:-unm-radius-cfg}:/data/radius
+      - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca:ro
+    depends_on:
+      - postgres
+      - unm-ca
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pgrep -f 'usr/sbin/freeradius' >/dev/null || exit 1
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/unm-radius:${UNM_IMAGE_TAG:-dev}
   api:
     ports:
       - 3000:3000
@@ -64,6 +118,7 @@ services:
       - PORT=3000
       - JWT_SECRET=${JWT_SECRET:-dev-secret}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-unm}:${POSTGRES_PASSWORD:-unm}@postgres:5432/${POSTGRES_DB:-unm}
+      - DATABASE_URL_TELEMETRY=${DATABASE_URL_TELEMETRY:-}
       - AUTH_PLUGIN_ID=${AUTH_PLUGIN_ID:-00000000-0000-4000-8000-000000000001}
       - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
       - WEBAUTHN_RP_ID=${WEBAUTHN_RP_ID:-localhost}
@@ -80,16 +135,27 @@ services:
       - UNM_TLS=${UNM_TLS:-}
       - MCP_DEBUG_KEY=${MCP_DEBUG_KEY:-dev-mcp-debug-key}
       - UNM_MCP_URL=http://mcp:3901
+      - UNM_RADIUS_HOST=${UNM_RADIUS_HOST:-unm-radius}
+      - UNM_RADIUS_PORT=${UNM_RADIUS_PORT:-1812}
       - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
       - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
       - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
       - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
       - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
-      - UNM_CHOWN_PATHS=/data/backups /data/file-repo /data/tls
+      - UNM_CA_NAME=${UNM_CA_NAME:-}
+      - UNM_CA_ORGANIZATION=${UNM_CA_ORGANIZATION:-}
+      - UNM_CA_ORGANIZATIONAL_UNIT=${UNM_CA_ORGANIZATIONAL_UNIT:-}
+      - UNM_CA_COUNTRY=${UNM_CA_COUNTRY:-}
+      - UNM_CA_PROVINCE=${UNM_CA_PROVINCE:-}
+      - UNM_CA_LOCALITY=${UNM_CA_LOCALITY:-}
+      - UNM_CHOWN_PATHS=/data/backups /data/file-repo /data/tls /data/ca/admin-jwk.pem /data/ca/ca.json /data/radius
+    extra_hosts:
+      - host.docker.internal:host-gateway
     volumes:
       - ${UNM_BACKUP_VOLUME:-unm-backups}:/data/backups
       - filerepo:/data/file-repo
       - ${UNM_CA_CONFIG_VOLUME:-unm-ca-cfg}:/data/ca
+      - ${UNM_RADIUS_CONFIG_VOLUME:-unm-radius-cfg}:/data/radius
       - ${UNM_API_TLS_VOLUME:-unm-api-tls}:/data/tls
     healthcheck:
       test:
@@ -219,6 +285,32 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/generic-snmp-plugin:${UNM_IMAGE_TAG:-dev}
+  gigaset-dect-plugin:
+    ports:
+      - 4032:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://gigaset-dect-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/gigaset-dect-plugin:${UNM_IMAGE_TAG:-dev}
   lancom-lx-plugin:
     ports:
       - 4006:4080
@@ -433,6 +525,32 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/mailcow-plugin:${UNM_IMAGE_TAG:-dev}
+  nginxproxymanager-plugin:
+    ports:
+      - 4033:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://nginxproxymanager-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/nginxproxymanager-plugin:${UNM_IMAGE_TAG:-dev}
   docker-plugin:
     ports:
       - 4013:4080
@@ -513,6 +631,32 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/generic-ssh-plugin:${UNM_IMAGE_TAG:-dev}
+  generic-windows-plugin:
+    ports:
+      - 4033:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://generic-windows-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/generic-windows-plugin:${UNM_IMAGE_TAG:-dev}
   generic-http-plugin:
     ports:
       - 4016:4080
@@ -643,6 +787,32 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/generic-ntp-plugin:${UNM_IMAGE_TAG:-dev}
+  nut-plugin:
+    ports:
+      - 4030:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://nut-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/nut-plugin:${UNM_IMAGE_TAG:-dev}
   flow-collector-plugin:
     ports:
       - 4021:4080
@@ -670,6 +840,35 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/flow-collector-plugin:${UNM_IMAGE_TAG:-dev}
+  syslog-collector-plugin:
+    ports:
+      - 4027:4080
+      - 514:514/udp
+      - 514:514/tcp
+    environment:
+      - PORT=4080
+      - TZ=${SYSLOG_TZ:-UTC}
+      - ADVERTISED_ENDPOINT=http://syslog-collector-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=1
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/syslog-collector-plugin:${UNM_IMAGE_TAG:-dev}
   web-fetch-plugin:
     ports:
       - 4022:4080
@@ -699,6 +898,164 @@ services:
       - api
     restart: unless-stopped
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/web-fetch-plugin:${UNM_IMAGE_TAG:-dev}
+  basic-notifications-plugin:
+    ports:
+      - 4028:4080
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://basic-notifications-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/basic-notifications-plugin:${UNM_IMAGE_TAG:-dev}
+  wled-plugin:
+    ports:
+      - 4025:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://wled-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/wled-plugin:${UNM_IMAGE_TAG:-dev}
+  shelly-plugin:
+    ports:
+      - 4029:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://shelly-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/shelly-plugin:${UNM_IMAGE_TAG:-dev}
+  homeassistant-plugin:
+    ports:
+      - 4031:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://homeassistant-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/homeassistant-plugin:${UNM_IMAGE_TAG:-dev}
+  litellm-plugin:
+    ports:
+      - 4034:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://litellm-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/litellm-plugin:${UNM_IMAGE_TAG:-dev}
+  freeradius-plugin:
+    ports:
+      - 4026:4080
+    environment:
+      - PORT=4080
+      - ADVERTISED_ENDPOINT=http://freeradius-plugin:4080
+      - UNM_DEFAULT_GATEWAY=${UNM_DEFAULT_GATEWAY:-}
+      - UNM_RUN_AS_ROOT=${UNM_RUN_AS_ROOT:-}
+      - UNM_SKIP_CHOWN=${UNM_SKIP_CHOWN:-}
+      - UNM_DOCKER_GID=${UNM_DOCKER_GID:-}
+      - UNM_DOCKER_UID=${UNM_DOCKER_UID:-}
+      - UNM_API_URL=http://api:3000/v1
+      - UNM_TLS=${UNM_TLS:-}
+      - PLUGIN_API_KEY=${PLUGIN_API_KEY:-dev-plugin-key}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e 'require("http").get({host:"127.0.0.1",port:4081,path:"/healthz"},function(r){process.exit(r.statusCode===200?0:1)}).on("error",function(){process.exit(1)})'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - api
+    restart: unless-stopped
+    image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/freeradius-plugin:${UNM_IMAGE_TAG:-dev}
   mcp:
     environment:
       - MCP_PORT=3901
@@ -733,7 +1090,7 @@ services:
   mock-appliance:
     profiles:
       - test
-    image: node:20-alpine
+    image: node:24-alpine
     network_mode: host
     entrypoint:
       - node
@@ -829,9 +1186,11 @@ services:
     image: ${UNM_REGISTRY:-ghcr.io/michaelkirgus/unifiednetworkmanager}/webapp:${UNM_IMAGE_TAG:-dev}
 volumes:
   pgdata: null
+  pgdata-telemetry: null
   unm-ca-pki: null
   unm-api-tls: null
   unm-ca-cfg: null
+  unm-radius-cfg: null
   unm-mcp-tls: null
   unm-backups: null
   filerepo: null

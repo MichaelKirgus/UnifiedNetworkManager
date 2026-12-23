@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { and, eq } from 'drizzle-orm';
-import { db, pool } from '../db';
+import { db, pool, getEffectivePermissions, getPluginPermissionCatalog } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { generateSecret, buildOtpAuthUri, verifyTotp } from '../auth/totp';
@@ -51,12 +51,20 @@ router.get('/permissions', requireAuth, async (_req: Request, res: Response) => 
   // Fallback so the UI still works if the roles table is somehow empty.
   if (roles.length === 0) {
     for (const name of KNOWN_ROLES) {
-      roles.push({ name, description: null, permissions: [...ALL_PERMISSIONS], deviceScope: {} });
+      roles.push({ name, description: null, permissions: await getEffectivePermissions(), deviceScope: {} });
     }
   }
 
+  // Ruling C8: the catalog served to the Users/Roles pickers = core permissions
+  // PLUS the ones plugin action catalogs declare (grantable like core ones).
+  const pluginPerms = await getPluginPermissionCatalog();
+  const coreIds = new Set(ALL_PERMISSIONS);
+
   res.status(200).json({
-    permissions: ALL_PERMISSIONS.map((id) => ({ id, description: PERMISSION_DESCRIPTIONS[id] })),
+    permissions: [
+      ...ALL_PERMISSIONS.map((id) => ({ id, description: PERMISSION_DESCRIPTIONS[id] })),
+      ...pluginPerms.filter((p) => !coreIds.has(p.id)),
+    ],
     roles,
   });
 });
@@ -117,10 +125,10 @@ export async function serializeUser(row: typeof schema.users.$inferSelect) {
 function validateDeviceScopeField(raw: unknown): { value?: Record<string, string[]>; error?: string } {
   if (raw === null) return { value: {} }; // explicit clear
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds arrays' };
+    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds/groupIds arrays' };
   }
   const out: Record<string, string[]> = {};
-  for (const key of ['siteIds', 'tags', 'deviceIds'] as const) {
+  for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
     if (!(key in raw)) continue;
     const arr = (raw as Record<string, unknown>)[key];
     if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string' || String(v).trim() === '')) {

@@ -1,15 +1,17 @@
 import { Router, Request, Response } from 'express';
-import { and, asc, desc, eq, gte, inArray, like, lt, or, sql } from 'drizzle-orm';
-import { db, pool } from '../db';
+import { and, asc, desc, eq, gte, ilike, inArray, like, lt, or, sql } from 'drizzle-orm';
+import {db, pool, dbTelemetry, poolTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
 import { ipScope, subnetOf } from '@unm/plugin-sdk';
 import { consensusDrift } from '../workers/ntpReferences';
 import { suggestFreeRanges } from '../utils/networkCheck';
-import { buildFirewallInventoryIndex, enrichFirewallAddress, getCachedFirewallIndex } from '../utils/firewallEnrichment';
+import { buildFirewallInventoryIndex, buildGatewayVerdict, enrichFirewallAddress, getCachedFirewallIndex } from '../utils/firewallEnrichment';
+import { loadGatewayRefIndex } from '../utils/gatewayRefIndex';
 import type { FirewallAddressResolution } from '../utils/firewallEnrichment';
 import { loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
+import { envelopePage, hasPaginationParams, limitOffset, parsePagination, type ParsedPagination } from '../utils/pagination';
 
 /** One stored row of the `networks` table (per device + plugin instance). */
 type StoredNetwork = typeof schema.networks.$inferSelect;
@@ -477,25 +479,55 @@ router.get('/networks/suggestions', requireAuth, requirePermission('networks:rea
 });
 
 // GET /hosts - All discovered hosts across devices (ARP/NDP neighbors + DHCP leases).
-// Query params: deviceId, siteId, source ('arp'|'ndp'|'dhcp'|'wlan').
-router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (_req, res: Response) => {
+// Query params: deviceId, siteId, source ('arp'|'ndp'|'dhcp'|'wlan'|'mac'|'self'|'vm'),
+// q (search on ip/mac/hostname), and page/pageSize/all/sort/dir for paged mode. The merge into
+// one row per MAC happens in JS, so sort + slice are applied to the MERGED list;
+// `q` is matched at the raw-row level pre-merge (a hit on ANY of a host's rows
+// keeps the whole merged host). Legacy callers (no page/pageSize/all) keep the
+// plain full-list array — e.g. the DHCP page's lease reference data.
+router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (req, res: Response) => {
   try {
-    const { deviceId, siteId, source } = _req.query as Record<string, string | undefined>;
+    const { deviceId, siteId, source } = req.query as Record<string, string | undefined>;
 
-    // 'self' = the appliance's own interfaces (plugins emit them with their hostname).
-    if (source && !['arp', 'ndp', 'dhcp', 'wlan', 'self'].includes(source)) {
-      res.status(400).json({ error: '"source" must be one of: arp, ndp, dhcp, wlan, self' });
+    // 'self' = the appliance's own interfaces (plugins emit them with their hostname);
+    // 'mac' = switch MAC-table rows (IP-less); 'vm' = TrueNAS VM NICs. Every value a
+    // plugin can emit is filterable — the Hosts page offers this as a column filter.
+    if (source && !['arp', 'ndp', 'dhcp', 'wlan', 'mac', 'self', 'vm'].includes(source)) {
+      res.status(400).json({ error: '"source" must be one of: arp, ndp, dhcp, wlan, mac, self, vm' });
       return;
+    }
+
+    // Paged mode is detected up front so the access-control early returns below can
+    // answer in the right shape (envelope vs plain array).
+    const paged = hasPaginationParams(req.query);
+    let pg: ParsedPagination | null = null;
+    if (paged) {
+      const parsed = parsePagination(req.query);
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      pg = parsed;
+      const sortRaw = typeof req.query.sort === 'string' ? req.query.sort : '';
+      if (sortRaw !== '' && !['mac', 'hostname', 'lastSeenAt'].includes(sortRaw)) {
+        res.status(400).json({ error: '"sort" must be one of: mac, hostname, lastSeenAt' });
+        return;
+      }
+      const dirRaw = typeof req.query.dir === 'string' ? req.query.dir : '';
+      if (dirRaw !== '' && dirRaw !== 'asc' && dirRaw !== 'desc') {
+        res.status(400).json({ error: '"dir" must be "asc" or "desc"' });
+        return;
+      }
     }
 
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
+    const allowed = await allowedDeviceIds(req);
     if (allowed !== null && allowed.size === 0) {
-      res.status(200).json([]);
+      res.status(200).json(pg ? { rows: [], total: 0, ...envelopePage(pg, 0) } : []);
       return;
     }
     if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
+      res.status(200).json(pg ? { rows: [], total: 0, ...envelopePage(pg, 0) } : []);
       return;
     }
 
@@ -505,7 +537,7 @@ router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (_req, 
       // Both filters: verify the device belongs to the site first.
       const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
       if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
+        res.status(200).json(pg ? { rows: [], total: 0, ...envelopePage(pg, 0) } : []);
         return;
       }
       where = sourceClause ? and(eq(schema.hosts.deviceId, deviceId), sourceClause) : eq(schema.hosts.deviceId, deviceId);
@@ -515,7 +547,7 @@ router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (_req, 
       let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
       if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
       if (deviceIds.length === 0) {
-        res.status(200).json([]);
+        res.status(200).json(pg ? { rows: [], total: 0, ...envelopePage(pg, 0) } : []);
         return;
       }
       const deviceClause = inArray(schema.hosts.deviceId, deviceIds);
@@ -526,6 +558,18 @@ router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (_req, 
       where = inArray(schema.hosts.deviceId, [...allowed]);
     }
 
+    // Quick search — matched at the RAW row level (pre-merge), so a hit on any of
+    // a host's addresses/MAC/hostname keeps the whole merged host.
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q) {
+      const qClause = or(
+        ilike(schema.hosts.ip, `%${q}%`),
+        ilike(schema.hosts.mac, `%${q}%`),
+        ilike(schema.hosts.hostname, `%${q}%`)
+      );
+      where = where ? and(where, qClause) : qClause;
+    }
+
     const rows = await db.query.hosts.findMany({
       ...(where ? { where } : {}),
       orderBy: [asc(schema.hosts.deviceId), asc(schema.hosts.ip)],
@@ -534,13 +578,13 @@ router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (_req, 
     // Merge per-source rows into one row per physical host (same MAC).
     const merged = mergeHostRows(rows);
 
-    const [deviceViews, pluginNames] = await Promise.all([
-      loadDeviceViews(Array.from(new Set(merged.flatMap((m) => m.devices.map((d) => d.deviceId))))),
-      loadPluginNames(Array.from(new Set(merged.flatMap((m) => m.devices.map((d) => d.pluginId))))),
-    ]);
-
-    res.status(200).json(
-      merged.map((m) => ({
+    /** Joins the device/plugin display names onto a list of merged hosts. */
+    async function withDeviceViews(list: MergedHost[]) {
+      const [deviceViews, pluginNames] = await Promise.all([
+        loadDeviceViews(Array.from(new Set(list.flatMap((m) => m.devices.map((d) => d.deviceId))))),
+        loadPluginNames(Array.from(new Set(list.flatMap((m) => m.devices.map((d) => d.pluginId))))),
+      ]);
+      return list.map((m) => ({
         ...m,
         devices: m.devices.map((d) => {
           const device = deviceViews.get(d.deviceId);
@@ -552,8 +596,38 @@ router.get('/hosts', requireAuth, requirePermission('hosts:read'), async (_req, 
             pluginName: pluginNames.get(d.pluginId) ?? null,
           };
         }),
-      }))
-    );
+      }));
+    }
+
+    // Paged mode — sort + slice the MERGED list in JS (the merge is what makes
+    // this endpoint non-trivial; the raw table stays small enough to fetch whole).
+    if (pg) {
+      const sortRaw = typeof req.query.sort === 'string' ? req.query.sort : '';
+      const dir = (typeof req.query.dir === 'string' && req.query.dir === 'asc' ? 'asc' : 'desc') as 'asc' | 'desc';
+      // Default order: most recently seen first.
+      const col: 'mac' | 'hostname' | 'lastSeenAt' = sortRaw === '' ? 'lastSeenAt' : (sortRaw as 'mac' | 'hostname' | 'lastSeenAt');
+      const sorted = [...merged].sort((a, b) => {
+        let cmp: number;
+        if (col === 'lastSeenAt') cmp = a.lastSeenAt.localeCompare(b.lastSeenAt);
+        else if (col === 'mac') cmp = a.mac.localeCompare(b.mac);
+        else cmp = (a.hostname ?? '').localeCompare(b.hostname ?? '');
+        return dir === 'asc' ? cmp : -cmp;
+      });
+
+      const total = sorted.length;
+      // all=true → the whole merged list in one envelope (page 1, pageSize=total).
+      const pageRows = pg.all ? sorted : sorted.slice((pg.page - 1) * pg.pageSize, pg.page * pg.pageSize);
+
+      res.status(200).json({
+        rows: await withDeviceViews(pageRows),
+        total,
+        ...envelopePage(pg, total),
+      });
+      return;
+    }
+
+    // Legacy — the full merged list (unchanged shape for existing consumers).
+    res.status(200).json(await withDeviceViews(merged));
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
@@ -1287,6 +1361,156 @@ router.get('/routes', requireAuth, requirePermission('routes:read'), async (_req
   }
 });
 
+// GET /gateway-groups - All gateway groups across devices (Routes page section).
+// Query params: deviceId (exact), siteId (filter by device's site).
+// No cross-device merge — a row is one group on one device. OPNsense
+// pre-joins per-member live health into the tier structure at collection time;
+// `tiers` is parsed back from its JSON storage into the normalized
+// tiers[tierIdx][] = member objects shape.
+router.get('/gateway-groups', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
+  try {
+    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
+
+    // Device-level access control — scoped callers only see rows of their devices.
+    const allowed = await allowedDeviceIds(_req);
+    if (allowed !== null && allowed.size === 0) {
+      res.status(200).json([]);
+      return;
+    }
+    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
+      res.status(200).json([]);
+      return;
+    }
+
+    let where;
+    if (deviceId && siteId) {
+      // Both filters: verify the device belongs to the site first.
+      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
+      if (!device || device.siteId !== siteId) {
+        res.status(200).json([]);
+        return;
+      }
+      where = eq(schema.gatewayGroups.deviceId, deviceId);
+    } else if (deviceId) {
+      where = eq(schema.gatewayGroups.deviceId, deviceId);
+    } else if (siteId) {
+      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
+      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
+      if (deviceIds.length === 0) {
+        res.status(200).json([]);
+        return;
+      }
+      where = inArray(schema.gatewayGroups.deviceId, deviceIds);
+    } else if (allowed !== null) {
+      where = inArray(schema.gatewayGroups.deviceId, [...allowed]);
+    }
+
+    const rows = await db.query.gatewayGroups.findMany({
+      ...(where ? { where } : {}),
+      orderBy: [asc(schema.gatewayGroups.deviceId), asc(schema.gatewayGroups.name)],
+    });
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        // safeParseJson's corrupt-value fallback is {} (the object-column
+        // default); tiers is array-typed — narrow it so a corrupted row
+        // degrades to an empty group instead of leaking {} to every consumer.
+        const tiers = safeParseJson<unknown[][]>(r.tiers);
+        return {
+          ...r,
+          tiers: Array.isArray(tiers) ? tiers : [],
+          deviceName: device?.name ?? null,
+          managementAddress: device?.managementAddress ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
+// GET /gateways - All configured gateways across devices (gateway inventory).
+// Query params: deviceId (exact), siteId (filter by device's site).
+// No cross-device merge — a row is one gateway on one device. `extra` carries
+// the live status join ({status, loss, delay, statusTranslated}; '' / null when
+// the appliance's status endpoint failed or the gateway has no live state).
+// Used to resolve rule.gateway/replyTo references that name plain gateways.
+router.get('/gateways', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
+  try {
+    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
+
+    // Device-level access control — scoped callers only see rows of their devices.
+    const allowed = await allowedDeviceIds(_req);
+    if (allowed !== null && allowed.size === 0) {
+      res.status(200).json([]);
+      return;
+    }
+    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
+      res.status(200).json([]);
+      return;
+    }
+
+    let where;
+    if (deviceId && siteId) {
+      // Both filters: verify the device belongs to the site first.
+      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
+      if (!device || device.siteId !== siteId) {
+        res.status(200).json([]);
+        return;
+      }
+      where = eq(schema.gateways.deviceId, deviceId);
+    } else if (deviceId) {
+      where = eq(schema.gateways.deviceId, deviceId);
+    } else if (siteId) {
+      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
+      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
+      if (deviceIds.length === 0) {
+        res.status(200).json([]);
+        return;
+      }
+      where = inArray(schema.gateways.deviceId, deviceIds);
+    } else if (allowed !== null) {
+      where = inArray(schema.gateways.deviceId, [...allowed]);
+    }
+
+    const rows = await db.query.gateways.findMany({
+      ...(where ? { where } : {}),
+      orderBy: [asc(schema.gateways.deviceId), asc(schema.gateways.name)],
+    });
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        return {
+          ...r,
+          extra: safeParseJson<Record<string, unknown>>(r.extra),
+          deviceName: device?.name ?? null,
+          managementAddress: device?.managementAddress ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
 // GET /firewall-rules - All firewall rules across devices (Firewall page).
 // Query params: deviceId (exact), siteId (filter by device's site),
 // ruleType ('filter'|'dnat'|'snat'|'one-to-one'|'npt').
@@ -1352,6 +1576,12 @@ router.get('/firewall-rules', requireAuth, requirePermission('firewall:read'), a
     // site's devices (a smaller, more relevant resolution context).
     const deviceViews = await loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId))));
     const pluginNames = await loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId))));
+
+    // Gateway/reply-to verdicts — device-scoped join against the gateway_groups
+    // + gateways inventory (cached briefly). A device with no gateway rows gets
+    // no index entry → verdict null; an empty rule field → null; a name that
+    // matches nothing despite data → 'unresolved'.
+    const gatewayRefs = await loadGatewayRefIndex(Array.from(new Set(rows.map((r) => r.deviceId))));
 
     let indexScope: string[] | null = null; // null = all devices
     if (siteId) {
@@ -1432,6 +1662,10 @@ router.get('/firewall-rules', requireAuth, requirePermission('firewall:read'), a
           [r.destIp, aliasExpansion(extra, 'resolvedDest'), ...listAddresses(extra, 'dstAddressLists')].filter(Boolean).join(', '),
           r.deviceId
         );
+        // Gateway/reply-to health verdicts (null when the field is unset or the
+        // device reports no gateway inventory; 'unresolved' only when data exists
+        // but the name matches nothing).
+        const refs = gatewayRefs.get(r.deviceId);
         return {
           ...r,
           extra,
@@ -1441,6 +1675,8 @@ router.get('/firewall-rules', requireAuth, requirePermission('firewall:read'), a
           pluginName: pluginNames.get(r.pluginId) ?? null,
           sourceResolved: sourceResolved && (sourceResolved.subnets.length > 0 || sourceResolved.hostCount > 0) ? sourceResolved : null,
           destResolved: destResolved && (destResolved.subnets.length > 0 || destResolved.hostCount > 0) ? destResolved : null,
+          gatewayVerdict: refs ? buildGatewayVerdict(r.gateway, refs.groups, refs.gateways) : null,
+          replyToVerdict: refs ? buildGatewayVerdict(r.replyTo, refs.groups, refs.gateways) : null,
         };
       })
     );
@@ -1464,8 +1700,11 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
 
     // --- Window (same pattern as routes/flows.ts resolveWindow) -------------
     const parseTimeParam = (v: unknown): number | null => {
+      if (typeof v === 'number' && Number.isFinite(v)) return Math.floor(v); // epoch ms, coerced by the validator
       if (typeof v !== 'string' || !v.trim()) return null;
-      const t = Date.parse(v);
+      const s = v.trim();
+      if (/^\d+$/.test(s)) return Number(s); // epoch ms sent as a plain numeric string
+      const t = Date.parse(s);
       return Number.isFinite(t) ? t : null;
     };
     const now = Date.now();
@@ -1474,6 +1713,36 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
     if (fromMs >= toMs) fromMs = toMs - 3600_000;
     const MAX_RANGE_MS = 400 * 86_400_000;
     if (toMs - fromMs > MAX_RANGE_MS) fromMs = toMs - MAX_RANGE_MS;
+
+    // Paged mode — page/pageSize/all present → envelope fields in the response
+    // (+ total). Legacy calls keep the old shape + limit cap untouched.
+    const paged = hasPaginationParams(q);
+    let pg: ParsedPagination | null = null;
+    if (paged) {
+      const parsed = parsePagination(q, { defaultPageSize: 50, maxPageSize: 200 });
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      pg = parsed;
+    }
+
+    // Sort — only tsMs is supported (the queryable time axis); default newest-first.
+    let orderDir: 'asc' | 'desc' = 'desc';
+    if (q.sort !== undefined) {
+      if (q.sort !== 'tsMs') {
+        res.status(400).json({ error: `"sort" must be "tsMs"` });
+        return;
+      }
+      if (q.dir === 'asc' || q.dir === 'desc') orderDir = q.dir;
+      else if (q.dir !== undefined) {
+        res.status(400).json({ error: `"dir" must be "asc" or "desc"` });
+        return;
+      }
+    }
+
+    // Envelope fields for the empty-scope early returns below (total is 0 there by definition).
+    const pagedEmpty = pg ? { total: 0, ...envelopePage(pg, 0) } : {};
 
     // --- Filters -------------------------------------------------------------
     let actionClause;
@@ -1499,11 +1768,11 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
     // Device-level access control — scoped callers only see rows of their devices.
     const allowed = await allowedDeviceIds(_req);
     if (allowed !== null && allowed.size === 0) {
-      res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 } });
+      res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 }, ...pagedEmpty });
       return;
     }
     if (q.deviceId && allowed !== null && !allowed.has(q.deviceId)) {
-      res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 } });
+      res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 }, ...pagedEmpty });
       return;
     }
 
@@ -1511,7 +1780,7 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
     if (q.deviceId && q.siteId) {
       const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, q.deviceId) });
       if (!device || device.siteId !== q.siteId) {
-        res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 } });
+        res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 }, ...pagedEmpty });
         return;
       }
       deviceClause = eq(schema.firewallEvents.deviceId, q.deviceId);
@@ -1521,7 +1790,7 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
       let siteDeviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, q.siteId) })).map((d) => d.id);
       if (allowed !== null) siteDeviceIds = siteDeviceIds.filter((id) => allowed.has(id));
       if (siteDeviceIds.length === 0) {
-        res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 } });
+        res.status(200).json({ fromMs, toMs, rows: [], summary: { blocked: 0, passed: 0, other: 0 }, ...pagedEmpty });
         return;
       }
       deviceClause = inArray(schema.firewallEvents.deviceId, siteDeviceIds);
@@ -1530,7 +1799,10 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
     }
 
     const limitParam = Number(q.limit);
-    const limit = Math.max(1, Math.min(2000, Number.isFinite(limitParam) ? Math.floor(limitParam) : 500));
+    const legacyLimit = Math.max(1, Math.min(2000, Number.isFinite(limitParam) ? Math.floor(limitParam) : 500));
+    // Paged: LIMIT/OFFSET from the parsed params (null = all-mode, unbounded).
+    // Legacy: the old limit cap. Both feed the same findMany below.
+    const lo = pg ? limitOffset(pg) : null;
 
     // tsMs is the queryable axis; rows with an unparseable timestamp (tsMs NULL)
     // are excluded from windowed queries rather than mis-ordered.
@@ -1541,14 +1813,21 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
 
     const where = and(...baseClauses);
     // Rows + per-action counts over the SAME window/filters (SQL-side, cheap).
-    const [rows, summaryAgg] = await Promise.all([
-      db.query.firewallEvents.findMany({ where, orderBy: [desc(schema.firewallEvents.tsMs)], limit }),
-      db.select({
+    // The total count only runs in paged mode — legacy callers don't need it.
+    const [rows, summaryAgg, countRow] = await Promise.all([
+      dbTelemetry.query.firewallEvents.findMany({
+        where,
+        orderBy: orderDir === 'asc' ? [asc(schema.firewallEvents.tsMs)] : [desc(schema.firewallEvents.tsMs)],
+        ...(pg ? (lo ? { limit: lo.limit, offset: lo.offset } : {}) : { limit: legacyLimit }),
+      }),
+      dbTelemetry.select({
         blocked: sql<number>`count(*) filter (where ${schema.firewallEvents.action} = 'block')`,
         passed: sql<number>`count(*) filter (where ${schema.firewallEvents.action} = 'pass')`,
         other: sql<number>`count(*) filter (where ${schema.firewallEvents.action} in ('rdr','nat','binat'))`,
       }).from(schema.firewallEvents).where(where),
+      paged ? dbTelemetry.select({ n: sql<number>`count(*)::int` }).from(schema.firewallEvents).where(where) : null,
     ]);
+    const total = countRow ? Number(countRow[0]?.n ?? 0) : null;
 
     // Device + plugin display names for the rows.
     const deviceViews = await loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId))));
@@ -1568,6 +1847,7 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
         passed: Number(summaryAgg[0]?.passed ?? 0),
         other: Number(summaryAgg[0]?.other ?? 0),
       },
+      ...(pg && total !== null ? { total, ...envelopePage(pg, total) } : {}),
     });
   } catch (err) {
     const e = err as { status?: number; message?: string };
@@ -1584,6 +1864,125 @@ router.get('/firewall-events', requireAuth, requirePermission('firewall:read'), 
 // snapshots lack the key entirely. collectedAt is an ISO string, so lexicographic max = newest.
 router.get('/firewall-sessions', requireAuth, requirePermission('firewall:read'), async (_req, res: Response) => {
   try {
+    const q = _req.query as Record<string, string | undefined>;
+
+    // Paged mode — LIVE session rows replicated from every firewall device via
+    // POST /plugin/firewall-sessions (replace-on-push per device). Same contract
+    // as /firewall-events: page/pageSize/all present → paged envelope; legacy
+    // calls without pagination params keep the telemetry-summary shape below.
+    if (hasPaginationParams(q)) {
+      const parsed = parsePagination(q, { defaultPageSize: 50, maxPageSize: 200 });
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      const pg = parsed;
+      const pagedEmpty = { rows: [], total: 0, ...envelopePage(pg, 0) };
+
+      // Sort — only the queryable axes are supported; default newest snapshot first.
+      let orderDir: 'asc' | 'desc' = 'desc';
+      if (q.sort !== undefined) {
+        if (!['collectedAtMs', 'srcIp', 'dstIp', 'state'].includes(q.sort)) {
+          res.status(400).json({ error: `"sort" must be one of: collectedAtMs, srcIp, dstIp, state` });
+          return;
+        }
+        if (q.dir === 'asc' || q.dir === 'desc') orderDir = q.dir;
+        else if (q.dir !== undefined) {
+          res.status(400).json({ error: `"dir" must be "asc" or "desc"` });
+          return;
+        }
+      }
+
+      // Device-level access control — scoped callers only see rows of their devices.
+      const allowed = await allowedDeviceIds(_req);
+      if (allowed !== null && allowed.size === 0) {
+        res.status(200).json(pagedEmpty);
+        return;
+      }
+      if (q.deviceId && allowed !== null && !allowed.has(q.deviceId)) {
+        res.status(200).json(pagedEmpty);
+        return;
+      }
+
+      let deviceClause;
+      if (q.deviceId && q.siteId) {
+        const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, q.deviceId) });
+        if (!device || device.siteId !== q.siteId) {
+          res.status(200).json(pagedEmpty);
+          return;
+        }
+        deviceClause = eq(schema.firewallSessions.deviceId, q.deviceId);
+      } else if (q.deviceId) {
+        deviceClause = eq(schema.firewallSessions.deviceId, q.deviceId);
+      } else if (q.siteId) {
+        let siteDeviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, q.siteId) })).map((d) => d.id);
+        if (allowed !== null) siteDeviceIds = siteDeviceIds.filter((id) => allowed.has(id));
+        if (siteDeviceIds.length === 0) {
+          res.status(200).json(pagedEmpty);
+          return;
+        }
+        deviceClause = inArray(schema.firewallSessions.deviceId, siteDeviceIds);
+      } else if (allowed !== null) {
+        deviceClause = inArray(schema.firewallSessions.deviceId, [...allowed]);
+      }
+
+      const search = typeof q.search === 'string' ? q.search.trim() : '';
+      let searchClause;
+      if (search) {
+        // LIKE on the text fields — good enough at this volume.
+        const pat = `%${search.replace(/[%_]/g, '')}%`;
+        searchClause = or(
+          like(schema.firewallSessions.srcIp, pat),
+          like(schema.firewallSessions.dstIp, pat),
+          like(schema.firewallSessions.state, pat),
+          like(schema.firewallSessions.proto, pat),
+          like(schema.firewallSessions.iface, pat),
+        );
+      }
+
+      // Single-column sort — literal arrays per branch so the element type stays
+      // the concrete SQL<...> drizzle's orderBy wants (a union-typed variable
+      // widens to SQLWrapper and is rejected). Mirrors /firewall-events.
+      const col = q.sort ?? 'collectedAtMs';
+      const dirFn = orderDir === 'asc' ? asc : desc;
+      const orderByClause =
+        col === 'srcIp' ? [dirFn(schema.firewallSessions.srcIp)]
+        : col === 'dstIp' ? [dirFn(schema.firewallSessions.dstIp)]
+        : col === 'state' ? [dirFn(schema.firewallSessions.state)]
+        : [dirFn(schema.firewallSessions.collectedAtMs)];
+      const baseClauses = [];
+      if (deviceClause) baseClauses.push(deviceClause);
+      if (searchClause) baseClauses.push(searchClause);
+
+      // Paged: LIMIT/OFFSET from the parsed params (null = all-mode, unbounded).
+      const lo = limitOffset(pg);
+      const where = baseClauses.length > 0 ? and(...baseClauses) : undefined;
+      const [rows, countRow] = await Promise.all([
+        dbTelemetry.query.firewallSessions.findMany({
+          where,
+          orderBy: orderByClause,
+          ...(lo ? { limit: lo.limit, offset: lo.offset } : {}),
+        }),
+        dbTelemetry.select({ n: sql<number>`count(*)::int` }).from(schema.firewallSessions).where(where),
+      ]);
+      const total = Number(countRow[0]?.n ?? 0);
+
+      // Device + plugin display names for the rows.
+      const deviceViews = await loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId))));
+      const pluginNames = await loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId))));
+      res.status(200).json({
+        rows: rows.map((r) => ({
+          ...r,
+          deviceName: deviceViews.get(r.deviceId)?.name ?? null,
+          siteName: deviceViews.get(r.deviceId)?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? r.pluginId,
+        })),
+        total,
+        ...envelopePage(pg, total),
+      });
+      return;
+    }
+
     const allowed = await allowedDeviceIds(_req);
     if (allowed !== null && allowed.size === 0) {
       res.status(200).json({ devices: [] });
@@ -1595,7 +1994,7 @@ router.get('/firewall-sessions', requireAuth, requirePermission('firewall:read')
     // containing raw control bytes (e.g. NUL) which make Postgres reject the `::jsonb`
     // cast for the ENTIRE table, and there is no index on metrics anyway — so a plain
     // text match on the flat dotted key is both safer and just as fast at this size.
-    const { rows: latest } = await pool.query<{ deviceId: string; collectedAt: string; metrics: string }>(
+    const { rows: latest } = await poolTelemetry.query<{ deviceId: string; collectedAt: string; metrics: string }>(
       `SELECT t."deviceId", t."collectedAt", t."metrics"
          FROM telemetry t
         WHERE t.id IN (
@@ -1740,7 +2139,7 @@ router.get('/host-states', requireAuth, requirePermission('hosts:read'), async (
     const snapshotParams: (string | number)[] = deviceFilter ?? [];
 
     // Latest snapshot per (device, endpoint IP) — the "open now" view.
-    const { rows: latest } = await pool.query<{ deviceId: string; hostIp: string; openStates: number; walkedAtMs: number | bigint }>(
+    const { rows: latest } = await poolTelemetry.query<{ deviceId: string; hostIp: string; openStates: number; walkedAtMs: number | bigint }>(
       `SELECT DISTINCT ON ("deviceId", "hostIp") "deviceId", "hostIp", "openStates", "walkedAtMs"
          FROM host_states
         WHERE 1 = 1 ${idClause}
@@ -1753,7 +2152,7 @@ router.get('/host-states', requireAuth, requirePermission('hosts:read'), async (
     const churnParams: (string | number)[] = [Date.now() - windowHours * 60 * 60 * 1000];
     if (deviceFilter !== null) churnParams.push(...deviceFilter);
     const churnIdClause = deviceFilter !== null ? `AND "deviceId" IN (${deviceFilter.map((_, i) => `$${i + 2}`).join(', ')})` : '';
-    const { rows: churn } = await pool.query<{ deviceId: string; hostIp: string; created: number | null; destroyed: number | null }>(
+    const { rows: churn } = await poolTelemetry.query<{ deviceId: string; hostIp: string; created: number | null; destroyed: number | null }>(
       `SELECT "deviceId", "hostIp", SUM("createdSinceLastWalk") AS created, SUM("destroyedSinceLastWalk") AS destroyed
          FROM host_states
         WHERE "walkedAtMs" > $1 ${churnIdClause}
@@ -2233,7 +2632,7 @@ router.get('/device-time', requireAuth, requirePermission('time:read'), async (_
     // plugin fills the system-clock columns, the generic-ntp plugin fills the
     // NTP-served columns. We merge per device — newest system-clock reading +
     // newest NTP-served reading — so both kinds of data survive on one page row.
-    const { rows: allRows } = await pool.query(
+    const { rows: allRows } = await poolTelemetry.query(
       `SELECT "deviceId", "pluginId", "localIso", "timezone", "utcOffsetMinutes", "epochMs",
               "ntpTimeUtc", "ntpEpochMs", "ntpStratum", "ntpReferenceId", "collectedAt"
          FROM device_times

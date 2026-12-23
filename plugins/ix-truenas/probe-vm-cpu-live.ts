@@ -4,11 +4,12 @@
  * custom TrueNAS SCALE socket detection. NEVER mutates anything.
  *
  * Usage (from this folder):
- *   TRUENAS_HOST=10.25.0.10 SSH_PRIVATE_KEY='...' npx tsx probe-vm-cpu-live.ts
+ *   TRUENAS_HOST=203.0.113.10 SSH_PRIVATE_KEY='...' npx tsx probe-vm-cpu-live.ts
  */
-import { createSshPool, dynamicSshHostVerifier } from '@unm/plugin-sdk';
+import { dynamicSshHostVerifier } from '@unm/plugin-sdk';
+import { createSshPool } from '@unm/plugin-sdk/ssh';
 
-const host = process.env['TRUENAS_HOST'] ?? '10.25.0.10';
+const host = process.env['TRUENAS_HOST'] ?? '10.99.0.10';
 const port = Number(process.env['SSH_PORT'] ?? 22);
 const key = process.env['SSH_PRIVATE_KEY'];
 if (!key) { console.error('Set SSH_PRIVATE_KEY (PEM, single-line \\n ok).'); process.exit(1); }

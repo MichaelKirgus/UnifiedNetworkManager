@@ -1,12 +1,16 @@
 # Build context is the repository root (see docker-compose.yml) so that the
 # shared openapi/ spec directory AND the @unm/plugin-sdk package can be copied
 # alongside the api/ source.
-FROM node:20-alpine
+FROM node:24-alpine
 
 # Build tag baked in at image build time (CI sets UNM_BUILD_TAG to the branch or
 # release tag; empty = local/dev build). Served by GET /v1/info → webapp UI.
 ARG UNM_BUILD_TAG=
 ENV UNM_BUILD_TAG=${UNM_BUILD_TAG}
+
+# openssl — used at runtime by src/ca/pkcs12.ts to build PKCS#12 install
+# bundles for WiFi (EAP-TLS) client certs (Windows/Android/iOS/macOS import).
+RUN apk add --no-cache openssl
 
 WORKDIR /app
 

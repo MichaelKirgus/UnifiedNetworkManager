@@ -1,9 +1,9 @@
-import { lt } from 'drizzle-orm';
-import { db } from '../db';
-import * as schema from '../db/schema';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
+import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { poolTelemetry } from '../db';
+import { BusyGuard, batchedDelete, retentionSweepBatchRows } from './retentionSweep';
 
 /**
  * Retention for raw telemetry snapshots (see workers/telemetry.ts).
@@ -24,18 +24,29 @@ import { getEffectiveSettingValue } from '../systemSettings';
  */
 
 const SWEEP_INTERVAL_MS = 3_600_000; // hourly — same cadence as log retention
+const sweepGuard = new BusyGuard();
 
 async function sweepExpiredTelemetry(): Promise<void> {
-  const retentionDays = Number(await getEffectiveSettingValue('telemetryRetentionDays')) || 7;
-  const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
-  await db.delete(schema.telemetry).where(lt(schema.telemetry.collectedAt, cutoff));
+  if (!sweepGuard.tryStart()) return; // previous sweep still running — skip this tick
+  try {
+    const retentionDays = Number(await getEffectiveSettingValue('telemetryRetentionDays')) || 7;
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const batchRows = await retentionSweepBatchRows();
+    const deleted = await batchedDelete('telemetry', '"collectedAt" < $1', [cutoff], batchRows, poolTelemetry);
+    if (deleted > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[telemetry-retention] swept ${deleted} snapshot(s)`);
+    }
+  } finally {
+    sweepGuard.end();
+  }
 }
 
 /**
  * Starts the telemetry retention sweep. Must be called only after the API has
  * bound its port (same rule as every other worker — see index.ts app.listen).
  */
-export function startTelemetryRetentionWorker(): NodeJS.Timeout {
+export function startTelemetryRetentionWorker(): () => void {
   initWorker('telemetryRetention', LEADER_KEYS.telemetryRetention);
   // eslint-disable-next-line no-console
   console.log('[telemetry-retention] worker started (retention read live from Settings)');
@@ -47,10 +58,17 @@ export function startTelemetryRetentionWorker(): NodeJS.Timeout {
     console.error('[telemetry-retention] initial sweep failed:', err);
   });
 
-  return setInterval(() => {
+  const timer = setInterval(() => {
     void trackBeat('telemetryRetention', sweepExpiredTelemetry).catch((err) => {
       // eslint-disable-next-line no-console
       console.error('[telemetry-retention] sweep failed:', err);
     });
   }, SWEEP_INTERVAL_MS);
+
+  registerWorkerTrigger('telemetryRetention', () => trackBeat('telemetryRetention', sweepExpiredTelemetry), SWEEP_INTERVAL_MS);
+
+  return () => {
+    unregisterWorkerTrigger('telemetryRetention');
+    clearInterval(timer);
+  };
 }

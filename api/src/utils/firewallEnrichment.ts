@@ -32,7 +32,7 @@ export interface ResolvedFirewallHost {
 export interface FirewallAddressResolution {
   /** Known subnets the address covers ("192.168.1.0/24"), IPv4 first. */
   subnets: string[];
-  /** Interfaces on which those subnets are configured (e.g. "OPNSENSE01: lan"). */
+  /** Interfaces on which those subnets are configured (e.g. "router-a: lan"). */
   interfaces: string[];
   /** Number of discovered hosts inside the address (may exceed hosts.length). */
   hostCount: number;
@@ -67,6 +67,8 @@ export interface FirewallInventoryIndex {
   ifaceHosts: Map<string, Set<string>>;
   /** deviceId → the appliance's own host mac keys (hosts rows with source 'self'). */
   selfHosts: Map<string, Set<string>>;
+  /** hostname (lowercase) → set of MACs seen under that hostname (exact + case-insensitive token match). */
+  hostnameToMac: Map<string, Set<string>>;
 }
 
 /** Cap on matched hosts per address — a /16 LAN must not bloat the payload. */
@@ -218,6 +220,7 @@ export function buildFirewallInventoryIndex(
   const hosts = new Map<string, HostEntry>();
   const ifaceHosts = new Map<string, Set<string>>();
   const selfHosts = new Map<string, Set<string>>();
+  const hostnameToMac = new Map<string, Set<string>>();
   for (const r of hostRows) {
     const key = r.mac.toLowerCase();
     let h = hosts.get(key);
@@ -227,6 +230,17 @@ export function buildFirewallInventoryIndex(
     }
     if (r.ip !== '') h.ips.add(r.ip);
     if (!h.hostname && r.hostname) h.hostname = r.hostname;
+    if (r.hostname) {
+      // Hostname/FQDN alias members (OPNsense aliases often list bare hostnames)
+      // — exact + case-insensitive lookup keyed by lowercased hostname.
+      const hkey = r.hostname.toLowerCase();
+      let hset = hostnameToMac.get(hkey);
+      if (!hset) {
+        hset = new Set();
+        hostnameToMac.set(hkey, hset);
+      }
+      hset.add(key);
+    }
     if (!h.manufacturer && r.manufacturer) h.manufacturer = r.manufacturer;
     h.deviceIds.add(r.deviceId);
     // Per-interface host view — an interface-name token also matches the hosts
@@ -261,7 +275,7 @@ export function buildFirewallInventoryIndex(
     }
   }
 
-  return { subnets, ipToMac, ipParsed, hosts, ifaceSubnets, ifaceHosts, selfHosts };
+  return { subnets, ipToMac, ipParsed, hosts, ifaceSubnets, ifaceHosts, selfHosts, hostnameToMac };
 }
 
 // --- Resolution -----------------------------------------------------------------
@@ -293,6 +307,7 @@ export function enrichFirewallAddress(
   const unresolved: string[] = [];
   const ifaceTokens: string[] = []; // interface names that exist on the rule's device
   let selfRequested = false; // "(self)" — the appliance itself
+  const hostnameMacs = new Set<string>(); // MACs matched via hostname/FQDN tokens
 
   for (const token of splitTokens(value)) {
     if (token.includes('/')) {
@@ -341,6 +356,14 @@ export function enrichFirewallAddress(
           continue;
         }
       }
+      // Hostname/FQDN alias member (OPNsense aliases often list bare hostnames) —
+      // exact + case-insensitive match against the hosts inventory. Runs AFTER
+      // the interface-name check so a device's own interface name keeps priority.
+      const hn = index.hostnameToMac.get(lower);
+      if (hn) {
+        for (const m of hn) hostnameMacs.add(m);
+        continue; // token resolved — no longer unresolved
+      }
       unresolved.push(token); // alias name / interface group — not expandable here
     }
   }
@@ -364,6 +387,8 @@ export function enrichFirewallAddress(
     const sh = index.selfHosts.get(deviceId);
     if (sh) for (const m of sh) matchedMacs.add(m);
   }
+  // Hostname/FQDN tokens → every MAC seen under that hostname.
+  for (const m of hostnameMacs) matchedMacs.add(m);
   const cidrTokens = parseCidrTokens(value); // real subnets only — fe80::/10 & co. excluded
   if (cidrTokens.length > 0) {
     for (const [ip, macs] of index.ipToMac) {
@@ -469,4 +494,194 @@ export function getCachedFirewallIndex(
 
   inFlight.set(key, p);
   return p;
+}
+
+// --- Gateway / reply-to verdicts ------------------------------------------------
+//
+// A rule's `gateway`/`replyTo` field names either a gateway GROUP (failover
+// tiers) or a plain gateway. Whether that reference can actually route right
+// now is answerable from the stored inventory alone: the appliance pre-joins
+// per-member live health into the group's tier structure at collection time
+// (OPNsense GroupSettingsController::searchAction), and the gateways table
+// carries the per-gateway status join. This module resolves the reference at
+// READ time — no appliance round-trip, no new storage.
+
+/** Verdict states for a gateway/reply-to reference. */
+export type GatewayVerdictState = 'ok' | 'degraded' | 'unavailable' | 'empty' | 'unresolved';
+
+/** One member (group tier entry or plain gateway) in a verdict. */
+export interface GatewayVerdictMember {
+  name: string;
+  /** 0-based tier position (plain gateways are tier 0). */
+  tier: number;
+  /** Raw appliance status ('online'/'down'/'loss'/...; '' = unknown). */
+  status: string;
+  loss: number | null;
+  delay: number | null;
+  /** Appliance's human-readable verdict ('Online'/'Offline'/...). */
+  statusTranslated: string;
+  /** Appliance health label ('success'/'warning'/'danger'/'default'; '' = n/a). */
+  label: string;
+}
+
+/** The read-time verdict attached to firewall-rule rows. */
+export interface GatewayVerdict {
+  state: GatewayVerdictState;
+  /** What the reference resolved to: a group or a plain gateway. */
+  kind: 'group' | 'gateway';
+  /** Human-readable summary for tooltips ('1/2 members online; GW_B: ...'). */
+  note: string;
+  /** Member breakdown, capped at MAX_VERDICT_MEMBERS (overflow → note suffix). */
+  members: GatewayVerdictMember[];
+}
+
+/** A gateway group as consumed by the verdict join — `tiers` parsed from storage. */
+export interface GatewayGroupRefRow {
+  name: string;
+  /** tiers[tierIdx][] = member objects with live health (plugin-normalized shape). */
+  tiers: unknown[][];
+}
+
+/** A gateway as consumed by the verdict join — `extra` parsed from storage. */
+export interface GatewayRefRow {
+  name: string;
+  /** Administratively disabled on the device — can never carry traffic. */
+  disabled?: boolean;
+  extra: { status?: string; loss?: number | null; delay?: number | null; statusTranslated?: string };
+}
+
+/** Per-device lookup for the verdict join. */
+export interface GatewayRefIndex {
+  groups: GatewayGroupRefRow[];
+  gateways: GatewayRefRow[];
+}
+
+/** Cap on members per verdict — a group must not bloat the payload. */
+const MAX_VERDICT_MEMBERS = 32;
+
+/**
+ * True when a member/gateway status counts as online — mirrors the plugin's
+ * route-enrichment normalization: the appliance's human-readable verdict
+ * (statusTranslated) wins, raw status is the fallback, and 'online' is the
+ * only online marker ('Offline'/'Disabled or inactive'/'' are not).
+ */
+function memberOnline(statusTranslated: string, status: string): boolean {
+  return (statusTranslated || status).toLowerCase().includes('online');
+}
+
+/** Normalizes one stored tier member; null when nameless (nothing to display). */
+function normalizeVerdictMember(raw: unknown, fallbackTier: number): GatewayVerdictMember | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const name = typeof r['name'] === 'string' ? (r['name'] as string).trim() : '';
+  if (!name) return null;
+  const tier = typeof r['tier'] === 'number' && Number.isInteger(r['tier']) ? (r['tier'] as number) : fallbackTier;
+  return {
+    name,
+    tier,
+    status: typeof r['status'] === 'string' ? (r['status'] as string) : '',
+    loss: typeof r['loss'] === 'number' && Number.isFinite(r['loss']) ? (r['loss'] as number) : null,
+    delay: typeof r['delay'] === 'number' && Number.isFinite(r['delay']) ? (r['delay'] as number) : null,
+    statusTranslated: typeof r['statusTranslated'] === 'string' ? (r['statusTranslated'] as string) : '',
+    label: typeof r['label'] === 'string' ? (r['label'] as string) : '',
+  };
+}
+
+/** Flattens a group's tiers (array-of-arrays) into normalized members, tier order preserved. */
+function flattenGroupTiers(tiers: unknown[][]): GatewayVerdictMember[] {
+  const out: GatewayVerdictMember[] = [];
+  for (let tierIdx = 0; tierIdx < tiers.length; tierIdx++) {
+    const tierMembers = tiers[tierIdx];
+    if (!Array.isArray(tierMembers)) continue;
+    for (const raw of tierMembers) {
+      const m = normalizeVerdictMember(raw, tierIdx);
+      if (m) out.push(m);
+    }
+  }
+  return out;
+}
+
+/** Note for a group verdict — counts + the first unhealthy member by name. */
+function groupNote(state: GatewayVerdictState, members: GatewayVerdictMember[], onlineCount: number): string {
+  if (state === 'empty') return 'No members configured';
+  const shown = members.slice(0, MAX_VERDICT_MEMBERS);
+  const omitted = members.length - shown.length;
+  let note = `${onlineCount}/${members.length} members online`;
+  if (state === 'degraded' || state === 'unavailable') {
+    // Name the first unhealthy member — that's the one the operator needs to look at.
+    const unhealthy = shown.find((m) => !memberOnline(m.statusTranslated, m.status));
+    if (unhealthy) note += `; ${unhealthy.name}: ${unhealthy.statusTranslated || unhealthy.status || 'not online'}`;
+  }
+  if (omitted > 0) note += ` (+${omitted} more)`;
+  return note;
+}
+
+/**
+ * Resolves one rule gateway/reply-to reference against the device's stored
+ * group + gateway inventory. Returns null when the field is empty OR the
+ * device reports no gateway data at all (never fabricate a ghost 'unresolved').
+ */
+export function buildGatewayVerdict(
+  ref: string,
+  groups: GatewayGroupRefRow[],
+  gws: GatewayRefRow[]
+): GatewayVerdict | null {
+  const value = (ref ?? '').trim();
+  if (!value) return null; // unset — no verdict to build
+
+  // No group/gateway data on this device at all → null, NOT 'unresolved':
+  // we don't know whether the reference is valid.
+  if (groups.length === 0 && gws.length === 0) return null;
+
+  const group = groups.find((g) => g.name === value);
+  if (group) {
+    const members = flattenGroupTiers(Array.isArray(group.tiers) ? group.tiers : []);
+    const onlineCount = members.filter((m) => memberOnline(m.statusTranslated, m.status)).length;
+    let state: GatewayVerdictState;
+    if (members.length === 0) state = 'empty';
+    else if (onlineCount === 0) state = 'unavailable';
+    else if (onlineCount === members.length) state = 'ok';
+    else state = 'degraded';
+    return { state, kind: 'group', note: groupNote(state, members, onlineCount), members: members.slice(0, MAX_VERDICT_MEMBERS) };
+  }
+
+  const gw = gws.find((g) => g.name === value);
+  if (gw) {
+    // Administratively disabled gateways cannot carry policy-routed traffic,
+    // regardless of what the monitor probe reports — mirrors the appliance's
+    // own 'Disabled or inactive' treatment of group members.
+    if (gw.disabled) {
+      return {
+        state: 'unavailable',
+        kind: 'gateway',
+        note: `Gateway "${gw.name}" is administratively disabled`,
+        members: [],
+      };
+    }
+    const extra = gw.extra ?? {};
+    const m: GatewayVerdictMember = {
+      name: gw.name,
+      tier: 0,
+      status: typeof extra.status === 'string' ? extra.status : '',
+      loss: typeof extra.loss === 'number' && Number.isFinite(extra.loss) ? extra.loss : null,
+      delay: typeof extra.delay === 'number' && Number.isFinite(extra.delay) ? extra.delay : null,
+      statusTranslated: typeof extra.statusTranslated === 'string' ? extra.statusTranslated : '',
+      label: '',
+    };
+    return {
+      state: memberOnline(m.statusTranslated, m.status) ? 'ok' : 'unavailable',
+      kind: 'gateway',
+      note: m.statusTranslated || m.status || 'no live status',
+      members: [m],
+    };
+  }
+
+  // Data exists but the reference matches neither a group nor a gateway —
+  // a dangling rule reference (renamed/deleted on the appliance).
+  return {
+    state: 'unresolved',
+    kind: 'gateway',
+    note: `No gateway group or gateway named "${value}" on this device`,
+    members: [],
+  };
 }

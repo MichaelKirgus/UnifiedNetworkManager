@@ -53,13 +53,15 @@ import { DEVICE_MODELS, RELEASES } from './deviceModels';
 import { createClient, get as opnsenseGet, OpnsenseCredentials, OpnsensePorts, resolveBase } from './client/http';
 import * as firmware from './client/firmware';
 import { resolveEdition } from './client/editions';
-import { detectDnsBackend, searchHostRecords, parseHostRecordRows, DnsBackend } from './client/dns';
+import { detectDnsBackend, fetchUnboundQueries, searchHostRecords, parseHostRecordRows, DnsBackend } from './client/dns';
+import { parseSystemDiskRows } from './client/system';
 import { detectDhcpBackend, DhcpBackend, searchKeaLeases, searchDnsmasqLeases } from './client/dhcp';
 import { getInterfacesInfo, vlans } from './client/interfaces';
 import { searchGateways } from './client/routes';
 import { collectTunnels, attachTunnelRates, enrichTunnelsWithLiveState, TunnelRow } from './tunnels';
-import { collectRoutes, deriveConnectedAndDefaultRoutes, enrichRoutesWithGatewayStatus, RouteRow } from './routes';
+import { collectRoutes, deriveConnectedAndDefaultRoutes, enrichRoutesWithGatewayStatus, RouteRow, collectGateways } from './routes';
 import { collectFirewallRules, fetchFilterRuleStats } from './firewall';
+import { collectGatewayGroups } from './gatewayGroups';
 import {
   fetchFirewallEvents,
   fetchStateSummary,
@@ -67,11 +69,12 @@ import {
   fetchPfStats,
   FirewallEventRow,
 } from './client/firewallEvents';
-import { fetchStateIdentities, countOpenStates, diffStates, buildHostStateRows } from './client/hostStates';
+import { walkAllStates, countOpenStates, diffStates, buildHostStateRows, fetchPfStateCount, shouldSkipStateWalk, DEFAULT_STATE_WALK_MAX_STATES, type LiveSessionRow } from './client/hostStates';
 import { decideUpdateSearch, DEFAULT_UPDATE_CHECK_INTERVAL_SEC, type UpdateSearchEntry } from './updateSearch';
 import { collectServices } from './services';
 import { collectZfsViaSsh } from './zfsSsh';
 import { collectSecurityChecks, DEFAULT_WATCHED_FILES, type SecuritySettings } from './security';
+import { registerOpnsenseDiagnosticsRoutes } from './diagnostics/routes';
 import { getAction, listModules } from './actions/registry';
 import { ActionContext, ActionResult, StepCredentials, validateInput } from './actions/types';
 import { buildPlan, PlanningError, PlanRequest, listCatalog } from './plan';
@@ -79,6 +82,16 @@ import { PREFLIGHT_RESOLVERS } from './actions/preflight';
 import { InventorySnapshot } from './inventoryTypes';
 import { buildOpnsenseState } from './state';
 import { mirrorOpnsenseConditions, type ZfsPoolCondition, type SecurityFinding } from './notifications';
+import {
+  collectFrrOspfViaSsh,
+  decideFrrCollection,
+  deriveFrrConditions,
+  DEFAULT_FRR_MONITOR_INTERVAL_SEC,
+  type FrrCondition,
+  type FrrOspfEntry,
+  type FrrOspfResult,
+} from './frrOspf';
+import { collectFrrViaRest } from './frrRest';
 
 // Base UUID + shared state store live in ./stateStore so the monitoring path,
 // the security actions AND the firewall-event cursor all bind to the SAME
@@ -120,7 +133,62 @@ const identity = resolvePluginIdentity({
   //   - security-check findings at warning/critical (file-integrity change,
   //     brute-force login burst, unexpected uid-0 account).
   // Gated by the `notifyAlerts` option. Device-state mirroring stays API-side.
-  version: '0.5.0',
+  // 0.7.0 — FRR/OSPF routing-protocol monitoring (option `frrMonitorIntervalSec`,
+  // default 5 min, 0 disables): OPNsense's REST API exposes NO routing-protocol
+  // state, and a dead FRR daemon silently drops every OSPF-learned route while
+  // the box keeps answering ping + REST — forwarded traffic to routed segments
+  // then blackholes via the WAN default route (a real-world incident: transit
+  // mail timed out for hours while ping kept working). The plugin now checks FRR over a bound SSH slot at its own cadence:
+  // vtysh neighbor states (v4 + v6), learned-route counts and router ID. A down
+  // FRR escalates device health to critical with status-badge reasons, mirrors
+  // into the notification center (stable dedupe keys, resolve on recovery) and
+  // surfaces a Routing metric group. No SSH slot bound → skipped silently.
+  // 0.8.0 — OSPF-learned routes on the cross-device Routes page: the FRR/OSPF
+  // check now also captures the actual learned route entries (vtysh "show ip
+  // route ospf" / "show ipv6 route ospf6", head-capped at 400 rows per family)
+  // and merges them into the `routes` metric with protocol 'ospf' — every
+  // OSPF-learned prefix now shows up on the Routes page next to static/
+  // connected routes, carrying distance/metric plus the egress interface in
+  // extra. A FRR that is DOWN yields no rows → stale OSPF routes are wiped at
+  // ingest (they left the kernel RIB too). The learned-route COUNT metrics stay
+  // format-agnostic (awk over the raw table) so alerting never depends on parsing.
+  // 0.9.0 — OPNsense locks ALL FRR state to user/group `frr` (/usr/local/etc/frr and
+  // /var/run/frr are frr:frr 750/640), so a non-root SSH slot previously looked exactly
+  // like "no FRR installed" → silent skip + a misleading routing.frr.reachable=0 metric.
+  // The check now distinguishes the three states: no os-frr package (silent, no metrics),
+  // installed but NOT inspectable by the bound user (new warning condition
+  // frr-permissions:<host> — bind a root slot or add the user to group frr), and fully
+  // inspectable (normal monitoring). Routing metrics are only emitted in the third case.
+  // 0.10.0 — REST-FIRST FRR/OSPF collection: OPNsense's own Diagnostics → Routing
+  // screen proves the data path — /api/quagga/service/status +
+  // /api/quagga/diagnostics/* (ospfoverview, searchOspfneighbor, searchOspfroute,
+  // ospfv3overview, searchOspfv3route) call configd's quagga plugin, which runs
+  // vtysh as root ON THE APPLIANCE. No SSH slot and no frr group membership needed;
+  // the Quagga API area is core code in both Community and Business Edition, and
+  // service/status reflects the optional os-frr package's state (disabled = absent
+  // or intentionally off → silent; stopped = installed but down → CRITICAL;
+  // running → full neighbor/route collection). The vtysh-over-SSH path remains as
+  // an automatic fallback for firmware without the quagga REST area.
+  // 0.11.0 — BGP monitoring joins OSPF on the same REST data path: the quagga
+  // diagnostics API also exposes bgpsummary (per-AFI peer sessions with state +
+  // pfxRcd), bgpneighbors and searchBgproute4/6 learned-route recordsets — all
+  // core code in CE + BE. The FRR check now collects BOTH protocols in one
+  // parallel batch: BGP peers surface as routing.bgp.* metrics + a bgpPeers
+  // table, BGP-learned prefixes merge into the Routes page with protocol 'bgp'
+  // (egress interface in extra.peer), and conditions fire per non-Established
+  // peer (warning) plus "all BGP sessions down" (critical — on a gateway that
+  // usually means the WAN default route is gone). A box running FRR with NEITHER
+  // OSPF nor BGP configured stays silent; the legacy SSH fallback remains OSPF-only.
+  // 0.12.0 — Network diagnostics join the capability surface: POST
+  // /diagnostics/<type> serves ping, port-check, traceroute, dns-check,
+  // route-lookup and packet capture with the appliance as the vantage point —
+  // every run is a typed SDK result the API's diagnostics broker persists.
+  // Capture rides the packet_capture job API end to end (set/start/search/
+  // stop/download/remove; the summary's truncated flag is set on cap or
+  // deadline stops); the sync probes ride the ping / portprobe / traceroute /
+  // dns_diagnostics controllers; route lookup reads the ARP/NDP tables.
+  // Everything is OPNsense REST — no SSH slot required.
+  version: '0.12.0',
   vendors: ['opnsense'],
   // 'planning' advertises the /plan endpoint (multi-device intents) so the API
   // can offer bulk rollout + tunnel provisioning flows in the webapp.
@@ -130,7 +198,17 @@ const identity = resolvePluginIdentity({
   // no ZFS listing) — only used when an `ssh` credential slot is bound.
   // securityChecks: per-appliance security checks over the same ssh slot (file
   // integrity, failed logins, active rate limiting, account hygiene).
-  capabilities: ['monitoring', 'configuration', 'inventory', 'planning', 'deviceState', 'ssh', 'updates', 'quickActions', 'securityChecks'],
+  // diagnostics: POST /diagnostics/<type> — device-originated network tests
+  //              (ping / port-check / traceroute / DNS check / route lookup /
+  //              packet capture); the device is the vantage point, results are
+  //              typed SDK shapes. Everything rides the OPNsense REST API —
+  //              no SSH slot required.
+  capabilities: ['monitoring', 'configuration', 'inventory', 'planning', 'deviceState', 'ssh', 'updates', 'quickActions', 'securityChecks', 'diagnostics'],
+  // Diagnostics descriptor (capability 'diagnostics'): which test types this
+  // plugin serves. Limits are pure defaults — no limits block here; the API
+  // may override them per its own config, and the plugin's runtime
+  // re-enforces the capture caps regardless (see diagnostics/capture.ts).
+  diagnostics: { types: ['ping', 'port-check', 'traceroute', 'dns-check', 'route-lookup', 'capture'] },
 });
 
 /**
@@ -431,13 +509,13 @@ async function collectDhcpConfig(
         const idRaw = sn['id'] ?? sn['subnet_id'];
         return typeof idRaw === 'string' && idRaw.trim() !== '' ? idRaw : typeof idRaw === 'number' ? String(idRaw) : undefined;
       })();
-      // The subnet's own `subnet` field is a CIDR ("10.25.0.0/16") — surface it.
+      // The subnet's own `subnet` field is a CIDR ("198.51.100.0/16") — surface it.
       const cidr = (pickString(sn, ['subnet']) ?? '').match(/^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/)?.[0] ?? null;
       // Display name: the recordset carries a human `description` ("NET_GUEST");
       // fall back to the numeric id so unnamed subnets still render distinctly.
       const name = pickString(sn, ['description', 'name']) ?? refId ?? 'kea-subnet';
       // Pool entries are canonically ONE "start-end" STRING in the recordset
-      // (`pools: "10.25.2.1-10.25.2.255"`); some releases surface an array of
+      // (`pools: "198.51.100.1-198.51.100.254"`); some releases surface an array of
       // strings or objects — normalize all three to a record list before the
       // multi-key reads below.
       const rawPools = sn['pools'];
@@ -479,81 +557,9 @@ async function collectDhcpConfig(
   return [networks, reservations];
 }
 
-/**
- * Parses the ZFS pool status + USB storage responses into Storage-page rows.
- * Both endpoints are version-dependent and only exist on appliances that have
- * the respective hardware — a missing/404 response yields empty arrays (the
- * caller then omits the metric keys entirely). Field names vary across
- * OPNsense releases, so every read is defensive multi-key.
- */
-/** Parses OPNsense's base-10 human size strings ("5.2G", "800M") into bytes —
- * the SAME format + units (K=1000) the appliance's own Disk widget uses in
- * `_convertToBytes`. Accepts a raw number too, for defensive multi-shape reads. */
-function parseBase10Bytes(v: unknown): number | null {
-  if (typeof v === 'number' && Number.isFinite(v)) return Math.round(v);
-  if (typeof v !== 'string') return null;
-  const m = v.trim().match(/^(\d+(?:\.\d+)?)([BKMGTPE]?)$/i);
-  if (!m) return null;
-  const num = parseFloat(m[1]);
-  if (!Number.isFinite(num)) return null;
-  const unit = (m[2] ?? '').toUpperCase();
-  const mult: Record<string, number> = { '': 1, B: 1, K: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18 };
-  return Math.round(num * (mult[unit] ?? 1));
-}
-
-/** Maps OPNsense's mounted-filesystem `type` to a Storage-page filesystem type.
- * OPNsense exposes NO ZFS pool/dataset tree — only the mounted root (`zfs`) and
- * any other mounts, so the zfs root is surfaced as the top-level `zfs-pool`. */
-function opnsenseFsType(raw: string | null): string {
-  switch ((raw ?? '').toLowerCase()) {
-    case 'zfs': return 'zfs-pool';
-    case 'ext2':
-    case 'ext3':
-    case 'ext4': return 'ext4';
-    case 'squashfs': return 'squashfs';
-    default: return 'other'; // ufs and anything else — no dedicated badge
-  }
-}
-
-/**
- * Parses the mounted-filesystem overview (`/api/diagnostics/system/system_disk`)
- * into Storage-page rows. This is the ONLY storage data OPNsense's API exposes
- * (there is no ZFS pool/dataset listing endpoint). A missing/404 response yields
- * empty arrays — the caller then omits the metric keys entirely. Size fields are
- * base-10 human strings ("5.2G"); `blocks` = total capacity, `used`/`available`
- * as consumed by OPNsense's own Disk widget.
- */
-function collectStorage(
-  diskRes: { ok: boolean; data?: unknown } | undefined
-): { filesystems: Record<string, unknown>[]; disks: Record<string, unknown>[] } {
-  const filesystems: Record<string, unknown>[] = [];
-  if (!diskRes?.ok) return { filesystems, disks: [] };
-
-  // system_disk returns `{ devices: [...] }` (not a recordset). Be defensive.
-  const d = diskRes.data as Record<string, unknown> | undefined;
-  const rows = Array.isArray(d?.['devices']) ? (d!['devices'] as unknown[]) : [];
-  for (const raw of rows) {
-    if (!raw || typeof raw !== 'object') continue;
-    const r = raw as Record<string, unknown>;
-    const name = pickString(r, ['device', 'name']);
-    if (!name) continue;
-    // `blocks` = total capacity; `used`/`available` are base-10 human strings.
-    const sizeBytes = parseBase10Bytes(r['blocks']);
-    const usedBytes = parseBase10Bytes(r['used']);
-    const freeBytes = parseBase10Bytes(r['available']);
-    filesystems.push({
-      name,
-      type: opnsenseFsType(pickString(r, ['type']) ?? null),
-      mountpoint: pickString(r, ['mountpoint', 'mounted-on']) ?? null,
-      sizeBytes: sizeBytes ?? null,
-      usedBytes: usedBytes ?? (sizeBytes !== null && freeBytes !== null ? sizeBytes - freeBytes : null),
-      freeBytes: freeBytes ?? (sizeBytes !== null && usedBytes !== null ? Math.max(0, sizeBytes - usedBytes) : null),
-      status: 'online', // present in the mounted list = active + readable
-    });
-  }
-
-  return { filesystems, disks: [] };
-}
+// Storage parsing (system_disk → Storage-page rows) lives in client/system.ts
+// as the pure, unit-tested parseSystemDiskRows — including the ZFS pool-vs-
+// dataset split (df reports every mounted dataset as its own "zfs" entry).
 
 /**
  * Returns the inventory snapshot for a host, fetching from the appliance only
@@ -626,7 +632,7 @@ async function collectInventory(
   // Raw interfaces_info entries — kept for the PPPoE tunnel detector (which
   // needs the interface TYPE fields that parseNetworkRows discards).
   let ifEntries: Record<string, unknown>[] = [];
-  const snap: InventorySnapshot = { collectedAt: Date.now(), arp: [], ndp: [], networks: [], dhcpLeases: [], dhcpNetworks: null, dhcpReservations: null, tunnels: [], routes: [], firewallRules: null, services: null, gateways: [], filesystems: [], disks: [], certificates: [], dnsEntries: null };
+  const snap: InventorySnapshot = { collectedAt: Date.now(), arp: [], ndp: [], networks: [], dhcpLeases: [], dhcpNetworks: null, dhcpReservations: null, tunnels: [], routes: [], firewallRules: null, gatewayGroups: null, gatewayList: null, services: null, gateways: [], filesystems: [], disks: [], certificates: [], dnsEntries: null };
   if (info?.ok && info.data && typeof info.data === 'object') {
     const d = info.data as Record<string, unknown>;
     if (d['name'] !== undefined) snap.hostname = String(d['name']);
@@ -770,11 +776,31 @@ async function collectInventory(
     snap.gateways = (rows as unknown[]).filter((r): r is Record<string, unknown> => !!r && typeof r === 'object');
   }
 
+  // Gateway groups (routing/groupsettings) + configured gateways with live
+  // status — Inventory metrics; the API joins rule.gateway/replyTo against
+  // them at read time. null on failure: /monitoring then omits the key so
+  // previously stored rows survive a transient outage.
+  try {
+    snap.gatewayGroups = await collectGatewayGroups(client);
+  } catch {
+    // best-effort — a failing group-settings endpoint must not sink the inventory cache
+  }
+  try {
+    // Reuse this cycle's already-fetched search_gateway response for the
+    // gateway metric — collectGateways still makes its own live-status call;
+    // no duplicate search per inventory cycle. undefined on a failed fetch:
+    // the collector then queries the appliance itself (prior behavior).
+    const gwData = gwRes?.ok && gwRes.data ? gwRes.data : undefined;
+    snap.gatewayList = await collectGateways(client, gwData);
+  } catch {
+    // best-effort — a failing gateway-status endpoint must not sink the inventory cache
+  }
+
   // Storage (mounted filesystems) — the only storage data OPNsense's API
   // exposes; empty array when the endpoint is missing/404 or the key lacks access.
-  const storage = collectStorage(diskRes);
-  snap.filesystems = storage.filesystems;
-  snap.disks = storage.disks;
+  // ZFS rows are split into pool vs dataset here (df reports every mounted
+  // dataset as its own "zfs" entry on a ZFS-rooted box).
+  snap.filesystems = parseSystemDiskRows(diskRes);
 
   // Certificates (Certificates page) — probe the management HTTPS cert (only when
   // the UI actually speaks TLS; a plain-http appliance has no cert to read) plus
@@ -814,8 +840,9 @@ async function collectInventory(
   // leave live pool alerts untouched (see notifications.ts anti-flap contract).
   snap.zfsSshCollected = sshZfs !== null;
   if (sshZfs && sshZfs.filesystems.length > 0) {
-    // Keep non-ZFS API rows; SSH rows win on name collisions (the zroot pool).
-    const apiNonZfs = snap.filesystems.filter((f) => f['type'] !== 'zfs-pool');
+    // Keep only NON-ZFS API rows — the SSH tree is authoritative for pools AND
+    // datasets; on name collisions the SSH row wins.
+    const apiNonZfs = snap.filesystems.filter((f) => f['type'] !== 'zfs-pool' && f['type'] !== 'zfs-dataset');
     const fsByName = new Map<string, Record<string, unknown>>();
     for (const row of [...apiNonZfs, ...sshZfs.filesystems]) {
       fsByName.set(String(row['name']), row as Record<string, unknown>);
@@ -905,13 +932,14 @@ function buildMetricDescriptors(interfaces: string[]): MetricDescriptor[] {
       group: 'Inventory',
       intervalMs: INVENTORY_INTERVAL_MS,
     },
+    // Canonical contract (docs/PLUGIN-DEVELOPMENT.md §5): running firmware version
+    // under system.swVersion on every poll — the Devices page column reads this.
     {
-      key: 'version',
-      label: 'Version',
+      key: 'system.swVersion',
+      label: 'Firmware version',
       type: 'string',
       visualization: 'text',
-      group: 'Inventory',
-      intervalMs: INVENTORY_INTERVAL_MS,
+      group: 'System',
     },
     {
       key: 'arp',
@@ -1007,12 +1035,23 @@ function descriptorsFromMetrics(metrics: Record<string, unknown>): MetricDescrip
   if (typeof metrics['memory.total'] === 'number') {
     push({ key: 'memory.total', label: 'Memory Total', unit: 'bytes', format: 'bytes', type: 'number', visualization: 'text', group: 'System', intervalMs: LIVE_INTERVAL_MS });
   }
-  // Firewall state table (Sessions section) — live on every beat.
+  // Firewall state table (Sessions section) — live on every beat. Rendered as a
+  // CAPACITY gauge "current / max": the pf state-table limit is the ceiling, so
+  // showMax makes the bar scale against it and prints both numbers. Without a
+  // known limit the gauge auto-scales like any unbounded one.
   if (typeof metrics['firewall.states.total'] === 'number') {
-    push({ key: 'firewall.states.total', label: 'Active Sessions', type: 'number', visualization: 'plot', group: 'Firewall', summary: true, intervalMs: LIVE_INTERVAL_MS });
-  }
-  if (typeof metrics['firewall.states.limit'] === 'number') {
-    push({ key: 'firewall.states.limit', label: 'State Limit', type: 'number', visualization: 'text', group: 'Firewall', intervalMs: LIVE_INTERVAL_MS });
+    const statesLimit = metrics['firewall.states.limit'];
+    push({
+      key: 'firewall.states.total',
+      label: 'Active Sessions',
+      type: 'number',
+      visualization: 'gauge',
+      group: 'Firewall',
+      summary: true,
+      intervalMs: LIVE_INTERVAL_MS,
+      min: 0,
+      ...(typeof statesLimit === 'number' && statesLimit > 0 ? { max: statesLimit, showMax: true } : {}),
+    });
   }
   if (typeof metrics['firewall.states.oldestAgeSec'] === 'number') {
     push({ key: 'firewall.states.oldestAgeSec', label: 'Oldest Session Age', unit: 's', format: 'duration', type: 'number', visualization: 'plot', group: 'Firewall', intervalMs: LIVE_INTERVAL_MS });
@@ -1031,8 +1070,9 @@ function descriptorsFromMetrics(metrics: Record<string, unknown>): MetricDescrip
   if (metrics['hostname'] !== undefined) {
     push({ key: 'hostname', label: 'Hostname', type: 'string', visualization: 'text', group: 'Inventory', intervalMs: INVENTORY_INTERVAL_MS });
   }
-  if (metrics['version'] !== undefined) {
-    push({ key: 'version', label: 'Version', type: 'string', visualization: 'text', group: 'Inventory', intervalMs: INVENTORY_INTERVAL_MS });
+  // Canonical contract: system.swVersion is emitted on every poll (no interval).
+  if (metrics['system.swVersion'] !== undefined) {
+    push({ key: 'system.swVersion', label: 'Firmware version', type: 'string', visualization: 'text', group: 'System' });
   }
   // Selected model/firmware echoed from the device form (see /monitoring).
   if (metrics['system.model'] !== undefined) {
@@ -1085,6 +1125,14 @@ function descriptorsFromMetrics(metrics: Record<string, unknown>): MetricDescrip
     push({ key: 'routes', label: 'Routes', type: 'string', visualization: 'table', group: 'Inventory', columns: ['destination', 'gateway', 'protocol', 'distance', 'status'], intervalMs: INVENTORY_INTERVAL_MS });
     push({ key: 'firewallRules', label: 'Firewall Rules', type: 'string', visualization: 'table', group: 'Inventory', columns: ['ruleType', 'position', 'protocol', 'sourceIp', 'destIp', 'action', 'enabled'], intervalMs: INVENTORY_INTERVAL_MS });
   }
+  // Gateway groups + gateways (Inventory) — slow refresh; also normalized into
+  // the API's cross-device `gateway_groups` / `gateways` tables.
+  if (Array.isArray(metrics['gatewayGroups']) && (metrics['gatewayGroups'] as unknown[]).length > 0) {
+    push({ key: 'gatewayGroups', label: 'Gateway Groups', type: 'string', visualization: 'table', group: 'Inventory', columns: ['name', 'trigger', 'poolopts'], intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (Array.isArray(metrics['gateways']) && (metrics['gateways'] as unknown[]).length > 0) {
+    push({ key: 'gateways', label: 'Gateways', type: 'string', visualization: 'table', group: 'Inventory', columns: ['name', 'iface', 'gateway', 'ipProtocol'], intervalMs: INVENTORY_INTERVAL_MS });
+  }
   // rc-managed services (Services page) — inventory, slow refresh; also
   // normalized into the API's cross-device `device_services` table.
   if (Array.isArray(metrics['services']) && (metrics['services'] as unknown[]).length > 0) {
@@ -1093,6 +1141,45 @@ function descriptorsFromMetrics(metrics: Record<string, unknown>): MetricDescrip
   // Interface MACs (name + mac per interface).
   if (Array.isArray(metrics['interfaces']) && (metrics['interfaces'] as unknown[]).length > 0) {
     push({ key: 'interfaces', label: 'Interfaces', type: 'string', visualization: 'table', group: 'Inventory', columns: ['name', 'mac'], intervalMs: LIVE_INTERVAL_MS });
+  }
+
+  // FRR/OSPF routing-protocol state (SSH slot, own cadence — cached between runs).
+  if (typeof metrics['routing.frr.reachable'] === 'number') {
+    push({ key: 'routing.frr.reachable', label: 'FRR Reachable', type: 'number', visualization: 'gauge', group: 'Routing', min: 0, max: 1, color: '#22c55e', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (typeof metrics['routing.ospf.routerId'] === 'string') {
+    push({ key: 'routing.ospf.routerId', label: 'OSPF Router ID', type: 'string', visualization: 'text', group: 'Routing' });
+  }
+  if (typeof metrics['routing.ospf.neighborsTotal'] === 'number') {
+    push({ key: 'routing.ospf.neighborsTotal', label: 'OSPF Neighbors', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (typeof metrics['routing.ospf.neighborsFull'] === 'number') {
+    push({ key: 'routing.ospf.neighborsFull', label: 'Neighbors Full', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (typeof metrics['routing.ospf.routesV4'] === 'number') {
+    push({ key: 'routing.ospf.routesV4', label: 'OSPF Routes v4', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (typeof metrics['routing.ospf.routesV6'] === 'number') {
+    push({ key: 'routing.ospf.routesV6', label: 'OSPF Routes v6', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (Array.isArray(metrics['ospfNeighbors']) && (metrics['ospfNeighbors'] as unknown[]).length > 0) {
+    push({ key: 'ospfNeighbors', label: 'OSPF Neighbors', type: 'string', visualization: 'table', group: 'Routing', columns: ['version', 'neighborId', 'interfaceName', 'state', 'status'], intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  // BGP (v0.11.0) — only present on boxes that actually run BGP.
+  if (typeof metrics['routing.bgp.peersTotal'] === 'number') {
+    push({ key: 'routing.bgp.peersTotal', label: 'BGP Peers', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (typeof metrics['routing.bgp.peersEstablished'] === 'number') {
+    push({ key: 'routing.bgp.peersEstablished', label: 'BGP Peers Established', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (typeof metrics['routing.bgp.routesV4'] === 'number') {
+    push({ key: 'routing.bgp.routesV4', label: 'BGP Routes v4', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (typeof metrics['routing.bgp.routesV6'] === 'number') {
+    push({ key: 'routing.bgp.routesV6', label: 'BGP Routes v6', type: 'number', visualization: 'text', group: 'Routing', intervalMs: INVENTORY_INTERVAL_MS });
+  }
+  if (Array.isArray(metrics['bgpPeers']) && (metrics['bgpPeers'] as unknown[]).length > 0) {
+    push({ key: 'bgpPeers', label: 'BGP Peers', type: 'string', visualization: 'table', group: 'Routing', columns: ['neighborId', 'remoteAs', 'state'], intervalMs: INVENTORY_INTERVAL_MS });
   }
 
   // Fallback: any other numeric metric becomes a text card so nothing is lost.
@@ -1134,6 +1221,16 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
       'How often the plugin walks the appliance\'s FULL live state table to track per-host open states + created/destroyed churn (Hosts/Networks "States" columns). Each walk is one big query_states call — a full table scan on the appliance (~30 s / ~115 MB on a 240k-state box), so keep this slow. 0 disables per-host state tracking.',
   },
   {
+    key: 'stateWalkMaxStates',
+    label: 'State-table walk max states',
+    type: 'integer' as const,
+    default: DEFAULT_STATE_WALK_MAX_STATES,
+    min: 10_000,
+    max: 1_000_000,
+    description:
+      'Skip the full state-table walk while live states exceed this count (load control). The walk is paginated with bounded per-page memory, but every page still costs one FULL table scan on the appliance (~13–35 s) — a 280k-state box needs ~6 scans / a few minutes each cycle. Lower it to cut load on busy firewalls; the default (1M) walks any realistic table completely.',
+  },
+  {
     key: 'updateCheckIntervalSec',
     label: 'Update search interval (seconds)',
     type: 'integer' as const,
@@ -1142,6 +1239,16 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
     max: 86400,
     description:
       'How often the plugin triggers a fresh update SEARCH on the appliance (POST /api/core/firmware/status — a synchronous probe against pkg.opnsense.org that takes ~30–90 s). OPNsense only advertises available updates after such a search has run; without it, devices that never checked show no updates at all. The probe runs in the background and never blocks or fails a poll — its result surfaces on the next monitoring beat via the cached status read. 0 disables automatic searches (updates then only appear after an explicit "Check now" or the firmware.check plan action).',
+  },
+  {
+    key: 'frrMonitorIntervalSec',
+    label: 'FRR routing-protocol check interval (seconds)',
+    type: 'integer' as const,
+    default: DEFAULT_FRR_MONITOR_INTERVAL_SEC,
+    min: 0,
+    max: 86400,
+    description:
+      'How often the plugin checks FRR routing-protocol state (OSPF + BGP) — via the appliance\'s own REST diagnostics API (the same data path as its Diagnostics → Routing screen: configd runs vtysh as root on the box, so NO SSH slot is required and it works in both Community and Business Edition), falling back to vtysh over a bound SSH slot only on firmware without the quagga REST area (that legacy path covers OSPF only). Catches a dead or flapping FRR daemon that silently drops learned routes — traffic to routed segments then blackholes while the box still answers ping and REST. The optional os-frr package\'s state is reflected: not installed / disabled → silent, stopped → critical alert; per-protocol data (OSPF adjacencies, BGP sessions + learned prefixes) appears only for protocols actually configured on the box. 0 disables.',
   },
   {
     key: 'enableInventoryCache',
@@ -1599,7 +1706,8 @@ async function collectMetrics(
       const d = info.data as Record<string, unknown>;
       if (d['name'] !== undefined) metrics['hostname'] = String(d['name']);
       const versions = d['versions'];
-      if (Array.isArray(versions) && versions.length > 0) metrics['version'] = String(versions[0]);
+      // Canonical contract: system.swVersion on every poll (Devices page column).
+      if (Array.isArray(versions) && versions.length > 0) metrics['system.swVersion'] = String(versions[0]);
     }
   } else {
     inventory = await getInventory(host, apiKey, apiSecret, transport, credentials, ports, sshPort, dhcpBackendOverride);
@@ -1608,7 +1716,8 @@ async function collectMetrics(
     // slow-changing). Drives notification mirroring in /monitoring.
     zfsFresh = inventory.zfsSshCollected === true;
     if (inventory.hostname) metrics['hostname'] = inventory.hostname;
-    if (inventory.version) metrics['version'] = inventory.version;
+    // Canonical contract: system.swVersion on every poll (Devices page column).
+    if (inventory.version) metrics['system.swVersion'] = inventory.version;
     if (inventory.arp.length > 0) metrics['arp'] = inventory.arp;
     if (inventory.ndp.length > 0) metrics['ndp'] = inventory.ndp;
     // Configured networks (interface IPs with CIDR + VLAN id) and active DHCP
@@ -1765,6 +1874,17 @@ async function collectMetrics(
       }
       metrics['firewallRules'] = fwRows;
     }
+    // Gateway groups + gateways (Inventory): emit the cached rows. The key is
+    // only present when collection SUCCEEDED — a failed cycle keeps the
+    // previous snapshot's rows alive on the API side; an appliance with
+    // genuinely zero groups/gateways emits [] which authoritatively clears
+    // stale rows.
+    if (inventory.gatewayGroups !== null) {
+      metrics['gatewayGroups'] = inventory.gatewayGroups;
+    }
+    if (inventory.gatewayList !== null) {
+      metrics['gateways'] = inventory.gatewayList;
+    }
     // Services (Services page): emit the cached rc-service rows with their running
     // state. Only present when collection SUCCEEDED — a failed cycle keeps the
     // previous snapshot's rows alive on the API side; an appliance that reports
@@ -1865,6 +1985,112 @@ async function collectAndPushFirewallEvents(
   } catch { /* best-effort — worst case the next beat re-sends and dedupe absorbs it */ }
 }
 
+// --- DNS query-event push pipeline (fire-and-forget batches) -------------------
+// The appliance's unbound qstats database is an append-only per-query log; we
+// PUSH new rows to the API's internal /plugin/dns-queries endpoint (same pattern
+// as firewall events). Incremental reads use a TIME cursor: search_queries has no
+// digest param and returns only the newest 1000 rows, so we store the max epoch
+// seconds seen in the shared state store and push rows strictly newer than it.
+// Dedupe by vendorEventId (a deterministic hash of the row's stable fields — the
+// appliance's `uuid` field is a DNSBL rule id, null for unblocked queries) at
+// ingest makes any re-send harmless; a missing cursor takes a ≤1000-row baseline
+// of the newest queries (same first-run semantics as firewall events).
+
+const DNS_STATE_NAMESPACE = 'dns-queries';
+
+/** Pushes one batch with a single retry; resolves true when the API accepted it. */
+async function pushDnsBatch(deviceId: string, events: Array<Record<string, unknown>>): Promise<boolean> {
+  const body = { pluginId: identity.effectiveUuid, deviceId, events };
+  try {
+    await eventApi.post('/plugin/dns-queries', body);
+    return true;
+  } catch {
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      await eventApi.post('/plugin/dns-queries', body);
+      return true;
+    } catch (err) {
+      logger.warn(`Dropped dns-query batch of ${events.length} rows for device ${deviceId}`, { context: { error: String((err as Error)?.message ?? err) } });
+      return false; // cursor NOT advanced — the same rows are re-fetched next beat
+    }
+  }
+}
+
+/**
+ * Collects new DNS query events for one host and pushes them to the API. Runs
+ * fire-and-forget from /monitoring (never blocks or fails the poll). Only
+ * unbound-backed appliances have the qstats endpoint — a quick backend probe
+ * keeps dnsmasq fleets silent. The time cursor lives in the shared state store
+ * keyed by management address, so it survives container restarts.
+ */
+async function collectAndPushDnsQueries(
+  host: string,
+  deviceId: string | null | undefined,
+  apiKey: string,
+  apiSecret: string,
+  transport?: OpnsenseTransport,
+  ports?: OpnsensePorts
+): Promise<void> {
+  if (!deviceId) return; // no device scope → nothing to attribute rows to
+  const key = host;
+
+  const client = createClient(host, { apiKey, apiSecret }, transport, ports);
+  let backend: DnsBackend;
+  try {
+    backend = await detectDnsBackend(client);
+  } catch {
+    return; // best-effort — a dead endpoint must never break the poll
+  }
+  if (backend !== 'unbound') return;
+
+  let cursorSec: number | null = null;
+  try {
+    const stored = await stateStore.get(DNS_STATE_NAMESPACE, key);
+    if (stored && typeof stored === 'object' && Number.isFinite(Number((stored as Record<string, unknown>)['timeSec']))) {
+      cursorSec = Number((stored as Record<string, unknown>)['timeSec']);
+    }
+  } catch { /* best-effort — no cursor means a fresh baseline */ }
+
+  let rows;
+  try {
+    rows = await fetchUnboundQueries(client);
+  } catch {
+    return; // best-effort — a dead endpoint must never break the poll
+  }
+  if (rows.length === 0) {
+    // The qstats endpoint is absent (older firmware) or the appliance has no
+    // logged queries at all — warn ONCE per host so operators can tell why DNS
+    // data isn't flowing, without spamming every beat.
+    warnOnce('opnsense-plugin', `dns-queries:${host}`, `unbound qstats returned no rows for ${host} — the query logger may be disabled on the appliance`);
+    return;
+  }
+
+  const fresh = cursorSec === null ? rows : rows.filter((r) => r.time > cursorSec);
+  if (fresh.length === 0) return;
+
+  // Compact wire shape: u=vendorEventId (deterministic dedupe key — the
+  // appliance's `uuid` field is only a DNSBL rule id and null for unblocked
+  // queries), t=epoch seconds, c=client (IP or hostname — verbatim), d=domain,
+  // q=qtype, a=action, s=source, r=rcode, b=blocklist, x=dnssec status,
+  // m=resolveTimeMs, l=ttl.
+  const events = fresh.map((r) => ({
+    u: r.vendorEventId, t: r.time, c: r.client, d: r.domain, q: r.type ?? null, a: r.action,
+    s: r.source ?? null, r: r.rcode ?? null, b: r.blocklist ?? null, x: r.dnssecStatus ?? null,
+    m: r.resolveTimeMs ?? null, l: r.ttl ?? null,
+  }));
+
+  const ok = await pushDnsBatch(String(deviceId), events);
+  if (!ok) return; // cursor NOT advanced — the same rows are re-fetched next beat
+
+  // Advance the cursor only after a successful push. The API dedupes by
+  // (deviceId, pluginId, vendorEventId), so even a lost-ack race can't create
+  // duplicate rows.
+  const newestSec = Math.max(...fresh.map((r) => r.time));
+  try {
+    await stateStore.put([{ namespace: DNS_STATE_NAMESPACE, key, value: { timeSec: newestSec }, deviceId: String(deviceId) }]);
+  } catch { /* best-effort — worst case the next beat re-sends and dedupe absorbs it */ }
+}
+
 // --- Per-host state-table walk (Hosts/Networks "States" columns) --------------
 // The appliance's live pf state table is walked at its own cadence (option
 // `stateWalkIntervalSec`, default 15 min — each walk is a full table scan on the
@@ -1872,6 +2098,16 @@ async function collectAndPushFirewallEvents(
 // the new one yields per-endpoint created/destroyed deltas. Only aggregated
 // rows are pushed to POST /plugin/host-states (never the raw states). A failed
 // or empty walk keeps the old baseline untouched — no bogus churn spike.
+//
+// The same walk ALSO samples live session rows (capped, see
+// SESSION_REPLICATION_MAX_ROWS) and pushes them to POST /plugin/firewall-sessions
+// for the Firewall page's "Sessions" tab — replace-on-push on the API side.
+//
+// LOAD GUARD: before starting the paginated walk, the cheap pf_states counter
+// is read; above `stateWalkMaxStates` live states the walk is skipped (warnOnce)
+// because each page costs one full table scan on the appliance — a 284k-state
+// box means ~6 scans / a few minutes per cycle. The walk itself is memory-bounded
+// (bounded pages), so this cap controls load, not OOM risk.
 
 interface HostStateWalkEntry {
   lastRunAt: number;
@@ -1899,6 +2135,63 @@ async function pushHostStateBatch(deviceId: string, rows: { ip: string; openStat
 }
 
 /**
+ * Pushes one walk's sampled live session rows to POST /plugin/firewall-sessions
+ * (Firewall page "Sessions" tab) with a single retry. The API REPLACES this
+ * device's previous snapshot per push, so a failed push simply leaves the last
+ * good snapshot in place — nothing to roll back or re-diff.
+ */
+/** Rows per POST when pushing a session snapshot — keeps each body well under the API's 12 MiB JSON limit. */
+const SESSION_PUSH_CHUNK_SIZE = 25_000;
+/** Pause between chunk POSTs so consecutive large transactions don't stack on the API (smooths CPU/network spikes). */
+const SESSION_PUSH_CHUNK_DELAY_MS = 250;
+
+/** Posts one chunk of a session snapshot with a single retry. */
+async function postSessionChunk(
+  deviceId: string,
+  rows: LiveSessionRow[],
+  snapshot: { id: string; chunk: number; totalChunks: number }
+): Promise<boolean> {
+  const body = { pluginId: identity.effectiveUuid, deviceId, rows, snapshot };
+  try {
+    await eventApi.post('/plugin/firewall-sessions', body);
+    return true;
+  } catch {
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      await eventApi.post('/plugin/firewall-sessions', body);
+      return true;
+    } catch (err) {
+      logger.warn(`Session chunk ${snapshot.chunk + 1}/${snapshot.totalChunks} (${rows.length} rows) failed for device ${deviceId}`, {
+        context: { error: String((err as Error)?.message ?? err) },
+      });
+      return false;
+    }
+  }
+}
+
+/**
+ * Pushes one walk's live session rows to POST /plugin/firewall-sessions (Firewall page "Sessions" tab).
+ * The table is walked in FULL (up to SESSION_REPLICATION_MAX_ROWS) and pushed as a CHUNKED SNAPSHOT:
+ * the first request for a new snapshot id replaces the device's previous rows on the API side, later chunks append.
+ * A failed chunk aborts the push — whatever the API stored stays in place until the next walk replaces it (last good data beats no data).
+ * An empty walk pushes one empty chunk, which CLEARS the device's rows (a genuinely empty table is a real observation, e.g. right after a reboot).
+ */
+async function pushSessionBatch(deviceId: string, rows: LiveSessionRow[]): Promise<boolean> {
+  const totalChunks = Math.max(1, Math.ceil(rows.length / SESSION_PUSH_CHUNK_SIZE));
+  const snapshotId = `s${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  for (let i = 0; i < totalChunks; i++) {
+    const ok = await postSessionChunk(deviceId, rows.slice(i * SESSION_PUSH_CHUNK_SIZE, (i + 1) * SESSION_PUSH_CHUNK_SIZE), {
+      id: snapshotId,
+      chunk: i,
+      totalChunks,
+    });
+    if (!ok) return false; // partial snapshot remains until the next walk — do not keep appending onto a failed push
+    if (i < totalChunks - 1) await new Promise((r) => setTimeout(r, SESSION_PUSH_CHUNK_DELAY_MS));
+  }
+  return true;
+}
+
+/**
  * Walks one appliance's full state table, diffs it against the previous
  * snapshot, and pushes per-host aggregates to the API. Runs fire-and-forget
  * from /monitoring (never blocks or fails the poll). The walk is serialized per
@@ -1911,7 +2204,8 @@ async function collectAndPushHostStates(
   apiSecret: string,
   transport?: OpnsenseTransport,
   ports?: OpnsensePorts,
-  intervalSec?: number
+  intervalSec?: number,
+  maxStates?: number
 ): Promise<void> {
   if (!deviceId) return; // no device scope → nothing to attribute rows to
   const everyMs = Math.max(0, Number(intervalSec ?? 900)) * 1000;
@@ -1927,11 +2221,47 @@ async function collectAndPushHostStates(
   entry.lastRunAt = now; // claim the slot BEFORE the slow walk — no overlap
 
   const client = createClient(host, { apiKey, apiSecret }, transport, ports);
-  const states = await fetchStateIdentities(client);
-  if (states === null) return; // walk failed — baseline untouched, retry next beat
+
+  // Appliance-side OOM guard: one query_states response for N states needs
+  // ~3–4 KB of PHP memory per row on the box; above the limit the Apache/PHP
+  // worker fatal-errors (memory_limit) and every concurrent API/UI request on
+  // the appliance dies with it. The counter probe is cheap — no table scan.
+  const total = await fetchPfStateCount(client);
+  if (shouldSkipStateWalk(total, Number(maxStates ?? DEFAULT_STATE_WALK_MAX_STATES))) {
+    warnOnce(
+      'opnsense-plugin',
+      `state-walk:${host}`,
+      `skipping state-table walk for ${host}: ${total!.toLocaleString()} live states exceed the limit of ${Number(maxStates ?? DEFAULT_STATE_WALK_MAX_STATES).toLocaleString()} — each page costs one full table scan on the appliance, so a huge table means minutes of load per cycle. Raise stateWalkMaxStates to collect it anyway.`
+    );
+    entry.prev = null; // stale baseline — resuming must NOT diff against it (bogus churn spike)
+    return;
+  }
+
+  const walk = await walkAllStates(client);
+  if (walk === null) return; // walk failed — baseline untouched, retry next beat
+  const { states } = walk;
+  // A table that visibly changed size DURING the multi-page walk makes
+  // created/destroyed deltas unreliable: still push fresh open-state counts, but
+  // with NULL churn so the API's window SUM skips them instead of counting noise.
+  if (!walk.consistent) {
+    warnOnce(
+      'opnsense-plugin',
+      `state-walk-drift:${host}`,
+      `state-table walk for ${host} saw the table change size mid-walk — open-state counts updated, churn deltas skipped this cycle`
+    );
+  }
+
+  // Session replication (Firewall page "Sessions" tab): push the full live
+  // rows collected during THIS walk. Independent of the host-state aggregation
+  // below — a failure only leaves the device's previous session snapshot in
+  // place (the API is replace-on-push), so it never touches the baseline.
+  // Pushed unconditionally: an empty table is a real observation too (e.g. just
+  // after a reboot) — the empty chunk carries a fresh snapshot id, so the API
+  // clears the device's previous rows instead of leaving them stale forever.
+  await pushSessionBatch(String(deviceId), walk.sessions);
 
   const open = countOpenStates(states);
-  const diff = diffStates(entry.prev, states);
+  const diff = walk.consistent ? diffStates(entry.prev, states) : null;
   const rows = buildHostStateRows(open, diff);
   if (rows.length === 0) {
     // Nothing to report — no internal endpoints in this snapshot AND no churn
@@ -1969,6 +2299,27 @@ async function collectAndPushHostStates(
 // the existing wipe/throw semantics of getFirmwareUpdateRows() untouched.
 
 const updateSearches = new Map<string, UpdateSearchEntry>(); // key = management address
+
+// --- FRR routing-protocol monitoring (OSPF + BGP, REST-first) ---------------
+// A dead FRR daemon silently drops every learned route while the box keeps
+// answering ping + REST — forwarded traffic to routed segments then blackholes
+// via the WAN default route. The check runs
+// INLINE at its own cadence (option `frrMonitorIntervalSec`, default 5 min, 0
+// disables). PRIMARY path since v0.10.0: the appliance's REST diagnostics API
+// (/api/quagga/* — configd runs vtysh as root server-side; no SSH slot or frr
+// group membership needed, CE + BE alike). Since v0.11.0 one parallel batch
+// collects BOTH protocols: OSPF overviews/neighbors/routes (v4+v6) and BGP
+// summary/peers/route tables — a protocol with no data is simply not configured
+// on that box (silent, metric-free). Fallback for firmware without the quagga
+// REST area: vtysh over a bound SSH slot (frrOspf.ts, OSPF-only) with per-vtysh
+// `timeout 3` guards. A FRR-down result is a successful run (it IS the alert
+// case), so it re-checks on schedule; only a total failure (null from both
+// paths) does not advance the cadence and retries on the next beat. The last
+// successful result is cached per host and re-emitted between collections
+// (absent = keep previous).
+
+const frrEntries = new Map<string, FrrOspfEntry>(); // key = management address
+const frrCache = new Map<string, FrrOspfResult>(); // last successful result per host
 
 /**
  * Triggers a fresh update search on one appliance when its cadence has elapsed
@@ -2131,12 +2482,19 @@ app.post('/monitoring', async (req, res) => {
     // poll; all failures are contained inside collectAndPushFirewallEvents.
     void collectAndPushFirewallEvents(managementAddress, deviceId, apiKey, apiSecret, transport, ports).catch(() => { /* best-effort */ });
 
+    // DNS query events (unbound qstats): fetch new per-query rows since the last
+    // time cursor and push them to /plugin/dns-queries — feeds threat-intel
+    // domain-list matching + the Security page DNS view. Fire-and-forget like
+    // the events push; silent on dnsmasq-backed appliances (no qstats endpoint).
+    void collectAndPushDnsQueries(managementAddress, deviceId, apiKey, apiSecret, transport, ports).catch(() => { /* best-effort */ });
+
     // Per-host state-table walk (Hosts/Networks "States" columns): full table
     // scan at its own slow cadence (option stateWalkIntervalSec), diffed against
     // the previous snapshot in memory. Fire-and-forget like the events push —
     // a 30 s+ walk must never block or fail this poll.
     const stateWalkIntervalSec = typeof settings.stateWalkIntervalSec === 'number' ? settings.stateWalkIntervalSec : undefined;
-    void collectAndPushHostStates(managementAddress, deviceId, apiKey, apiSecret, transport, ports, stateWalkIntervalSec).catch(() => { /* best-effort */ });
+    const stateWalkMaxStates = typeof settings.stateWalkMaxStates === 'number' ? settings.stateWalkMaxStates : undefined;
+    void collectAndPushHostStates(managementAddress, deviceId, apiKey, apiSecret, transport, ports, stateWalkIntervalSec, stateWalkMaxStates).catch(() => { /* best-effort */ });
 
     // Automatic update search (option updateCheckIntervalSec): a fresh probe at
     // its own slow cadence so the appliance's CACHED check result — which the
@@ -2146,6 +2504,103 @@ app.post('/monitoring', async (req, res) => {
     // block or fail this poll (the API times out /monitoring at 30 s).
     const updateCheckIntervalSec = typeof settings.updateCheckIntervalSec === 'number' ? settings.updateCheckIntervalSec : undefined;
     void maybeRunUpdateSearch(managementAddress, apiKey, apiSecret, transport, ports, updateCheckIntervalSec, body.forceUpdateCheck === true).catch(() => { /* best-effort */ });
+
+    // FRR/OSPF routing-protocol state (option frrMonitorIntervalSec): INLINE at
+    // its own cadence — a dead FRR daemon is exactly what we must catch fast.
+    // REST-FIRST: the appliance's own diagnostics data path (configd runs vtysh
+    // as root server-side) needs no SSH slot and no frr group membership, works
+    // on CE + BE alike, and a few small GETs keep the poll well inside the API's
+    // 30 s timeout. Firmware without the quagga REST area (or an ACL-blocked one)
+    // falls back to vtysh over a bound SSH slot — with no slot at all the feature
+    // stays silent. A FRR-down result is a successful run (it IS the alert case),
+    // so it re-checks on schedule; only a total failure (null from both paths)
+    // does not advance the cadence and retries on the next beat.
+    const frrIntervalMs = Math.max(0, Number(settings.frrMonitorIntervalSec ?? DEFAULT_FRR_MONITOR_INTERVAL_SEC)) * 1000;
+    let frrResult: FrrOspfResult | null = frrCache.get(managementAddress) ?? null;
+    let frrFreshThisBeat = false;
+    if (decideFrrCollection(frrEntries.get(managementAddress), Date.now(), frrIntervalMs) === 'run') {
+      const entry: FrrOspfEntry = { lastRunAt: frrEntries.get(managementAddress)?.lastRunAt ?? 0, inFlight: true };
+      frrEntries.set(managementAddress, entry);
+      try {
+        let fresh: FrrOspfResult | null = null;
+        // Primary path — REST (no SSH required).
+        try {
+          const frrClient = createClient(managementAddress, { apiKey, apiSecret }, transport, ports);
+          fresh = await collectFrrViaRest(frrClient);
+        } catch {
+          /* fall through to the SSH fallback */
+        }
+        // Fallback — vtysh over the bound SSH slot (older firmware / ACL-blocked REST).
+        if (fresh === null) {
+          fresh = await collectFrrOspfViaSsh(managementAddress, credentials, (level, message) => logger.warn(message), { port: sshPort });
+        }
+        if (fresh !== null) {
+          // A result with frrReachable=false IS a successful run — it is the
+          // alert case; advance the cadence so we re-check on schedule.
+          frrCache.set(managementAddress, fresh);
+          frrResult = fresh;
+          entry.lastRunAt = Date.now();
+          frrFreshThisBeat = true;
+        }
+      } catch {
+        /* best-effort — a failed check must never sink the poll */
+      } finally {
+        entry.inFlight = false;
+      }
+    }
+
+    // Emit routing-protocol metrics from the (possibly cached) result — but ONLY
+    // when this box actually runs FRR AND we can inspect it with the bound user.
+    // Boxes without os-frr stay metric-free (no misleading "reachable 0" cards),
+    // and an installed-but-uninspectable box surfaces via its warning condition
+    // instead of fake routing metrics.
+    if (frrResult !== null && frrResult.frrInstalled && frrResult.frrInspectable) {
+      metrics['routing.frr.reachable'] = frrResult.frrReachable ? 1 : 0;
+      if (frrResult.routerId) metrics['routing.ospf.routerId'] = frrResult.routerId;
+      metrics['routing.ospf.neighborsTotal'] = frrResult.neighbors.length;
+      metrics['routing.ospf.neighborsFull'] = frrResult.neighbors.filter((n) => n.full).length;
+      if (typeof frrResult.v4RoutesLearned === 'number') metrics['routing.ospf.routesV4'] = frrResult.v4RoutesLearned;
+      if (typeof frrResult.v6RoutesLearned === 'number') metrics['routing.ospf.routesV6'] = frrResult.v6RoutesLearned;
+      if (frrResult.neighbors.length > 0) {
+        metrics['ospfNeighbors'] = frrResult.neighbors.map((n) => ({
+          version: n.version,
+          neighborId: n.neighborId,
+          interfaceName: n.interfaceName,
+          state: n.state,
+          status: n.full ? 'up' : 'down',
+        }));
+      }
+      // BGP (v0.11.0, REST path only) — boxes without BGP stay metric-free.
+      if (frrResult.bgp?.configured) {
+        metrics['routing.bgp.peersTotal'] = frrResult.bgp.peers.length;
+        metrics['routing.bgp.peersEstablished'] = frrResult.bgp.peers.filter((p) => p.established).length;
+        if (typeof frrResult.bgp.v4RoutesLearned === 'number') metrics['routing.bgp.routesV4'] = frrResult.bgp.v4RoutesLearned;
+        if (typeof frrResult.bgp.v6RoutesLearned === 'number') metrics['routing.bgp.routesV6'] = frrResult.bgp.v6RoutesLearned;
+        if (frrResult.bgp.peers.length > 0) {
+          metrics['bgpPeers'] = frrResult.bgp.peers.map((p) => ({
+            neighborId: p.neighborId,
+            remoteAs: p.remoteAs ?? null,
+            state: p.state || (p.established ? 'Established' : 'down'),
+          }));
+        }
+      }
+    }
+
+    // OSPF + BGP learned routes → cross-device Routes page. Merged into the SAME
+    // `routes` metric only when this poll emits it (inventory-due polls — on
+    // metrics-only beats the key is absent and the API must not touch the
+    // table). protocol 'ospf'/'bgp' keeps these rows distinct from static/
+    // connected ones in the PK; a FRR that is DOWN yields no rows, so stale
+    // learned routes are wiped at ingest (they left the kernel RIB too — exactly
+    // what we want).
+    if (frrResult !== null && frrResult.frrReachable && Array.isArray(metrics['routes']) && frrResult.routes.length > 0) {
+      metrics['routes'] = [...(metrics['routes'] as unknown[]), ...frrResult.routes];
+    }
+
+    // Actionable conditions from the (possibly cached) result — drive both the
+    // health escalation below and the notification-center mirroring. [] = clean.
+    const frrHostname = typeof metrics['hostname'] === 'string' ? metrics['hostname'] : undefined;
+    const frrConditions: FrrCondition[] = deriveFrrConditions(frrResult, frrHostname);
 
     // Echo of the user-selected model/firmware (mirrors the LANCOM plugin) —
     // informational only; shown as text cards in the device detail view.
@@ -2236,6 +2691,7 @@ app.post('/monitoring', async (req, res) => {
         typeof metrics['hostname'] === 'string' ? metrics['hostname'] : undefined,
         zfsPools,
         securityFindings,
+        frrFreshThisBeat ? frrConditions : null,
       );
     }
 
@@ -2251,11 +2707,21 @@ app.post('/monitoring', async (req, res) => {
       health = 'critical';
     }
 
+    // FRR/OSPF conditions escalate device health: a dead routing daemon
+    // blackholes traffic while the appliance's own status stays "ok".
+    if (frrConditions.length > 0) {
+      const hasCritical = frrConditions.some((c) => c.severity === 'critical');
+      if (hasCritical) health = 'critical';
+      else if (health === 'ok') health = 'warning';
+    }
+
     res.status(200).json({
       deviceId: deviceId ?? null,
       collectedAt: new Date().toISOString(),
       health,
       metrics,
+      // Status-badge tooltip reasons — only when non-ok and we have specifics.
+      ...(health !== 'ok' && frrConditions.length > 0 ? { healthReasons: frrConditions.map((c) => ({ severity: c.severity, message: c.message })) } : {}),
       // Descriptors are generated DYNAMICALLY from the metrics actually
       // collected, so the UI always matches the data (works across OPNsense
       // versions and any plugin). The API persists these from /discover too.
@@ -2268,6 +2734,7 @@ app.post('/monitoring', async (req, res) => {
         transport,
         logToApi: settings.logToApi === true,
         notifyAlerts: settings.notifyAlerts !== false,
+        frrMonitorIntervalSec: settings.frrMonitorIntervalSec,
         model: selectedModel,
         firmwareVersion: selectedFirmware,
       },
@@ -2595,6 +3062,30 @@ app.get('/inventory', async (req, res) => {
       error: (err as Error).message,
     });
   }
+});
+
+/**
+ * POST /diagnostics/<type> — device-originated network diagnostics: ping,
+ * port-check, traceroute, dns-check, route-lookup, capture. The API's
+ * diagnostics broker calls these with the same envelope as /monitoring
+ * (managementAddress + decrypted credentials + injected settings); the route
+ * layer validates before any device call and maps device-side failures to
+ * 200 with a typed error — see ./diagnostics/routes.ts.
+ */
+registerOpnsenseDiagnosticsRoutes(app, {
+  // The exact POST /monitoring client-creation path: transport/ports come
+  // from the injected settings and the certificate-pinning guard runs BEFORE
+  // any credentials are transmitted (a pinning failure surfaces as 502).
+  clientFor: async (managementAddress, credentials, options) => {
+    const req = options?.req;
+    const settings: Record<string, unknown> = req ? readSettings(req, PLUGIN_OPTIONS) : {};
+    const transport = transportOf(settings);
+    const ports = portsOf(settings);
+    if (req) {
+      await assertPinned(req, managementAddress, transport, ports);
+    }
+    return createClient(managementAddress, credentials, transport, ports);
+  },
 });
 
 /**

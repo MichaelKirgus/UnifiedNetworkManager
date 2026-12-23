@@ -17,6 +17,7 @@ import { DialogShell } from '../components/DialogShell';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** One container's live stat snapshot from a probe (key 'containerStats'). */
 interface LiveContainerStat {
@@ -274,12 +275,12 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
         onClose={onClose}
         maxWidth="max-w-2xl"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans
           center to run it later (or schedule it).
@@ -304,31 +305,31 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
           )}
 
           {!loading && error && yaml === '' && (
-            <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+            <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
           )}
 
           {!loading && yaml !== '' && (
             <>
               {isReadOnly && (
-                <div className="mb-3 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+                <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
                   <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
                 </div>
               )}
               {error && (
-                <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+                <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
               )}
               <textarea
                 value={yaml}
                 onChange={(e) => setYaml(e.target.value)}
                 spellCheck={false}
-                className="h-[46vh] w-full resize-y rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+                className="h-[46vh] w-full resize-y rounded-md border border-strong bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
               />
               <div className="mt-3 flex items-center justify-end gap-2">
-                <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40">
+                <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
                   Cancel
                 </button>
-                <button type="button" onClick={save} disabled={saving || yaml.trim() === '' || isReadOnly} title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-40">
+                <button type="button" onClick={save} disabled={saving || yaml.trim() === '' || isReadOnly} title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined} className={btnPrimaryCls}>
                   {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {isPlanMode ? 'Save as plan' : 'Apply & redeploy'}
                 </button>
@@ -392,10 +393,10 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
         onClose={onClose}
         footer={
           saved ? (
-            <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">Close</button>
+            <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
           ) : (
             <>
-              <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40">
+              <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
                 Cancel
               </button>
               <button
@@ -403,7 +404,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
                 onClick={() => void submit()}
                 disabled={saving || isReadOnly}
                 title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-40"
+                className={btnPrimaryCls}
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <Download size={14} />
@@ -415,20 +416,20 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       >
 
         {saved ? (
-          <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+          <div className={`text-success-fg ${bannerSuccessCls}`}>
             <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
             Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
           </div>
         ) : (
           <>
             {isReadOnly && (
-              <div className="mb-3 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+              <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
                 <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 Read-only mode is active — this action cannot be saved or applied. Switch to Plan or Execute in the top bar.
               </div>
             )}
             {error && (
-              <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+              <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
             )}
             <textarea
               value={refs}
@@ -436,7 +437,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
               spellCheck={false}
               rows={4}
               placeholder={'nginx:alpine\nghcr.io/your-org/app:1.2.3'}
-              className="w-full resize-y rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+              className="w-full resize-y rounded-md border border-strong bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
             />
           </>
         )}
@@ -579,12 +580,12 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
         onClose={onClose}
         maxWidth="max-w-3xl"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           {savedCount} plan{savedCount === 1 ? '' : 's'} saved without executing — the containers were NOT changed. Open the Plans center to run them later (or schedule them).
         </div>
@@ -602,13 +603,13 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
       >
         <div>
           {isReadOnly && (
-            <div className="mb-3 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+            <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
               <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
             </div>
           )}
           {error && (
-            <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+            <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
           )}
           {rows.length === 0 ? (
             <div className="py-6 text-center text-sm text-secondary">None of the selected apps report an image reference yet — nothing to change.</div>
@@ -621,7 +622,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
                     <div className="w-44 min-w-0 shrink-0">
                       <div className="truncate text-xs font-medium" title={`${r.appName}${r.deviceName ? ` · ${r.deviceName}` : ''}`}>{r.appName}</div>
                       {rows.some((x) => x.appName !== r.appName) && (
-                        <div className="truncate text-[11px] text-faint">{r.service}{r.deviceName ? ` · ${r.deviceName}` : ''}</div>
+                        <div className="truncate text-xs text-faint">{r.service}{r.deviceName ? ` · ${r.deviceName}` : ''}</div>
                       )}
                     </div>
                     <span className="min-w-0 flex-1 truncate font-mono text-xs text-secondary" title={r.from}>{r.from}</span>
@@ -632,11 +633,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
                       spellCheck={false}
                       disabled={isReadOnly}
                       aria-label={`New image for ${r.appName}/${r.service}`}
-                      className={clsx(
-                        'w-72 shrink-0 rounded-md border bg-background px-2 py-1 font-mono text-xs focus:outline-none',
-                        changed ? 'border-accent-sky-border focus:border-focus-ring' : 'border-border focus:border-focus-ring',
-                        isReadOnly && 'opacity-50',
-                      )}
+                      className={clsx( 'w-72 shrink-0 rounded-md border bg-transparent px-2 py-1 font-mono text-xs focus:outline-none', changed ? 'border-accent-sky-border focus:border-focus-ring' : 'border-border focus:border-focus-ring', isReadOnly && 'opacity-50', )}
                     />
                   </div>
                 );
@@ -644,7 +641,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
             </div>
           )}
           <div className="mt-3 flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40">
+            <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
               Cancel
             </button>
             <button
@@ -652,7 +649,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
               onClick={() => void submit()}
               disabled={saving || isReadOnly || changedRows.length === 0}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : changedRows.length === 0 ? 'Change at least one target image first' : undefined}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-40"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <Tag size={14} />
@@ -967,7 +964,7 @@ function buildApp(row: ContainerRow, liveStats?: Record<string, LiveContainerSta
 function NetworkChip({ net }: { net: ContainerNetwork }) {
   const tip = [net.name, net.driver ? `driver: ${net.driver}` : '', ...(net.subnets ?? [])].filter(Boolean).join(' · ');
   return (
-    <span title={tip} className="inline-flex items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-[11px] leading-4 text-accent-sky-fg">
+    <span title={tip} className="inline-flex items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-xs leading-4 text-accent-sky-fg">
       {net.name}
     </span>
   );
@@ -977,7 +974,7 @@ function NetworkChip({ net }: { net: ContainerNetwork }) {
 function IpChip({ ip }: { ip: string }) {
   const isV6 = ip.includes(':');
   return (
-    <span className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-4', isV6 ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')}>
+    <span className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-xs leading-4', isV6 ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')}>
       {ip}
     </span>
   );
@@ -996,7 +993,7 @@ function NetworkCell({ row }: { row: ContainerRow }) {
       {nets.length > 0 && (
         <span className="flex flex-wrap gap-x-1 gap-y-0.5">
           {nets.slice(0, 4).map((n) => <NetworkChip key={n.name} net={n} />)}
-          {nets.length > 4 && <span className="text-[11px] text-faint" title={nets.map((n) => n.name).join(', ')}>+{nets.length - 4}</span>}
+          {nets.length > 4 && <span className="text-xs text-faint" title={nets.map((n) => n.name).join(', ')}>+{nets.length - 4}</span>}
         </span>
       )}
     </div>
@@ -1057,7 +1054,7 @@ function AppCell({ row }: { row?: ContainerRow }) {
     <div className="flex flex-col gap-0.5">
       <span className="font-medium text-foreground">{row.name}</span>
       {isCustom && (
-        <span className="text-[10px] uppercase tracking-wide text-faint">custom</span>
+        <span className="text-xs uppercase tracking-wide text-faint">custom</span>
       )}
     </div>
   );
@@ -1129,7 +1126,7 @@ function ContainerNodeActions({ node, ctx }: { node: TreeNode; ctx: ChildActionC
           aria-label={`Open console in ${node.service ?? ''}`}
           title={`Open an interactive shell inside ${node.service ?? 'this container'} (docker exec over SSH)`}
           onClick={() => ctx.openContainerConsole?.(node)}
-          className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground"
+          className={btnIconCls}
         >
           <TerminalIcon size={13} />
         </button>
@@ -1162,7 +1159,7 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       const browsable = !!actions?.canBrowse && node.volumeSource != null;
       return (
         <span className="flex items-center gap-1" style={{ paddingLeft: 32 + depth * 14 }}>
-          <span className="block truncate font-mono text-[11px] text-muted-foreground" title={node.volumeText}>
+          <span className="block truncate font-mono text-xs text-muted-foreground" title={node.volumeText}>
             {node.volumeText}
           </span>
           {browsable && (
@@ -1171,7 +1168,7 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
               aria-label={`Browse volume ${node.volumeSource}`}
               title={`Browse the files in this volume (${node.volumeSource})`}
               onClick={() => actions?.browseVolume?.(node)}
-              className="shrink-0 rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground"
+              className={`shrink-0 ${btnIconCls}`}
             >
               <FolderOpen size={13} />
             </button>
@@ -1199,7 +1196,7 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       if (node.kind !== 'container') return null;
       const tag = splitImage(node.image).tag;
       return tag ? (
-        <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-foreground" title={tag}>{tag}</span>
+        <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-foreground" title={tag}>{tag}</span>
       ) : (
         <span className="text-faint">—</span>
       );
@@ -1209,12 +1206,12 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       const parts: ReactNode[] = [];
       if (node.ip) {
         parts.push(
-          <span key="ip" className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-4', node.ip.includes(':') ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')} title="IP">
+          <span key="ip" className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-xs leading-4', node.ip.includes(':') ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')} title="IP">
             {node.ip}
           </span>
         );
       }
-      if (node.mac) parts.push(<span key="mac" className="font-mono text-[11px] text-muted-foreground" title="MAC address">MAC {node.mac}</span>);
+      if (node.mac) parts.push(<span key="mac" className="font-mono text-xs text-muted-foreground" title="MAC address">MAC {node.mac}</span>);
       if (parts.length === 0) return <span className="text-faint">—</span>;
       return <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">{parts}</span>;
     }
@@ -2057,7 +2054,7 @@ export default function Containers() {
       render: (node) => {
         const tag = splitImage(node.row?.image).tag;
         return tag ? (
-          <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary" title={tag}>{tag}</span>
+          <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary" title={tag}>{tag}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -2212,9 +2209,9 @@ export default function Containers() {
           <span className="flex items-center gap-1.5" title={row.name}>
             <span className="block truncate font-mono text-xs text-secondary">{repo || row.name}</span>
             {tag && tag !== 'latest' ? (
-              <span className="inline-flex shrink-0 items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary">{tag}</span>
+              <span className="inline-flex shrink-0 items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary">{tag}</span>
             ) : (
-              tag === 'latest' && <span className="inline-flex shrink-0 items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-[11px] leading-4 text-accent-sky-fg">latest</span>
+              tag === 'latest' && <span className="inline-flex shrink-0 items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-xs leading-4 text-accent-sky-fg">latest</span>
             )}
           </span>
         );
@@ -2246,9 +2243,9 @@ export default function Containers() {
         return (
           <span className="flex flex-wrap gap-x-1 gap-y-0.5" title={tags.join(', ')}>
             {tags.slice(0, 4).map((tag) => (
-              <span key={tag} className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary">{tag}</span>
+              <span key={tag} className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary">{tag}</span>
             ))}
-            {tags.length > 4 && <span className="text-[11px] text-faint">+{tags.length - 4}</span>}
+            {tags.length > 4 && <span className="text-xs text-faint">+{tags.length - 4}</span>}
           </span>
         );
       },
@@ -2381,7 +2378,7 @@ export default function Containers() {
               <button
                 type="button"
                 onClick={() => navigate('/containers/create-app?from=/containers')}
-                className="ml-auto inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+                className={btnPrimaryCls}
               >
                 <Plus size={14} /> Create app
               </button>
@@ -2501,7 +2498,7 @@ export default function Containers() {
                       const p = (d.plugins ?? []).find((pp) => hasAction(pp.pluginId, 'images.pull'));
                       setPullTarget({ deviceId: d.id, deviceName: d.name, pluginId: p!.pluginId });
                     }}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-secondary hover:bg-muted"
+                    className={`shrink-0 ${btnSecondaryCls}`}
                   >
                     <Download size={13} /> Pull image
                   </button>

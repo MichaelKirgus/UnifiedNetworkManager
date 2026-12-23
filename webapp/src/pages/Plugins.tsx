@@ -1,5 +1,5 @@
-import { ReactNode, useEffect, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Check, ExternalLink, RefreshCw, Settings } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -9,6 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { api, DeviceSupportProfile, Plugin, PluginSelfMetricsSample, SupportCondition } from '../api/client';
 import { formatMs } from '../components/formatMetric';
 import { can } from '../auth/permissions';
+import { btnIconCls, btnSecondaryCls } from '../components/styles';
 
 // A plugin is considered online if it was seen within the last 5 minutes.
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
@@ -36,80 +37,62 @@ function formatUptime(seconds: number | null): string {
   return `${Math.floor(seconds)}s`;
 }
 
-/** Minimal inline SVG sparkline — no chart lib needed for a single series. */
-function Sparkline({ values, width = 120, height = 28 }: { values: number[]; width?: number; height?: number }) {
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const stepX = width / (values.length - 1);
-  const points = values
-    .map((v, i) => `${(i * stepX).toFixed(1)},${(height - 2 - ((v - min) / span) * (height - 4)).toFixed(1)}`)
-    .join(' ');
-  return (
-    <svg width={width} height={height} className="block" aria-hidden="true">
-      {/* Sparkline hue — centralized accent token (indigo). */}
-      <polyline points={points} fill="none" stroke="rgb(var(--accent-solid))" strokeWidth="1.5" strokeLinejoin="round" />
-    </svg>
-  );
+
+
+
+
+/** Structural subset of a react-query result — what the metric cells read. */
+type MetricQueryLike = { data?: { latest: PluginSelfMetricsSample | null }; isLoading: boolean; error: Error | null };
+
+/** One metric cell: formatted value, or "—" with a title explaining why
+ * (offline / loading / fetch error / no sample yet / null field). */
+function metricCell(
+  q: MetricQueryLike | undefined,
+  plugin: Plugin,
+  pick: (s: PluginSelfMetricsSample) => number | null,
+  fmt: (v: number) => string,
+): ReactNode {
+  if (!isOnline(plugin)) return <span className="text-faint" title="Plugin offline">—</span>;
+  if (!q || q.isLoading) return <span className="text-faint">…</span>;
+  if (q.error) return <span className="text-faint" title={q.error.message}>—</span>;
+  const v = q.data?.latest ? pick(q.data.latest) : null;
+  if (v === null || v === undefined) return <span className="text-faint" title="No self-metrics sample yet">—</span>;
+  return <span className="font-mono text-xs text-secondary">{fmt(v)}</span>;
 }
 
-/**
- * Compact self-metrics strip rendered under each plugin row: runtime health of
- * the plugin process (CPU/memory/lag/poll stats), sampled by the API every 30s.
- * Fetches its own data lazily per row; refreshes while mounted.
- */
-function PluginMetricsRow({ plugin }: { plugin: Plugin }) {
-  const query = useQuery({
-    queryKey: ['pluginSelfMetrics', plugin.id],
-    queryFn: () => api.pluginSelfMetrics(plugin.id),
-    refetchInterval: 30_000,
-  });
+/** Emitted-vs-declared text ("4/5", or "4" for dynamic-descriptor plugins). */
+function metricEmittedText(q: MetricQueryLike | undefined, plugin: Plugin): string {
+  if (!isOnline(plugin)) return '';
+  const count = q?.data?.latest?.emittedMetricsCount;
+  if (count === null || count === undefined) return '';
+  return plugin.declaredMetricCount != null ? `${count}/${plugin.declaredMetricCount}` : String(count);
+}
 
-  const latest = query.data?.latest ?? null;
-
-  // History is newest-first — reverse for chronological sparklines, drop nulls.
-  const series = (pick: (s: PluginSelfMetricsSample) => number | null): number[] =>
-    ((query.data?.history ?? []).slice().reverse() as PluginSelfMetricsSample[])
-      .map(pick)
-      .filter((v): v is number => v !== null && Number.isFinite(v));
-
-  if (!latest) {
+/** Emitted-metrics cell — same states as metricCell, plus the x/y fold of the
+ * old declared-count column (dynamic-descriptor plugins get an explanatory
+ * title instead of a fixed denominator). */
+function metricEmittedCell(q: MetricQueryLike | undefined, plugin: Plugin): ReactNode {
+  if (!isOnline(plugin)) return <span className="text-faint" title="Plugin offline">—</span>;
+  if (!q || q.isLoading) return <span className="text-faint">…</span>;
+  if (q.error) return <span className="text-faint" title={q.error.message}>—</span>;
+  const count = q.data?.latest?.emittedMetricsCount;
+  if (count === null || count === undefined) {
+    return <span className="text-faint" title="No self-metrics sample yet">—</span>;
+  }
+  if (plugin.declaredMetricCount != null) {
     return (
-      <span className="text-faint">
-        {query.isLoading ? 'Loading self-metrics…' : 'No self-metrics yet — plugin offline or predates the /metrics endpoint.'}
+      <span className="font-mono text-xs text-secondary">
+        {count}/{plugin.declaredMetricCount}
       </span>
     );
   }
-
-  const stat = (label: string, value: string, spark?: number[]): ReactNode => (
-    <span className="inline-flex items-center gap-1.5">
-      <span className="text-faint">{label}</span>
-      <span className="font-mono font-medium text-foreground">{value}</span>
-      {spark && spark.length > 1 && <Sparkline values={spark} width={72} height={16} />}
-    </span>
-  );
-
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-      {stat('CPU', latest.cpuPercent !== null ? `${latest.cpuPercent}%` : '—', series((s) => s.cpuPercent))}
-      {stat('Heap', formatBytes(latest.heapUsedBytes), series((s) => s.heapUsedBytes))}
-      {stat('RSS', formatBytes(latest.rssBytes), series((s) => s.rssBytes))}
-      {stat('Lag', latest.eventLoopLagMs !== null ? `${latest.eventLoopLagMs} ms` : '—')}
-      {stat('In-flight', latest.inFlight !== null ? String(latest.inFlight) : '—')}
-      {stat('Last poll', formatMs(latest.lastPollMs), series((s) => s.lastPollMs))}
-      {stat('Errors (20)', latest.errorRatePercent !== null ? `${latest.errorRatePercent}%` : '—')}
-      {stat(
-        'Metrics/poll',
-        latest.emittedMetricsCount !== null
-          ? plugin.declaredMetricCount != null
-            ? `${latest.emittedMetricsCount}/${plugin.declaredMetricCount}`
-            : String(latest.emittedMetricsCount)
-          : '—'
-      )}
-      {stat('Log queue', latest.logQueueDepth !== null ? String(latest.logQueueDepth) : 'n/a')}
-      {stat('Uptime', formatUptime(latest.uptimeSeconds))}
-    </div>
+    <span
+      className="font-mono text-xs text-secondary"
+      title="Metric descriptors are built dynamically on each poll from what the plugin reports, so there is no fixed declared count."
+    >
+      {count}
+    </span>
   );
 }
 
@@ -213,7 +196,7 @@ function PluginDetailsModal({ pluginId, onClose }: { pluginId: string; onClose: 
           {/* Default capabilities (effective on every device of this plugin) */}
           {(support.defaultCapabilities?.length ?? 0) > 0 && (
             <section className="mb-4">
-              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Default capabilities</h3>
+              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Default capabilities</h3>
               <div className="flex flex-wrap gap-1.5">
                 {support.defaultCapabilities!.map((g) => (
                   <span key={g.name} title={conditionSummary(g.conditions)} className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs">
@@ -227,7 +210,7 @@ function PluginDetailsModal({ pluginId, onClose }: { pluginId: string; onClose: 
           {/* Supported-device matrix */}
           {(support.profiles?.length ?? 0) > 0 && (
             <section className="mb-2">
-              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-faint">Supported devices</h3>
+              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-secondary">Supported devices</h3>
               <div className="space-y-2">
                 {support.profiles!.map((p, i) => (
                   <div key={i} className="rounded-md border border-border p-2.5">
@@ -311,7 +294,7 @@ function RenewTlsButton({ plugin }: { plugin: Plugin }) {
               : 'This plugin is not serving mTLS yet — re-enrollment will fail until its listener is live'
           }
           onClick={() => setConfirming(true)}
-          className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+          className={btnIconCls}
         >
           <RefreshCw className={`h-4 w-4 ${mutation.isPending ? 'animate-spin' : ''}`} />
         </button>
@@ -326,7 +309,44 @@ function RenewTlsButton({ plugin }: { plugin: Plugin }) {
 }
 
 export default function Plugins() {
+  const queryClient = useQueryClient();
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
+  // Fleet self-metrics (plan 2026-12-22-plugins-page-metrics-columns): one
+  // query per ONLINE plugin — react-query dedupes by key; offline plugins are
+  // skipped entirely (their cells render "—").
+  const metricsQueries = useQueries({
+    queries: (pluginsQuery.data ?? []).map((p) => ({
+      queryKey: ['pluginSelfMetrics', p.id],
+      queryFn: () => api.pluginSelfMetrics(p.id),
+      enabled: isOnline(p),
+      refetchInterval: 30_000,
+    })),
+  });
+  const metricsByPlugin = new Map(
+    (pluginsQuery.data ?? []).map((p, i) => [p.id, metricsQueries[i]] as const),
+  );
+  /** Build one sortable metric column: raw values sort, formatted display/export. */
+  const metricCol = (
+    header: string,
+    key: string,
+    width: number,
+    pick: (s: PluginSelfMetricsSample) => number | null,
+    fmt: (v: number) => string,
+  ): DataTableColumn<Plugin> => ({
+    header,
+    key,
+    width,
+    render: (row) => metricCell(metricsByPlugin.get(row.id), row, pick, fmt),
+    sortAccessor: (row) => {
+      const s = metricsByPlugin.get(row.id)?.data?.latest;
+      return s ? pick(s) : null;
+    },
+    exportValue: (row) => {
+      const s = metricsByPlugin.get(row.id)?.data?.latest;
+      const v = s ? pick(s) : null;
+      return v === null || v === undefined ? '' : fmt(v);
+    },
+  });
   // Plugin whose settings form is open in the modal (null = closed).
   const [configureId, setConfigureId] = useState<string | null>(null);
   // Plugin whose details (license/help/docs/support matrix) are open (null = closed).
@@ -350,30 +370,29 @@ export default function Plugins() {
     },
     { header: 'Vendors', key: 'vendors', render: (row) => row.vendors.join(', ') },
     { header: 'Capabilities', key: 'capabilities', render: (row) => row.capabilities.join(', ') },
+    // Runtime self-metrics of each plugin process — sortable columns (plan
+    // 2026-12-22-plugins-page-metrics-columns). Offline plugins show "—" and
+    // are never fetched.
+    metricCol('CPU', 'cpu', 80, (s) => s.cpuPercent, (v) => `${v}%`),
+    metricCol('Heap', 'heap', 90, (s) => s.heapUsedBytes, formatBytes),
+    metricCol('RSS', 'rss', 90, (s) => s.rssBytes, formatBytes),
+    metricCol('Lag', 'lag', 80, (s) => s.eventLoopLagMs, (v) => `${v} ms`),
+    metricCol('In-flight', 'inflight', 80, (s) => s.inFlight, (v) => String(v)),
+    metricCol('Last poll', 'lastpoll', 90, (s) => s.lastPollMs, formatMs),
+    metricCol('Errors (20)', 'errors', 95, (s) => s.errorRatePercent, (v) => `${v}%`),
+    // Emitted metrics per poll — folds in the old declared-count column:
+    // "x/y" when a declared count exists, bare "x" for dynamic-descriptor
+    // plugins (the title explains why there is no fixed denominator).
     {
-      header: 'Metrics',
-      key: 'declaredMetricCount',
-      width: 90,
-      sortAccessor: (row) => row.declaredMetricCount ?? null,
-      exportValue: (row) =>
-        row.declaredMetricCount != null ? String(row.declaredMetricCount) : row.capabilities.includes('monitoring') ? 'dynamic' : '',
-      render: (row) =>
-        row.declaredMetricCount !== null && row.declaredMetricCount !== undefined ? (
-          <span className="text-secondary">{row.declaredMetricCount} declared</span>
-        ) : row.capabilities.includes('monitoring') ? (
-          // Dynamic-descriptor plugins (Generic SSH, OpenWRT, FBox, MikroTik …)
-          // build their descriptors per /monitoring poll from what the specific
-          // device returned — no fixed fleet-wide count exists to show.
-          <span
-            className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-faint"
-            title="Metric descriptors are built dynamically on each monitoring poll from what this specific device reports, so there is no fixed declared count."
-          >
-            dynamic
-          </span>
-        ) : (
-          <span className="text-faint">—</span>
-        ),
+      header: 'Metrics emitted',
+      key: 'emitted',
+      width: 115,
+      render: (row) => metricEmittedCell(metricsByPlugin.get(row.id), row),
+      sortAccessor: (row) => metricsByPlugin.get(row.id)?.data?.latest?.emittedMetricsCount ?? null,
+      exportValue: (row) => metricEmittedText(metricsByPlugin.get(row.id), row),
     },
+    metricCol('Log queue', 'logqueue', 90, (s) => s.logQueueDepth, (v) => String(v)),
+    metricCol('Uptime', 'uptime', 100, (s) => s.uptimeSeconds, formatUptime),
     { header: 'Endpoint', key: 'endpoint', width: 240, render: (row) => <span className="font-mono text-xs">{row.endpoint}</span> },
     {
       header: 'Status',
@@ -415,7 +434,7 @@ export default function Plugins() {
               type="button"
               aria-label={`Details for ${row.name}`}
               title="License, documentation & supported devices"
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+              className={btnIconCls}
               onClick={() => setDetailsId(row.id)}
             >
               <BookOpen className="h-4 w-4" />
@@ -426,7 +445,7 @@ export default function Plugins() {
               type="button"
               aria-label={`Configure ${row.name}`}
               title="Configure plugin settings"
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+              className={btnIconCls}
               onClick={() => setConfigureId(row.id)}
             >
               <Settings className="h-4 w-4" />
@@ -450,14 +469,28 @@ export default function Plugins() {
         <p className="text-sm text-danger-fg">Failed to load plugins: {(pluginsQuery.error as Error).message}</p>
       )}
       {pluginsQuery.data && (
+        <div className="mb-2 flex justify-end">
+          <button
+            type="button"
+            className={btnSecondaryCls}
+            title="Reload the plugin registry and self-metrics"
+            onClick={() => {
+              queryClient.invalidateQueries({ queryKey: ['plugins'] });
+              queryClient.invalidateQueries({ queryKey: ['pluginSelfMetrics'] });
+            }}
+          >
+            <RefreshCw className="h-4 w-4" />
+            Refresh
+          </button>
+        </div>
+      )}
+      {pluginsQuery.data && (
         <DataTable
           columns={columns}
           rows={pluginsQuery.data}
           rowKey={(row) => row.id}
           storageKey="plugins"
           emptyMessage="No plugins discovered yet."
-          // Runtime health of each plugin process, shown directly under its row.
-          renderRowDetail={(row) => <PluginMetricsRow plugin={row} />}
         />
       )}
 

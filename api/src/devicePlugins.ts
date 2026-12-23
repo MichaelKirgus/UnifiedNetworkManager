@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
-import { db } from './db';
+import { db, dbTelemetry, poolTelemetry } from './db';
 import * as schema from './db/schema';
 import {
   CredentialSlotDescriptor,
@@ -235,6 +235,145 @@ export async function listAssignments(deviceId: string): Promise<DevicePluginAss
   return rows.map(toAssignment);
 }
 
+/** Device fields that feed the support-matrix evaluation. */
+type SupportDevice = { vendor: string | null; model: string | null; firmwareVersion: string | null };
+
+type PluginRow = typeof schema.plugins.$inferSelect;
+type SecretRow = typeof schema.secrets.$inferSelect;
+type TelemetryRow = typeof schema.telemetry.$inferSelect;
+
+/** Parses a plugin's device-support document (malformed cache → null). */
+function parseDeviceSupport(raw: string | null | undefined): DeviceSupport | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as DeviceSupport) : null;
+  } catch {
+    /* malformed cache — skip support display */
+    return null;
+  }
+}
+
+/**
+ * Pure assembly of one enriched assignment view — shared by the single-device
+ * and batched list paths so both render identically. `latest` is the newest
+ * telemetry snapshot for THIS (device, plugin) pair (may be undefined).
+ */
+function buildAssignmentView(
+  a: DevicePluginAssignment,
+  plugin: PluginRow | undefined,
+  secret: SecretRow | undefined,
+  device: SupportDevice | null | undefined,
+  latest: TelemetryRow | undefined,
+  now: number,
+  allSecrets: SecretRow[]
+): DevicePluginAssignmentView {
+  let credentialSlots: BoundCredentialSlot[] | undefined;
+  if (plugin?.credentialSlots) {
+    try {
+      const declared = JSON.parse(plugin.credentialSlots) as CredentialSlotDescriptor[];
+      if (Array.isArray(declared)) {
+        credentialSlots = declared.map((slot) => {
+          const boundId = a.extraCredentials[slot.name] ?? null;
+          const boundSecret = allSecrets.find((s) => s.id === boundId);
+          const types = Array.isArray(slot.secretTypes) && slot.secretTypes.length > 0 ? slot.secretTypes : undefined;
+          return {
+            name: slot.name,
+            secretType: slot.secretType ?? (types?.[0] ?? ''),
+            ...(types ? { secretTypes: types } : {}),
+            required: slot.required,
+            description: slot.description,
+            secretId: boundId,
+            secretLabel: boundSecret ? (boundSecret.label ?? null) : null,
+          };
+        });
+      }
+    } catch {
+      /* malformed cache — skip slot display */
+    }
+  }
+  let capabilities: string[] | undefined;
+  if (plugin?.capabilities) {
+    try {
+      const parsed = JSON.parse(plugin.capabilities);
+      capabilities = Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string') : [];
+    } catch {
+      /* malformed cache — skip capability display */
+    }
+  }
+  let quickActions: QuickActionView[] | undefined;
+  if (plugin?.quickActions) {
+    try {
+      const parsed = JSON.parse(plugin.quickActions);
+      if (Array.isArray(parsed)) {
+        quickActions = parsed
+          .filter((q): q is Record<string, unknown> => !!q && typeof q === 'object')
+          .map((q) => ({
+            id: String(q.id ?? ''),
+            label: String(q.label ?? ''),
+            ...(typeof q.description === 'string' ? { description: q.description } : {}),
+            kind: (['url', 'shell', 'files', 'action'].includes(String(q.kind)) ? String(q.kind) : 'url') as QuickActionView['kind'],
+            ...(q.url && typeof q.url === 'object' ? { url: { path: String((q.url as Record<string, unknown>).path ?? '') } } : {}),
+            ...(typeof q.actionId === 'string' ? { actionId: q.actionId } : {}),
+            ...(q.prefill && typeof q.prefill === 'object' ? { prefill: q.prefill as Record<string, unknown> } : {}),
+          }))
+          .filter((q) => q.id !== '' && q.label !== '');
+      }
+    } catch {
+      /* malformed cache — skip quick-action display */
+    }
+  }
+  // Device-support evaluation: which of the plugin's capabilities/intents are
+  // EFFECTIVE for this specific device — gated by detected features (latest
+  // telemetry snapshot), bound credential slots, and firmware version.
+  const deviceSupport = parseDeviceSupport(plugin?.deviceSupport);
+  let effectiveCapabilities: CapabilityEvaluation[] | undefined;
+  let effectiveIntents: CapabilityEvaluation[] | undefined;
+  if (deviceSupport && device) {
+    let detectedFeatures: string[] = [];
+    if (latest?.metrics) {
+      try {
+        const m = typeof latest.metrics === 'string' ? JSON.parse(latest.metrics) : latest.metrics;
+        const raw = Array.isArray(m['detectedFeatures']) ? (m['detectedFeatures'] as unknown[]) : [];
+        detectedFeatures = raw.filter((f): f is string => typeof f === 'string');
+      } catch {
+        /* malformed snapshot — evaluate with no features */
+      }
+    }
+    // A slot counts as bound when a secret id is set on it (type validity was
+    // enforced at bind time by validateExtraCredentials).
+    const boundSlots: Record<string, boolean> = {};
+    for (const [slotName] of Object.entries(a.extraCredentials)) boundSlots[slotName] = true;
+    const evaluation = evaluateDeviceSupport(deviceSupport, {
+      vendor: device.vendor,
+      model: device.model,
+      firmwareVersion: device.firmwareVersion,
+      detectedFeatures,
+      boundSlots,
+    });
+    effectiveCapabilities = evaluation.capabilities;
+    effectiveIntents = evaluation.intents;
+  }
+
+  return {
+    ...a,
+    pluginName: plugin?.name,
+    pluginVersion: plugin?.version,
+    pluginEndpoint: plugin?.endpoint,
+    pluginCapabilities: capabilities,
+    pluginQuickActions: quickActions,
+    pluginOnline:
+      plugin?.lastSeenAt !== null &&
+      plugin?.lastSeenAt !== undefined &&
+      now - Date.parse(plugin.lastSeenAt) < ONLINE_WINDOW_MS,
+    secretLabel: secret ? (secret.label ?? null) : null,
+    credentialSlots,
+    deviceSupport,
+    effectiveCapabilities,
+    effectiveIntents,
+  };
+}
+
 /** Assignments enriched with plugin identity + online state for the UI. */
 export async function listAssignmentViews(deviceId: string): Promise<DevicePluginAssignmentView[]> {
   const assignments = await listAssignments(deviceId);
@@ -263,126 +402,124 @@ export async function listAssignmentViews(deviceId: string): Promise<DevicePlugi
   return Promise.all(
     assignments.map(async (a) => {
       const plugin = plugins.find((p) => p.id === a.pluginId);
-      const secret = secrets.find((s) => s.id === a.secretId);
-    let credentialSlots: BoundCredentialSlot[] | undefined;
-    if (plugin?.credentialSlots) {
-      try {
-        const declared = JSON.parse(plugin.credentialSlots) as CredentialSlotDescriptor[];
-        if (Array.isArray(declared)) {
-          credentialSlots = declared.map((slot) => {
-            const boundId = a.extraCredentials[slot.name] ?? null;
-            const boundSecret = secrets.find((s) => s.id === boundId);
-            const types = Array.isArray(slot.secretTypes) && slot.secretTypes.length > 0 ? slot.secretTypes : undefined;
-            return {
-              name: slot.name,
-              secretType: slot.secretType ?? (types?.[0] ?? ''),
-              ...(types ? { secretTypes: types } : {}),
-              required: slot.required,
-              description: slot.description,
-              secretId: boundId,
-              secretLabel: boundSecret ? (boundSecret.label ?? null) : null,
-            };
-          });
-        }
-      } catch {
-        /* malformed cache — skip slot display */
+      // Detected features only matter when this assignment's plugin actually
+      // declares a support matrix — skip the query otherwise.
+      let latest: TelemetryRow | undefined;
+      if (device && parseDeviceSupport(plugin?.deviceSupport)) {
+        latest = await dbTelemetry.query.telemetry.findFirst({
+          where: and(eq(schema.telemetry.deviceId, deviceId), eq(schema.telemetry.pluginId, a.pluginId)),
+          orderBy: [desc(schema.telemetry.collectedAt)],
+        });
       }
-    }
-    let capabilities: string[] | undefined;
-    if (plugin?.capabilities) {
-      try {
-        const parsed = JSON.parse(plugin.capabilities);
-        capabilities = Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string') : [];
-      } catch {
-        /* malformed cache — skip capability display */
-      }
-    }
-    let quickActions: QuickActionView[] | undefined;
-    if (plugin?.quickActions) {
-      try {
-        const parsed = JSON.parse(plugin.quickActions);
-        if (Array.isArray(parsed)) {
-          quickActions = parsed
-            .filter((q): q is Record<string, unknown> => !!q && typeof q === 'object')
-            .map((q) => ({
-              id: String(q.id ?? ''),
-              label: String(q.label ?? ''),
-              ...(typeof q.description === 'string' ? { description: q.description } : {}),
-              kind: (['url', 'shell', 'files', 'action'].includes(String(q.kind)) ? String(q.kind) : 'url') as QuickActionView['kind'],
-              ...(q.url && typeof q.url === 'object' ? { url: { path: String((q.url as Record<string, unknown>).path ?? '') } } : {}),
-              ...(typeof q.actionId === 'string' ? { actionId: q.actionId } : {}),
-              ...(q.prefill && typeof q.prefill === 'object' ? { prefill: q.prefill as Record<string, unknown> } : {}),
-            }))
-            .filter((q) => q.id !== '' && q.label !== '');
-        }
-      } catch {
-        /* malformed cache — skip quick-action display */
-      }
-    }
-    // Device-support evaluation: which of the plugin's capabilities/intents are
-    // EFFECTIVE for this specific device — gated by detected features (latest
-    // telemetry snapshot), bound credential slots, and firmware version.
-    let deviceSupport: DeviceSupport | null = null;
-    if (typeof plugin?.deviceSupport === 'string' && plugin.deviceSupport.length > 0) {
-      try {
-        const parsed = JSON.parse(plugin.deviceSupport);
-        deviceSupport = parsed && typeof parsed === 'object' ? (parsed as DeviceSupport) : null;
-      } catch {
-        /* malformed cache — skip support display */
-      }
-    }
-    let effectiveCapabilities: CapabilityEvaluation[] | undefined;
-    let effectiveIntents: CapabilityEvaluation[] | undefined;
-    if (deviceSupport && device) {
-      // Detected features from the newest telemetry snapshot of THIS assignment.
-      const latest = await db.query.telemetry.findFirst({
-        where: and(eq(schema.telemetry.deviceId, deviceId), eq(schema.telemetry.pluginId, a.pluginId)),
-        orderBy: [desc(schema.telemetry.collectedAt)],
-      });
-      let detectedFeatures: string[] = [];
-      if (latest?.metrics) {
-        try {
-          const m = typeof latest.metrics === 'string' ? JSON.parse(latest.metrics) : latest.metrics;
-          const raw = Array.isArray(m['detectedFeatures']) ? (m['detectedFeatures'] as unknown[]) : [];
-          detectedFeatures = raw.filter((f): f is string => typeof f === 'string');
-        } catch {
-          /* malformed snapshot — evaluate with no features */
-        }
-      }
-      // A slot counts as bound when a secret id is set on it (type validity was
-      // enforced at bind time by validateExtraCredentials).
-      const boundSlots: Record<string, boolean> = {};
-      for (const [slotName] of Object.entries(a.extraCredentials)) boundSlots[slotName] = true;
-      const evaluation = evaluateDeviceSupport(deviceSupport, {
-        vendor: device.vendor,
-        model: device.model,
-        firmwareVersion: device.firmwareVersion,
-        detectedFeatures,
-        boundSlots,
-      });
-      effectiveCapabilities = evaluation.capabilities;
-      effectiveIntents = evaluation.intents;
-    }
-
-    return {
-      ...a,
-      pluginName: plugin?.name,
-      pluginVersion: plugin?.version,
-      pluginEndpoint: plugin?.endpoint,
-      pluginCapabilities: capabilities,
-      pluginQuickActions: quickActions,
-      pluginOnline:
-        plugin?.lastSeenAt !== null &&
-        plugin?.lastSeenAt !== undefined &&
-        now - Date.parse(plugin.lastSeenAt) < ONLINE_WINDOW_MS,
-      secretLabel: secret ? (secret.label ?? null) : null,
-      credentialSlots,
-      deviceSupport,
-      effectiveCapabilities,
-      effectiveIntents,
-    };
+      return buildAssignmentView(a, plugin, secrets.find((s) => s.id === a.secretId), device, latest, now, secrets);
     }),
   );
+}
+
+/**
+ * Latest telemetry snapshot per (device, plugin) pair in ONE statement —
+ * LEFT JOIN LATERAL over the (deviceId, pluginId, collectedAt) index, so each
+ * probe is an index seek instead of a findFirst. Key: `${deviceId}|${pluginId}`.
+ */
+async function latestTelemetryForPairs(deviceIds: string[]): Promise<Map<string, TelemetryRow>> {
+  const out = new Map<string, TelemetryRow>();
+  if (deviceIds.length === 0) return out;
+  // The pairs live in device_plugins (core instance); the snapshots in
+  // telemetry (tier-2 instance since the split). The old LEFT JOIN LATERAL
+  // spanned both tables in ONE statement — impossible across instances now,
+  // so: pairs from core, latest-per-pair from tier-2, merged in process.
+  // The tier-2 probe is ONE LATERAL index seek per pair over unnest() of the
+  // parallel pair arrays (cost is flat in telemetry-table size). A previous
+  // rewrite used a single DISTINCT ON statement instead: the mixed-direction
+  // ORDER BY can't use the btree index for the trailing collectedAt key, so
+  // PG scanned EVERY telemetry row of the in-scope devices and sorted it —
+  // measured 1.9 s @300k rows vs 4 ms for the per-pair seeks (2026-12-19),
+  // which stalled GET /devices for minutes at prod size (3.77M rows / 8.8 GB).
+  const pairs = await db.query.devicePlugins.findMany({
+    where: inArray(schema.devicePlugins.deviceId, deviceIds),
+    columns: { deviceId: true, pluginId: true },
+  });
+  if (pairs.length === 0) return out;
+  const pairDeviceIds = pairs.map((p) => p.deviceId);
+  const pairPluginIds = pairs.map((p) => p.pluginId);
+  const { rows } = await poolTelemetry.query(
+    `SELECT p."deviceId" AS "deviceId", p."pluginId" AS "pluginId",
+            t.metrics, t."metricDescriptors", t."collectedAt"
+       FROM unnest($1::text[], $2::text[]) AS p("deviceId", "pluginId")
+       LEFT JOIN LATERAL (
+         SELECT metrics, "metricDescriptors", "collectedAt"
+           FROM telemetry
+          WHERE "deviceId" = p."deviceId" AND "pluginId" = p."pluginId"
+          ORDER BY "collectedAt" DESC
+          LIMIT 1
+       ) t ON true`,
+    // Two WRAPPED array parameters: node-postgres binds the values array
+    // POSITIONALLY ($1 = deviceIds, $2 = pluginIds) — an unwrapped string[]
+    // would expand into N parameters ("bind message supplies N parameters,
+    // but prepared statement requires M"). Pinned by
+    // devicePlugins.telemetryBind.test.ts.
+    [pairDeviceIds, pairPluginIds],
+  );
+  for (const r of rows) {
+    // LEFT JOIN LATERAL: pairs without a snapshot come back all-NULL — skip
+    // them so they get no map entry (same semantics as the old all-NULL skip).
+    if (r['metrics'] == null && r['metricDescriptors'] == null && r['collectedAt'] == null) continue;
+    out.set(`${r['deviceId']}|${r['pluginId']}`, r as TelemetryRow);
+  }
+  return out;
+}
+
+/**
+ * Batched variant of listAssignmentViews for the device LIST (GET /devices):
+ * assignments + plugins + secrets + latest telemetry in ~4 queries total
+ * instead of ~6 per device plus one findFirst per plugin.
+ */
+export async function listAssignmentViewsForDevices(
+  devices: typeof schema.devices.$inferSelect[],
+): Promise<{ viewsByDevice: Map<string, DevicePluginAssignmentView[]>; latestTelemetry: Map<string, TelemetryRow> }> {
+  const viewsByDevice = new Map<string, DevicePluginAssignmentView[]>();
+  if (devices.length === 0) return { viewsByDevice, latestTelemetry: new Map() };
+
+  const deviceIds = devices.map((d) => d.id);
+  const assignmentRows = await db.query.devicePlugins.findMany({
+    where: inArray(schema.devicePlugins.deviceId, deviceIds),
+    orderBy: [asc(schema.devicePlugins.order), asc(schema.devicePlugins.createdAt)],
+  });
+  const rowsByDevice = new Map<string, typeof schema.devicePlugins.$inferSelect[]>();
+  for (const row of assignmentRows) {
+    const list = rowsByDevice.get(row.deviceId);
+    if (list) list.push(row);
+    else rowsByDevice.set(row.deviceId, [row]);
+  }
+
+  const pluginIds = Array.from(new Set(assignmentRows.map((r) => r.pluginId)));
+  const secretIds = new Set<string>();
+  for (const row of assignmentRows) {
+    if (row.secretId) secretIds.add(row.secretId);
+    for (const id of Object.values(parseExtraCredentials(row.extraCredentials))) secretIds.add(id);
+  }
+
+  const [plugins, secrets, latestTelemetry] = await Promise.all([
+    pluginIds.length > 0 ? db.query.plugins.findMany({ where: inArray(schema.plugins.id, pluginIds) }) : [],
+    secretIds.size > 0 ? db.query.secrets.findMany({ where: inArray(schema.secrets.id, Array.from(secretIds)) }) : [],
+    latestTelemetryForPairs(deviceIds),
+  ]);
+
+  const now = Date.now();
+  for (const device of devices) {
+    const rows = rowsByDevice.get(device.id) ?? [];
+    viewsByDevice.set(
+      device.id,
+      rows.map((row) => {
+        const a = toAssignment(row);
+        const plugin = plugins.find((p) => p.id === a.pluginId);
+        // Only pairs with a support matrix need the latest snapshot (detected features).
+        const latest = parseDeviceSupport(plugin?.deviceSupport) ? latestTelemetry.get(`${device.id}|${a.pluginId}`) : undefined;
+        return buildAssignmentView(a, plugin, secrets.find((s) => s.id === a.secretId), device, latest, now, secrets);
+      }),
+    );
+  }
+  return { viewsByDevice, latestTelemetry };
 }
 
 /**

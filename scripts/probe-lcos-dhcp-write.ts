@@ -2,15 +2,15 @@
  * Probe of the LCOS DHCP static-host (reservation) table — Setup/DHCP/Hosts.
  *
  * Phase A (READ-ONLY, both devices): `dir -a` on Hosts to see how real rows are
- * rendered (MAC format!), plus `add ?` help on WLC01 for the column syntax.
+ * rendered (MAC format!), plus `add ?` help on vRouter for the column syntax.
  *
- * Phase B (WRITE, WLC01 ONLY — pass --write): adds ONE test reservation with a
+ * Phase B (WRITE, vRouter ONLY — pass --write): adds ONE test reservation with a
  * fake MAC (00:de:ad:be:ef:01), verifies it appears in CLI + SNMP (.2.10.9),
  * then deletes it and verifies it is gone. Safe to re-run; leaves no trace.
  *
  * Usage (from repo root):
  *   ./node_modules/.bin/tsx scripts/probe-lcos-dhcp-write.ts            # read-only, both devices
- *   ./node_modules/.bin/tsx scripts/probe-lcos-dhcp-write.ts --write    # + write cycle on WLC01
+ *   ./node_modules/.bin/tsx scripts/probe-lcos-dhcp-write.ts --write    # + write cycle on vRouter
  */
 import path from 'node:path';
 import fs from 'node:fs';
@@ -158,48 +158,48 @@ async function main(): Promise<void> {
   const creds = { username: ssh.username, password: ssh.password };
 
   // --- Phase A — read-only on both devices ---------------------------------
-  for (const [host, label] of [['10.25.0.20', 'WLC01'], ['10.28.0.1', 'GW_Ralf']] as const) {
+  for (const [host, label] of [['10.99.0.20', 'WLC_DEMO'], ['10.99.8.1', 'GW_Alex']] as const) {
     console.log(`\n########## ${label} (${host}) — Hosts dir -a ##########`);
     let out = await runCommand(creds, host, ['cd Setup/DHCP/Hosts', 'dir -a .']);
     fs.writeFileSync(`/tmp/lcos-dhcp-probe/${label.toLowerCase()}_hosts.txt`, out);
     console.log(out.split('\n').slice(-40).join('\n'));
 
-    if (host === '10.25.0.20') {
-      console.log(`\n########## WLC01 — add ? help ##########`);
+    if (host === '10.99.0.20') {
+      console.log(`\n########## WLC_DEMO — add ? help ##########`);
       out = await runCommand(creds, host, ['cd Setup/DHCP/Hosts', 'add ?']);
-      fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc01_hosts_add_help.txt', out);
+      fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc-demo_hosts_add_help.txt', out);
       console.log(out.split('\n').slice(-60).join('\n'));
 
-      // Which network names exist on WLC01 (for a valid Network-name value)?
-      console.log(`\n########## WLC01 — TCP-IP/Network-list ##########`);
+      // Which network names exist on vRouter (for a valid Network-name value)?
+      console.log(`\n########## WLC_DEMO — TCP-IP/Network-list ##########`);
       out = await runCommand(creds, host, ['cd Setup/TCP-IP/Network-list', 'dir -a .']);
-      fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc01_tcpip_netlist.txt', out);
+      fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc-demo_tcpip_netlist.txt', out);
       console.log(out.split('\n').slice(-25).join('\n'));
     }
 
-    if (host === '10.28.0.1') {
-      console.log(`\n########## GW_Ralf — SNMP .2.10.9 (Hosts) ##########`);
+    if (host === '10.99.8.1') {
+      console.log(`\n########## GW_Alex — SNMP .2.10.9 (Hosts) ##########`);
       try { console.log(await snmpHosts(host)); } catch (e) { console.log('snmp walk failed:', e instanceof Error ? e.message : String(e)); }
     }
   }
 
   if (!WRITE) {
-    console.log('\n(read-only mode — pass --write to run the add/verify/delete cycle on WLC01)');
+    console.log('\n(read-only mode — pass --write to run the add/verify/delete cycle on WLC_DEMO)');
     return;
   }
 
-  // --- Phase B — write cycle on WLC01 only ----------------------------------
-  const host = '10.25.0.20';
+  // --- Phase B — write cycle on vRouter only ----------------------------------
+  const host = '10.99.0.20';
   const MAC = '00:de:ad:be:ef:01';
-  const IP = process.env.RESV_IP ?? '10.25.0.95'; // mid-pool; boundary IPs are rejected
-  console.log(`\n########## WLC01 — WRITE CYCLE add ${MAC} → ${IP} ##########`);
+  const IP = process.env.RESV_IP ?? '10.99.0.95'; // mid-pool; boundary IPs are rejected
+  console.log(`\n########## WLC_DEMO — WRITE CYCLE add ${MAC} → ${IP} ##########`);
 
   const before = await snmpHosts(host).catch(() => '(snmp read failed)');
   console.log('SNMP before:\n' + before);
 
   const BARE = MAC.replace(/:/g, ''); // LCOS stores/accepts bare lowercase hex (12 chars)
 
-  // WLC01 has NO DHCP pools — and LCOS validates the reservation IP against a
+  // vRouter has NO DHCP pools — and LCOS validates the reservation IP against a
   // configured pool ("Value invalid: <ip>"). Create a temporary test pool on
   // NET_MANAGEMENT first; it is deleted again at the end.
   // LCOS validates the pool name against EXISTING network names (TCP-IP/Network-list) —
@@ -207,10 +207,10 @@ async function main(): Promise<void> {
   const POOL = process.env.POOL_NAME ?? 'NET_MANAGEMENT';
   const outPoolPre = await runCommand(creds, host, ['cd Setup/DHCP/Network-list', 'dir -a .']);
   const poolExistedBefore = new RegExp(`(^|\\n)\\s*${POOL}\\b`).test(outPoolPre);
-  console.log(`\n########## WLC01 — DHCP pool ${POOL} (existed before: ${poolExistedBefore}) ##########`);
+  console.log(`\n########## WLC_DEMO — DHCP pool ${POOL} (existed before: ${poolExistedBefore}) ##########`);
   let out = await runCommand(creds, host, [
     'cd Setup/DHCP/Network-list',
-    `add ${POOL} 10.25.0.90 10.25.0.99 255.255.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 Yes No 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 "" No No No 0 0 No`,
+    `add ${POOL} 10.99.0.90 10.99.0.99 255.255.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 Yes No 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 "" No No No 0 0 No`,
     'dir -a .',
   ]);
   console.log(out.split('\n').slice(-12).join('\n'));
@@ -226,14 +226,14 @@ async function main(): Promise<void> {
 
   const afterAdd = await snmpHosts(host).catch(() => '(snmp read failed)');
   console.log('SNMP after add:\n' + afterAdd);
-  fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc01_write_cycle.txt', out + '\n\nADD:\n' + outAdd + '\n\nSNMP before:\n' + before + '\n\nSNMP after add:\n' + afterAdd);
+  fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc-demo_write_cycle.txt', out + '\n\nADD:\n' + outAdd + '\n\nSNMP before:\n' + before + '\n\nSNMP after add:\n' + afterAdd);
 
   // Delete — single-key table, key = MAC. Try bare hex first (the stored form),
   // then the colon form. Verify against BOTH CLI dir and SNMP each time. The
   // `dir -a` output is checked separately from the del command's own echo.
   let delKeyUsed: string | null = null;
   for (const delKey of [BARE, MAC]) {
-    console.log(`\n########## WLC01 — del Setup/DHCP/Hosts/${delKey} ##########`);
+    console.log(`\n########## WLC_DEMO — del Setup/DHCP/Hosts/${delKey} ##########`);
     const outDel = await runCommand(creds, host, ['cd /', `del Setup/DHCP/Hosts/${delKey}`]);
     console.log(outDel.split('\n').slice(-8).join('\n'));
     const outDir = await runCommand(creds, host, ['cd Setup/DHCP/Hosts', 'dir -a .']);
@@ -244,7 +244,7 @@ async function main(): Promise<void> {
     if (cliGone && snmpGone) {
       delKeyUsed = delKey;
       console.log(`\ndelete with key form "${delKey}" SUCCEEDED — row gone from CLI + SNMP`);
-      fs.appendFileSync('/tmp/lcos-dhcp-probe/wlc01_write_cycle.txt', `\n\nDEL KEY FORM: ${delKey}\nSNMP after del:\n${afterDel}`);
+      fs.appendFileSync('/tmp/lcos-dhcp-probe/wlc-demo_write_cycle.txt', `\n\nDEL KEY FORM: ${delKey}\nSNMP after del:\n${afterDel}`);
       break;
     }
     console.log(`\ndelete with key form "${delKey}" did NOT remove the row (cliGone=${cliGone}, snmpGone=${snmpGone})`);
@@ -257,12 +257,12 @@ async function main(): Promise<void> {
     return;
   }
   if (poolExistedBefore) {
-    console.log(`\n(pool ${POOL} pre-existed on WLC01 — left in place)`);
+    console.log(`\n(pool ${POOL} pre-existed on WLC_DEMO — left in place)`);
   } else {
-    console.log(`\n########## WLC01 — cleanup: del Setup/DHCP/Network-list/${POOL} ##########`);
+    console.log(`\n########## WLC_DEMO — cleanup: del Setup/DHCP/Network-list/${POOL} ##########`);
     const outPoolDel = await runCommand(creds, host, ['cd /', `del Setup/DHCP/Network-list/${POOL}`, 'cd Setup/DHCP/Network-list', 'dir -a .']);
     console.log(outPoolDel.split('\n').slice(-12).join('\n'));
-    fs.appendFileSync('/tmp/lcos-dhcp-probe/wlc01_write_cycle.txt', `\n\nPOOL CLEANUP:\n${outPoolDel}`);
+    fs.appendFileSync('/tmp/lcos-dhcp-probe/wlc-demo_write_cycle.txt', `\n\nPOOL CLEANUP:\n${outPoolDel}`);
   }
 }
 

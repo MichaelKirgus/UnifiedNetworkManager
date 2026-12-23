@@ -10,6 +10,7 @@ import PlanDetail from './pages/PlanDetail';
 import Automations from './pages/Automations';
 import Plugins from './pages/Plugins';
 import Sites from './pages/Sites';
+import Groups from './pages/Groups';
 import Layers from './pages/Layers';
 import Networks from './pages/Networks';
 import NetworkRolloutPage from './pages/NetworkRolloutPage';
@@ -24,17 +25,23 @@ import DocumentedNetworkImportPage from './pages/DocumentedNetworkImportPage';
 import Tunnels from './pages/Tunnels';
 import Services from './pages/Services';
 import Mail from './pages/Mail';
+import Llm from './pages/Llm';
 import Firewall from './pages/Firewall';
 import FirewallEvents from './pages/FirewallEvents';
 import Certificates from './pages/Certificates';
+import Radius from './pages/Radius';
 import RoutesPage from './pages/Routes';
 import Logs from './pages/Logs';
+import Diagnostics from './pages/Diagnostics';
+import DiagnosticRunDetail from './pages/DiagnosticRunDetail';
 import Notifications from './pages/Notifications';
 import Wifi from './pages/Wifi';
 import Storage from './pages/Storage';
 import Shares from './pages/Shares';
 import Containers from './pages/Containers';
 import CreateAppPage from './pages/CreateAppPage';
+import Applications from './pages/Applications';
+import ApplicationDetail from './pages/ApplicationDetail';
 import Time from './pages/Time';
 import ContainerLogsPage from './pages/ContainerLogsPage';
 import ConsolePage from './pages/ConsolePage';
@@ -90,10 +97,21 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/services', permission: 'services:read' },
   // Cross-device mail inventory — domains, mailboxes and aliases (mailcow).
   { path: '/mail', permission: 'mail:read' },
+  // Cross-device LLM gateway inventory (LiteLLM). Phase-1 read gate is
+  // devices:read; phase 2 moves this to a dedicated llm:read.
+  { path: '/llm', permission: 'devices:read' },
   { path: '/firewall', permission: 'firewall:read' },
   // Firewall event log (blocked/allowed traffic) — same read perm as the rules page.
   { path: '/firewall-events', permission: 'firewall:read' },
+  // Diagnostics run history + per-run audit detail (list/detail gated on
+  // diagnostics:execute; the capture-artifact download additionally requires
+  // diagnostics:capture, enforced in-page and server-side).
+  { path: '/diagnostics', permission: 'diagnostics:execute' },
+  { path: '/diagnostics/runs/:runId', permission: 'diagnostics:execute' },
   { path: '/certificates', permission: 'certificates:read' },
+  // RADIUS server (unm-radius sidecar) — self-monitoring probe, auth-fail audit
+  // trail, NAS client allowlist, per-user reply profiles + EAP-TLS client certs.
+  { path: '/radius', permission: 'radius:read' },
   { path: '/routes', permission: 'routes:read' },
   { path: '/logs', permission: 'logs:read' },
   // Notification center — full history + filters (the bell is visible to everyone
@@ -105,6 +123,8 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/containers', permission: 'containers:read' },
   // Full-page "Create app" wizard — same read perm as the Containers page it lives on.
   { path: '/containers/create-app', permission: 'containers:read' },
+  // Applications — durable app/workload identity layer (read API + page).
+  { path: '/applications', permission: 'apps:read' },
   // Cross-device clock overview — each device's local time + drift vs UNM.
   { path: '/time', permission: 'time:read' },
   { path: '/vms', permission: 'vms:read' },
@@ -130,6 +150,7 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   // on auth:policies:write (the page renders read-only without it).
   { path: '/credential-policies' },
   { path: '/sites', permission: 'sites:read' },
+  { path: '/groups', permission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { path: '/secrets', permission: ['secrets:read', 'secrets:self-write'] },
   { path: '/plans', permission: 'plans:read' },
@@ -191,6 +212,7 @@ export default function App() {
       <Route path="/automations" element={<Page permission="automations:read"><Automations /></Page>} />
       <Route path="/plugins" element={<Page permission="plugins:read"><Plugins /></Page>} />
       <Route path="/sites" element={<Page permission="sites:read"><Sites /></Page>} />
+      <Route path="/groups" element={<Page permission="groups:read"><Groups /></Page>} />
       <Route path="/networks" element={<Page permission="networks:read"><Networks /></Page>} />
       {/* Full-page rollout wizard (replaces the old dialog) — same read perm as /networks. */}
       <Route path="/networks/rollout" element={<Page permission="networks:read"><NetworkRolloutPage /></Page>} />
@@ -212,10 +234,18 @@ export default function App() {
       {/* Cross-device service inventory (OPNsense rc, TrueNAS middleware, Linux inits). */}
       <Route path="/services" element={<Page permission="services:read"><Services /></Page>} />
       <Route path="/mail" element={<Page permission="mail:read"><Mail /></Page>} />
+      {/* Cross-device LLM gateway inventory (LiteLLM) — proxy health, deployments, keys, model groups. */}
+      <Route path="/llm" element={<Page permission="devices:read"><Llm /></Page>} />
       <Route path="/firewall" element={<Page permission="firewall:read"><Firewall /></Page>} />
       {/* Firewall event log — which traffic is allowed and which is blocked. */}
       <Route path="/firewall-events" element={<Page permission="firewall:read"><FirewallEvents /></Page>} />
+      {/* Diagnostics run history (AI/human audit trail) + per-run detail. List/detail
+          gated on diagnostics:execute; the capture-artifact download additionally
+          requires diagnostics:capture (enforced in-page and server-side). */}
+      <Route path="/diagnostics" element={<Page permission="diagnostics:execute"><Diagnostics /></Page>} />
+      <Route path="/diagnostics/runs/:runId" element={<Page permission="diagnostics:execute"><DiagnosticRunDetail /></Page>} />
       <Route path="/certificates" element={<Page permission="certificates:read"><Certificates /></Page>} />
+      <Route path="/radius" element={<Page permission="radius:read"><Radius /></Page>} />
       <Route path="/routes" element={<Page permission="routes:read"><RoutesPage /></Page>} />
       <Route path="/logs" element={<Page permission="logs:read"><Logs /></Page>} />
       {/* Notification center — full history with filters + visibility settings. */}
@@ -228,6 +258,11 @@ export default function App() {
       <Route path="/containers" element={<Page permission="containers:read"><Containers /></Page>} />
       {/* Full-page create-app wizard (replaces the old dialog) — same read perm as /containers. */}
       <Route path="/containers/create-app" element={<Page permission="containers:read"><CreateAppPage /></Page>} />
+      {/* Durable application identities (app-observability foundation) — list +
+          detail view with the health panel (Plan 2 Task 9); log access lands in
+          Plan 3. */}
+      <Route path="/applications" element={<Page permission="apps:read"><Applications /></Page>} />
+      <Route path="/applications/:id" element={<Page permission="apps:read"><ApplicationDetail /></Page>} />
       <Route path="/time" element={<Page permission="time:read"><Time /></Page>} />
       {/* Standalone SSH console window — popped out of the ConsoleDialog; needs devices:write
           because minting a console ticket is gated on it server-side. */}

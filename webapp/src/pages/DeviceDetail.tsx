@@ -6,6 +6,7 @@ import { Copy, FolderOpen, Power, Plus, RefreshCw, Settings, Settings2, Star, Te
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
+import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../components/TimeRangeFilter';
 import { ConsoleDialog } from '../components/ConsoleDialog';
 import { FileBrowserDialog } from '../components/FileBrowserDialog';
@@ -14,10 +15,13 @@ import { MetricView } from '../components/MetricView';
 import { OptionForm } from '../components/OptionForm';
 import { DeviceIcon } from '../components/DeviceIcon';
 import { PluginAssignmentBuilder } from '../components/PluginAssignmentBuilder';
+import DeviceDiagnosticsSection from '../components/DeviceDiagnosticsSection';
+import { findDiagnosticsPlugin } from '../components/diagnostics/params';
 import { api, DeviceAddress, LogEntry, DevicePluginAssignmentInput, MetricDescriptor, Plugin } from '../api/client';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 
 /** Resolves the current value for a metric descriptor from a metrics map. */
 function resolveValue(descriptor: MetricDescriptor, metrics: Record<string, unknown>): unknown {
@@ -144,24 +148,36 @@ export default function DeviceDetail() {
   });
 
   // Per-device plugin log entries (gated by logs:read — logs can carry critical
-  // details). Newest first; the API caps at 500 rows, which is plenty for a
-  // single device's recent activity. Time range defaults to the last 24 hours.
+  // details). Server-side pagination; time range defaults to the last 24 hours.
   const [logLevelFilter, setLogLevelFilter] = useState('');
   const [logRange, setLogRange] = useState<TimeRangeValue>('24h');
-  const logsQuery = useQuery({
-    queryKey: ['deviceLogs', deviceId, logLevelFilter, logRange],
-    queryFn: () => {
+  const logsEnabled = Boolean(deviceId) && can('logs:read');
+  const logExtra = useMemo(
+    () => ({ deviceId: (deviceId as string) || '', level: logLevelFilter, range: logRange }),
+    [deviceId, logLevelFilter, logRange]
+  );
+  const logsTable = useServerTable<{ deviceId: string; level: string; range: TimeRangeValue }, LogEntry>({
+    fetcher: async (p) => {
       // Relative presets slide with the current time; custom ranges are absolute.
-      const { from, to } = resolveTimeRangeIso(logRange);
-      return api.logs({
-        deviceId: deviceId as string,
-        level: (logLevelFilter || undefined) as LogEntry['level'] | undefined,
+      const { from, to } = resolveTimeRangeIso(p.range);
+      const res = await api.logs({
+        deviceId: p.deviceId || undefined,
+        level: (p.level || undefined) as LogEntry['level'] | undefined,
         from,
         to,
+        page: p.pageSize === ALL_PAGES ? undefined : p.page,
+        pageSize: p.pageSize === ALL_PAGES ? undefined : p.pageSize,
+        all: p.pageSize === ALL_PAGES || undefined,
+        sort: p.sort?.key === 'emittedAt' ? 'emittedAt' : undefined,
+        dir: p.sort?.dir,
       });
+      // Paged mode always returns the envelope; guard for safety.
+      return Array.isArray(res) ? { rows: res, total: res.length } : { rows: res.rows, total: res.total };
     },
-    enabled: Boolean(deviceId) && can('logs:read'),
-    refetchInterval: 15_000,
+    extra: logExtra,
+    storageKey: 'device-detail-logs',
+    refetchIntervalMs: 15_000,
+    enabled: logsEnabled,
   });
 
   // Rows whose structured context is currently expanded (by row id).
@@ -189,12 +205,14 @@ export default function DeviceDetail() {
       header: 'Level',
       key: 'level',
       width: 90,
+      sortable: false, // server only sorts by emittedAt
       render: (row) => <LogLevelBadge level={row.level} />,
     },
     {
       header: 'Plugin',
       key: 'pluginName',
       width: 200,
+      sortable: false,
       exportValue: (row) => row.pluginName ?? row.pluginId,
       render: (row) => (
         <span className="text-sm text-secondary" title={row.pluginId}>
@@ -206,6 +224,7 @@ export default function DeviceDetail() {
       header: 'Message',
       key: 'message',
       width: 520,
+      sortable: false,
       render: (row) => (
         <div className="flex flex-col gap-1">
           <span className="break-words text-sm text-foreground">{row.message}</span>
@@ -219,7 +238,7 @@ export default function DeviceDetail() {
                 {logExpanded.has(row.id) ? 'Hide details' : `Details (${Object.keys(row.context).length})`}
               </button>
               {logExpanded.has(row.id) && (
-                <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+                <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
                   {JSON.stringify(row.context, null, 2)}
                 </pre>
               )}
@@ -290,6 +309,16 @@ export default function DeviceDetail() {
   const hasFilesystem = filesystemAssignment !== null;
   /** True while the root file-browser dialog is open. */
   const [filesOpen, setFilesOpen] = useState(false);
+
+  // --- Network diagnostics (capability 'diagnostics') -------------------------
+  // Same resolution as console/filesystem: the first assignment whose plugin
+  // advertises 'diagnostics' (pluginCapabilities first, Plugin.capabilities
+  // fallback). The pluginId rides along so every run pins the serving plugin
+  // explicitly (amendment R-T2) rather than relying on the backend default.
+  const diagnosticsPlugin = useMemo(
+    () => findDiagnosticsPlugin(assignments, pluginsQuery.data),
+    [assignments, pluginsQuery.data],
+  );
 
   // Static descriptors (from /discover) as a fallback for plugins that have
   // not reported live descriptors yet. Needs plugins:read (API-gated).
@@ -371,10 +400,9 @@ export default function DeviceDetail() {
   const settingsAssignment = assignments.find((a) => a.pluginId === settingsPluginId);
 
   // --- Identity rows (firmware + serial) ----------------------------------
-  // Plugins report these under different metric keys:
-  //   lancom-lx/lcos/sx → system.swVersion, mikrotik-swos → system.detectedFirmwareVersion,
-  //   opnsense → version. Serial is system.serialNumber (lancom-*, swos).
-  const FIRMWARE_METRIC_KEYS = ['system.swVersion', 'system.detectedFirmwareVersion', 'version'];
+  // Canonical contract (docs/PLUGIN-DEVELOPMENT.md §5): every plugin emits the
+  // running firmware/software version under system.swVersion on every poll.
+  const FIRMWARE_METRIC_KEYS = ['system.swVersion'];
   const SERIAL_METRIC_KEYS = ['system.serialNumber'];
 
   /** First non-empty value across the snapshots; the primary plugin's snapshot wins. */
@@ -405,7 +433,7 @@ export default function DeviceDetail() {
             <span className="flex items-baseline gap-2">
               <span className="break-all font-mono text-xs text-foreground">{info.value}</span>
               {snapshots.length > 1 && info.pluginName && (
-                <span className="shrink-0 text-[11px] text-faint">via {info.pluginName}</span>
+                <span className="shrink-0 text-xs text-faint">via {info.pluginName}</span>
               )}
             </span>
           ) : (
@@ -421,12 +449,14 @@ export default function DeviceDetail() {
       title={device?.name ?? deviceId}
       actions={
         <>
-          {monitoringQuery.data && (
+          {/* Polling disabled → the last health is stale and misleading; show
+              ONLY the disabled tag (same rule as the Devices table). */}
+          {monitoringQuery.data && device?.enabled !== false && (
             <StatusBadge status={monitoringQuery.data.health} title={statusReasonsTitle(monitoringQuery.data.health, monitoringQuery.data.healthReasons)} />
           )}
           {device?.enabled === false && (
             <span
-              title="Telemetry polling disabled — historical data and last metrics are preserved"
+              title="Telemetry polling disabled — live status hidden, historical data and last metrics are preserved"
               className="rounded-full bg-muted px-2.5 py-1 text-xs font-semibold uppercase tracking-wide text-secondary"
             >
               disabled
@@ -435,7 +465,7 @@ export default function DeviceDetail() {
           {device && hasDeviceConfig && (
             <Link
               to={`/devices/${device.id}/config`}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+              className={btnPrimaryCls}
             >
               <Settings2 className="h-4 w-4" />
               Config
@@ -447,7 +477,7 @@ export default function DeviceDetail() {
               <button
                 onClick={() => setConsoleOpen(true)}
                 title="Open an interactive SSH shell on this device (like PuTTY) — uses the bound SSH credential"
-                className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 <TerminalIcon className="h-4 w-4" />
                 Shell
@@ -457,7 +487,7 @@ export default function DeviceDetail() {
               <button
                 onClick={() => setFilesOpen(true)}
                 title="Browse the device's filesystem over SFTP — uses the bound SSH credential"
-                className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 <FolderOpen className="h-4 w-4" />
                 Files
@@ -467,7 +497,7 @@ export default function DeviceDetail() {
               onClick={() => refreshDevice.mutate()}
               disabled={refreshDevice.isPending}
               title="Force an immediate re-poll — metrics + inventory now (diagnostics)"
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               <RefreshCw className={`h-4 w-4 ${refreshDevice.isPending ? 'animate-spin' : ''}`} />
               Refresh now
@@ -501,7 +531,7 @@ export default function DeviceDetail() {
                 }
               }}
               disabled={cloneDevice.isPending}
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               <Copy className="h-4 w-4" />
               Clone
@@ -536,13 +566,13 @@ export default function DeviceDetail() {
       </div>
 
       {(toggleError || cloneError) && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
           {toggleError ?? cloneError}
         </div>
       )}
 
       {deleteDevice.error && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
           {(deleteDevice.error as Error).message}
         </div>
       )}
@@ -563,7 +593,7 @@ export default function DeviceDetail() {
           {canWriteDevices && (
             <button
               onClick={() => setShowAddPlugin(true)}
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background"
+              className={btnSecondaryCls}
             >
               <Plus className="h-4 w-4" />
               Add plugin
@@ -590,7 +620,7 @@ export default function DeviceDetail() {
                   <td className="py-2 pr-3">
                     <span className="font-medium text-foreground">{a.pluginName ?? a.pluginId}</span>
                     {a.isPrimary && (
-                      <span className="ml-2 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-white">
+                      <span className={`ml-2 ${btnPrimaryCls}`}>
                         primary
                       </span>
                     )}
@@ -657,7 +687,7 @@ export default function DeviceDetail() {
                           title="Make primary plugin"
                           disabled={setPrimary.isPending}
                           onClick={() => setPrimary.mutate(a.pluginId)}
-                          className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-50"
+                          className={btnIconCls}
                         >
                           <Star className="h-4 w-4" />
                         </button>
@@ -667,7 +697,7 @@ export default function DeviceDetail() {
                           aria-label={`Settings for ${a.pluginName ?? a.pluginId}`}
                           title="Device settings"
                           onClick={() => setSettingsPluginId(a.pluginId)}
-                          className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                          className={btnIconCls}
                         >
                           <Settings className="h-4 w-4" />
                         </button>
@@ -696,6 +726,17 @@ export default function DeviceDetail() {
         )}
       </section>
 
+      {/* --- Network diagnostics (capability-gated; the section renders its own
+           titled <section> matching the markup above and returns null without
+           diagnostics:execute) --------------------------------------------- */}
+      {diagnosticsPlugin && (
+        <DeviceDiagnosticsSection
+          deviceId={deviceId as string}
+          pluginId={diagnosticsPlugin.pluginId}
+          descriptor={diagnosticsPlugin.descriptor}
+        />
+      )}
+
       {/* --- IP addresses (primary + secondaries) -------------------------- */}
       <section className="mb-8 rounded-md border border-border bg-card p-4 shadow-sm">
         <div className="mb-3 flex items-center justify-between">
@@ -703,7 +744,7 @@ export default function DeviceDetail() {
           {canWriteDevices && (
             <button
               onClick={() => { setShowAddIp(true); setNewIpInput(''); setIpError(null); }}
-              className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background"
+              className={btnSecondaryCls}
             >
               <Plus className="h-4 w-4" />
               Add IP
@@ -726,7 +767,7 @@ export default function DeviceDetail() {
                   <td className="py-2 pr-3 font-mono text-xs">{ip.address}</td>
                   <td className="py-2 pr-3">
                     {ip.isPrimary ? (
-                      <span className="rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-white">primary</span>
+                      <span className={btnPrimaryCls}>primary</span>
                     ) : (
                       <span className="text-muted-foreground">secondary</span>
                     )}
@@ -793,13 +834,13 @@ export default function DeviceDetail() {
             {descriptors.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 This plugin has not reported metric descriptors yet. Raw metrics:{' '}
-                <code className="break-all rounded bg-muted px-1 py-0.5 text-xs">{JSON.stringify(snapshot.metrics)}</code>
+                <code className={`break-all ${chipNeutralCls}`}>{JSON.stringify(snapshot.metrics)}</code>
               </p>
             ) : (
               groups.map(([group, descs]) => (
                 <div key={group} className="mb-6">
                   {groups.length > 1 && (
-                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-faint">{group}</h3>
+                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-secondary">{group}</h3>
                   )}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     {descs.map((d) => (
@@ -830,7 +871,7 @@ export default function DeviceDetail() {
             <div className="flex flex-wrap items-center gap-2">
               <TimeRangeFilter value={logRange} onChange={setLogRange} />
               <select
-                className="rounded-md border border-border px-2 py-1.5 text-xs"
+                className="rounded-md border border-strong px-2 py-1.5 text-xs"
                 value={logLevelFilter}
                 onChange={(e) => setLogLevelFilter(e.target.value)}
               >
@@ -843,21 +884,31 @@ export default function DeviceDetail() {
             </div>
           </div>
 
-          {logsQuery.isLoading && <p className="text-sm text-muted-foreground">Loading logs...</p>}
-          {logsQuery.isError && (
-            <p className="text-sm text-danger-fg">Failed to load logs: {(logsQuery.error as Error).message}</p>
+          {logsTable.isError && (
+            <p className="text-sm text-danger-fg">Failed to load logs: {logsTable.error?.message}</p>
           )}
-          {logsQuery.data && (
-            <DataTable<LogEntry>
-              columns={logColumns}
-              rows={logsQuery.data}
-              rowKey={(row) => row.id}
-              storageKey="device-detail-logs"
-              autoRefresh={{ intervalMs: 15_000, queries: [logsQuery] }}
-              searchPlaceholder="Search logs…"
-              emptyMessage="No log entries for this device in the selected range — plugins ship failures and state changes here."
-            />
-          )}
+          <DataTable<LogEntry>
+            columns={logColumns}
+            rows={logsTable.data?.rows ?? []}
+            rowKey={(row) => row.id}
+            storageKey="device-detail-logs"
+            isFetching={logsTable.isFetching}
+            onSearch={logsTable.setQ}
+            externalSearch={logsTable.q || null}
+            serverPagination={{
+              total: logsTable.data?.total ?? 0,
+              page: logsTable.page,
+              pageSize: logsTable.pageSize,
+              onPageChange: logsTable.setPage,
+              onPageSizeChange: logsTable.setPageSize,
+              // pageSizeOptions omitted → global `tablePageSizeOptions` setting + built-in "All".
+              sort: logsTable.sort,
+              onSortChange: logsTable.setSort,
+            }}
+            autoRefresh={{ intervalMs: 15_000, queries: [logsTable] }}
+            searchPlaceholder="Search logs…"
+            emptyMessage="No log entries for this device in the selected range — plugins ship failures and state changes here."
+          />
         </section>
       )}
 
@@ -870,7 +921,7 @@ export default function DeviceDetail() {
           maxWidth="max-w-lg"
         >
           {addAssignments.isError && (
-            <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>
               {(addAssignments.error as Error).message}
             </div>
           )}
@@ -906,14 +957,14 @@ export default function DeviceDetail() {
               <button
                 type="button"
                 onClick={() => setShowAddIp(false)}
-                className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={addIp.isPending}
-                className="rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 Add IP
               </button>
@@ -922,7 +973,7 @@ export default function DeviceDetail() {
         >
           <div className="space-y-3">
             {addIp.isError && (
-              <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+              <div className={`text-danger-fg ${bannerDangerCls}`}>
                 {(addIp.error as Error).message}
               </div>
             )}

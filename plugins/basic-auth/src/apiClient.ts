@@ -102,6 +102,7 @@ export async function deleteUser(id: string): Promise<void> {
 /** A passkey as returned by the API's internal webauthn endpoints. */
 export interface WebauthnCredentialRecord {
   id: string;
+  userId: string; // owning user — needed to resolve the login identity
   credentialId: string; // base64url
   publicKey: string; // base64 (COSE key bytes)
   counter: number;
@@ -112,6 +113,25 @@ export interface WebauthnCredentialRecord {
 export async function getWebauthnCredentials(userId: string): Promise<WebauthnCredentialRecord[]> {
   const res = await http.get<WebauthnCredentialRecord[]>(`/plugin/webauthn/user/${encodeURIComponent(userId)}`);
   return Array.isArray(res.data) ? res.data : [];
+}
+
+/**
+ * Looks up a single passkey by its credentialId (usernameless login: the
+ * assertion carries only the credentialId, so this resolves the owning user
+ * BEFORE the identity is known). Returns `null` when the credential does not
+ * exist (404) — callers must treat that as a normal outcome (generic 401,
+ * no user enumeration).
+ */
+export async function getWebauthnCredentialById(credentialId: string): Promise<WebauthnCredentialRecord | null> {
+  try {
+    const res = await http.get<WebauthnCredentialRecord>(`/plugin/webauthn/credential/${encodeURIComponent(credentialId)}`);
+    return res.data;
+  } catch (err) {
+    if (isNotFound(err)) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 /** Bumps a passkey's signature counter after a successful assertion. */
