@@ -33,7 +33,10 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   profile('nextcloud', 'Nextcloud', ['^nextcloud$'], [
     { type: 'http', url: 'http://{ip}:{port}/status.php', expectStatus: 200 },
   ]),
-  profile('postgres', 'PostgreSQL', ['^postgres$'], [
+  // timescaledb (timescale/timescaledb) is a postgres-extension image —
+  // same engine, same health/metrics surface, so it maps to this profile
+  // via its basename (2026-12 prod survey).
+  profile('postgres', 'PostgreSQL', ['^postgres$', '^timescaledb$'], [
     { type: 'tcp', port: 5432 },
   ], [
     {
@@ -99,7 +102,10 @@ export const BUILTIN_PROFILES: AppProfile[] = [
       ],
     },
   ]),
-  profile('redis', 'Redis', ['^redis$'], [
+  // valkey (docker.io/valkey/valkey) is the redis fork — wire-compatible,
+  // same INFO surface, so it maps to this profile via its basename
+  // (2026-12 prod survey).
+  profile('redis', 'Redis', ['^redis$', '^valkey$'], [
     { type: 'tcp', port: 6379 },
   ], [
     {

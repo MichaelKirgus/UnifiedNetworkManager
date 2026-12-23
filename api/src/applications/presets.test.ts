@@ -427,3 +427,13 @@ describe('mongo JSON.stringify fixture (mongosh --eval)', () => {
     });
   });
 });
+
+describe('fork image matchers (missing-app-profiles Task 1)', () => {
+  // 2026-12 prod survey: valkey (redis fork) and timescaledb (postgres
+  // extension image) were running unprofiled. Basename matchers —
+  // matchProfile tests anchors against the normalized ref AND its basename.
+  it('matches fork images to their upstream profiles (2026-12 survey)', () => {
+    expect(matchProfile('docker.io/valkey/valkey:9-alpine', BUILTIN_PROFILES)?.id).toBe('redis');
+    expect(matchProfile('timescale/timescaledb:2.21.1-pg17', BUILTIN_PROFILES)?.id).toBe('postgres');
+  });
+});
