@@ -6,7 +6,7 @@
 
 **Architecture:** Pure data changes to `api/src/applications/presets.ts` (the builtin `BUILTIN_PROFILES` catalog) plus matcher tests in `presets.test.ts` and a docs table update in `docs/APPS-METRICS.md`. Profiles auto-seed into the `appProfiles` table via the existing `missingBuiltinProfiles` path (idempotent, never clobbers user edits) when the `appMetricCollect` worker runs after the next prod deploy — no migration, no webapp work, no API changes.
 
-**Tech Stack:** TypeScript (api), vitest, existing `AppProfile`/`AppHealthCheck` types (`applications/catalog.ts`, `applications/health.ts`).
+**Tech Stack:** TypeScript (api — **Jest** runner: `npx jest`, NOT vitest; vitest is webapp-only), existing `AppProfile`/`AppHealthCheck` types (`applications/catalog.ts`, `applications/health.ts`).
 
 **Spec:** This plan IS the spec — its data source is the prod survey of 2026-12-22 (MCP `get_containers`/`get_storage` against prod, matched against the repo's 17 builtin profiles). The survey table below is the authoritative workload list; prod has no apps routes yet (confirmed by user), so these profiles land in the repo now and take effect at the next prod deploy.
 
@@ -86,7 +86,7 @@ expect(matchProfile('docker.io/valkey/valkey:9-alpine', BUILTIN_PROFILES)?.id).t
 expect(matchProfile('timescale/timescaledb:2.21.1-pg17', BUILTIN_PROFILES)?.id).toBe('postgres');
 ```
 
-- [ ] **Step 2: Run to verify RED** — `cd api && npx vitest run src/applications/presets.test.ts`; expect FAIL (both resolve to `null`).
+- [ ] **Step 2: Run to verify RED** — `cd api && npx jest src/applications/presets.test.ts`; expect FAIL (both resolve to `null`).
 - [ ] **Step 3: Extend matchers** — redis profile: add `'^valkey$'` to its `imageMatchers` (basename of `docker.io/valkey/valkey` is `valkey`). postgres profile: add `'^timescaledb$'`. Keep existing matchers and array order otherwise unchanged.
 - [ ] **Step 4: Run to verify GREEN** — same command; expect PASS (existing match assertions still pass — no shadowing: `valkey`/`timescaledb` are new basename space).
 - [ ] **Step 5: Commit** — `git add api/src/applications/presets.ts api/src/applications/presets.test.ts && git commit -m "feat(api): match valkey→redis and timescaledb→postgres profiles (2026-12 prod survey)"`
@@ -140,7 +140,7 @@ plus a health round-trip test: for every profile in `batch1`, `parseHealthChecks
 - [ ] **Step 2: Run to verify RED** — expect FAIL (10 profiles undefined).
 - [ ] **Step 3: Verify endpoints** — web-search each app's health endpoint (litellm `/health/liveness`, synapse `/health`, llama.cpp `/health`, etc.); confirm status-without-auth semantics (redirects followed by axios; 401 fails). Record any downgrades to TCP.
 - [ ] **Step 4: Add the 10 profiles** — one `profile(...)` entry each per the table, `healthChecks` only, `metrics` default `[]`. Add a short comment per profile citing the verified endpoint + source date (house style, see vaultwarden/rabbitmq comments).
-- [ ] **Step 5: Run to verify GREEN** — `cd api && npx vitest run src/applications/presets.test.ts`; expect PASS.
+- [ ] **Step 5: Run to verify GREEN** — `cd api && npx jest src/applications/presets.test.ts`; expect PASS.
 - [ ] **Step 6: Commit** — `git add api/src/applications/presets.ts api/src/applications/presets.test.ts && git commit -m "feat(api): batch-1 health-only app profiles (litellm, synapse, HA, paperless, plex, llama.cpp, librespeed, sftpgo, zabbix server/web)"`
 
 ### Task 3: Batch-2 profiles (verify-first endpoints)
@@ -197,7 +197,7 @@ Eleven profiles (guacamole + guacd are separate because their health surfaces di
 
 ### Task 6: Full gate + PR (authorization-gated)
 
-- [ ] **Step 1: Full api suite** — `cd api && npx vitest run` (expect all green; record fresh numbers for the PR body — never copy).
+- [ ] **Step 1: Full api suite** — `cd api && npx jest` (expect all green; record fresh numbers for the PR body — never copy).
 - [ ] **Step 2: Typecheck/build gate** if the repo's CI runs one for api (check `plugin-tests.yml` / `api` workflow).
 - [ ] **Step 3: Push + PR + merge-if-green** only on explicit user authorization (standing rule). PR body: survey summary, per-task profile table, verification notes/downgrades, fresh test numbers.
 
