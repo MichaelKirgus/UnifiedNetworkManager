@@ -302,4 +302,68 @@ export const BUILTIN_PROFILES: AppProfile[] = [
       ],
     },
   ]),
+  // LiteLLM: GET /health/liveness is the unauthenticated Kubernetes alias of
+  // /health/liveliness — 200 "I'm alive!" up, 503 shutting down (litellm docs,
+  // verified 2026-12-23). Default proxy port 4000.
+  profile('litellm', 'LiteLLM Proxy', ['^litellm$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health/liveness', expectStatus: 200 },
+  ]),
+  // Synapse: every HTTP listener serves GET /health, which "always returns 200
+  // OK (and doesn't get logged)" — no auth (synapse reverse-proxy docs,
+  // verified 2026-12-23). Default listener port 8008.
+  profile('synapse', 'Matrix Synapse', ['^synapse$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // Home Assistant: GET / (IndexView, components/frontend) has no auth gate —
+  // 200 with the SPA shell, or 302 → /onboarding.html pre-onboarding (axios
+  // follows → 200). Container default port 8123 (HA docs + core source,
+  // verified 2026-12-23).
+  profile('homeassistant', 'Home Assistant', ['^home-assistant$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Paperless-ngx: the official image's HEALTHCHECK curls the root URL
+  // (http://localhost:8000) — unauthenticated 200 by construction; ALLOWED_HOSTS
+  // defaults to ["*"] so IP Host headers pass (v3.6.3 Dockerfile + settings,
+  // verified 2026-12-23). Caveat: setting PAPERLESS_URL narrows allowed hosts.
+  profile('paperlessngx', 'Paperless-ngx', ['^paperless-ngx$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // Plex: the web UI on :32400 answers http with a redirect to its self-signed
+  // https endpoint, so TCP is the honest check (Plex docs, verified 2026-12-23).
+  profile('plex', 'Plex Media Server', ['^plex$'], [
+    { type: 'tcp', port: 32400 },
+  ]),
+  // llama.cpp: GET /health is public ("no API key check") and exempt from idle
+  // reloads; 200 ready, 503 while the model loads (server README, verified
+  // 2026-12-23). Docker convention port 8080 (bare-metal default 9931).
+  profile('llamacpp', 'llama.cpp Server', ['^llama\\.cpp$'], [
+    { type: 'http', url: 'http://{ip}:{port}/health', expectStatus: 200 },
+  ]),
+  // LibreSpeed: GET / serves the open speedtest web UI (no auth; only the
+  // results DB is password-gated) — "80:80 web gui" (linuxserver.io docs,
+  // verified 2026-12-23).
+  profile('librespeed', 'LibreSpeed', ['^librespeed$'], [
+    { type: 'http', url: 'http://{ip}:{port}/', expectStatus: 200 },
+  ]),
+  // SFTPGo: the REST status API is Bearer-gated (/api/v2/status → 401), so
+  // TCP-only per the brief. Finding: the image also serves an unauthenticated
+  // GET /healthz on its HTTP binding (v2.6.4 server.go, verified 2026-12-23) —
+  // candidate for a future http upgrade.
+  profile('sftpgo', 'SFTPGo', ['^sftpgo$'], [
+    { type: 'tcp', port: 8080 },
+  ]),
+  // Zabbix server: no unauthenticated HTTP surface — trapper port 10051 is the
+  // documented server port (Zabbix docs, verified 2026-12-23).
+  profile('zabbixserver', 'Zabbix Server', ['^zabbix-server-pgsql$', '^zabbix-server-mysql$'], [
+    { type: 'tcp', port: 10051 },
+  ]),
+  // Zabbix web: GET / serves the login page unauthenticated — 200 containing
+  // "Zabbix SIA" (Zabbix web-monitoring docs, verified 2026-12-23). Port pinned
+  // to 8080 (brief allows pinning when ports[0] ordering is uncertain): the
+  // image's HEALTHCHECK (curl localhost:8080/ping) + EXPOSE 8080/8081/8443
+  // confirm the plaintext listener (zabbix-docker 7.4 Dockerfiles); /ping and
+  // /nginx-status are localhost-only, 8443 is TLS.
+  profile('zabbixweb', 'Zabbix Web', ['^zabbix-web-nginx-pgsql$', '^zabbix-web-nginx-mysql$', '^zabbix-web-apache-pgsql$'], [
+    { type: 'http', url: 'http://{ip}:8080/', expectStatus: 200 },
+  ]),
 ];
