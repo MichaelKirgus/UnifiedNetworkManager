@@ -82,6 +82,33 @@ export function urlCandidates(managementAddress: string, settings: NpmEndpointSe
 }
 
 /**
+ * Ordered base-URL candidates preferring the application instance's own
+ * address (per-app bindings Task 5).
+ * - `app.ips[0]` present → build candidates from THAT host with the same
+ *   port/transport semantics as urlCandidates (defaults 81/443, `auto` =
+ *   https-first); bare IPv6 literals get brackets (litellm resolveBaseUrl
+ *   precedent, plugins/litellm/src/client.ts).
+ * - otherwise (no application context, or empty ips — the no-inventory-row
+ *   dispatch shape) → delegate to urlCandidates(managementAddress, settings),
+ *   so host-level derivation is byte-identical to before.
+ */
+export function urlCandidatesForApplication(
+  app: { ips?: string[]; ports?: string[] },
+  managementAddress: string,
+  settings: NpmEndpointSettings,
+): string[] {
+  const raw = app.ips?.[0];
+  const ip = typeof raw === 'string' ? raw.trim() : '';
+  if (!ip) return urlCandidates(managementAddress, settings);
+  // Bare IPv6 literal → bracket it once a port follows (colons >= 2 and not
+  // already bracketed); everything else passes through to urlCandidates,
+  // which applies the settings' port/transport semantics to the host.
+  const colons = (ip.match(/:/g) ?? []).length;
+  const host = colons >= 2 && !ip.startsWith('[') ? `[${ip}]` : ip;
+  return urlCandidates(host, settings);
+}
+
+/**
  * True for connection-level failures — including TLS-handshake noise when a
  * plain-HTTP NPM answers a TLS client (self-signed/cert/version-number errors).
  * HTTP-status errors (status set) and auth errors are NOT transport errors.

@@ -202,6 +202,53 @@ describe('POST /monitoring (Plan 4c Task 5)', () => {
     expect(json['health']).toBe('critical');
     expect((json['metrics'] as Record<string, unknown>)['system.error']).toBeTruthy();
   });
+
+  // --- per-app bindings (Task 5): application instance address preferred ----
+
+  test('application instance address preferred over the managementAddress', async () => {
+    mock = await startMockNpm(npmOkHandler([{ id: 1, domain_names: ['a.example.com'] }]));
+    const port = Number(new URL(mock.baseUrl).port);
+    const { status, json } = await postJson(
+      '/monitoring',
+      {
+        deviceId: 'dev-1',
+        // Dead host-level address — if the route ignored body.application this
+        // poll would come back critical (connection refused on port 1).
+        managementAddress: '127.0.0.1:1',
+        application: { id: 'app-1', name: 'npm-instance', ips: ['127.0.0.1'], ports: [] },
+        credentials: { username: 'admin@example.com', password: 'pw' },
+      },
+      { transport: 'http', httpPort: port },
+    );
+    expect(status).toBe(200);
+    expect(json['health']).toBe('ok');
+    expect((json['metrics'] as Record<string, unknown>)['npm.proxyHostCount']).toBe(1);
+  });
+
+  test('application with empty ips falls back to the managementAddress (no inventory row)', async () => {
+    mock = await startMockNpm(npmOkHandler([]));
+    const { json } = await postJson(
+      '/monitoring',
+      {
+        deviceId: 'dev-1',
+        managementAddress: mock.baseUrl.replace('http://', ''),
+        application: { id: 'app-1', ips: [], ports: [] },
+        credentials: { username: 'admin@example.com', password: 'pw' },
+      },
+      { transport: 'http' },
+    );
+    expect(json['health']).toBe('ok');
+  });
+
+  test('application present but managementAddress missing → still the missing-address error', async () => {
+    const { json } = await postJson('/monitoring', {
+      deviceId: 'dev-1',
+      application: { id: 'app-1', ips: ['127.0.0.1'] },
+      credentials: { username: 'a', password: 'b' },
+    });
+    expect(json['health']).toBe('critical');
+    expect((json['metrics'] as Record<string, unknown>)['system.error']).toMatch(/managementAddress/i);
+  });
 });
 
 describe('POST /config (Plan 4c Task 5)', () => {
@@ -270,6 +317,50 @@ describe('POST /config (Plan 4c Task 5)', () => {
     expect(result['success']).toBe(true);
     expect(result['applied']).toBe(true);
     expect(result['verified']).toBe(true);
+    expect(hosts[0].enabled).toBe(true);
+  });
+
+  // --- per-app bindings (Task 5): application instance address preferred ----
+
+  test('application instance address preferred over the managementAddress', async () => {
+    const hosts = [{ id: 7, domain_names: ['app.example.com'], enabled: false }];
+    mock = await startMockNpm(npmOkHandler(hosts));
+    const port = Number(new URL(mock.baseUrl).port);
+    const { status, json } = await postJson(
+      '/config',
+      {
+        deviceId: 'dev-1',
+        // Dead host-level address — success proves the app instance address won.
+        managementAddress: '127.0.0.1:1',
+        application: { id: 'app-1', name: 'npm-instance', ips: ['127.0.0.1'], ports: [] },
+        actionId: 'npm.proxyhost.enable',
+        input: { hostId: 7 },
+        credentials: npmCreds,
+      },
+      { transport: 'http', httpPort: port },
+    );
+    expect(status).toBe(200);
+    expect(json['success']).toBe(true);
+    expect(hosts[0].enabled).toBe(true);
+  });
+
+  test('application with empty ips falls back to the managementAddress (no inventory row)', async () => {
+    const hosts = [{ id: 8, domain_names: ['b.example.com'], enabled: false }];
+    mock = await startMockNpm(npmOkHandler(hosts));
+    const { status, json } = await postJson(
+      '/config',
+      {
+        deviceId: 'dev-1',
+        managementAddress: mock.baseUrl.replace('http://', ''),
+        application: { id: 'app-1', ips: [], ports: [] },
+        actionId: 'npm.proxyhost.enable',
+        input: { hostId: 8 },
+        credentials: npmCreds,
+      },
+      { transport: 'http' },
+    );
+    expect(status).toBe(200);
+    expect(json['success']).toBe(true);
     expect(hosts[0].enabled).toBe(true);
   });
 });
