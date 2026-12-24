@@ -6,9 +6,18 @@ import { serializeApplication, type ApplicationRow } from '../applications/rows'
 import { BUILTIN_PROFILES } from '../applications/presets';
 import type { AppProfile } from '../applications/catalog';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import {
+  ApplicationBindingError,
+  addBinding,
+  listBindings,
+  removeBinding,
+  updateBinding,
+} from '../applicationPlugins';
+import { AssignmentError } from '../utils/credentialBinding';
 
-// Read API for the durable Applications entity (Plan 1 Task 4). Reads only —
-// every mutation goes through the plan/2FA write path (spec §read-write
+// Read API for the durable Applications entity (Plan 1 Task 4). Plugin
+// binding mutations (per-app-bindings Task 2) are the only writes here —
+// everything else goes through the plan/2FA write path (spec §read-write
 // boundary). Name resolution (device/profile) uses findMany maps rather than a
 // SQL JOIN so the handlers stay trivially mockable at the seam; fetching the
 // full devices table for names is a deliberate v1 simplicity trade — a targeted
@@ -297,6 +306,90 @@ export async function getApplicationMetrics(req: Request, res: Response): Promis
   }
 }
 
+// --- Per-application plugin bindings (per-app-bindings Task 2) ---------------
+// Thin HTTP shell over the applicationPlugins broker: it owns all validation
+// and error semantics; these handlers only coerce params, forward the body,
+// and map errors. Both broker error classes carry `.status` (Application-
+// BindingError: 404/409; AssignmentError from the shared slot validator:
+// 400/404), mirroring sendAssignmentError in devices.ts.
+
+/** Maps binding/slot errors to an HTTP response; returns true when handled. */
+function sendBindingError(res: Response, err: unknown): boolean {
+  if (err instanceof ApplicationBindingError || err instanceof AssignmentError) {
+    res.status(err.status).json({ error: err.message });
+    return true;
+  }
+  return false;
+}
+
+export async function listApplicationBindings(req: Request, res: Response): Promise<void> {
+  const id = String(req.params.id ?? '');
+  try {
+    const bindings = await listBindings(id);
+    res.status(200).json(bindings);
+  } catch (err) {
+    if (sendBindingError(res, err)) return;
+    throw err;
+  }
+}
+
+export async function addApplicationBinding(req: Request, res: Response): Promise<void> {
+  const id = String(req.params.id ?? '');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const pluginId = body.pluginId;
+  if (!pluginId || typeof pluginId !== 'string') {
+    res.status(400).json({ error: '"pluginId" is required' });
+    return;
+  }
+  const input: { secretId?: string | null; extraCredentials?: Record<string, string | null> } = {};
+  // '' is forwarded as-is: the broker normalizes it to NULL (no secret lookup).
+  if (typeof body.secretId === 'string' || body.secretId === null) {
+    input.secretId = body.secretId as string | null;
+  }
+  if (body.extraCredentials && typeof body.extraCredentials === 'object') {
+    input.extraCredentials = body.extraCredentials as Record<string, string | null>;
+  }
+  try {
+    const binding = await addBinding(id, pluginId, input);
+    res.status(201).json(binding);
+  } catch (err) {
+    if (sendBindingError(res, err)) return;
+    throw err;
+  }
+}
+
+export async function updateApplicationBinding(req: Request, res: Response): Promise<void> {
+  const id = String(req.params.id ?? '');
+  const pluginId = String(req.params.pluginId ?? '');
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const input: { secretId?: string | null; extraCredentials?: Record<string, string | null> } = {};
+  if (typeof body.secretId === 'string' || body.secretId === null) {
+    input.secretId = body.secretId as string | null;
+  }
+  if (body.extraCredentials && typeof body.extraCredentials === 'object') {
+    input.extraCredentials = body.extraCredentials as Record<string, string | null>;
+  }
+  try {
+    const binding = await updateBinding(id, pluginId, input);
+    res.status(200).json(binding);
+  } catch (err) {
+    if (sendBindingError(res, err)) return;
+    throw err;
+  }
+}
+
+export async function removeApplicationBinding(req: Request, res: Response): Promise<void> {
+  const id = String(req.params.id ?? '');
+  const pluginId = String(req.params.pluginId ?? '');
+  try {
+    await removeBinding(id, pluginId);
+    res.status(204).send();
+  } catch (err) {
+    if (sendBindingError(res, err)) return;
+    throw err;
+  }
+}
+
 const router = Router();
 // Full resource paths + root mount (the dominant convention: devices/plugins/
 // flows) so the URLs are exactly /applications, /applications/:id and
@@ -314,6 +407,13 @@ router.get(
   requirePermission('appmetrics:read'),
   getApplicationMetrics,
 );
+// Plugin bindings (per-app-bindings Task 2): reads gate on apps:read; every
+// mutation gates on apps:write — the first real consumer of that permission
+// (declared in auth/permissions.ts, previously unused).
+router.get('/applications/:id/plugins', requireAuth, requirePermission('apps:read'), listApplicationBindings);
+router.post('/applications/:id/plugins', requireAuth, requirePermission('apps:write'), addApplicationBinding);
+router.patch('/applications/:id/plugins/:pluginId', requireAuth, requirePermission('apps:write'), updateApplicationBinding);
+router.delete('/applications/:id/plugins/:pluginId', requireAuth, requirePermission('apps:write'), removeApplicationBinding);
 router.get('/app-profiles', requireAuth, requirePermission('apps:read'), listAppProfiles);
 
 export default router;

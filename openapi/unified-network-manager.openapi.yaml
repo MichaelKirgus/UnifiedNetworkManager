@@ -13526,6 +13526,145 @@ paths:
           description: Missing appmetrics:read permission
         '404':
           description: Application not found
+  /applications/{id}/plugins:
+    get:
+      tags: [Applications]
+      summary: List an application's plugin bindings
+      description: >-
+        Returns every plugin bound to the application, each with its own
+        credential source and the plugin's declared credential slots resolved
+        (slot name, bound secret label, bound flag). Requires permission
+        `apps:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+      responses:
+        '200':
+          description: Bindings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApplicationPluginBindingView'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:read permission
+        '404':
+          description: Application not found
+    post:
+      tags: [Applications]
+      summary: Bind a plugin to an application
+      description: >-
+        Adds a plugin binding. `secretId` is the optional credential source
+        (null or "" = no credentials); `extraCredentials` binds the plugin's
+        declared credential slots (slot name → secrets.id, validated per slot
+        type). Binding a plugin that is already bound returns 409. Requires
+        permission `apps:write`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationPluginBindingInput'
+      responses:
+        '201':
+          description: Binding created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationPluginBinding'
+        '400':
+          description: Missing pluginId or credential slot validation failed
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:write permission
+        '404':
+          description: Application, plugin or credentials not found
+        '409':
+          description: Plugin is already bound to this application
+  /applications/{id}/plugins/{pluginId}:
+    patch:
+      tags: [Applications]
+      summary: Update a plugin binding (credential source and/or slots)
+      description: >-
+        Updates an existing (application, plugin) binding. The request body
+        is optional; omitted fields are unchanged:
+          - `secretId: "..." | null` → change the credential source (null or
+            "" clears it);
+          - `extraCredentials: { slotName: secretId }` → replace bound
+            credential slots (validated against the plugin's declared slots;
+            400 on type mismatch).
+        Requires permission `apps:write`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+        - name: pluginId
+          in: path
+          required: true
+          schema: { type: string }
+          description: Plugin id
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationPluginBindingUpdate'
+      responses:
+        '200':
+          description: Updated binding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationPluginBinding'
+        '400':
+          description: Credential slot validation failed
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:write permission
+        '404':
+          description: Application not found or plugin is not bound to it
+    delete:
+      tags: [Applications]
+      summary: Remove a plugin binding from an application
+      description: >-
+        Removes the (application, plugin) binding together with its bound
+        credential slots. Requires permission `apps:write`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+        - name: pluginId
+          in: path
+          required: true
+          schema: { type: string }
+          description: Plugin id
+      responses:
+        '204':
+          description: Binding removed
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:write permission
+        '404':
+          description: Application not found or plugin is not bound to it
   /app-profiles:
     get:
       tags: [Applications]
@@ -20386,3 +20525,61 @@ components:
           items:
             $ref: '#/components/schemas/ApplicationMetricSample'
         hasMore: { type: boolean, description: "true when more (older) samples exist" }
+    # One (application, plugin) binding row — the plain shape returned by
+    # POST/PATCH. GET returns ApplicationPluginBindingView (row + enrichment).
+    ApplicationPluginBinding:
+      type: object
+      required: [id, applicationId, pluginId, secretId, extraCredentials, createdAt]
+      properties:
+        id: { type: string }
+        applicationId: { type: string }
+        pluginId: { type: string }
+        secretId: { type: [string, 'null'], description: "Credential source for this binding (null = no credentials)" }
+        extraCredentials:
+          type: object
+          additionalProperties: { type: string }
+          description: "Bound extra credential slots: slot name → secrets.id"
+        createdAt: { type: string, format: date-time }
+    # GET view of a binding: the row enriched with the plugin name, the bound
+    # secret's label, and the plugin's declared credential slots resolved.
+    ApplicationPluginBindingView:
+      allOf:
+        - $ref: '#/components/schemas/ApplicationPluginBinding'
+        - type: object
+          required: [pluginName, secretLabel, slots]
+          properties:
+            pluginName: { type: [string, 'null'], description: "Plugin display name (null when the plugin row is gone)" }
+            secretLabel: { type: [string, 'null'], description: "Label of the bound secret (null when unbound or the secret row is gone)" }
+            slots:
+              type: array
+              items:
+                type: object
+                required: [name, secretLabel, bound]
+                properties:
+                  name: { type: string, description: "Credential slot name as declared by the plugin" }
+                  secretLabel: { type: [string, 'null'], description: "Label of the secret bound to this slot (null when unbound)" }
+                  bound: { type: boolean, description: "true when a secret is bound to this slot" }
+              description: "The plugin's declared credential slots with their bound secrets resolved"
+    # Body for POST /applications/{id}/plugins.
+    ApplicationPluginBindingInput:
+      type: object
+      required: [pluginId]
+      properties:
+        pluginId: { type: string }
+        secretId: { type: [string, 'null'], description: "Credential source for this binding (null or \"\" = no credentials)" }
+        extraCredentials:
+          type: object
+          additionalProperties: { type: [string, 'null'] }
+          description: "Credential slots to bind (slot name → secrets.id; null clears a slot). Validated against the plugin's declared slots."
+    # Optional body for PATCH /applications/{id}/plugins/{pluginId}. Omitted
+    # fields are unchanged; no isPrimary/order fields — those stay dormant
+    # (table defaults) until a later plan wires them up.
+    ApplicationPluginBindingUpdate:
+      type: object
+      maxProperties: 2
+      properties:
+        secretId: { type: [string, 'null'], description: "New credential source; null or \"\" clears it" }
+        extraCredentials:
+          type: object
+          additionalProperties: { type: [string, 'null'] }
+          description: "Replace bound slot secrets (validated per slot type); provided = full replacement of the slot map"
