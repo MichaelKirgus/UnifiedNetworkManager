@@ -180,7 +180,9 @@ export async function addBinding(
   await assertApplication(applicationId);
   await assertPlugin(pluginId);
 
-  const secretId = input.secretId ?? null;
+  // '' and null are both the no-credentials sentinel (mirrors updateBinding):
+  // an empty string must never reach the column or trigger a secret lookup.
+  const secretId = input.secretId || null;
   if (secretId) {
     const secret = await db.query.secrets.findFirst({
       where: (secrets, { eq }) => eq(secrets.id, secretId),

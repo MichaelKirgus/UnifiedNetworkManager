@@ -143,6 +143,34 @@ describe('addBinding', () => {
       pluginId: 'p1',
     });
   });
+
+  it('normalizes an empty-string secretId to NULL without validating it', async () => {
+    mockDb.query.applications.findFirst.mockResolvedValueOnce(appRow());
+    mockDb.query.plugins.findFirst.mockResolvedValueOnce({ id: 'p1', name: 'p', credentialSlots: null });
+    mockDb.query.applicationPlugins.findFirst
+      .mockResolvedValueOnce(undefined) // duplicate check — clear
+      .mockResolvedValueOnce({
+        id: '11111111-1111-4111-8111-111111111111',
+        applicationId: 'app1',
+        pluginId: 'p1',
+        secretId: null,
+        extraCredentials: '{}',
+        isPrimary: false,
+        order: 0,
+        createdAt: '2026-12-24T00:00:00.000Z',
+      });
+    const values = jest.fn().mockResolvedValue(undefined);
+    mockDb.insert.mockReturnValue({ values });
+
+    const binding = await addBinding('app1', 'p1', { secretId: '' });
+
+    // '' is the no-credentials sentinel: it must persist as NULL, never as
+    // an empty string (same normalization updateBinding applies).
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ secretId: null }));
+    // An empty string must never be treated as a real secret reference.
+    expect(mockDb.query.secrets.findFirst).not.toHaveBeenCalled();
+    expect(binding.secretId).toBeNull();
+  });
 });
 
 describe('removeBinding', () => {
