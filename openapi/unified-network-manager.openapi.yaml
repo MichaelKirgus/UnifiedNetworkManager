@@ -4016,7 +4016,7 @@ paths:
   /plugins/{id}/actions/execute:
     post:
       tags: [Plugins]
-      summary: Run one single-device READ action against a device's assignment
+      summary: Run one single-device READ action against a device assignment or an application binding
       description: >-
         The "peek" path for pages that need live appliance data without creating
         a plan (e.g. the Containers page reading a custom app's current compose
@@ -4024,6 +4024,11 @@ paths:
         executed here — write/dangerous actions MUST flow through the plan workflow
         (2FA + audit trail), so this route can never mutate a device. The read-only
         restriction is enforced against the persisted catalog, not the caller's claim.
+        The body carries EXACTLY ONE of `deviceId` (device-scoped dispatch — the
+        device's assignment) or `applicationId` (application-scoped dispatch — the
+        application's plugin binding supplies the credentials; the device secret is
+        never used as a fallback, and the plugin receives an `application` context
+        with the instance's ips/ports).
       parameters:
         - in: path
           name: id
@@ -4035,9 +4040,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [deviceId, actionId]
+              required: [actionId]
               properties:
                 deviceId: { type: string }
+                applicationId: { type: string }
                 actionId: { type: string }
                 input: { type: object, additionalProperties: true }
       responses:
@@ -4051,7 +4057,7 @@ paths:
                 properties:
                   details: { type: object, additionalProperties: true }
         '400':
-          description: Missing fields or unknown single-device action
+          description: Missing fields, both or neither of deviceId/applicationId, or unknown single-device action
         '401':
           description: Authentication required
         '403':
@@ -4061,7 +4067,7 @@ paths:
         '409':
           description: The plugin reported the action failed (e.g. no editable compose)
         '502':
-          description: Device/assignment/plugin missing or dispatch failed
+          description: Device/assignment/application/binding/plugin missing or dispatch failed
 
   /plugins/{id}/tls/renew:
     post:
