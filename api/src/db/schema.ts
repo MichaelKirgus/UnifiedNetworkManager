@@ -2553,10 +2553,11 @@ export const appMetricSamples = pgTable(
   },
 );
 
-// Per-application plugin bindings + credentials (spec §6.2). Mirrors
+// Per-application plugin bindings + credentials (spec §6.1). Mirrors
 // device_plugins but keyed to an application: which app-plugin (e.g.
 // nginxproxymanager) attaches to which application and which secret supplies its
-// credentials. Schema-only in Plan 1; the per-app credential flow lands later.
+// credentials. Binding + read-dispatch flow shipped 2026-12 (per-app-plugin-bindings
+// plan); plan/2FA write targeting and app-scoped /monitoring polling are follow-ups.
 // applicationId cascades on delete (a binding cannot outlive its application).
 export const applicationPlugins = pgTable(
   'application_plugins',
