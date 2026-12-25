@@ -12,6 +12,7 @@ import { classifyLayer } from '../utils/topology';
 import { readStringArray, parseStringArrayField, mergeTagLists, sortAddresses } from '../utils/stringArrays';
 import { envelopePage, hasPaginationParams, parsePagination, type ParsedPagination } from '../utils/pagination';
 import { parseBulkIds } from '../utils/bulkIds';
+import { resolveSiteAndLayer } from '../utils/placement';
 
 const router = Router();
 
@@ -456,20 +457,12 @@ async function validateHostInput(body: HostInput): Promise<{ ok: true; value: Va
   if (typeof body.isActive === 'boolean') isActive = body.isActive;
 
   // Site / layer references — must exist when provided.
-  let siteId: string | null = null;
-  if (body.siteId !== undefined && body.siteId !== null) {
-    if (typeof body.siteId !== 'string' || !body.siteId) return { ok: false, error: '"siteId" must be a non-empty string or null' };
-    const site = await db.query.sites.findFirst({ where: eq(schema.sites.id, body.siteId) });
-    if (!site) return { ok: false, error: `Unknown siteId "${body.siteId}"` };
-    siteId = site.id;
-  }
-  let layerId: string | null = null;
-  if (body.layerId !== undefined && body.layerId !== null) {
-    if (typeof body.layerId !== 'string' || !body.layerId) return { ok: false, error: '"layerId" must be a non-empty string or null' };
-    const layer = await db.query.networkLayers.findFirst({ where: eq(schema.networkLayers.id, body.layerId) });
-    if (!layer) return { ok: false, error: `Unknown layerId "${body.layerId}"` };
-    layerId = layer.id;
-  }
+  const siteRef = await resolveSiteAndLayer(body, 'siteId');
+  if (siteRef.error) return { ok: false, error: siteRef.error };
+  const siteId = siteRef.id ?? null;
+  const layerRef = await resolveSiteAndLayer(body, 'layerId');
+  if (layerRef.error) return { ok: false, error: layerRef.error };
+  const layerId = layerRef.id ?? null;
 
   // Free-form tags (same data basis as devices.tags). Absent/undefined keeps
   // the current value on a PATCH; an explicit [] clears them.
