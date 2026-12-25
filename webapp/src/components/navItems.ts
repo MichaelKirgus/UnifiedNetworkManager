@@ -5,7 +5,6 @@ import {
   BellRing,
   BrainCircuit,
   Box,
-  Boxes,
   Cable,
   Radio,
   KeyRound,
@@ -64,7 +63,9 @@ export interface NavItem {
 // every signed-in user. This array is the SINGLE SOURCE OF TRUTH for what exists;
 // per-user prefs (order/hidden) only annotate it, so adding a page needs no migration.
 export const NAV_ITEMS: NavItem[] = [
-  { to: '/devices', label: 'Devices', icon: Server, requiresPermission: 'devices:read' },
+  // The Devices page also hosts the device-groups tab (the standalone Groups
+  // page was merged in) — groups:read alone may open it.
+  { to: '/devices', label: 'Devices', icon: Server, requiresPermission: ['devices:read', 'groups:read'] },
   // Cross-device inventory views (populated by the telemetry worker).
   { to: '/networks', label: 'Networks', icon: Network, requiresPermission: 'networks:read' },
   { to: '/hosts', label: 'Hosts', icon: Laptop, requiresPermission: 'hosts:read' },
@@ -150,7 +151,6 @@ export const NAV_ITEMS: NavItem[] = [
   // Layer registry — the topology view's horizontal bands (open to all users).
   { to: '/layers', label: 'Layers', icon: LayersIcon },
   { to: '/sites', label: 'Sites', icon: MapPin, requiresPermission: 'sites:read' },
-  { to: '/groups', label: 'Groups', icon: Boxes, requiresPermission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { to: '/secrets', label: 'Secrets', icon: KeyRound, requiresPermission: ['secrets:read', 'secrets:self-write'] },
   // Multi-device execution plans (create/execute additionally require configs:apply + 2FA).
