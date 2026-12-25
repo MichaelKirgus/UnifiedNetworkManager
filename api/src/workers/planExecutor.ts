@@ -15,6 +15,7 @@ import { getEffectiveSettingValue } from '../systemSettings';
 import { isSystemStepAction, SYSTEM_STEP_WAIT, SYSTEM_STEP_INVENTORY_REFRESH } from '@unm/plugin-sdk';
 import { forceRefreshDevices } from './telemetry';
 import { SYSTEM_PLUGIN_ID, isLocalMutationAction, runLocalMutationStep } from '../plans/systemActions';
+import { parseJson } from '../utils/json';
 
 const PROCESS_INTERVAL_MS = 5_000;
 
@@ -51,16 +52,6 @@ interface StoredStepResult {
   result?: Record<string, unknown>;
   /** How many dispatch attempts this step took (omitted when it succeeded first try). */
   attempts?: number;
-}
-
-function parseJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return (parsed ?? fallback) as T;
-  } catch {
-    return fallback;
-  }
 }
 
 /**

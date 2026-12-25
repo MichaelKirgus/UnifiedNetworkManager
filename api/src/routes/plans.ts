@@ -22,6 +22,7 @@ import { validateInput, type InputSchema } from '../utils/inputSchema';
 import { networkChecksForDevices, networkCheck, assertRolloutAllowed } from '../utils/networkCheck';
 import { suggestRolloutAddresses } from '../utils/ipAllocation';
 import { createPlanCore } from '../utils/createPlanCore';
+import { parseJson } from '../utils/json';
 
 const router = Router();
 
@@ -154,16 +155,6 @@ const EDITABLE_STATUSES = ['draft', 'ready', 'scheduled'];
 // 'unverified' (applied but not confirmed) is schedulable too — re-running it
 // later re-applies and re-checks the outcome.
 const SCHEDULABLE_STATUSES = ['draft', 'ready', 'scheduled', 'succeeded', 'failed', 'cancelled', 'skipped', 'unverified'];
-
-function parseJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return (parsed ?? fallback) as T;
-  } catch {
-    return fallback;
-  }
-}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);

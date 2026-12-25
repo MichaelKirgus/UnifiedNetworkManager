@@ -7,6 +7,7 @@ import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { emitNotification } from '../notifications';
+import { parseJson } from '../utils/json';
 
 const TICK_INTERVAL_MS = 15_000; // how often the leader scans for due plans
 /** run-asap retry backoff: min(2^attempts * BASE, CAP) — 30s, 60s, 120s, … capped at 15m. */
@@ -23,16 +24,6 @@ interface SchedulablePlan {
   schedulePolicy: string | null;
   preScheduleStatus: string | null;
   scheduleAttempts: number;
-}
-
-function parseJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return (parsed ?? fallback) as T;
-  } catch {
-    return fallback;
-  }
 }
 
 /**
