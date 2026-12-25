@@ -7,6 +7,7 @@ import * as schema from '../db/schema';
 import { resolveDeviceByAddress, resolveDeviceByName } from '../deviceIndex';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { normalizeLevel } from '../appLogs/parsers';
+import { trimStr, intInRange } from '../utils/coerce';
 import type { AppLogRow } from '../appLogs/ingest';
 
 /**
@@ -807,15 +808,6 @@ export function internalRouter() {
         );
       }
 
-      const str = (v: unknown, maxLen = 512): string | null => {
-        if (typeof v !== 'string') return null;
-        const t = v.trim();
-        return t === '' ? null : t.slice(0, maxLen);
-      };
-      const intOrNull = (v: unknown): number | null => {
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) && n >= 0 && n <= 65_535 ? Math.trunc(n) : null;
-      };
       // The appliance's `__timestamp__` is a LOCAL wall clock without offset
       // ("2026-10-06T19:20:22"). To build the queryable tsMs axis we subtract
       // the device's known UTC offset — taken from its latest device_times row
@@ -830,7 +822,7 @@ export function internalRouter() {
       const deviceIdsInBatch = new Set<string>();
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const d = str(e.deviceId, 128) ?? (topDeviceId || null);
+        const d = trimStr(e.deviceId, 128) ?? (topDeviceId || null);
         if (d) deviceIdsInBatch.add(d);
       }
       const offsetMinutesByDevice = new Map<string, number>();
@@ -856,9 +848,9 @@ export function internalRouter() {
       const rows = [];
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const vendorEventId = str(e.vendorEventId, 128);
-        const ts = str(e.ts, 64);
-        const deviceId = str(e.deviceId, 128) ?? (topDeviceId || null);
+        const vendorEventId = trimStr(e.vendorEventId, 128);
+        const ts = trimStr(e.ts, 64);
+        const deviceId = trimStr(e.deviceId, 128) ?? (topDeviceId || null);
         if (!vendorEventId || !ts || !deviceId) continue; // unusable row — skip
 
         rows.push({
@@ -867,16 +859,16 @@ export function internalRouter() {
           deviceId,
           ts,
           tsMs: tsToMs(ts, deviceId),
-          action: str(e.action, 32)?.toLowerCase() ?? 'unknown',
-          reason: str(e.reason, 128),
-          interfaceName: (str(e.interfaceName, 128) ?? '').slice(0, 128),
-          srcIp: str(e.srcIp, 64) ?? '',
-          dstIp: str(e.dstIp, 64) ?? '',
-          proto: str(e.proto, 32)?.toLowerCase() ?? null,
-          srcPort: intOrNull(e.srcPort),
-          dstPort: intOrNull(e.dstPort),
-          ruleId: str(e.ruleId, 128),
-          ruleName: str(e.ruleName, 512),
+          action: trimStr(e.action, 32)?.toLowerCase() ?? 'unknown',
+          reason: trimStr(e.reason, 128),
+          interfaceName: (trimStr(e.interfaceName, 128) ?? '').slice(0, 128),
+          srcIp: trimStr(e.srcIp, 64) ?? '',
+          dstIp: trimStr(e.dstIp, 64) ?? '',
+          proto: trimStr(e.proto, 32)?.toLowerCase() ?? null,
+          srcPort: intInRange(e.srcPort, 0, 65_535),
+          dstPort: intInRange(e.dstPort, 0, 65_535),
+          ruleId: trimStr(e.ruleId, 128),
+          ruleName: trimStr(e.ruleName, 512),
           vendorEventId,
         });
       }
@@ -934,16 +926,6 @@ export function internalRouter() {
         );
       }
 
-      const str = (v: unknown, maxLen = 253): string | null => {
-        if (typeof v !== 'string') return null;
-        const t = v.trim();
-        return t === '' ? null : t.slice(0, maxLen);
-      };
-      const intOrNull = (v: unknown, min: number, max: number): number | null => {
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) && n >= min && n <= max ? Math.trunc(n) : null;
-      };
-
       // One batch always carries ONE device (body.deviceId) — the plugin's push
       // is per-appliance, so there is no per-row override to resolve.
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
@@ -954,12 +936,12 @@ export function internalRouter() {
       const rows = [];
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const vendorEventId = str(e.u, 128);
-        const tsSec = intOrNull(e.t, 0, 4_102_444_800); // sane epoch-seconds bound (year 2100)
+        const vendorEventId = trimStr(e.u, 128);
+        const tsSec = intInRange(e.t, 0, 4_102_444_800); // sane epoch-seconds bound (year 2100)
         if (!vendorEventId || tsSec === null) continue; // unusable row — skip
 
-        const client = str(e.c, 253);
-        let domain = str(e.d, 253);
+        const client = trimStr(e.c, 253);
+        let domain = trimStr(e.d, 253);
         if (!client || !domain) continue;
         domain = domain.toLowerCase().replace(/\.$/, ''); // matchable form (trailing dot stripped)
 
@@ -970,14 +952,14 @@ export function internalRouter() {
           tsMs: tsSec * 1000,
           client,
           domain,
-          qtype: str(e.q, 32)?.toUpperCase() ?? null,
-          action: (str(e.a, 16) ?? 'pass').toLowerCase(),
-          source: str(e.s, 32),
-          rcode: str(e.r, 32),
-          blocklist: str(e.b, 128),
-          dnssecStatus: str(e.x, 32),
-          resolveTimeMs: intOrNull(e.m, 0, 600_000),
-          ttl: intOrNull(e.l, 0, 65_535),
+          qtype: trimStr(e.q, 32)?.toUpperCase() ?? null,
+          action: (trimStr(e.a, 16) ?? 'pass').toLowerCase(),
+          source: trimStr(e.s, 32),
+          rcode: trimStr(e.r, 32),
+          blocklist: trimStr(e.b, 128),
+          dnssecStatus: trimStr(e.x, 32),
+          resolveTimeMs: intInRange(e.m, 0, 600_000),
+          ttl: intInRange(e.l, 0, 65_535),
           vendorEventId,
         });
       }
@@ -1053,11 +1035,6 @@ export function internalRouter() {
         );
       }
 
-      const str = (v: unknown, maxLen = 512): string | null => {
-        if (typeof v !== 'string') return null;
-        const t = v.trim();
-        return t === '' ? null : t.slice(0, maxLen);
-      };
       const LEVELS = ['debug', 'info', 'warn', 'error'];
       const levelOf = (v: unknown): string => {
         const l = typeof v === 'string' ? v.toLowerCase() : '';
@@ -1067,18 +1044,18 @@ export function internalRouter() {
       const rows = [];
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const vendorEventId = str(e.vendorEventId, 128);
-        const message = str(e.message, 4_096);
+        const vendorEventId = trimStr(e.vendorEventId, 128);
+        const message = trimStr(e.message, 4_096);
         const tsMsRaw = typeof e.tsMs === 'number' ? e.tsMs : Number(e.tsMs);
         if (!vendorEventId || !message || !Number.isFinite(tsMsRaw)) continue; // unusable row — skip
 
-        const hostname = str(e.hostname, 255) ?? '';
-        const senderIp = str(e.senderIp, 64);
+        const hostname = trimStr(e.hostname, 255) ?? '';
+        const senderIp = trimStr(e.senderIp, 64);
         // Precedence: per-row deviceId > sender's top-level scope (explicit —
         // the plugin was handed this device id by the API at poll time) >
         // packet sender address (auto mode) > hostname inference. Legacy
         // senders omit body.deviceId/senderIp → behavior unchanged.
-        let rowDeviceId = str(e.deviceId, 128) ?? (topDeviceId || undefined);
+        let rowDeviceId = trimStr(e.deviceId, 128) ?? (topDeviceId || undefined);
         if (!rowDeviceId && attribution !== 'hostname' && senderIp) {
           rowDeviceId = resolveDeviceByAddress(senderIp) ?? undefined;
         }
@@ -1091,13 +1068,13 @@ export function internalRouter() {
           deviceId: rowDeviceId ?? null,
           tsMs: Math.trunc(tsMsRaw),
           level: levelOf(e.level),
-          severity: str(e.severity, 32)?.toLowerCase() ?? null,
-          facility: str(e.facility, 64)?.toLowerCase() ?? null,
+          severity: trimStr(e.severity, 32)?.toLowerCase() ?? null,
+          facility: trimStr(e.facility, 64)?.toLowerCase() ?? null,
           hostname: hostname || null,
-          appname: str(e.appname, 128) ?? null,
+          appname: trimStr(e.appname, 128) ?? null,
           senderIp,
-          srcIp: str(e.srcIp, 64) ?? null,
-          dstIp: str(e.dstIp, 64) ?? null,
+          srcIp: trimStr(e.srcIp, 64) ?? null,
+          dstIp: trimStr(e.dstIp, 64) ?? null,
           message,
           vendorEventId,
         });
@@ -1277,6 +1254,10 @@ export function internalRouter() {
         );
       }
 
+      // NOTE: deliberately NOT utils/coerce trimStr — this variant REJECTS
+      // over-length values (null) instead of slicing them, and the firewall-sessions
+      // rows rely on that: an over-length value must not be silently truncated into
+      // a valid-looking row (the `?? ''` / `?? null` fallbacks would mask it).
       const str = (v: unknown, maxLen: number): string | null => {
         if (typeof v !== 'string') return null;
         const s = v.trim();
