@@ -7,6 +7,7 @@ import { allowedDeviceIds } from '../deviceAccess';
 import { ipScope, subnetOf } from '@unm/plugin-sdk';
 import { consensusDrift } from '../workers/ntpReferences';
 import { suggestFreeRanges } from '../utils/networkCheck';
+import { sortAddresses } from '../utils/stringArrays';
 import { buildFirewallInventoryIndex, buildGatewayVerdict, enrichFirewallAddress, getCachedFirewallIndex } from '../utils/firewallEnrichment';
 import { loadGatewayRefIndex } from '../utils/gatewayRefIndex';
 import type { FirewallAddressResolution } from '../utils/firewallEnrichment';
@@ -144,15 +145,6 @@ function normalizeVersion(v: string | null): 'v4' | 'v6' | null {
   if (v === 'v4' || v === 'ipv4') return 'v4';
   if (v === 'v6' || v === 'ipv6') return 'v6';
   return null;
-}
-
-/** Sorts address strings IPv4-first, then lexicographically. */
-function sortAddresses(addrs: string[]): string[] {
-  return [...addrs].sort((a, b) => {
-    const av = a.includes(':') ? 1 : 0;
-    const bv = b.includes(':') ? 1 : 0;
-    return av !== bv ? av - bv : a.localeCompare(b);
-  });
 }
 
 /** One interface as seen on one device — the grouping unit. */

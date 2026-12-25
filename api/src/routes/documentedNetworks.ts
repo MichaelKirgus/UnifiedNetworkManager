@@ -10,7 +10,7 @@ import { mergeNetworkRows, type MergedNetwork } from './networks';
 // Shared CIDR/IP-range parsing (the entries themselves are family-aware; the
 // matching below is CIDR-aware — hostInRanges only understands bare IPs).
 import { parseRanges, type RangeEntry } from './documentedHosts';
-import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
+import { readStringArray, parseStringArrayField, mergeTagLists, sortAddresses } from '../utils/stringArrays';
 import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
@@ -52,18 +52,8 @@ function normalizeCidr(value: string): string | null {
   return canonical;
 }
 
-// readStringArray / parseStringArrayField come from utils/stringArrays (shared).
-
-/** Case-insensitive union of tag lists — first occurrence's casing wins. */
-function mergeTagLists(...lists: string[][]): string[] {
-  const out: string[] = [];
-  for (const list of lists) {
-    for (const t of list) {
-      if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
-    }
-  }
-  return out;
-}
+// readStringArray / parseStringArrayField / mergeTagLists / sortAddresses come
+// from utils/stringArrays (shared).
 
 /** Parses a VLAN id (integer ≥ 0); null when absent/empty, -1 when invalid. */
 function parseVlanId(value: unknown): number | null | -1 {
@@ -71,15 +61,6 @@ function parseVlanId(value: unknown): number | null | -1 {
   const n = typeof value === 'number' ? value : Number(String(value).trim());
   if (!Number.isInteger(n) || n < 0 || n > 4095) return -1;
   return n;
-}
-
-/** Sorts addresses/subnets IPv4-first, then lexicographically (repo convention). */
-function sortAddresses(addrs: string[]): string[] {
-  return [...addrs].sort((a, b) => {
-    const av = a.includes(':') ? 1 : 0;
-    const bv = b.includes(':') ? 1 : 0;
-    return av !== bv ? av - bv : a.localeCompare(b);
-  });
 }
 
 // ---------------------------------------------------------------------------

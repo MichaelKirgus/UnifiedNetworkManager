@@ -34,3 +34,28 @@ export function parseStringArrayField(raw: unknown, field: string): { value?: st
   }
   return { value: out };
 }
+
+/** Case-insensitive union of tag lists — first occurrence's casing wins.
+ * (Was duplicated verbatim in routes/documentedHosts.ts and
+ * routes/documentedNetworks.ts — one owner now.) */
+export function mergeTagLists(...lists: string[][]): string[] {
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const t of list) {
+      if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
+    }
+  }
+  return out;
+}
+
+/** Sorts address/subnet strings IPv4-first, then lexicographically (repo
+ * convention). Bodies were byte-identical copies in
+ * routes/documentedHosts.ts, routes/documentedNetworks.ts and
+ * routes/networks.ts — one owner now. */
+export function sortAddresses(addrs: string[]): string[] {
+  return [...addrs].sort((a, b) => {
+    const av = a.includes(':') ? 1 : 0;
+    const bv = b.includes(':') ? 1 : 0;
+    return av !== bv ? av - bv : a.localeCompare(b);
+  });
+}

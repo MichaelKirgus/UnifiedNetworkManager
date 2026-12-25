@@ -9,7 +9,7 @@ import { requireAuth, requirePermission } from '../auth/middleware';
 import { mergeHostRows, mergeNetworkRows, type MergedHost } from './networks';
 import { loadSuggestedLayers } from './topology';
 import { classifyLayer } from '../utils/topology';
-import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
+import { readStringArray, parseStringArrayField, mergeTagLists, sortAddresses } from '../utils/stringArrays';
 import { envelopePage, hasPaginationParams, parsePagination, type ParsedPagination } from '../utils/pagination';
 import { parseBulkIds } from '../utils/bulkIds';
 
@@ -65,18 +65,8 @@ function formatMac(compact: string): string {
   return compact.replace(/([0-9a-f]{2})(?=[0-9a-f])/g, '$1:');
 }
 
-// readStringArray / parseStringArrayField come from utils/stringArrays (shared).
-
-/** Case-insensitive union of tag lists — first occurrence's casing wins. */
-function mergeTagLists(...lists: string[][]): string[] {
-  const out: string[] = [];
-  for (const list of lists) {
-    for (const t of list) {
-      if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
-    }
-  }
-  return out;
-}
+// readStringArray / parseStringArrayField / mergeTagLists / sortAddresses come
+// from utils/stringArrays (shared).
 
 // ---------------------------------------------------------------------------
 // Live-observation lookup (discovery)
@@ -255,15 +245,6 @@ export interface DocumentedHostView {
 interface HostWithIps {
   host: typeof schema.documentedHosts.$inferSelect;
   ips: typeof schema.documentedHostIps.$inferSelect[];
-}
-
-/** Sorts addresses IPv4-first, then lexicographically (repo convention). */
-function sortAddresses(addrs: string[]): string[] {
-  return [...addrs].sort((a, b) => {
-    const av = a.includes(':') ? 1 : 0;
-    const bv = b.includes(':') ? 1 : 0;
-    return av !== bv ? av - bv : a.localeCompare(b);
-  });
 }
 
 /** Shapes one documented host (+ its IP rows) into the API view. */
