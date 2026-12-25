@@ -34,7 +34,7 @@ import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
-import { loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
+import { decorateRows, loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
 import { parsePagination } from '../utils/pagination';
 import { getEffectiveValues } from '../systemSettings';
 import { cveFetchCycle } from '../cve/worker';
@@ -304,15 +304,13 @@ router.get('/cve/packages', requireAuth, requirePermission('security:read'), asy
     ]);
 
     const RANK_BY_ORDER: Record<number, string> = { 0: 'critical', 1: 'high', 2: 'medium', 3: 'low', 4: 'unknown' };
-    const [deviceViews, pluginNames] = await Promise.all([
-      loadDeviceViews(Array.from(new Set(groups.map((g) => g.deviceId)))),
-      loadPluginNames(Array.from(new Set(groups.map((g) => g.pluginId)))),
-    ]);
 
     res.status(200).json({
-      rows: groups.map((g) => {
-        const device = deviceViews.get(g.deviceId);
-        return {
+      // Project the group rows first, then let the shared helper stamp the
+      // device/plugin display fields — the response key order is unchanged
+      // (projection fields, then the four display fields).
+      rows: await decorateRows(
+        groups.map((g) => ({
           deviceId: g.deviceId,
           pluginId: g.pluginId,
           component: g.component || 'host',
@@ -324,12 +322,8 @@ router.get('/cve/packages', requireAuth, requirePermission('security:read'), asy
           worstRank: RANK_BY_ORDER[g.worstRankOrder] ?? 'unknown',
           worstScore: g.worstScore ?? null,
           topCves: (g.cveIds ?? []).slice(0, 5),
-          deviceName: device?.name ?? null,
-          managementAddress: device?.managementAddress ?? null,
-          siteName: device?.siteName ?? null,
-          pluginName: pluginNames.get(g.pluginId) ?? null,
-        };
-      }),
+        }))
+      ),
       total: countRow[0]?.n ?? 0,
       page: pg.all ? 1 : pg.page,
       pageSize: pg.all ? (countRow[0]?.n ?? 0) : pg.pageSize, // all=true → one page holding everything

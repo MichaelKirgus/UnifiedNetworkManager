@@ -4,11 +4,11 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
-import { loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
+import { decorateRows } from '../utils/deviceViews';
 
 const router = Router();
 
-// DeviceView / loadDeviceViews / loadPluginNames come from utils/deviceViews (shared).
+// decorateRows (device + plugin display fields) comes from utils/deviceViews (shared).
 
 /** Result of the shared device-scoping logic: either "no visible devices" (the
  * caller responds with an empty array) or a WHERE clause to apply. */
@@ -63,23 +63,7 @@ router.get('/mail/domains', requireAuth, requirePermission('mail:read'), async (
       orderBy: [asc(schema.mailDomains.deviceId), asc(schema.mailDomains.domain)],
     });
 
-    const [deviceViews, pluginNames] = await Promise.all([
-      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
-      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
-    ]);
-
-    res.status(200).json(
-      rows.map((r) => {
-        const device = deviceViews.get(r.deviceId);
-        return {
-          ...r,
-          deviceName: device?.name ?? null,
-          managementAddress: device?.managementAddress ?? null,
-          siteName: device?.siteName ?? null,
-          pluginName: pluginNames.get(r.pluginId) ?? null,
-        };
-      })
-    );
+    res.status(200).json(await decorateRows(rows));
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
@@ -105,23 +89,7 @@ router.get('/mail/mailboxes', requireAuth, requirePermission('mail:read'), async
       orderBy: [asc(schema.mailMailboxes.deviceId), asc(schema.mailMailboxes.domain), asc(schema.mailMailboxes.localPart)],
     });
 
-    const [deviceViews, pluginNames] = await Promise.all([
-      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
-      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
-    ]);
-
-    res.status(200).json(
-      rows.map((r) => {
-        const device = deviceViews.get(r.deviceId);
-        return {
-          ...r,
-          deviceName: device?.name ?? null,
-          managementAddress: device?.managementAddress ?? null,
-          siteName: device?.siteName ?? null,
-          pluginName: pluginNames.get(r.pluginId) ?? null,
-        };
-      })
-    );
+    res.status(200).json(await decorateRows(rows));
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
@@ -147,23 +115,7 @@ router.get('/mail/aliases', requireAuth, requirePermission('mail:read'), async (
       orderBy: [asc(schema.mailAliases.deviceId), asc(schema.mailAliases.domain), asc(schema.mailAliases.address)],
     });
 
-    const [deviceViews, pluginNames] = await Promise.all([
-      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
-      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
-    ]);
-
-    res.status(200).json(
-      rows.map((r) => {
-        const device = deviceViews.get(r.deviceId);
-        return {
-          ...r,
-          deviceName: device?.name ?? null,
-          managementAddress: device?.managementAddress ?? null,
-          siteName: device?.siteName ?? null,
-          pluginName: pluginNames.get(r.pluginId) ?? null,
-        };
-      })
-    );
+    res.status(200).json(await decorateRows(rows));
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
