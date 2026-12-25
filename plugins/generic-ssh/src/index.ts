@@ -35,6 +35,7 @@ import {
   resolveSshPort,
   dynamicSshHostVerifier,
   resolveSshCredentials,
+  securityChecksWiring,
   buildDeviceTimeInfo,
   ianaZoneToOffsetMinutes,
   collectAndPushFileTailLines,
@@ -54,7 +55,7 @@ import { createElevatedBackend } from './client/privilege';
 import { collectLive, collectMonitoring, getInventory, resolveZone } from './monitoring';
 import { collectProbeStates, collectProbeStats, type ProbeContainerStat, type ProbeContainerState } from './containers';
 import { stateStore } from './stateStore';
-import { collectSecurityChecks, DEFAULT_WATCHED_FILES, type SecuritySettings } from './security';
+import { collectSecurityChecks, DEFAULT_WATCHED_FILES } from './security';
 import { collectAndPushFirewallEvents } from './firewallEvents';
 import { buildPlan, listCatalogWithIntents, PlanningError } from './plan';
 import type { PlanRequest } from './plan';
@@ -616,23 +617,14 @@ app.post('/monitoring', async (req, res) => {
     // so they run at most once per inventory cycle. Failure → omit the key
     // entirely (absent = no wipe, per the ingestion contract). Lightweight mode
     // disables them too (the auth-failures check re-reads the journal).
-    if (collectInventoryFlag) {
-      try {
-        const secSettings: SecuritySettings = {
-          enabled: lw ? settings.securityChecksEnabled === true : settings.securityChecksEnabled !== false,
-          watchedFiles: String(settings.securityWatchedFiles ?? DEFAULT_WATCHED_FILES.join(', '))
-            .split(',')
-            .map((s) => s.trim())
-            .filter((s) => s.startsWith('/')),
-          authFailureWindowHours: Number(settings.securityAuthFailureWindowHours ?? 24),
-          authFailureWarnThreshold: Number(settings.securityAuthFailureWarnThreshold ?? 10),
-          authFailureCriticalThreshold: Number(settings.securityAuthFailureCriticalThreshold ?? 50),
-        };
-        result.metrics['securityChecks'] = await collectSecurityChecks(host, deviceId, backend, stateStore, secSettings);
-      } catch {
-        /* best-effort — a failed check must never sink the poll */
-      }
-    }
+    await securityChecksWiring({
+      collectInventory: collectInventoryFlag,
+      enabled: lw ? settings.securityChecksEnabled === true : settings.securityChecksEnabled !== false,
+      settings,
+      defaultWatchedFiles: DEFAULT_WATCHED_FILES,
+      collect: (secSettings) => collectSecurityChecks(host, deviceId, backend, stateStore, secSettings),
+      metrics: result.metrics,
+    });
 
     // Firewall events: read new kernel netfilter log lines since the last
     // cursor and push them to the API's internal endpoint. Fire-and-forget —
