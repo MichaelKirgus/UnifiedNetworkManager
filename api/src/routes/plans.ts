@@ -23,6 +23,7 @@ import { networkChecksForDevices, networkCheck, assertRolloutAllowed } from '../
 import { suggestRolloutAddresses } from '../utils/ipAllocation';
 import { createPlanCore } from '../utils/createPlanCore';
 import { parseJson } from '../utils/json';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
 
@@ -1665,16 +1666,12 @@ router.post(
   require2FA,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+    const bulk = parseBulkIds(req.body, 'plan', 'execute');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk execute' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const started: string[] = [];
     const skipped: Array<{ id: string; status: string }> = [];
@@ -1731,16 +1728,12 @@ router.post(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+    const bulk = parseBulkIds(req.body, 'plan', 'unschedule');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk unschedule' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const unscheduled: string[] = [];
     const skipped: Array<{ id: string; status: string }> = [];
@@ -1792,16 +1785,12 @@ router.post(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+    const bulk = parseBulkIds(req.body, 'plan', 'delete');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const deleted: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];

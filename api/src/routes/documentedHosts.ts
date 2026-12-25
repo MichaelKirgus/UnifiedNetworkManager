@@ -11,6 +11,7 @@ import { loadSuggestedLayers } from './topology';
 import { classifyLayer } from '../utils/topology';
 import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
 import { envelopePage, hasPaginationParams, parsePagination, type ParsedPagination } from '../utils/pagination';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
 
@@ -745,16 +746,12 @@ router.delete('/documented-hosts/:id', requireAuth, requirePermission('documente
 // never fatal. At most 5000 ids per call (same contract as the update bulk).
 router.post('/documented-hosts/bulk-delete', requireAuth, requirePermission('documented-hosts:write'), async (req: Request, res: Response) => {
   try {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of documented host ids' });
+    const bulk = parseBulkIds(req.body, 'documented host', 'delete');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const unique = Array.from(new Set(ids));
     const existing = await db.query.documentedHosts.findMany({ where: inArray(schema.documentedHosts.id, unique) });
@@ -932,15 +929,12 @@ router.post('/documented-hosts/import', requireAuth, requirePermission('document
 router.post('/documented-hosts/bulk', requireAuth, requirePermission('documented-hosts:write'), async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of documented host ids' });
+    const bulk = parseBulkIds(body, 'documented host', 'update');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk update' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     // Optional fields — each omitted = no-op on that field. siteId/layerId must
     // reference an existing registry entry (or null to clear the placement).

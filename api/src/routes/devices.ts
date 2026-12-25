@@ -46,6 +46,7 @@ import { parseExtraCredentials } from '../types/credentialSlots';
 import { isValidAddress, addressError } from '../utils/address';
 import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
 import { forceRefreshDevices } from '../workers/telemetry';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
 
@@ -883,16 +884,12 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
 // is still referenced by plan steps, NOTHING is deleted and every blocker is
 // reported — so a bulk delete can never leave a half-deleted selection behind.
 router.post('/devices/bulk-delete', requireAuth, requirePermission('devices:write'), async (req, res) => {
-  const body = req.body ?? {};
-  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-  if (ids.length === 0) {
-    res.status(400).json({ error: '"ids" must be a non-empty array of device ids' });
+  const bulk = parseBulkIds(req.body, 'device', 'delete');
+  if (bulk.error) {
+    res.status(400).json({ error: bulk.error });
     return;
   }
-  if (ids.length > 5000) {
-    res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-    return;
-  }
+  const ids = bulk.ids!;
 
   try {
     const unique = Array.from(new Set(ids));
