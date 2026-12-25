@@ -23,7 +23,7 @@ All actions are single-device (`deviceCount: 1`) and fan out to one step per dev
 
 The NPM login is the **device's bound primary secret** (`requiredSecretType: usernamePassword`): username = email identity, password = NPM password. The plugin exchanges them for a JWT via `POST /api/tokens` and refreshes once on a mid-call 401 (never a retry storm).
 
-**Rationale:** the spec-literal `application_plugins` per-app credential table exists in the schema but has zero consumers; every proven action path today (`dispatchPluginAction`) resolves credentials from the device's `device_plugins` assignment. Device-scoped credentials are the REVERSIBLE choice — the plugin client is credential-source-agnostic, so a future per-app binding flow can feed the same slots with zero plugin rework.
+**Rationale:** the spec-literal `application_plugins` per-app credential table now has consumers — the per-application binding flow (plan `2026-12-24-per-app-plugin-bindings`, shipped 2026-12) binds a plugin+secret per application row, and app-scoped dispatch (`dispatchPluginActionForApplication`) resolves credentials from the binding with no device-secret fallback. Device-scoped dispatch (`dispatchPluginAction`) still resolves from the device's `device_plugins` assignment, and this plugin's own NPM login remains device-scoped (ruling C1) — the reversible choice paid off: the per-app flow feeds the same slots with zero plugin rework.
 
 **2FA (ruling C4):** an NPM account with TOTP enforced answers the token request with `requires_2fa`. The TOTP challenge flow is deliberately NOT implemented — the plugin surfaces a critical/unusable state pointing operators at a dedicated non-2FA API account (NPM supports per-user API logins).
 

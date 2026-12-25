@@ -79,7 +79,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'vms:read': 'View the VMs page (virtual machines and their NICs across devices)',
   // Applications — the durable app/workload identity layer (container/VM apps
   // auto-seeded from the image catalog). apps:read gates the Applications page +
-  // read API; apps:write gates future per-app/profile mutations (plan workflow);
+  // read API; apps:write gates per-app/profile mutations (plan workflow + per-application plugin binding CRUD);
   // applogs:read gates the collected app-log viewer (added with the log tier).
   'apps:read': 'View the Applications page (app workloads with health, profiles and logs)',
   'apps:write': 'Create, edit and remove app profiles and per-app settings (plan-workflow write)',
