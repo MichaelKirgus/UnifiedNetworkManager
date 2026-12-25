@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from './db';
 import * as schema from './db/schema';
+import { resolvePrimaryAssignment } from './devicePlugins';
 import { getSecretFresh } from './secretsProvider';
 import { parseExtraCredentials } from './types/credentialSlots';
 import { decryptCredentialSlots, withSlots } from './utils/slotCredentials';
@@ -64,13 +65,8 @@ export async function resolveConsoleTarget(
   const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
   if (!device) throw new DeviceConsoleError(404, 'Device not found');
 
-  let effectivePluginId = pluginId ?? '';
-  if (!effectivePluginId) {
-    const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-    const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-    if (!primary) throw new DeviceConsoleError(400, 'Device has no plugin assignment');
-    effectivePluginId = primary.pluginId;
-  }
+  const effectivePluginId = await resolvePrimaryAssignment(deviceId, pluginId);
+  if (!effectivePluginId) throw new DeviceConsoleError(400, 'Device has no plugin assignment');
 
   const assignment = await db.query.devicePlugins.findFirst({
     where: and(eq(schema.devicePlugins.deviceId, deviceId), eq(schema.devicePlugins.pluginId, effectivePluginId)),

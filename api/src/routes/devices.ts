@@ -26,6 +26,7 @@ import {
   listAssignmentViewsForDevices,
   removeAssignment,
   reorderAssignments,
+  resolvePrimaryAssignment,
   setPrimary,
   updateAssignment,
 } from '../devicePlugins';
@@ -1246,15 +1247,10 @@ router.get('/devices/:id/state', requireAuth, requirePermission('devices:read'),
 
   try {
     // No explicit plugin → the device's primary assignment.
-    let effectivePluginId = pluginId;
+    const effectivePluginId = await resolvePrimaryAssignment(deviceId, pluginId);
     if (!effectivePluginId) {
-      const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-      const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-      if (!primary) {
-        res.status(400).json({ error: 'Device has no plugin assignment' });
-        return;
-      }
-      effectivePluginId = primary.pluginId;
+      res.status(400).json({ error: 'Device has no plugin assignment' });
+      return;
     }
 
     const result = await fetchDeviceState(deviceId, effectivePluginId);
@@ -1288,15 +1284,10 @@ router.get('/devices/:id/probe', requireAuth, requirePermission('devices:read'),
 
   try {
     // No explicit plugin → the device's primary assignment.
-    let effectivePluginId = pluginId;
+    const effectivePluginId = await resolvePrimaryAssignment(deviceId, pluginId);
     if (!effectivePluginId) {
-      const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-      const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-      if (!primary) {
-        res.status(400).json({ error: 'Device has no plugin assignment' });
-        return;
-      }
-      effectivePluginId = primary.pluginId;
+      res.status(400).json({ error: 'Device has no plugin assignment' });
+      return;
     }
 
     const result = await fetchDeviceProbe(deviceId, effectivePluginId, keys, names.length > 0 ? names : undefined);
@@ -1377,15 +1368,10 @@ router.post('/devices/:id/filesystem', requireAuth, requirePermission('devices:w
   const body = (req.body ?? {}) as Record<string, unknown>;
 
   // No explicit plugin → the device's primary assignment.
-  let pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
+  const pluginId = await resolvePrimaryAssignment(deviceId, typeof body.pluginId === 'string' ? body.pluginId : '');
   if (!pluginId) {
-    const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-    const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-    if (!primary) {
-      res.status(400).json({ error: 'Device has no plugin assignment' });
-      return;
-    }
-    pluginId = primary.pluginId;
+    res.status(400).json({ error: 'Device has no plugin assignment' });
+    return;
   }
 
   const op = typeof body.op === 'string' ? (body.op as FilesystemOp) : '';
