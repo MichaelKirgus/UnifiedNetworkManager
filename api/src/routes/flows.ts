@@ -49,6 +49,15 @@ function resolveWindow(q: Record<string, unknown>): { fromMs: number; toMs: numb
   return { fromMs, toMs };
 }
 
+/**
+ * Aggregate table for a resolved window: the 5-minute table serves ranges up
+ * to its 31-day retention window; anything wider falls back to the hourly
+ * table. Every flows endpoint picks its table this way.
+ */
+export function pickFlowTable(fromMs: number, toMs: number): 'flow_agg_5m' | 'flow_agg_1h' {
+  return toMs - fromMs <= 31 * 86_400_000 ? 'flow_agg_5m' : 'flow_agg_1h';
+}
+
 function parseLimit(v: unknown, fallback: number, max: number): number {
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
@@ -112,8 +121,7 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), c
 
   try {
     // Prefer the finer tier when it plausibly covers the whole window.
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Site filter: either endpoint may belong to the site (a talker is
     // interesting when it talks TO or FROM this site).
@@ -268,8 +276,7 @@ router.get('/flows/internet', requireAuth, requirePermission('flows:read'), cach
   const deviceId = typeof q.deviceId === 'string' && q.deviceId ? q.deviceId : null;
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     let deviceClause = '';
@@ -351,8 +358,7 @@ router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), cachedF
   const limit = parseLimit(q.limit, 20, 100);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Site filter: a pair is interesting when EITHER endpoint belongs to the site.
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
@@ -443,8 +449,7 @@ router.get('/flows/devices', requireAuth, requirePermission('flows:read'), cache
   const { fromMs, toMs } = resolveWindow(q);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Site filter: a device is interesting when EITHER endpoint belongs to the site.
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
@@ -576,8 +581,7 @@ router.get('/flows/ports', requireAuth, requirePermission('flows:read'), cachedF
   const ip = typeof q.ip === 'string' && q.ip ? q.ip : null;
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Shared params (window + site filter) — both direction queries reference
     // them. The ip drilldown param is pushed into a PER-QUERY array: one shared
@@ -682,8 +686,7 @@ export async function flowsIpHistoryHandler(req: Request, res: Response): Promis
   const limit = parseLimit(q.limit, 100, 500);
   // Same tier convention as every other flows route: the 5m table serves
   // ranges up to its retention; anything older falls back to the hourly tier.
-  const use5m = toMs - fromMs <= 31 * 86_400_000;
-  const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+  const table = pickFlowTable(fromMs, toMs);
 
   const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString(), ip];
   const ipIdx = params.length; // $3 — always the queried IP
@@ -875,8 +878,7 @@ router.get('/flows/networks', requireAuth, requirePermission('flows:read'), cach
   const limit = parseLimit(q.limit, 20, 100);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     const site = await resolveSiteFilter(params, q, true);
@@ -973,8 +975,7 @@ router.get('/flows/inventory', requireAuth, requirePermission('flows:read'), cac
   const { fromMs, toMs } = resolveWindow(q);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     const site = await resolveSiteFilter(params, q, true);
@@ -1356,8 +1357,7 @@ router.get('/flows/map', requireAuth, requirePermission('flows:read'), cachedFlo
   const { fromMs, toMs } = resolveWindow(q);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     // Map view: traffic INVOLVING the site (either endpoint), like /flows/pairs.
