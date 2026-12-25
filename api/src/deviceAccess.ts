@@ -113,6 +113,25 @@ export function parseDeviceScope(raw: unknown): DeviceScope {
   return scope;
 }
 
+/** Validates a device-scope object ({siteIds?, tags?, deviceIds?} — arrays of non-empty strings). */
+export function validateDeviceScopeField(raw: unknown): { value?: Record<string, string[]>; error?: string } {
+  if (raw === null) return { value: {} }; // explicit clear
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds/groupIds arrays' };
+  }
+  const out: Record<string, string[]> = {};
+  for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
+    if (!(key in raw)) continue;
+    const arr = (raw as Record<string, unknown>)[key];
+    if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string' || String(v).trim() === '')) {
+      return { error: `"deviceScope.${key}" must be an array of non-empty strings` };
+    }
+    const cleaned = [...new Set((arr as string[]).map((s) => s.trim()))];
+    if (cleaned.length > 0) out[key] = cleaned;
+  }
+  return { value: out };
+}
+
 /** True when a scope carries no rules at all (= unrestricted on its own). */
 export function isScopeEmpty(scope: DeviceScope): boolean {
   return (

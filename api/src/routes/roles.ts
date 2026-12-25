@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db, pool, getEffectivePermissions } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
-import { parseDeviceScope, invalidateDeviceAccessCache } from '../deviceAccess';
+import { parseDeviceScope, invalidateDeviceAccessCache, validateDeviceScopeField } from '../deviceAccess';
 
 const router = Router();
 
@@ -22,25 +22,6 @@ function serializeRole(row: typeof schema.roles.$inferSelect) {
     deviceScope: parseDeviceScope(row.deviceScope),
     createdAt: row.createdAt,
   };
-}
-
-/** Validates a device-scope object ({siteIds?, tags?, deviceIds?} — arrays of non-empty strings). */
-function validateDeviceScopeField(raw: unknown): { value?: Record<string, string[]>; error?: string } {
-  if (raw === null) return { value: {} }; // explicit clear
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds/groupIds arrays' };
-  }
-  const out: Record<string, string[]> = {};
-  for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
-    if (!(key in raw)) continue;
-    const arr = (raw as Record<string, unknown>)[key];
-    if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string' || String(v).trim() === '')) {
-      return { error: `"deviceScope.${key}" must be an array of non-empty strings` };
-    }
-    const cleaned = [...new Set((arr as string[]).map((s) => s.trim()))];
-    if (cleaned.length > 0) out[key] = cleaned;
-  }
-  return { value: out };
 }
 
 /** Validates a role payload; returns values or an error message. */
