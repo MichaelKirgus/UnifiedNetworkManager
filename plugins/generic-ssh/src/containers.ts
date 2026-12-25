@@ -4,8 +4,9 @@
  * This module is the ONE place that knows how to talk to a docker daemon over
  * plain SSH (the host's `docker` CLI). It serves three consumers:
  *   - monitoring.ts  → emits the generic `containers[]` + `images[]` metrics at
- *     the inventory cadence (one row per "App" = compose project, same grouping
- *     rule as plugins/docker/src/rows.ts so both plugins render identically).
+ *     the inventory cadence (one row per "App" = compose project — the grouping
+ *     rule lives in @unm/plugin-sdk's containerRows module, shared with
+ *     plugins/docker so both plugins render identically).
  *   - index.ts       → POST /probe keys `containerStates` (live states from one
  *     cheap `docker ps -a`) and `containerStats` (one bounded `docker stats
  *     --no-stream` pass — the same source the TrueNAS plugin uses over SSH).
@@ -16,99 +17,51 @@
  * ingestion contract), and a transient failure never sinks the poll.
  */
 
-import { CounterTracker } from '@unm/plugin-sdk';
+import {
+  COMPOSE_PROJECT_LABEL,
+  buildContainerRows as buildSharedContainerRows,
+  containerName,
+  inspectNetDetail,
+  CounterTracker,
+} from '@unm/plugin-sdk';
+import type {
+  ContainerServiceDetail,
+  ContainerVolume,
+  DockerContainerRaw,
+  DockerImageRaw,
+  DockerPort,
+  PortMapping,
+  UnmContainerRow,
+  UnmImageRow,
+} from '@unm/plugin-sdk';
 import type { CommandRunner } from './client/privilege';
 import { shq } from './actions/types';
 
-// --- UNM row shapes (mirror plugins/docker/src/rows.ts + webapp client) --------
+// --- UNM row shapes + compose grouping: shared SDK module ----------------------
+// The contract types and buildContainerRows live in @unm/plugin-sdk
+// (packages/plugin-sdk/src/containerRows.ts) — re-exported here so existing
+// import sites are unchanged. IMPORTANT: this plugin's raw data comes from
+// `docker inspect`, whose IP lives in Networks[].IPAddress — so every
+// buildContainerRows call passes { netDetail: inspectNetDetail }. The SDK
+// default resolver (engineApiNetDetail) reads Engine-API IPAMConfig fields
+// that inspect data does not carry and would silently drop all IPs.
+//
+// Still LOCAL on purpose: normalizeContainerRaw / imageCreatedAt (transport
+// normalization of the two inspect/CLI shapes), buildImageRows (this plugin's
+// image-row `extra` contract — bare 12-hex dangling names + id/tags/containers
+// — diverges from plugins/docker's), and all SSH collection code below.
 
-export interface ContainerVolume {
-  source: string;
-  target?: string;
-  mode?: 'ro' | 'rw';
-}
-
-/** Published port with the full host→container mapping (clone prefill). */
-export interface PortMapping {
-  hostPort: number;
-  containerPort: number;
-  protocol: 'tcp' | 'udp';
-}
-
-/** Per-container detail row for the expandable tree. */
-export interface ContainerServiceDetail {
-  service?: string | null;
-  image?: string | null;
-  state?: string | null;
-  mac?: string | null;
-  ip?: string | null;
-  startedAt?: string | null;
-  volumes?: ContainerVolume[];
-}
-
-/** One UNM "App" row → `metrics['containers']`. */
-export interface UnmContainerRow {
-  name: string;
-  state: string; // UPPERCASE — the API uppercases at ingest anyway
-  image?: string | null;
-  version?: string | null;
-  upgradeAvailable?: boolean | null;
-  startedAt?: string | null;
-  extra?: Record<string, unknown>;
-}
-
-/** One row of the images inventory → `metrics['images']`. */
-export interface UnmImageRow {
-  name: string;
-  sizeBytes?: number | null;
-  createdAt?: string | null;
-  updateAvailable?: boolean | null;
-  dangling?: boolean;
-  extra?: Record<string, unknown>;
-}
-
-// --- Raw docker JSON shapes (defensive reads — field sets vary by version) -----
-
-interface DockerPort {
-  IP?: string;
-  PrivatePort?: number;
-  PublicPort?: number | null;
-  Type?: string;
-}
-
-interface DockerNetworkSettings {
-  Networks?: Record<string, { MacAddress?: string; IPAddress?: string }>;
-}
-
-interface DockerMount {
-  Name?: string;
-  Source?: string;
-  Destination?: string;
-  Mode?: string;
-  Type?: string; // bind | volume | tmpfs
-  RW?: boolean;
-}
-
-export interface DockerContainerRaw {
-  Id?: string;
-  /** Engine API (inspect): singular STRING. CLI `ps --format json`: array. */
-  Name?: string;
-  Names?: string[];
-  Image?: string; // inspect: image ID (sha256:…) — repo tag merged in at collection time
-  /** Engine API (inspect): an object with Status. CLI `ps --format json`: a plain
-   *  string. Both are normalized through stateOf(). */
-  State?: string | { Status?: string; StartedAt?: string };
-  Status?: string;
-  Ports?: DockerPort[];
-  /** Engine API (inspect): labels live under Config.Labels — merged in at
-   *  collection time by normalizeContainerRaw(). */
-  Labels?: Record<string, string>;
-  Config?: { Labels?: Record<string, string> };
-  /** Engine API (inspect): published ports live here as "80/tcp" → bindings. */
-  HostConfig?: { PortBindings?: Record<string, Array<{ HostIp?: string; HostPort?: string }>> };
-  NetworkSettings?: DockerNetworkSettings;
-  Mounts?: DockerMount[];
-}
+export { COMPOSE_PROJECT_LABEL, containerName };
+export type {
+  ContainerServiceDetail,
+  ContainerVolume,
+  DockerContainerRaw,
+  DockerImageRaw,
+  DockerPort,
+  PortMapping,
+  UnmContainerRow,
+  UnmImageRow,
+};
 
 /** Normalizes the two container JSON shapes onto the fields this module reads:
  *   - Engine API (`docker inspect`): `Name` (string), labels under `Config.Labels`,
@@ -145,24 +98,6 @@ function normalizeContainerRaw(c: DockerContainerRaw): DockerContainerRaw {
   return c;
 }
 
-/** Normalizes the two `State` shapes (inspect object vs CLI string) to a lowercase state word. */
-function stateOf(c: DockerContainerRaw): string {
-  const s = c.State;
-  if (typeof s === 'string') return s.toLowerCase();
-  if (s && typeof s === 'object' && typeof s.Status === 'string') return s.Status.toLowerCase();
-  return '';
-}
-
-export interface DockerImageRaw {
-  Id?: string; // sha256:<hex>
-  RepoTags?: string[] | null; // inspect: null when untagged (dangling)
-  /** inspect: ISO-8601 string. CLI `images --format json`: unix seconds. */
-  Created?: number | string;
-  Size?: number;
-  VirtualSize?: number;
-  Containers?: number;
-}
-
 /** Parses the two `Created` shapes (ISO string vs unix seconds) to an ISO date or null. */
 function imageCreatedAt(v: number | string | undefined): string | null {
   if (typeof v === 'number' && Number.isFinite(v) && v > 0) return new Date(v * 1000).toISOString();
@@ -174,9 +109,6 @@ function imageCreatedAt(v: number | string | undefined): string | null {
 }
 
 // --- Shared constants -----------------------------------------------------------
-
-/** The compose-project label — the grouping key for "App" rows. */
-export const COMPOSE_PROJECT_LABEL = 'com.docker.compose.project';
 
 /** Default working directory for deployed compose stacks (user-overridable). */
 export const DEFAULT_COMPOSE_WORKDIR = '/opt/compose';
@@ -244,178 +176,21 @@ export async function resolveWorkdir(backend: { exec(cmd: string, timeoutMs?: nu
 /** Go template that prints one container's working-dir label value. */
 export const WORKDIR_FMT = `{{index .Labels "com.docker.compose.project.working_dir"}}`;
 
-/** Container display name — first of Names with the leading "/" stripped. */
-export function containerName(c: DockerContainerRaw): string {
-  const raw = Array.isArray(c.Names) && c.Names.length > 0 ? String(c.Names[0]) : '';
-  return raw.replace(/^\/+/, '') || 'unknown';
-}
-
-/** Go zero-time ("0001-01-01T00:00:00Z") and empty strings → null. */
-function cleanStartedAt(v: unknown): string | null {
-  if (typeof v !== 'string' || !v) return null;
-  if (v.startsWith('0001-')) return null; // Go zero time = never started
-  const t = Date.parse(v);
-  return Number.isNaN(t) ? null : v;
-}
-
-const MAC_RE = /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i;
-
-/** Per-container network detail: first net with a real IP wins for ip+mac. */
-function netDetail(c: DockerContainerRaw): { ip?: string | null; mac?: string | null } {
-  const nets = c.NetworkSettings?.Networks ?? {};
-  let fallbackMac: string | null = null;
-  for (const entry of Object.values(nets)) {
-    if (!entry) continue;
-    const mac = typeof entry.MacAddress === 'string' && MAC_RE.test(entry.MacAddress) ? entry.MacAddress : null;
-    if (!fallbackMac && mac) fallbackMac = mac;
-    const ip = entry.IPAddress || undefined;
-    if (ip) return { ip, mac: mac ?? fallbackMac };
-  }
-  return { ip: null, mac: fallbackMac };
-}
-
-/** Volume mounts from Mounts[] — bind + named volumes only (tmpfs is noise). */
-function volumeMounts(c: DockerContainerRaw): ContainerVolume[] {
-  const out: ContainerVolume[] = [];
-  for (const m of c.Mounts ?? []) {
-    if (!m || typeof m.Source !== 'string' || !m.Source) continue;
-    if (m.Type && m.Type !== 'bind' && m.Type !== 'volume') continue; // skip tmpfs & friends
-    const mode: 'ro' | 'rw' = typeof m.Mode === 'string' && m.Mode.includes('ro') ? 'ro' : 'rw';
-    out.push({ source: m.Source, target: typeof m.Destination === 'string' ? m.Destination : undefined, mode });
-  }
-  return out;
-}
-
-/** Per-container detail row for the expandable tree. */
-function serviceDetail(c: DockerContainerRaw): ContainerServiceDetail {
-  const { ip, mac } = netDetail(c);
-  const image = typeof c.Image === 'string' && c.Image && c.Image !== '<none>' ? c.Image : null;
-  return {
-    service: containerName(c),
-    image,
-    state: stateOf(c) || null,
-    ip: ip ?? null,
-    mac: mac ?? null,
-    startedAt: cleanStartedAt(startedAtOf(c)),
-    volumes: volumeMounts(c),
-  };
-}
-
-/** ISO start of the current RUNNING period (top-level `StartedAt`, newer engines). */
-function startedAtOf(c: DockerContainerRaw): unknown {
-  const rec = c as Record<string, unknown>;
-  if (typeof rec['StartedAt'] === 'string') return rec['StartedAt'];
-  const s = rec['State'];
-  if (s && typeof s === 'object') return (s as Record<string, unknown>)['StartedAt'];
-  return undefined;
-}
-
-/** Aggregates an app-level state from its containers' Docker states. */
-function aggregateState(states: string[]): string {
-  const has = (s: string) => states.includes(s);
-  if (has('running')) return 'RUNNING';
-  if (has('restarting')) return 'RESTARTING';
-  if (has('paused')) return 'PAUSED';
-  if (has('dead')) return 'ERROR';
-  return 'STOPPED'; // exited | created | removing | unknown
-}
-
-/** Deduped port-mapping list (same triple keeps the first). */
-function dedupePortMappings(ms: PortMapping[]): PortMapping[] {
-  const seen = new Set<string>();
-  const out: PortMapping[] = [];
-  for (const m of ms) {
-    const k = `${m.hostPort}→${m.containerPort}/${m.protocol}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(m);
-  }
-  return out.sort((a, b) => a.hostPort - b.hostPort || a.containerPort - b.containerPort);
-}
-
-/** App-level deduped mount list (same source+target keeps the first). */
-function dedupeVolumes(vols: ContainerVolume[]): ContainerVolume[] {
-  const seen = new Set<string>();
-  const out: ContainerVolume[] = [];
-  for (const v of vols) {
-    const k = `${v.source}→${v.target ?? ''}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(v);
-  }
-  return out.sort((a, b) => a.source.localeCompare(b.source));
-}
-
 // --- Main mapping ----------------------------------------------------------------
 
 /**
  * Groups raw containers by compose project and builds one UNM row per group —
- * the SAME rule as plugins/docker/src/rows.ts: one row per "App" = compose
- * project (label com.docker.compose.project); non-compose containers each
- * become their own single-container row.
+ * the SAME rule as plugins/docker (SDK containerRows module): one row per
+ * "App" = compose project (label com.docker.compose.project); non-compose
+ * containers each become their own single-container row.
+ *
+ * netDetail: inspectNetDetail is MANDATORY here — this plugin's raw data comes
+ * from `docker inspect`, whose IP lives in Networks[].IPAddress. The SDK
+ * default (engineApiNetDetail) reads Engine-API IPAMConfig/GlobalIPv6 fields
+ * that inspect documents do not carry and would silently drop all IPs.
  */
 export function buildContainerRows(raw: DockerContainerRaw[]): UnmContainerRow[] {
-  const groups = new Map<string, DockerContainerRaw[]>();
-  for (const c of raw) {
-    if (!c || typeof c !== 'object') continue;
-    const project = typeof c.Labels?.[COMPOSE_PROJECT_LABEL] === 'string' && c.Labels[COMPOSE_PROJECT_LABEL] ? c.Labels[COMPOSE_PROJECT_LABEL] : null;
-    const key = project ?? `__single__:${containerName(c)}`;
-    const list = groups.get(key);
-    if (list) list.push(c);
-    else groups.set(key, [c]);
-  }
-
-  const rows: UnmContainerRow[] = [];
-  for (const [key, members] of groups) {
-    const name = key.startsWith('__single__:') ? containerName(members[0]) : key;
-    const sorted = [...members].sort((a, b) => containerName(a).localeCompare(containerName(b)));
-
-    // Per-container detail for the tree.
-    const containers: ContainerServiceDetail[] = sorted.map(serviceDetail);
-
-    // App-level aggregates.
-  const states = sorted.map(stateOf);    const state = aggregateState(states);
-    const networks = new Map<string, { name: string }>();
-    const ips = new Set<string>();
-    const ports = new Set<number>();
-    const portMappingsAll: PortMapping[] = [];
-    const volumeMountsAll: ContainerVolume[] = [];
-    for (const c of sorted) {
-      for (const netName of Object.keys(c.NetworkSettings?.Networks ?? {})) networks.set(netName, { name: netName });
-      const { ip } = netDetail(c);
-      if (ip) ips.add(ip);
-      for (const p of c.Ports ?? []) {
-        if (typeof p.PublicPort === 'number' && p.PublicPort > 0) ports.add(p.PublicPort);
-        // Full host→container mapping — used by the webapp's clone/duplicate flow.
-        if (typeof p.PublicPort === 'number' && p.PublicPort > 0 && typeof p.PrivatePort === 'number') {
-          portMappingsAll.push({ hostPort: p.PublicPort, containerPort: p.PrivatePort, protocol: p.Type === 'udp' ? 'udp' : 'tcp' });
-        }
-      }
-      volumeMountsAll.push(...volumeMounts(c));
-    }
-
-    // App-level image/startedAt only for single-container rows (mirrors the Docker plugin).
-    const single = sorted.length === 1 ? serviceDetail(sorted[0]) : null;
-    const runningSingle = single && states.includes('running') ? single : null;
-
-    rows.push({
-      name,
-      state,
-      image: single?.image ?? null,
-      startedAt: runningSingle ? runningSingle.startedAt : null,
-      extra: {
-        networks: [...networks.values()].sort((a, b) => a.name.localeCompare(b.name)),
-        ips: [...ips].sort(),
-        ports: [...ports].sort((a, b) => a - b),
-        portMappings: dedupePortMappings(portMappingsAll),
-        containerCount: sorted.length,
-        containers,
-        volumeMounts: dedupeVolumes(volumeMountsAll),
-      },
-    });
-  }
-
-  return rows.sort((a, b) => a.name.localeCompare(b.name));
+  return buildSharedContainerRows(raw, { netDetail: inspectNetDetail });
 }
 
 // --- Image inventory (`docker image inspect`, one JSON object per line) ----------
