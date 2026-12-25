@@ -489,7 +489,9 @@ export async function addAssignment(input: {
   await assertDevice(deviceId);
   await assertPlugin(pluginId);
 
-  const secretId = input.secretId ?? null;
+  // Empty-string sentinel normalizes to NULL (parity with the app broker's
+  // addBinding): '' must never persist on device_plugins.
+  const secretId = input.secretId || null;
   if (secretId) {
     const secret = await db.query.secrets.findFirst({
       where: (secrets, { eq }) => eq(secrets.id, secretId),
