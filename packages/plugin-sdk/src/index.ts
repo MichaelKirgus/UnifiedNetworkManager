@@ -10,6 +10,10 @@ export { resolvePluginIdentity, DEFAULT_PLUGIN_PORT } from './identity';
 export type { PluginIdentity, PluginIdentityInput } from './identity';
 export type { WorkloadAccessDescriptor, WorkloadResolveRequestBody, WorkloadResolveResult, WorkloadExecRequestBody, WorkloadExecResult, WorkloadLogsRequestBody, WorkloadLogsResult, WorkloadFilesRequestBody, WorkloadFilesResult } from './workload';
 export { parseDockerInspect, capOutput } from './workload';
+// Container-row contract (webapp containers[]/images[] metrics) + compose-project
+// grouping helpers, shared by plugins/docker and plugins/generic-ssh. See containerRows.ts.
+export { COMPOSE_PROJECT_LABEL, containerName, stateOf, cleanStartedAt, startedAtOf, engineApiNetDetail, inspectNetDetail, volumeMounts, serviceDetail, aggregateState, dedupePortMappings, dedupeVolumes, buildContainerRows, summarizeComposeProjects } from './containerRows';
+export type { DockerPort, DockerNetworkEntry, DockerNetworkSettings, DockerMount, DockerContainerRaw, DockerImageRaw, ContainerVolume, PortMapping, ContainerServiceDetail, ContainerRow, UnmContainerRow, ImageRow, UnmImageRow, ComposeProjectEntry, ComposeProjectSummary, ContainerNetDetail, ContainerNetDetailResolver, ContainerRowsOptions } from './containerRows';
 export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler } from './server';
 export type { TlsEnrollHandle } from './server';
 export type { PluginServerOptions, PluginServer, DiscoveryExtras } from './server';
