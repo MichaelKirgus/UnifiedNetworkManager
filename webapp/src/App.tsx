@@ -10,7 +10,6 @@ import PlanDetail from './pages/PlanDetail';
 import Automations from './pages/Automations';
 import Plugins from './pages/Plugins';
 import Sites from './pages/Sites';
-import Groups from './pages/Groups';
 import Layers from './pages/Layers';
 import Networks from './pages/Networks';
 import NetworkRolloutPage from './pages/NetworkRolloutPage';
@@ -73,7 +72,10 @@ import { can } from './auth/permissions';
  * sidebar's `requiresPermission` entries (components/Sidebar.tsx).
  */
 const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> = [
-  { path: '/devices', permission: 'devices:read' },
+  // The Devices page also hosts the device-groups tab (the standalone Groups
+  // page was merged in) — groups:read alone suffices; such users land on the
+  // groups tab and are limited to it.
+  { path: '/devices', permission: ['devices:read', 'groups:read'] },
   { path: '/networks', permission: 'networks:read' },
   // Full-page rollout wizard — same read perm as the Networks page it lives on.
   { path: '/networks/rollout', permission: 'networks:read' },
@@ -150,7 +152,6 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   // on auth:policies:write (the page renders read-only without it).
   { path: '/credential-policies' },
   { path: '/sites', permission: 'sites:read' },
-  { path: '/groups', permission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { path: '/secrets', permission: ['secrets:read', 'secrets:self-write'] },
   { path: '/plans', permission: 'plans:read' },
@@ -201,7 +202,7 @@ export default function App() {
         <Route path="/login" element={<Login />} />
         {/* First-run setup wizard — self-gated on username + onboardedAt inside. */}
         <Route path="/onboarding" element={<Page><OnboardingPage /></Page>} />
-        <Route path="/devices" element={<Page permission="devices:read"><Devices /></Page>} />
+        <Route path="/devices" element={<Page permission={['devices:read', 'groups:read']}><Devices /></Page>} />
       <Route path="/secrets" element={<Page permission={['secrets:read', 'secrets:self-write']}><Secrets /></Page>} />
       {/* Device detail is part of the Devices page (same read permission). */}
       <Route path="/devices/:deviceId" element={<Page permission="devices:read"><DeviceDetail /></Page>} />
@@ -212,7 +213,9 @@ export default function App() {
       <Route path="/automations" element={<Page permission="automations:read"><Automations /></Page>} />
       <Route path="/plugins" element={<Page permission="plugins:read"><Plugins /></Page>} />
       <Route path="/sites" element={<Page permission="sites:read"><Sites /></Page>} />
-      <Route path="/groups" element={<Page permission="groups:read"><Groups /></Page>} />
+      {/* The standalone Groups page was merged into the Devices page as a tab —
+          keep the old URL working (bookmarks, deep links). */}
+      <Route path="/groups" element={<Navigate to="/devices?tab=groups" replace />} />
       <Route path="/networks" element={<Page permission="networks:read"><Networks /></Page>} />
       {/* Full-page rollout wizard (replaces the old dialog) — same read perm as /networks. */}
       <Route path="/networks/rollout" element={<Page permission="networks:read"><NetworkRolloutPage /></Page>} />

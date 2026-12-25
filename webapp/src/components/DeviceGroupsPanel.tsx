@@ -1,15 +1,27 @@
-import { useState } from 'react';
-import { Layout } from '../components/Layout';
-import { DataTable, type DataTableColumn } from '../components/DataTable';
+import { forwardRef, useImperativeHandle, useState } from 'react';
+import { DataTable, type DataTableColumn } from './DataTable';
 import { can } from '../auth/permissions';
 import { api, type DeviceGroup } from '../api/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Trash2, Users, Star, X, ChevronDown, ChevronUp } from 'lucide-react';
-import { bannerDangerCls, btnIconCls, btnPrimaryCls } from '../components/styles';
+import { Pencil, Trash2, Users, Star, X } from 'lucide-react';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls } from './styles';
 
 const emptyForm = { name: '', description: '', siteId: '' };
 
-export default function Groups() {
+/** Imperative surface the host page (Devices) wires to its \"New group\" action. */
+export interface DeviceGroupsPanelHandle {
+  /** Open the inline create-form (resets any in-progress edit). */
+  openCreate(): void;
+}
+
+/**
+ * Device-groups management panel — the body of the former standalone Groups
+ * page, merged into the Devices page as the "Device groups" tab. Renders the
+ * group list, the inline create/edit form and the member + HA-source panel.
+ * The host page owns the "New group" trigger and calls `openCreate()` via the
+ * ref; read/write affordances are gated on groups:write inside here.
+ */
+export const DeviceGroupsPanel = forwardRef<DeviceGroupsPanelHandle>(function DeviceGroupsPanel(_props, ref) {
   const queryClient = useQueryClient();
   const canWrite = can('groups:write');
 
@@ -228,21 +240,10 @@ export default function Groups() {
   // Full device list (including unassigned ones) for the picker.
   const allDevices = devicesQuery.data ?? [];
 
+  useImperativeHandle(ref, () => ({ openCreate }));
+
   return (
-    <Layout
-      title="Groups"
-      actions={
-        canWrite && !showForm && !managedId && (
-          <button
-            type="button"
-            onClick={openCreate}
-            className={btnPrimaryCls}
-          >
-            <Plus className="h-4 w-4" /> New group
-          </button>
-        )
-      }
-    >
+    <>
       {formError && (
         <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
           {formError}
@@ -420,6 +421,6 @@ export default function Groups() {
           emptyMessage="No groups yet."
         />
       )}
-    </Layout>
+    </>
   );
-}
+});

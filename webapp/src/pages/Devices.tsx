@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ChevronDown, Copy, Eye, Pencil, Plus, Power, RefreshCw, Save, Settings2, Tag, Trash2, X } from 'lucide-react';
+import { Boxes, ChevronDown, Copy, Eye, Pencil, Plus, Power, RefreshCw, Save, Server, Settings2, Tag, Trash2, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { ChipInput } from '../components/ChipInput';
@@ -13,6 +13,8 @@ import { PluginAssignmentBuilder } from '../components/PluginAssignmentBuilder';
 import { api, Device, DeviceCreateRequest, DeviceModelEntry, DevicePluginAssignmentInput, DevicePluginAssignment, DeviceRefreshResult, Plugin } from '../api/client';
 import { OptionForm } from '../components/OptionForm';
 import { useNavLock } from '../components/NavLock';
+import { PageTabs } from '../components/PageTabs';
+import { DeviceGroupsPanel, type DeviceGroupsPanelHandle } from '../components/DeviceGroupsPanel';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
 import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls, helpCls, labelCls } from '../components/styles';
@@ -48,6 +50,13 @@ export default function Devices() {
   // mutating action below additionally needs its own permission.
   const canWriteDevices = can('devices:write');
   const canManagePlugins = can('plugins:manage');
+  // The Devices page also hosts the device-groups tab (the standalone Groups
+  // page was merged in — /groups redirects here with ?tab=groups). Users with
+  // groups:read but no devices:read may open the page and are pinned to the
+  // groups tab; the devices tab and its queries need devices:read.
+  const canReadDevices = can('devices:read');
+  const canReadGroups = can('groups:read');
+  const canWriteGroups = can('groups:write');
   const [showForm, setShowForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -99,7 +108,10 @@ export default function Devices() {
   // Existing plugin assignments captured when entering edit mode.
   const [initialAssignments, setInitialAssignments] = useState<DevicePluginAssignment[]>([]);
 
-  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices, refetchInterval: 30_000 });
+  // Gated on devices:read — groups-only users skip the devices tab; polling a
+  // 403'd endpoint every 30 s would just spam the server. (The groups panel
+  // fetches devices itself for its member picker, as the old Groups page did.)
+  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices, enabled: canReadDevices, refetchInterval: 30_000 });
   // Reference data for the create/edit form — only fetched when the user may
   // actually write (the API gates these on plugins:read / secrets:read /
   // sites:read). Read-only users get a placeholder icon and empty pickers.
@@ -107,8 +119,10 @@ export default function Devices() {
   const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets, enabled: canWriteDevices && can('secrets:read') });
   // Site picker options (the Sites page owns creation; this is read-only here).
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites, enabled: can('sites:read') && canWriteDevices });
-  // Group picker options — the Groups page owns creation; this is read-only here.
-  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: can('groups:read') && canWriteDevices });
+  // Group picker options + the "Device groups" tab count — the groups panel
+  // owns creation; this is read-only here. Fetched for every reader (not just
+  // writers) so the tab badge can render for read-only users too.
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: canReadGroups });
   // Layer registry — drives the manual topology-layer override select.
   const layersQuery = useQuery({ queryKey: ['layers'], queryFn: () => api.layers() });
 
@@ -117,6 +131,20 @@ export default function Devices() {
   // user can change the IP or other settings before saving. ?new=1 (from the
   // onboarding wizard) opens the empty create form instead.
   const [searchParams, setSearchParams] = useSearchParams();
+
+  // Active tab — URL-driven (?tab=groups) so the old /groups bookmark can
+  // deep-link here. Groups-only users (no devices:read) are pinned to the
+  // groups tab; the devices tab requires devices:read.
+  const tabParam = searchParams.get('tab');
+  const tab: 'devices' | 'groups' =
+    !canReadDevices ? 'groups' : tabParam === 'groups' && canReadGroups ? 'groups' : 'devices';
+  const setTab = (next: 'devices' | 'groups') => {
+    const p = new URLSearchParams(searchParams);
+    if (next === 'groups') p.set('tab', 'groups');
+    else p.delete('tab');
+    setSearchParams(p, { replace: true });
+  };
+  const groupsPanelRef = useRef<DeviceGroupsPanelHandle>(null);
   useEffect(() => {
     const editId = searchParams.get('edit');
     if (!editId || !devicesQuery.data) return;
@@ -685,22 +713,64 @@ export default function Devices() {
     },
   ];
 
+  // Tab bar — Devices is the default tab; "Device groups" hosts the former
+  // standalone Groups page (merged in as DeviceGroupsPanel). The tab lives in
+  // the URL (?tab=groups) so the old /groups redirect can deep-link here.
+  // Per-tab primary actions sit in the PageTabs actions slot (Dhcp/Mail pattern).
+  const deviceTabs = [
+    ...(canReadDevices
+      ? [{ id: 'devices' as const, label: 'Devices', icon: <Server className="h-3.5 w-3.5" />, count: devicesQuery.data?.length ?? null }]
+      : []),
+    ...(canReadGroups
+      ? [{ id: 'groups' as const, label: 'Device groups', icon: <Boxes className="h-3.5 w-3.5" />, count: groupsQuery.data?.length ?? null }]
+      : []),
+  ];
+
+  // Groups-only users (groups:read without devices:read) never see the devices
+  // tab — render just the groups panel. (All hooks above run unconditionally.)
+  if (tab === 'groups') {
+    return (
+      <Layout title="Devices">
+        <PageTabs
+          tabs={deviceTabs}
+          value={tab}
+          onChange={setTab}
+          actions={
+            canWriteGroups && (
+              <button
+                type="button"
+                className={btnPrimaryCls}
+                onClick={() => groupsPanelRef.current?.openCreate()}
+              >
+                <Plus className="h-4 w-4" /> New group
+              </button>
+            )
+          }
+        />
+        <DeviceGroupsPanel ref={groupsPanelRef} />
+      </Layout>
+    );
+  }
+
   return (
-    <Layout
-      title="Devices"
-      actions={
-        canWriteDevices && (
-          <button
-            type="button"
-            className={btnPrimaryCls}
-            onClick={() => { setShowForm((v) => !v); if (showForm) resetForm(); }}
-          >
-            {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            {showForm ? 'Cancel' : editingId ? 'Edit Device' : 'Register Device'}
-          </button>
-        )
-      }
-    >
+    <Layout title="Devices">
+      <PageTabs
+        tabs={deviceTabs}
+        value={tab}
+        onChange={setTab}
+        actions={
+          canWriteDevices && (
+            <button
+              type="button"
+              className={btnPrimaryCls}
+              onClick={() => { setShowForm((v) => !v); if (showForm) resetForm(); }}
+            >
+              {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+              {showForm ? 'Cancel' : editingId ? 'Edit Device' : 'Register Device'}
+            </button>
+          )
+        }
+      />
 
       {deleteDevice.error && (
         <div className={`mb-4 ${bannerDangerCls}`}>

@@ -1,30 +1,22 @@
 // @vitest-environment jsdom
 /**
- * Page-level test for the Groups page — the Phase 3 device-groups ground:
- * renders the list (membership + elected source), gates write affordances on
- * groups:write, exercises delete + the member/source management panel.
+ * DeviceGroupsPanel test — converted from the standalone Groups page test when
+ * the page was merged into the Devices page as the "Device groups" tab. The
+ * panel is rendered directly (no Layout / router needed); the host page's
+ * "New group" action is exercised through the imperative handle (openCreate).
  *
  * Permission gating uses the real `can()` — localStorage is set the same way
  * the login flow does — not a mocked permission store.
  */
-import { type ReactNode } from 'react';
+import { createRef, type Ref } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import Groups from './Groups';
+import { DeviceGroupsPanel, type DeviceGroupsPanelHandle } from './DeviceGroupsPanel';
 import type { DeviceGroup } from '../api/client';
 
 const PERMISSIONS_KEY = 'unm:permissions';
-
-vi.mock('../components/Layout', () => ({
-  Layout: ({ children, actions }: { children: ReactNode; actions?: ReactNode }) => (
-    <div>
-      {actions}
-      {children}
-    </div>
-  ),
-}));
 
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
@@ -85,18 +77,18 @@ function defaultApiMocks() {
   apiMock.deleteGroup.mockResolvedValue(undefined);
 }
 
-function renderPage() {
+function renderPanel(ref?: Ref<DeviceGroupsPanelHandle>) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 60_000 }, mutations: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <Groups />
+      <DeviceGroupsPanel ref={ref} />
     </QueryClientProvider>,
   );
 }
 
-describe('Groups page', () => {
+describe('DeviceGroupsPanel', () => {
   beforeAll(() => {
     if (!('ResizeObserver' in window)) {
       (window as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -116,31 +108,42 @@ describe('Groups page', () => {
   });
 
   it('renders the group row with members, elected source and write affordances', async () => {
-    renderPage();
+    renderPanel();
 
     expect(await screen.findByText('test-grp')).toBeInTheDocument();
     expect(screen.getByText('HA-critical pair')).toBeInTheDocument();
     expect(screen.getByText('HQ')).toBeInTheDocument();
     expect(screen.getByText('device-a')).toBeInTheDocument(); // HA source (star)
     expect(screen.getByText('2')).toBeInTheDocument(); // member count
-    expect(screen.getByText('New group')).toBeInTheDocument();
     expect(screen.getByLabelText('Manage test-grp')).toBeInTheDocument();
     expect(screen.getByLabelText('Edit test-grp')).toBeInTheDocument();
     expect(screen.getByLabelText('Delete test-grp')).toBeInTheDocument();
   });
 
+  it('openCreate() via the imperative handle opens the create form', async () => {
+    const ref = createRef<DeviceGroupsPanelHandle>();
+    renderPanel(ref);
+
+    await screen.findByText('test-grp');
+    act(() => {
+      ref.current?.openCreate();
+    });
+
+    expect(screen.getByRole('heading', { name: 'New group' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create group' })).toBeInTheDocument();
+  });
+
   it('hides write affordances without groups:write', async () => {
     localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(['groups:read']));
-    renderPage();
+    renderPanel();
 
     expect(await screen.findByText('test-grp')).toBeInTheDocument();
-    expect(screen.queryByText('New group')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Manage test-grp')).not.toBeInTheDocument();
   });
 
   it('shows the empty state when no groups exist', async () => {
     apiMock.groups.mockResolvedValue([]);
-    renderPage();
+    renderPanel();
 
     expect(await screen.findByText('No groups yet.')).toBeInTheDocument();
   });
@@ -148,7 +151,7 @@ describe('Groups page', () => {
   it('deletes a group after confirmation', async () => {
     const user = userEvent.setup();
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    renderPage();
+    renderPanel();
 
     const button = await screen.findByLabelText('Delete test-grp');
     await user.click(button);
@@ -159,7 +162,7 @@ describe('Groups page', () => {
 
   it('opens the manage panel, toggles membership and the HA source election', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPanel();
 
     const manage = await screen.findByLabelText('Manage test-grp');
     await user.click(manage);
@@ -180,7 +183,7 @@ describe('Groups page', () => {
 
   it('clears the elected source when the starred device is removed', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPanel();
 
     const manage = await screen.findByLabelText('Manage test-grp');
     await user.click(manage);
