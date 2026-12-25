@@ -48,17 +48,14 @@
  */
 
 import { EventEmitter } from 'events';
-import { Client as Ssh2Client, type ConnectConfig } from 'ssh2';
+import { Client as Ssh2Client } from 'ssh2';
 import {
   SshError,
   SshAuthError,
   SshHostKeyError,
   SshTimeoutError,
-  normalizeFingerprint,
-  fingerprintMatches,
-  computeFingerprint,
-  normalizePrivateKey,
 } from './sshPrimitives';
+import { buildHostVerifier, buildConnectConfig } from './sshConnect';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -248,46 +245,23 @@ export class SshTerminalConnection {
     if (this.conn) return Promise.resolve(); // already connected — RE-USE, no re-auth
     if (this.connectPromise) return this.connectPromise;
     const o = this.opts;
-    const pinned = normalizeFingerprint(o.hostKeyFingerprint);
 
     // A full verifier override (hostKeyVerifier — UNM certificate pinning) takes
     // precedence over the built-in hostKeyFingerprint logic.
-    const hostVerifier = o.hostKeyVerifier ?? ((key: unknown, cb: (ok: boolean) => void): void => {
-      try {
-        if (!Buffer.isBuffer(key)) {
-          cb(true); // unexpected shape — accept (nothing to compare against)
-          return;
-        }
-        const fp = computeFingerprint(key);
-        if (pinned && !fingerprintMatches(pinned, fp)) {
-          this.hostKeyMismatch = new SshHostKeyError(
-            `Host key mismatch for ${o.host}:${o.port} — expected ${pinned}, observed ${fp}`,
-            fp
-          );
-          cb(false); // reject the handshake; connect() surfaces SshHostKeyError
-          return;
-        }
-        o.onHostKey?.(fp);
-        cb(true);
-      } catch {
-        cb(true); // verifier must never throw into ssh2's internals
-      }
-    });
-
-    const config: ConnectConfig = {
+    const hostVerifier = o.hostKeyVerifier ?? buildHostVerifier({
       host: o.host,
       port: o.port,
-      username: creds.username,
-      readyTimeout: Math.max(3000, o.timeoutMs),
-      // Consoles are long-lived — keep the session alive across idle gaps so
-      // NAT/firewalls don't drop it mid-terminal.
-      keepaliveInterval: 30_000,
-      keepaliveCountMax: 3,
-      ...(creds.privateKey ? { privateKey: normalizePrivateKey(creds.privateKey, creds.passphrase) as Buffer | string } : {}),
-      ...(creds.passphrase ? { passphrase: creds.passphrase } : {}),
-      ...(creds.password ? { password: creds.password } : {}),
+      hostKeyFingerprint: o.hostKeyFingerprint,
+      onHostKey: o.onHostKey,
+      onHostKeyMismatch: (err) => { this.hostKeyMismatch = err; },
+    });
+
+    const config = buildConnectConfig(creds, {
+      host: o.host,
+      port: o.port,
+      timeoutMs: o.timeoutMs,
       hostVerifier,
-    };
+    });
 
     const conn = new Ssh2Client();
     this.conn = conn;
