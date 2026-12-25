@@ -6,10 +6,15 @@ import {
   CredentialSlotDescriptor,
   ExtraCredentials,
   parseExtraCredentials,
-  slotAcceptsType,
 } from './types/credentialSlots';
+import { AssignmentError, validateExtraCredentials } from './utils/credentialBinding';
 import type { CapabilityEvaluation, DeviceSupport } from './types/deviceSupport';
 import { evaluateDeviceSupport } from '@unm/plugin-sdk';
+
+// AssignmentError + validateExtraCredentials moved to utils/credentialBinding
+// (shared with the application binding broker). Re-exported so existing
+// importers (e.g. routes/devices.ts) keep working untouched.
+export { AssignmentError, validateExtraCredentials };
 
 /**
  * Device ↔ plugin assignment broker.
@@ -84,15 +89,6 @@ export interface DevicePluginAssignmentView extends DevicePluginAssignment {
   effectiveCapabilities?: CapabilityEvaluation[];
   /** Intents allowed on THIS device per the plugin's support matrix. */
   effectiveIntents?: CapabilityEvaluation[];
-}
-
-/** Error carrying an HTTP status so routes can map it directly. */
-export class AssignmentError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
 }
 
 const ONLINE_WINDOW_MS = 5 * 60_000;
@@ -179,53 +175,6 @@ export async function reorderAssignments(deviceId: string, orderedPluginIds: str
   });
 
   return (await orderedSiblings(deviceId)).map(toAssignment);
-}
-
-/**
- * Validates a proposed extra-credentials map against the plugin's declared
- * slots. Throws AssignmentError(400) on unknown slot names or secret-type
- * mismatches; returns the validated map (empty object when nothing bound).
- */
-async function validateExtraCredentials(
-  pluginId: string,
-  input: Record<string, string | null> | undefined
-): Promise<ExtraCredentials> {
-  if (!input || Object.keys(input).length === 0) return {};
-
-  const plugin = await db.query.plugins.findFirst({
-    where: (plugins, { eq }) => eq(plugins.id, pluginId),
-  });
-  let slots: CredentialSlotDescriptor[] = [];
-  if (plugin?.credentialSlots) {
-    try {
-      const parsed = JSON.parse(plugin.credentialSlots);
-      if (Array.isArray(parsed)) slots = parsed as CredentialSlotDescriptor[];
-    } catch {
-      /* malformed cache — treat as no slots */
-    }
-  }
-
-  const out: ExtraCredentials = {};
-  for (const [name, secretId] of Object.entries(input)) {
-    if (!secretId) continue; // explicit null/empty clears the slot
-    const slot = slots.find((s) => s.name === name);
-    if (!slot) {
-      throw new AssignmentError(400, `Plugin does not declare a credential slot named "${name}"`);
-    }
-    const secret = await db.query.secrets.findFirst({
-      where: (secrets, { eq }) => eq(secrets.id, secretId),
-    });
-    if (!secret) throw new AssignmentError(404, `Referenced credentials for slot "${name}" not found`);
-    if (!slotAcceptsType(slot, secret.type)) {
-      const allowed = (Array.isArray(slot.secretTypes) && slot.secretTypes.length > 0 ? slot.secretTypes : [slot.secretType]).join(' | ');
-      throw new AssignmentError(
-        400,
-        `Credential slot "${name}" requires a secret of type ${allowed}, but the selected secret is of type "${secret.type}"`
-      );
-    }
-    out[name] = secretId;
-  }
-  return out;
 }
 
 /** All assignments for a device in their stored order (primary first). */

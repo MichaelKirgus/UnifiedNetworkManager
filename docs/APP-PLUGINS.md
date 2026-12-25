@@ -63,17 +63,53 @@ Recorded in the [app-observability design §10](superpowers/specs/2026-12-21-app
 - **Vaultwarden metrics** — health-only today (`/alive`); a Tier-3 sidecar SQL exporter or
   an admin-API plugin action are the documented options.
 
-## Credentials: device-scoped today, app-scoped declared
+## Credentials: device-scoped and per-application bindings
 
 Proven model (all shipped app plugins): credentials live on the **device** as its bound
 primary secret; `dispatchPluginAction` resolves them from the `device_plugins` assignment.
 
-The `application_plugins` table (per-app credential slots, `api/src/db/schema.ts`) exists
-in the schema but has **zero consumers** — it is a declared future seam, not a served
-feature. Device-scoped credentials are the reversible choice: the plugin client is
-credential-source-agnostic, so a future per-app binding flow can feed the same slots with
-zero plugin rework. Do not build UI or routes against `application_plugins` until the
-binding flow exists.
+### Per-application bindings
+
+The `application_plugins` table (`api/src/db/schema.ts`) is a served flow, not a declared
+seam. A **binding** attaches one app-plugin (e.g. `nginxproxymanager`) to one
+**application** row and carries its own credential source: a primary secret plus named
+credential slots validated against the plugin's declared `credentialSlots` (the same
+shared validator the device-assignment flow uses, `api/src/utils/credentialBinding.ts`).
+Bindings are durable identity — they survive the application going `STALE`, a duplicate
+`(application, plugin)` pair is rejected (409), and `isPrimary`/`order` stay dormant
+(schema defaults; the broker never reads or writes them).
+
+Manage bindings on the Application Detail page or via REST
+(`api/src/routes/applications.ts`): `GET /applications/:id/plugins` (`apps:read`) lists
+them enriched with plugin/secret labels and per-slot bound state; `POST`/`PATCH`/`DELETE`
+`/applications/:id/plugins[/:pluginId]` (`apps:write` — the permission's first real
+consumer) add, re-point or remove one.
+
+**App-scoped dispatch** (`dispatchPluginActionForApplication`,
+`api/src/utils/pluginDispatch.ts`): the ad-hoc execute route
+(`POST /plugins/:id/actions/execute`) accepts exactly one of `deviceId` or
+`applicationId`. With `applicationId`, credentials come **exclusively** from the
+`(application, plugin)` binding — fresh-decrypted at dispatch time, never from the
+device's assignment secret. A missing binding is an explicit error naming the plugin
+(no silent fallback: on a multi-instance host that could authenticate against the WRONG
+instance). The plugin's `/config` body additionally carries an `application` context
+(SDK `ApplicationRef`: `id`, `name`, `locator`, `ips`, `ports`); `ips`/`ports` come from
+the containers-inventory join on the app's locator, and a missing inventory row yields
+empty arrays (dispatch still proceeds). Plugin settings stay device-scoped.
+
+**Plugin-author guidance:**
+
+- A single-device **read** action becomes app-readable with no plugin change: callers
+  pass `applicationId` on the execute route (the route only runs catalog actions rated
+  `read` — writes still ride the plan/2FA path).
+- Consume `body.application` (`ips`/`ports`) for instance-targeted endpoint derivation,
+  falling back to `managementAddress` when the context or its `ips` are absent. The
+  `nginxproxymanager` pilot does exactly this (`urlCandidatesForApplication`,
+  `plugins/nginxproxymanager/src/connection.ts`): the instance address is preferred with
+  the settings' port/transport semantics applied; bare IPv6 literals get brackets.
+- **Write** actions remain device-scoped until the follow-up plan (plan/2FA write
+  targeting): app-scoped dispatch covers single-device read actions on the ad-hoc route
+  only.
 
 ## Plugin-declared permissions
 

@@ -9,6 +9,14 @@ const mockDeviceQuery = { findMany: jest.fn() };
 const mockProfileQuery = { findMany: jest.fn() };
 const mockPool = { query: jest.fn() };
 const mockPoolTelemetry = { query: jest.fn() };
+// Binding-route surfaces (per-app-bindings Task 2): the broker in
+// ../applicationPlugins runs for real against these mocks.
+const mockPluginQuery = { findFirst: jest.fn(), findMany: jest.fn() };
+const mockSecretQuery = { findFirst: jest.fn(), findMany: jest.fn() };
+const mockAppPluginQuery = { findFirst: jest.fn(), findMany: jest.fn() };
+const mockInsert = jest.fn();
+const mockUpdate = jest.fn();
+const mockDelete = jest.fn();
 
 jest.mock('../db', () => ({
   db: {
@@ -16,7 +24,13 @@ jest.mock('../db', () => ({
       applications: mockAppQuery,
       devices: mockDeviceQuery,
       appProfiles: mockProfileQuery,
+      plugins: mockPluginQuery,
+      secrets: mockSecretQuery,
+      applicationPlugins: mockAppPluginQuery,
     },
+    insert: mockInsert,
+    update: mockUpdate,
+    delete: mockDelete,
   },
   pool: mockPool,
   poolTelemetry: mockPoolTelemetry,
@@ -25,7 +39,20 @@ jest.mock('../db', () => ({
   isTelemetrySplit: false,
 }));
 
-import { listApplications, getApplication, listAppProfiles, getApplicationLogs, getApplicationMetrics } from './applications';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import {
+  listApplications,
+  getApplication,
+  listAppProfiles,
+  getApplicationLogs,
+  getApplicationMetrics,
+  listApplicationBindings,
+  addApplicationBinding,
+  updateApplicationBinding,
+  removeApplicationBinding,
+} from './applications';
+import { requirePermission } from '../auth/middleware';
 
 const NOW = '2026-12-21T00:00:00.000Z';
 
@@ -58,6 +85,11 @@ function fakeRes() {
     },
     json(payload: unknown) {
       res.body = payload;
+      return res;
+    },
+    // DELETE routes answer 204 with no body (res.status(204).send()).
+    send(payload?: unknown) {
+      if (payload !== undefined) res.body = payload;
       return res;
     },
   };
@@ -427,5 +459,272 @@ describe('getApplicationMetrics (Plan 3b Task 5)', () => {
     await getApplicationMetrics(fakeReq({ params: { id: 'a1' }, query: { limit: '1' } }), res);
     expect(res.body.rows).toHaveLength(1);
     expect(res.body.hasMore).toBe(true);
+  });
+});
+
+// --- per-app-bindings Task 2: binding-route fixtures -------------------------
+
+const pluginRow = {
+  id: 'p1',
+  name: 'nginxproxymanager',
+  credentialSlots: JSON.stringify([{ name: 'token', secretTypes: ['apiKey'] }]),
+};
+const secretRow = { id: 's1', label: 'Primary API credential', type: 'apiKey' };
+const otherSecretRow = { id: 's2', label: 'Secondary credential', type: 'usernamePassword' };
+
+// One application_plugins row: primary secret s1, extra slot 'token' → s1.
+const bindingRow = {
+  id: 'b1',
+  applicationId: 'a1',
+  pluginId: 'p1',
+  secretId: 's1',
+  extraCredentials: JSON.stringify({ token: 's1' }),
+  isPrimary: false,
+  order: 0,
+  createdAt: NOW,
+};
+
+describe('application plugin binding routes', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('GET 200 lists bindings enriched with plugin name, secret label and slot chips', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockAppPluginQuery.findMany.mockResolvedValue([bindingRow]);
+    mockPluginQuery.findMany.mockResolvedValue([pluginRow]);
+    mockSecretQuery.findMany.mockResolvedValue([secretRow]);
+    const res = fakeRes();
+    await listApplicationBindings(fakeReq({ params: { id: 'a1' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual([
+      {
+        id: 'b1',
+        applicationId: 'a1',
+        pluginId: 'p1',
+        secretId: 's1',
+        extraCredentials: { token: 's1' },
+        createdAt: NOW,
+        pluginName: 'nginxproxymanager',
+        secretLabel: 'Primary API credential',
+        slots: [{ name: 'token', secretLabel: 'Primary API credential', bound: true }],
+      },
+    ]);
+  });
+
+  it('GET with no bindings → 200 []', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockAppPluginQuery.findMany.mockResolvedValue([]);
+    const res = fakeRes();
+    await listApplicationBindings(fakeReq({ params: { id: 'a1' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual([]);
+  });
+
+  it('GET unknown application → 404', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(undefined);
+    const res = fakeRes();
+    await listApplicationBindings(fakeReq({ params: { id: 'nope' } }), res);
+    expect(res.statusCode).toBe(404);
+    expect(res.body).toEqual({ error: 'Application not found' });
+  });
+
+  it('POST 201 creates the binding and returns the plain row', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPluginQuery.findFirst.mockResolvedValue(pluginRow);
+    mockSecretQuery.findFirst.mockResolvedValue(secretRow);
+    // First findFirst = duplicate check (miss); second = re-fetch after insert.
+    mockAppPluginQuery.findFirst
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(bindingRow);
+    const values = jest.fn().mockResolvedValue(undefined);
+    mockInsert.mockReturnValue({ values });
+    const res = fakeRes();
+    await addApplicationBinding(
+      fakeReq({ params: { id: 'a1' }, body: { pluginId: 'p1', secretId: 's1' } }),
+      res,
+    );
+    expect(res.statusCode).toBe(201);
+    expect(res.body).toEqual({
+      id: 'b1',
+      applicationId: 'a1',
+      pluginId: 'p1',
+      secretId: 's1',
+      extraCredentials: { token: 's1' },
+      createdAt: NOW,
+    });
+    expect(values).toHaveBeenCalledWith(
+      expect.objectContaining({ applicationId: 'a1', pluginId: 'p1', secretId: 's1' }),
+    );
+  });
+
+  it('POST with empty-string secretId → 201, NULL credentials, no secret lookup', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPluginQuery.findFirst.mockResolvedValue(pluginRow);
+    mockAppPluginQuery.findFirst
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ ...bindingRow, secretId: null });
+    const values = jest.fn().mockResolvedValue(undefined);
+    mockInsert.mockReturnValue({ values });
+    const res = fakeRes();
+    await addApplicationBinding(
+      fakeReq({ params: { id: 'a1' }, body: { pluginId: 'p1', secretId: '' } }),
+      res,
+    );
+    expect(res.statusCode).toBe(201);
+    expect(mockSecretQuery.findFirst).not.toHaveBeenCalled();
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ secretId: null }));
+    expect(res.body.secretId).toBeNull();
+  });
+
+  it('POST without pluginId → 400', async () => {
+    const res = fakeRes();
+    await addApplicationBinding(fakeReq({ params: { id: 'a1' }, body: {} }), res);
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({ error: '"pluginId" is required' });
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('POST duplicate (application, plugin) → 409', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPluginQuery.findFirst.mockResolvedValue(pluginRow);
+    mockAppPluginQuery.findFirst.mockResolvedValue(bindingRow);
+    const res = fakeRes();
+    await addApplicationBinding(fakeReq({ params: { id: 'a1' }, body: { pluginId: 'p1' } }), res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({ error: 'Plugin is already bound to this application' });
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('POST extraCredentials with a mismatched secret type → 400 naming the allowed types', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPluginQuery.findFirst.mockResolvedValue(pluginRow); // slot 'token' allows apiKey
+    mockSecretQuery.findFirst.mockResolvedValue(otherSecretRow); // s2 is usernamePassword
+    const res = fakeRes();
+    await addApplicationBinding(
+      fakeReq({
+        params: { id: 'a1' },
+        body: { pluginId: 'p1', extraCredentials: { token: 's2' } },
+      }),
+      res,
+    );
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toContain('requires a secret of type apiKey');
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('POST unknown plugin → 404', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockPluginQuery.findFirst.mockResolvedValue(undefined);
+    const res = fakeRes();
+    await addApplicationBinding(fakeReq({ params: { id: 'a1' }, body: { pluginId: 'nope' } }), res);
+    expect(res.statusCode).toBe(404);
+    expect(res.body).toEqual({ error: 'Referenced plugin not found' });
+  });
+
+  it('PATCH 200 swaps the credential source', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    // First findFirst = existence check; second = re-fetch after update.
+    mockAppPluginQuery.findFirst
+      .mockResolvedValueOnce(bindingRow)
+      .mockResolvedValueOnce({ ...bindingRow, secretId: 's2' });
+    mockSecretQuery.findFirst.mockResolvedValue(otherSecretRow);
+    const set = jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) });
+    mockUpdate.mockReturnValue({ set });
+    const res = fakeRes();
+    await updateApplicationBinding(
+      fakeReq({ params: { id: 'a1', pluginId: 'p1' }, body: { secretId: 's2' } }),
+      res,
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.body.secretId).toBe('s2');
+    expect(set).toHaveBeenCalledWith({ secretId: 's2' });
+  });
+
+  it('PATCH with empty-string secretId → 200 clears credentials, no secret lookup', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockAppPluginQuery.findFirst
+      .mockResolvedValueOnce(bindingRow)
+      .mockResolvedValueOnce({ ...bindingRow, secretId: null });
+    const set = jest.fn().mockReturnValue({ where: jest.fn().mockResolvedValue(undefined) });
+    mockUpdate.mockReturnValue({ set });
+    const res = fakeRes();
+    await updateApplicationBinding(
+      fakeReq({ params: { id: 'a1', pluginId: 'p1' }, body: { secretId: '' } }),
+      res,
+    );
+    expect(res.statusCode).toBe(200);
+    expect(mockSecretQuery.findFirst).not.toHaveBeenCalled();
+    expect(set).toHaveBeenCalledWith({ secretId: null });
+    expect(res.body.secretId).toBeNull();
+  });
+
+  it('PATCH unbound plugin → 404', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockAppPluginQuery.findFirst.mockResolvedValue(undefined);
+    const res = fakeRes();
+    await updateApplicationBinding(
+      fakeReq({ params: { id: 'a1', pluginId: 'p1' }, body: { secretId: 's2' } }),
+      res,
+    );
+    expect(res.statusCode).toBe(404);
+    expect(res.body).toEqual({ error: 'Plugin is not bound to this application' });
+  });
+
+  it('DELETE 204 removes the binding', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockAppPluginQuery.findFirst.mockResolvedValue(bindingRow);
+    const where = jest.fn().mockResolvedValue(undefined);
+    mockDelete.mockReturnValue({ where });
+    const res = fakeRes();
+    await removeApplicationBinding(fakeReq({ params: { id: 'a1', pluginId: 'p1' } }), res);
+    expect(res.statusCode).toBe(204);
+    expect(where).toHaveBeenCalled();
+  });
+
+  it('DELETE unbound plugin → 404', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockAppPluginQuery.findFirst.mockResolvedValue(undefined);
+    const res = fakeRes();
+    await removeApplicationBinding(fakeReq({ params: { id: 'a1', pluginId: 'p1' } }), res);
+    expect(res.statusCode).toBe(404);
+    expect(res.body).toEqual({ error: 'Plugin is not bound to this application' });
+  });
+});
+
+describe('application binding route permissions', () => {
+  it('pins the read route to apps:read behind requireAuth', () => {
+    const src = readFileSync(join(__dirname, 'applications.ts'), 'utf8');
+    expect(src).toMatch(
+      /router\.get\(\s*'\/applications\/:id\/plugins',\s*requireAuth,\s*requirePermission\('apps:read'\),\s*listApplicationBindings,?\s*\)/,
+    );
+  });
+
+  it('pins every binding mutation to apps:write behind requireAuth', () => {
+    const src = readFileSync(join(__dirname, 'applications.ts'), 'utf8');
+    expect(src).toMatch(
+      /router\.post\(\s*'\/applications\/:id\/plugins',\s*requireAuth,\s*requirePermission\('apps:write'\),\s*addApplicationBinding,?\s*\)/,
+    );
+    expect(src).toMatch(
+      /router\.patch\(\s*'\/applications\/:id\/plugins\/:pluginId',\s*requireAuth,\s*requirePermission\('apps:write'\),\s*updateApplicationBinding,?\s*\)/,
+    );
+    expect(src).toMatch(
+      /router\.delete\(\s*'\/applications\/:id\/plugins\/:pluginId',\s*requireAuth,\s*requirePermission\('apps:write'\),\s*removeApplicationBinding,?\s*\)/,
+    );
+  });
+
+  it('an apps:read-only role passes the read gate and is rejected on mutations', () => {
+    const readOnly = fakeReq({ user: { permissions: ['apps:read'] } });
+    const resRead = fakeRes();
+    const nextRead = jest.fn();
+    requirePermission('apps:read')(readOnly, resRead, nextRead);
+    expect(nextRead).toHaveBeenCalled();
+
+    const resWrite = fakeRes();
+    const nextWrite = jest.fn();
+    requirePermission('apps:write')(readOnly, resWrite, nextWrite);
+    expect(resWrite.statusCode).toBe(403);
+    expect(resWrite.body).toEqual({ error: 'Missing required permission: apps:write' });
+    expect(nextWrite).not.toHaveBeenCalled();
   });
 });

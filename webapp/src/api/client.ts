@@ -3105,6 +3105,41 @@ export interface AppMetricPage {
   hasMore: boolean;
 }
 
+/** One per-application plugin binding — the broker's plain row (the POST/PATCH
+ *  response shape; GET returns the enriched {@link SerializedApplicationPluginBinding}). */
+export interface ApplicationPluginBinding {
+  id: string;
+  applicationId: string;
+  pluginId: string;
+  /** Credential source for this binding (null = no credentials). */
+  secretId: string | null;
+  /** Bound extra credential slots: slot name → secrets.id. */
+  extraCredentials: Record<string, string>;
+  createdAt: string;
+}
+
+/** Binding enriched with plugin identity + resolved credential labels for the
+ *  Application Detail bindings section (GET /applications/:id/plugins view).
+ *  Mirrors the broker's SerializedApplicationPluginBinding serializer field-for-field. */
+export interface SerializedApplicationPluginBinding extends ApplicationPluginBinding {
+  pluginName: string | null;
+  /** Resolved label of the bound secret; null when unbound or the secret row is gone. */
+  secretLabel: string | null;
+  /** The plugin's declared credential slots with their bound state for display.
+   *  `bound` is the UI's source of truth — `secretLabel` may be null while bound. */
+  slots: { name: string; secretLabel: string | null; bound: boolean }[];
+}
+
+/** Body for POST /applications/:id/plugins (gated apps:write). */
+export interface ApplicationPluginBindingInput {
+  pluginId: string;
+  /** Credential source (null or omitted = no credentials). */
+  secretId?: string | null;
+  /** Slot name → secrets.id; null clears a slot. Validated against the
+   *  plugin's declared credentialSlots descriptors (no hardcoded vendor slots). */
+  extraCredentials?: Record<string, string | null>;
+}
+
 // --- Device time (cross-device clock overview, Time page) -------------------
 
 /** One device's reported clock from GET /device-time.
@@ -6044,6 +6079,30 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<AppMetricPage>(`/applications/${encodeURIComponent(id)}/metrics${suffix}`);
   },
+  // Per-application plugin bindings (per-app-bindings Task 6). GET returns the
+  // enriched view (apps:read); POST/PATCH return the plain row (apps:write);
+  // DELETE is 204 no-body.
+  applicationBindings: (id: string) =>
+    apiFetch<SerializedApplicationPluginBinding[]>(`/applications/${encodeURIComponent(id)}/plugins`),
+  addApplicationBinding: (id: string, body: ApplicationPluginBindingInput) =>
+    apiFetch<ApplicationPluginBinding>(`/applications/${encodeURIComponent(id)}/plugins`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Update a binding's credential source / slot bindings (omitted fields
+   *  unchanged; null clears). The Application Detail page binds on add only —
+   *  kept for parity with the broker's PATCH route. */
+  updateApplicationBinding: (
+    id: string,
+    pluginId: string,
+    body: { secretId?: string | null; extraCredentials?: Record<string, string | null> },
+  ) =>
+    apiFetch<ApplicationPluginBinding>(
+      `/applications/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    ),
+  removeApplicationBinding: (id: string, pluginId: string) =>
+    apiFetch<void>(`/applications/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}`, { method: 'DELETE' }),
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
     const qs = new URLSearchParams();

@@ -1,9 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router-dom';
+import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { StatusBadge } from '../components/StatusBadge';
-import { api, type AppLogRow, type AppMetricRow } from '../api/client';
+import {
+  allowedSecretTypes,
+  api,
+  type AppLogRow,
+  type AppMetricRow,
+  type ApplicationPluginBindingInput,
+  type SerializedApplicationPluginBinding,
+} from '../api/client';
+import {
+  bannerDangerCls,
+  btnGhostCls,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  chipNeutralCls,
+  chipSuccessCls,
+  fieldCls,
+  labelCls,
+} from '../components/styles';
 import { can } from '../auth/permissions';
 
 // Detail view for one durable application identity (Plan 2 Task 9): health
@@ -154,6 +172,82 @@ export default function ApplicationDetail() {
       cancelled = true;
     };
   }, [canReadMetrics, id, metricsReload]);
+
+  // --- Plugin bindings (per-app-bindings Task 6) ---------------------------------
+  const canReadApps = can('apps:read');
+  const canWriteApps = can('apps:write');
+
+  const [showAddBinding, setShowAddBinding] = useState(false);
+  const [selectedPluginId, setSelectedPluginId] = useState('');
+  const [selectedSecretId, setSelectedSecretId] = useState('');
+  const [slotSecrets, setSlotSecrets] = useState<Record<string, string>>({});
+
+  const bindingsQuery = useQuery({
+    queryKey: ['applicationBindings', id],
+    queryFn: () => api.applicationBindings(id),
+    enabled: canReadApps,
+  });
+  // Catalog pickers mirror DeviceDetail's gates — the API enforces the same reads.
+  const pluginsQuery = useQuery({
+    queryKey: ['plugins'],
+    queryFn: api.plugins,
+    enabled: can('plugins:read'),
+  });
+  const secretsQuery = useQuery({
+    queryKey: ['secrets'],
+    queryFn: api.secrets,
+    enabled: canWriteApps && can('secrets:read'),
+  });
+
+  const queryClient = useQueryClient();
+  const addBinding = useMutation({
+    mutationFn: (body: ApplicationPluginBindingInput) => api.addApplicationBinding(id, body),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['applicationBindings', id] });
+      setShowAddBinding(false);
+      setSelectedPluginId('');
+      setSelectedSecretId('');
+      setSlotSecrets({});
+    },
+  });
+  const removeBinding = useMutation({
+    mutationFn: (pluginId: string) => api.removeApplicationBinding(id, pluginId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['applicationBindings', id] });
+    },
+  });
+
+  const selectedPlugin =
+    (pluginsQuery.data ?? []).find((plugin) => plugin.id === selectedPluginId) ?? null;
+
+  const openAddBinding = () => {
+    addBinding.reset();
+    setSelectedPluginId('');
+    setSelectedSecretId('');
+    setSlotSecrets({});
+    setShowAddBinding(true);
+  };
+
+  const closeAddBinding = () => setShowAddBinding(false);
+
+  const submitAddBinding = () => {
+    if (!selectedPluginId) return;
+    const extraCredentials: Record<string, string> = {};
+    for (const [slotName, secretId] of Object.entries(slotSecrets)) {
+      if (secretId) extraCredentials[slotName] = secretId;
+    }
+    addBinding.mutate({
+      pluginId: selectedPluginId,
+      secretId: selectedSecretId || null,
+      extraCredentials,
+    });
+  };
+
+  const handleRemoveBinding = (binding: SerializedApplicationPluginBinding) => {
+    const name = binding.pluginName ?? binding.pluginId;
+    if (!window.confirm(`Remove the ${name} binding from this application?`)) return;
+    removeBinding.mutate(binding.pluginId);
+  };
 
   return (
     <Layout title="Application">
@@ -317,6 +411,180 @@ export default function ApplicationDetail() {
                     </li>
                   ))}
                 </ul>
+              )}
+            </section>
+          )}
+
+          {canReadApps && (
+            <section className="mb-4" data-testid="app-bindings-section">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-medium uppercase tracking-wide text-secondary">
+                  Plugin bindings
+                </h2>
+                {canWriteApps && (
+                  <button type="button" className={btnSecondaryCls} onClick={openAddBinding}>
+                    Add binding
+                  </button>
+                )}
+              </div>
+
+              {bindingsQuery.isError ? (
+                <p className="text-sm text-danger-fg">Failed to load plugin bindings.</p>
+              ) : bindingsQuery.isPending ? (
+                <p className="text-sm text-muted-foreground">Loading plugin bindings…</p>
+              ) : (bindingsQuery.data ?? []).length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No plugins bound to this application.
+                </p>
+              ) : (
+                <ul className="divide-y">
+                  {(bindingsQuery.data ?? []).map((binding) => (
+                    <li
+                      key={binding.id}
+                      className="flex flex-wrap items-start justify-between gap-2 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-foreground">
+                          {binding.pluginName ?? binding.pluginId}
+                        </div>
+                        <div className="text-sm text-muted-foreground">
+                          {binding.secretId
+                            ? (binding.secretLabel ?? 'Bound (credential hidden)')
+                            : 'No credentials'}
+                        </div>
+                        {binding.slots.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {binding.slots.map((slot) => (
+                              <span
+                                key={slot.name}
+                                className={slot.bound ? chipSuccessCls : chipNeutralCls}
+                              >
+                                {slot.name}: {slot.bound ? (slot.secretLabel ?? 'bound') : 'not set'}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      {canWriteApps && (
+                        <button
+                          type="button"
+                          className={btnGhostCls}
+                          onClick={() => handleRemoveBinding(binding)}
+                        >
+                          Remove {binding.pluginName ?? binding.pluginId}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {showAddBinding && (
+                <DialogShell
+                  tag="form"
+                  title="Add plugin binding"
+                  onClose={closeAddBinding}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    submitAddBinding();
+                  }}
+                  zIndex="z-40"
+                  maxWidth="max-w-md"
+                  footer={
+                    <div className="flex items-center justify-end gap-2">
+                      <button type="button" className={btnSecondaryCls} onClick={closeAddBinding}>
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className={btnPrimaryCls}
+                        disabled={!selectedPluginId || addBinding.isPending}
+                      >
+                        Bind plugin
+                      </button>
+                    </div>
+                  }
+                >
+                  {addBinding.isError && (
+                    <div className={`mb-3 ${bannerDangerCls}`}>
+                      {(addBinding.error as Error).message}
+                    </div>
+                  )}
+                  <div className="space-y-3">
+                    <div>
+                      <label className={labelCls} htmlFor="app-binding-plugin">
+                        Plugin
+                      </label>
+                      <select
+                        id="app-binding-plugin"
+                        className={fieldCls}
+                        value={selectedPluginId}
+                        onChange={(event) => {
+                          setSelectedPluginId(event.target.value);
+                          setSlotSecrets({});
+                        }}
+                      >
+                        <option value="">Select a plugin…</option>
+                        {(pluginsQuery.data ?? []).map((plugin) => (
+                          <option key={plugin.id} value={plugin.id}>
+                            {plugin.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelCls} htmlFor="app-binding-secret">
+                        Credentials
+                      </label>
+                      <select
+                        id="app-binding-secret"
+                        className={fieldCls}
+                        value={selectedSecretId}
+                        onChange={(event) => setSelectedSecretId(event.target.value)}
+                      >
+                        <option value="">None</option>
+                        {(secretsQuery.data ?? []).map((secret) => (
+                          <option key={secret.id} value={secret.id}>
+                            {secret.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {(selectedPlugin?.credentialSlots ?? []).map((slot) => {
+                      const allowed = allowedSecretTypes(slot);
+                      const catalog = secretsQuery.data ?? [];
+                      const options =
+                        allowed.length === 0
+                          ? catalog
+                          : catalog.filter((secret) => allowed.includes(secret.type));
+                      return (
+                        <div key={slot.name}>
+                          <label className={labelCls} htmlFor={`app-binding-slot-${slot.name}`}>
+                            {slot.description ?? slot.name}
+                          </label>
+                          <select
+                            id={`app-binding-slot-${slot.name}`}
+                            className={fieldCls}
+                            value={slotSecrets[slot.name] ?? ''}
+                            onChange={(event) =>
+                              setSlotSecrets((prev) => ({
+                                ...prev,
+                                [slot.name]: event.target.value,
+                              }))
+                            }
+                          >
+                            <option value="">Not set</option>
+                            {options.map((secret) => (
+                              <option key={secret.id} value={secret.id}>
+                                {secret.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </DialogShell>
               )}
             </section>
           )}

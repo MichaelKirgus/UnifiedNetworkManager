@@ -6,12 +6,20 @@
  */
 import { type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import ApplicationDetail from './ApplicationDetail';
 import { api } from '../api/client';
-import type { SerializedApplication, AppLogRow, AppMetricRow } from '../api/client';
+import type {
+  SerializedApplication,
+  AppLogRow,
+  AppMetricRow,
+  SerializedApplicationPluginBinding,
+  Plugin,
+  Secret,
+} from '../api/client';
 
 vi.mock('../components/Layout', () => ({
   Layout: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -25,13 +33,34 @@ vi.mock('../auth/permissions', () => ({ can: (p: string) => permState.perms.has(
 
 vi.mock('../api/client', async () => {
   const actual = await vi.importActual<typeof import('../api/client')>('../api/client');
-  return { ...actual, api: { application: vi.fn(), appLogs: vi.fn(), appMetrics: vi.fn() }, ApiError: actual.ApiError };
+  return {
+    ...actual,
+    api: {
+      application: vi.fn(),
+      appLogs: vi.fn(),
+      appMetrics: vi.fn(),
+      // Per-app bindings Task 6 — every fetcher the page calls must be declared
+      // here; an undeclared method is undefined at call time (vitest doesn't
+      // typecheck).
+      applicationBindings: vi.fn(),
+      addApplicationBinding: vi.fn(),
+      removeApplicationBinding: vi.fn(),
+      plugins: vi.fn(),
+      secrets: vi.fn(),
+    },
+    ApiError: actual.ApiError,
+  };
 });
 
 const apiMock = api as unknown as {
   application: ReturnType<typeof vi.fn>;
   appLogs: ReturnType<typeof vi.fn>;
   appMetrics: ReturnType<typeof vi.fn>;
+  applicationBindings: ReturnType<typeof vi.fn>;
+  addApplicationBinding: ReturnType<typeof vi.fn>;
+  removeApplicationBinding: ReturnType<typeof vi.fn>;
+  plugins: ReturnType<typeof vi.fn>;
+  secrets: ReturnType<typeof vi.fn>;
 };
 
 const UNHEALTHY: SerializedApplication = {
@@ -298,5 +327,253 @@ describe('ApplicationDetail metrics section (Plan 3b Task 6)', () => {
     expect(await screen.findByTestId('app-logs-section')).toBeInTheDocument();
     expect(screen.queryByTestId('app-metrics-section')).not.toBeInTheDocument();
     expect(apiMock.appMetrics).not.toHaveBeenCalled();
+  });
+});
+
+// --- Per-app bindings Task 6: Plugin bindings section (gated apps:read) --------
+//
+// The section consumes Task 2's REST binding routes. The fixtures below mirror
+// the broker's SerializedApplicationPluginBinding serializer field-for-field.
+// Slot labels come from plugin descriptors (ruling F4) — never a hardcoded
+// vendor list. `bound` is the source of truth for "this slot has credentials";
+// `secretLabel` may be null even when bound. Secret VALUES are never rendered.
+
+const BINDING_ROW: SerializedApplicationPluginBinding = {
+  id: 'bind-1',
+  applicationId: 'app-1',
+  pluginId: 'plugin-syslog',
+  secretId: 'sec-primary',
+  extraCredentials: { webhook_url: 'sec-hook', tls_ca: 'sec-ca' },
+  createdAt: '2026-12-20T08:00:00.000Z',
+  pluginName: 'Syslog Relay',
+  secretLabel: 'Syslog primary secret',
+  slots: [
+    { name: 'webhook_url', secretLabel: 'Hook URL secret', bound: true },
+    // Bound, but the label is not visible (the binding references a secret this
+    // view does not resolve) — `bound` stays the source of truth, label null.
+    { name: 'tls_ca', secretLabel: null, bound: true },
+    { name: 'retry_key', secretLabel: null, bound: false },
+  ],
+};
+
+const BINDING_NO_CREDS: SerializedApplicationPluginBinding = {
+  ...BINDING_ROW,
+  id: 'bind-2',
+  pluginId: 'plugin-legacy',
+  secretId: null,
+  extraCredentials: {},
+  pluginName: 'Legacy Agent',
+  secretLabel: null,
+  slots: [],
+};
+
+const PLUGIN_SYSLOG: Plugin = {
+  id: 'plugin-syslog',
+  name: 'Syslog Relay',
+  version: '1.0.0',
+  vendors: ['test'],
+  capabilities: ['syslog'],
+  endpoint: '/plugins/plugin-syslog',
+  authType: 'token',
+  credentialSlots: [
+    { name: 'webhook_url', secretTypes: ['url'], required: true, description: 'Webhook endpoint URL' },
+    { name: 'tls_ca', secretTypes: ['ca'], required: false, description: 'TLS CA bundle' },
+  ],
+};
+
+const PLUGIN_METRICS: Plugin = {
+  id: 'plugin-metrics',
+  name: 'Metrics Push',
+  version: '1.0.0',
+  vendors: ['test'],
+  capabilities: ['metrics'],
+  endpoint: '/plugins/plugin-metrics',
+  authType: 'token',
+  credentialSlots: [
+    { name: 'push_url', secretTypes: ['url'], required: true, description: 'Push endpoint URL' },
+  ],
+};
+
+const SECRET_HOOK: Secret = {
+  id: 'sec-hook',
+  label: 'Hook URL secret',
+  type: 'url',
+  createdAt: '2026-12-01T00:00:00.000Z',
+  username: '',
+};
+
+const SECRET_PUSH: Secret = {
+  id: 'sec-push',
+  label: 'Push URL secret',
+  type: 'url',
+  createdAt: '2026-12-01T00:00:00.000Z',
+  username: '',
+};
+
+describe('ApplicationDetail plugin bindings section (per-app-bindings Task 6)', () => {
+  // DialogShell's drag-resize hook constructs a ResizeObserver, which jsdom
+  // lacks (same polyfill as Firewall.test.tsx). Needed by the add-modal tests.
+  beforeAll(() => {
+    if (!('ResizeObserver' in window)) {
+      (window as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+    }
+  });
+
+  beforeEach(() => {
+    apiMock.application.mockReset();
+    apiMock.applicationBindings.mockReset();
+    apiMock.addApplicationBinding.mockReset();
+    apiMock.removeApplicationBinding.mockReset();
+    apiMock.plugins.mockReset();
+    apiMock.secrets.mockReset();
+    permState.perms.clear();
+    apiMock.application.mockResolvedValue(UNHEALTHY);
+  });
+
+  afterEach(() => cleanup());
+
+  it('is hidden without the apps:read permission (and never calls applicationBindings)', async () => {
+    renderPage();
+    expect(await screen.findByText('nextcloud-main')).toBeInTheDocument();
+    expect(screen.queryByTestId('app-bindings-section')).not.toBeInTheDocument();
+    expect(apiMock.applicationBindings).not.toHaveBeenCalled();
+  });
+
+  it('renders binding rows with plugin name, credential label and slot chips', async () => {
+    permState.perms.add('apps:read');
+    apiMock.applicationBindings.mockResolvedValue([BINDING_ROW, BINDING_NO_CREDS]);
+    renderPage();
+
+    // First findBy targets a row value (data-dependent), not section chrome.
+    expect(await screen.findByText('Syslog Relay')).toBeInTheDocument();
+    expect(screen.getByText('Syslog primary secret')).toBeInTheDocument();
+    // Slot chips: bound+label, bound without a visible label, and unbound.
+    expect(screen.getByText('webhook_url: Hook URL secret')).toBeInTheDocument();
+    expect(screen.getByText('tls_ca: bound')).toBeInTheDocument();
+    expect(screen.getByText('retry_key: not set')).toBeInTheDocument();
+    // A binding with no credential source shows the unbound marker.
+    expect(screen.getByText('Legacy Agent')).toBeInTheDocument();
+    expect(screen.getByText('No credentials')).toBeInTheDocument();
+    expect(apiMock.applicationBindings).toHaveBeenCalledWith('app-1');
+  });
+
+  it('shows the empty state when no plugins are bound', async () => {
+    permState.perms.add('apps:read');
+    apiMock.applicationBindings.mockResolvedValue([]);
+    renderPage();
+    expect(await screen.findByText('No plugins bound to this application.')).toBeInTheDocument();
+  });
+
+  it('shows the error state when the binding fetch fails', async () => {
+    permState.perms.add('apps:read');
+    apiMock.applicationBindings.mockRejectedValue(new Error('boom'));
+    renderPage();
+    expect(await screen.findByText('Failed to load plugin bindings.')).toBeInTheDocument();
+  });
+
+  it('is read-only for apps:read without apps:write (no mutation controls)', async () => {
+    permState.perms.add('apps:read');
+    apiMock.applicationBindings.mockResolvedValue([BINDING_ROW]);
+    renderPage();
+
+    expect(await screen.findByText('Syslog Relay')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add binding' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Remove / })).not.toBeInTheDocument();
+    // Catalog + secrets fetchers stay untouched without their permissions.
+    expect(apiMock.plugins).not.toHaveBeenCalled();
+    expect(apiMock.secrets).not.toHaveBeenCalled();
+  });
+
+  it('add-binding flow submits the picked plugin, secret and slot secrets', async () => {
+    permState.perms.add('apps:read');
+    permState.perms.add('apps:write');
+    permState.perms.add('plugins:read');
+    permState.perms.add('secrets:read');
+    apiMock.applicationBindings.mockResolvedValue([]);
+    apiMock.plugins.mockResolvedValue([PLUGIN_METRICS]);
+    apiMock.secrets.mockResolvedValue([SECRET_PUSH]);
+    apiMock.addApplicationBinding.mockResolvedValue(BINDING_ROW);
+    renderPage();
+
+    expect(await screen.findByText('No plugins bound to this application.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Add binding' }));
+
+    await userEvent.selectOptions(await screen.findByLabelText('Plugin'), 'plugin-metrics');
+    await userEvent.selectOptions(screen.getByLabelText('Credentials'), 'sec-push');
+    await userEvent.selectOptions(await screen.findByLabelText(/Push endpoint URL/), 'sec-push');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Bind plugin' }));
+
+    await vi.waitFor(() => {
+      expect(apiMock.addApplicationBinding).toHaveBeenCalledWith('app-1', {
+        pluginId: 'plugin-metrics',
+        secretId: 'sec-push',
+        extraCredentials: { push_url: 'sec-push' },
+      });
+    });
+  });
+
+  it('remove-binding flow confirms before calling the API', async () => {
+    permState.perms.add('apps:read');
+    permState.perms.add('apps:write');
+    apiMock.applicationBindings.mockResolvedValue([BINDING_ROW]);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderPage();
+
+    expect(await screen.findByText('Syslog Relay')).toBeInTheDocument();
+    const removeBtn = screen.getByRole('button', { name: 'Remove Syslog Relay' });
+
+    // Cancelled confirm → no API call.
+    await userEvent.click(removeBtn);
+    expect(apiMock.removeApplicationBinding).not.toHaveBeenCalled();
+
+    // Confirmed → the binding is removed.
+    confirmSpy.mockReturnValue(true);
+    await userEvent.click(removeBtn);
+    await vi.waitFor(() => {
+      expect(apiMock.removeApplicationBinding).toHaveBeenCalledWith('app-1', 'plugin-syslog');
+    });
+    confirmSpy.mockRestore();
+  });
+
+  it('does not fetch the secrets catalog without secrets:read', async () => {
+    permState.perms.add('apps:read');
+    permState.perms.add('apps:write');
+    permState.perms.add('plugins:read');
+    // Deliberately no secrets:read.
+    apiMock.applicationBindings.mockResolvedValue([]);
+    apiMock.plugins.mockResolvedValue([PLUGIN_METRICS]);
+    renderPage();
+
+    expect(await screen.findByText('No plugins bound to this application.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Add binding' }));
+    await screen.findByLabelText('Plugin');
+
+    expect(apiMock.secrets).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the API error text verbatim when binding fails', async () => {
+    permState.perms.add('apps:read');
+    permState.perms.add('apps:write');
+    permState.perms.add('plugins:read');
+    apiMock.applicationBindings.mockResolvedValue([]);
+    apiMock.plugins.mockResolvedValue([PLUGIN_METRICS]);
+    apiMock.addApplicationBinding.mockRejectedValue(
+      new Error('Plugin is already bound to this application'),
+    );
+    renderPage();
+
+    expect(await screen.findByText('No plugins bound to this application.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Add binding' }));
+    await userEvent.selectOptions(await screen.findByLabelText('Plugin'), 'plugin-metrics');
+    await userEvent.click(screen.getByRole('button', { name: 'Bind plugin' }));
+
+    expect(
+      await screen.findByText('Plugin is already bound to this application'),
+    ).toBeInTheDocument();
   });
 });

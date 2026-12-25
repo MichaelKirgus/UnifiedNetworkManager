@@ -83,7 +83,7 @@ permission.
 | Permission | Grants |
 |------------|--------|
 | `apps:read` | View the Applications page (app workloads with health, profiles and logs) |
-| `apps:write` | Create, edit and remove app profiles and per-app settings (plan-workflow write) — declared for app-profile writes; the Applications page is read-only today (no direct write routes yet) |
+| `apps:write` | Create, edit and remove app profiles and per-app settings (plan-workflow write) — first real consumer: per-application plugin binding CRUD (`POST`/`PATCH`/`DELETE /applications/:id/plugins…`); app-profile writes still have no direct routes |
 | `applogs:read` | View collected application logs (per-app access/error logs) — separate from `apps:read` so log access can be granted without workload-management UI |
 | `appmetrics:read` | View collected application metrics (per-app metric samples) — mirrors `applogs:read` |
 
@@ -257,8 +257,10 @@ read permission: `/networks(+suggestions)` → `networks:read`; `/hosts`,
   → `system:write`).
 - Backups (all routes) → `instance:backup`.
 - Applications: GET /applications* → `apps:read`; /applications/:id/logs → `applogs:read`;
-  /applications/:id/metrics → `appmetrics:read`; GET /app-profiles → `apps:read`
-  (profile writes → `apps:write`, declared — no direct write routes yet).
+  /applications/:id/metrics → `appmetrics:read`; GET /applications/:id/plugins → `apps:read`;
+  binding mutations (POST/PATCH/DELETE /applications/:id/plugins…) → `apps:write` (first
+  real consumer); GET /app-profiles → `apps:read` (profile writes → `apps:write`, declared —
+  no direct write routes yet).
 - DHCP: → `dhcp:read` (routes/networks.ts).
 - Device groups: GET /device-groups* → `groups:read`; writes → `groups:write`.
 - Firewall rule writes + LLM gateway actions: inline plan-workflow checks

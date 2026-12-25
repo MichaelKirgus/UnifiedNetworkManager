@@ -1,11 +1,11 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import { pluginAxios } from '../utils/pluginHttp';
 import { desc, eq } from 'drizzle-orm';
 import {db, dbTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { getRequiredSecretTypes } from '../secretsProvider';
-import { dispatchPluginAction } from '../utils/pluginDispatch';
+import { dispatchPluginAction, dispatchPluginActionForApplication } from '../utils/pluginDispatch';
 import { resolvePluginEndpoint } from '../utils/pluginEndpoint';
 import type { DeviceModelEntry } from '../types/deviceModels';
 import type { DeviceSupport } from '../types/deviceSupport';
@@ -401,15 +401,26 @@ router.get('/plugins/:id/actions', requireAuth, requirePermission('plugins:read'
 // can never mutate a device. Gated by containers:read (the page that uses it);
 // the read-only restriction is enforced against the persisted catalog, not the
 // caller's claim.
-router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('containers:read'), async (req, res) => {
+//
+// Task 4: accepts EXACTLY ONE of `deviceId` (device-scoped dispatch) or
+// `applicationId` (application-scoped dispatch — credentials come from the
+// app's plugin binding, never the device secret). Both or neither → 400.
+export async function executePluginAction(req: Request, res: Response): Promise<void> {
   const id = String(req.params.id ?? '');
   const body = req.body ?? {};
   const deviceId = typeof body.deviceId === 'string' ? body.deviceId : '';
+  const applicationId = typeof body.applicationId === 'string' ? body.applicationId : '';
   const actionId = typeof body.actionId === 'string' ? body.actionId : '';
   const input = (body.input && typeof body.input === 'object' && !Array.isArray(body.input)) ? (body.input as Record<string, unknown>) : {};
 
-  if (!deviceId || !actionId) {
-    res.status(400).json({ error: 'deviceId and actionId are required' });
+  if (!actionId) {
+    res.status(400).json({ error: 'actionId is required' });
+    return;
+  }
+
+  // Exactly one of deviceId / applicationId must be provided.
+  if ((deviceId && applicationId) || (!deviceId && !applicationId)) {
+    res.status(400).json({ error: 'Provide exactly one of deviceId or applicationId' });
     return;
   }
 
@@ -436,7 +447,9 @@ router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('cont
     return;
   }
 
-  const out = await dispatchPluginAction(deviceId, id, actionId, input);
+  const out = applicationId
+    ? await dispatchPluginActionForApplication(applicationId, id, actionId, input)
+    : await dispatchPluginAction(deviceId, id, actionId, input);
   if (!out.ok) {
     res.status(502).json({ error: out.error ?? 'Action failed' });
     return;
@@ -449,7 +462,9 @@ router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('cont
     return;
   }
   res.status(200).json({ details });
-});
+}
+
+router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('containers:read'), executePluginAction);
 
 // --- Plugin options & settings ---------------------------------------------
 // Plugins declare typed option descriptors in /discover (cached on the

@@ -12,7 +12,9 @@ import {
   isTransportError,
   resolveNpmCredentials,
   urlCandidates,
+  urlCandidatesForApplication,
   withTransportFallback,
+  type NpmEndpointSettings,
 } from './connection';
 
 describe('resolveNpmCredentials (Plan 4c Task 5)', () => {
@@ -69,6 +71,79 @@ describe('urlCandidates (Plan 4c Task 5)', () => {
 
   test('empty address yields no candidates', () => {
     expect(urlCandidates('   ', {})).toEqual([]);
+  });
+});
+
+describe('urlCandidatesForApplication (per-app bindings Task 5)', () => {
+  const app = { ips: ['10.20.30.40'] };
+
+  test('app ip preferred over the managementAddress', () => {
+    expect(urlCandidatesForApplication(app, 'npm.example.com', {})).toEqual([
+      'https://10.20.30.40:443',
+      'http://10.20.30.40:81',
+    ]);
+  });
+
+  test('settings ports apply to the app host', () => {
+    expect(urlCandidatesForApplication(app, 'npm.example.com', { httpPort: 8080 })).toEqual([
+      'https://10.20.30.40:443',
+      'http://10.20.30.40:8080',
+    ]);
+    expect(urlCandidatesForApplication(app, 'npm.example.com', { httpsPort: 8443 })).toEqual([
+      'https://10.20.30.40:8443',
+      'http://10.20.30.40:81',
+    ]);
+  });
+
+  test('transport auto ordering preserved (https first, http fallback)', () => {
+    const c = urlCandidatesForApplication(app, 'npm.example.com', {});
+    expect(c[0]).toMatch(/^https:\/\//);
+    expect(c[1]).toMatch(/^http:\/\//);
+  });
+
+  test('transport pins the scheme on the app host', () => {
+    expect(urlCandidatesForApplication(app, 'npm.example.com', { transport: 'http' })).toEqual([
+      'http://10.20.30.40:81',
+    ]);
+    expect(urlCandidatesForApplication(app, 'npm.example.com', { transport: 'https' })).toEqual([
+      'https://10.20.30.40:443',
+    ]);
+  });
+
+  test('no app ip → byte-identical to urlCandidates(managementAddress)', () => {
+    const settings: NpmEndpointSettings = { httpPort: 8080 };
+    for (const addr of [
+      'npm.example.com',
+      'npm.example.com:8081',
+      'https://npm.example.com/manage/',
+      '   ',
+      '',
+    ]) {
+      expect(urlCandidatesForApplication({}, addr, settings)).toEqual(urlCandidates(addr, settings));
+      expect(urlCandidatesForApplication({ ips: [] }, addr, settings)).toEqual(
+        urlCandidates(addr, settings),
+      );
+      expect(urlCandidatesForApplication({ ips: [''] }, addr, settings)).toEqual(
+        urlCandidates(addr, settings),
+      );
+      expect(urlCandidatesForApplication({ ips: ['   '] }, addr, settings)).toEqual(
+        urlCandidates(addr, settings),
+      );
+    }
+  });
+
+  test('bare IPv6 literal on the app instance is bracketed (litellm resolveBaseUrl precedent)', () => {
+    expect(urlCandidatesForApplication({ ips: ['fd00::1'] }, 'npm.example.com', {})).toEqual([
+      'https://[fd00::1]:443',
+      'http://[fd00::1]:81',
+    ]);
+  });
+
+  test('already-bracketed IPv6 passes through unchanged', () => {
+    expect(urlCandidatesForApplication({ ips: ['[fd00::1]'] }, 'npm.example.com', {})).toEqual([
+      'https://[fd00::1]:443',
+      'http://[fd00::1]:81',
+    ]);
   });
 });
 

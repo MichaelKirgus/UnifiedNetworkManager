@@ -28,6 +28,7 @@ import {
   createPluginLogger,
   createPluginServer,
   errorDescriptor,
+  type ApplicationRef,
   type Health,
   type MetricDescriptor,
   type PluginOptionDescriptor,
@@ -42,6 +43,7 @@ import {
   isTransportError,
   resolveNpmCredentials,
   urlCandidates,
+  urlCandidatesForApplication,
   withTransportFallback,
   type NpmEndpointSettings,
 } from './connection';
@@ -155,6 +157,12 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** Reads the optional application context (per-app bindings Task 4 dispatch) from a request body. */
+function applicationOf(body: Record<string, unknown>): ApplicationRef | undefined {
+  const a = body['application'];
+  return a && typeof a === 'object' ? (a as ApplicationRef) : undefined;
+}
+
 /** Reads per-request settings (x-unm-settings header over declared defaults). */
 function resolveSettings(req: Request): Record<string, unknown> {
   const settings = readSettings(req, PLUGIN_OPTIONS);
@@ -219,7 +227,10 @@ async function handleMonitoring(
     return;
   }
 
-  const candidates = urlCandidates(address, settings as NpmEndpointSettings);
+  const application = applicationOf(body);
+  const candidates = application
+    ? urlCandidatesForApplication(application, address, settings as NpmEndpointSettings)
+    : urlCandidates(address, settings as NpmEndpointSettings);
   try {
     const hosts = await withTransportFallback(candidates, (baseUrl) =>
       buildNpmClient(baseUrl, creds, timeoutMs).listProxyHosts(),
@@ -308,7 +319,10 @@ app.post('/config', async (req, res) => {
   }
 
   try {
-    const candidates = urlCandidates(address, settings as NpmEndpointSettings);
+    const application = applicationOf(body);
+    const candidates = application
+      ? urlCandidatesForApplication(application, address, settings as NpmEndpointSettings)
+      : urlCandidates(address, settings as NpmEndpointSettings);
     const result = await withTransportFallback(candidates, async (baseUrl) => {
       const client = buildNpmClient(baseUrl, creds, action.timeoutMs ?? timeoutMs);
       const ctx: NpmActionContext = {

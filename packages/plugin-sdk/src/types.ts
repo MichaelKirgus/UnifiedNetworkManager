@@ -768,12 +768,33 @@ export type ConsoleControlMessage =
 // Plugins accept both via `actionId ?? action`, `input ?? payload`.
 // ---------------------------------------------------------------------------
 
+/** Reference to the application instance a request originated from. */
+export interface ApplicationRef {
+  /** Stable application id (matches the application registry). */
+  id: string;
+  /** Human-readable application name. */
+  name?: string;
+  /** Application locator slug, when one exists. */
+  locator?: string;
+  /** Known IP addresses of the application instance. */
+  ips?: string[];
+  /** Known ports of the application instance. */
+  ports?: string[];
+}
+
 /** Body of POST /config (both shapes). */
 export interface ConfigRequestBody {
   deviceId?: string;
   managementAddress: string;
   ipAddresses?: DeviceAddress[];
   credentials: StepCredentials;
+  /**
+   * Instance context for per-application dispatch: present when the request
+   * was triggered by a bound application instance. Absent = device-scoped
+   * dispatch (unchanged behavior). Plugins that don't read this field are
+   * unaffected — additive field, old plugins ignore it.
+   */
+  application?: ApplicationRef;
   /** Shape B (preferred): registry action id + validated input. */
   actionId?: string;
   input?: Record<string, unknown>;

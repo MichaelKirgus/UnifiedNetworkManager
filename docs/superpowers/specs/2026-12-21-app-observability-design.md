@@ -217,6 +217,14 @@ Unique on `(sourceDeviceId, sourcePluginId, sourceLocator)`; index on
 
 Unique on `(applicationId, pluginId)`.
 
+**Status (2026-12):** binding + read-dispatch flow shipped (per-app-plugin-bindings
+plan): binding CRUD on `/applications/:id/plugins…` (`apps:read` / `apps:write`),
+app-scoped read dispatch taking credentials exclusively from the binding (missing
+binding → explicit error, never a device-secret fallback) and carrying an `application`
+context (`ips`/`ports` from the containers join) on the `/config` body; the
+nginxproxymanager pilot prefers the instance address. Plan/2FA write targeting and
+app-scoped `/monitoring` polling are deferred follow-ups.
+
 ### 6.2 Tier-2 DB (high-volume logs — Plan 3)
 
 `app_log_micro` — RANGE-partitioned on `tsMs`, BRIN on `tsMs`, append-only
