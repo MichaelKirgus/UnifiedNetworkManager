@@ -91,6 +91,32 @@ export type { BomPackage, BomProbeResult } from './bom';
 // Security checks (capability 'securityChecks'): row contract for the cross-device
 // Security page. See security.ts.
 export type { SecurityCheckKind, SecurityCheckRow } from './security';
+// Security checks (capability 'securityChecks'): shared TOFU file-integrity,
+// auth-failure classification, account-hygiene and best-effort wiring primitives
+// extracted from the generic-ssh/openwrt plugins. See securityChecks.ts.
+export {
+  FILE_INTEGRITY_NAMESPACE,
+  AUTH_FAILURE_LINE_RE,
+  ACCOUNT_HYGIENE_PROBE,
+  checkFiles,
+  extractMarkedSection,
+  topAuthSources,
+  classifyAuthFailures,
+  buildAuthFailureRow,
+  accountHygieneRows,
+  collectAccountHygiene,
+  parseSecurityChecksSettings,
+  securityChecksWiring,
+} from './securityChecks';
+export type {
+  SecurityChecksExecFn,
+  AuthSourceCount,
+  AuthFailureThresholds,
+  AuthFailureStatus,
+  AuthFailureRowOptions,
+  SecurityChecksSettings,
+  SecurityChecksWiringOptions,
+} from './securityChecks';
 // DHCP inventory (generic `dhcpNetworks[]` / `dhcpReservations[]` metrics):
 // row contract for the cross-device DHCP page. See dhcp.ts.
 export type { DhcpNetworkRow, DhcpReservationRow } from './dhcp';
