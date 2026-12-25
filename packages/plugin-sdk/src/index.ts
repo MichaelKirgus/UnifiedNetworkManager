@@ -14,9 +14,12 @@ export { parseDockerInspect, capOutput } from './workload';
 // grouping helpers, shared by plugins/docker and plugins/generic-ssh. See containerRows.ts.
 export { COMPOSE_PROJECT_LABEL, containerName, stateOf, cleanStartedAt, startedAtOf, engineApiNetDetail, inspectNetDetail, volumeMounts, serviceDetail, aggregateState, dedupePortMappings, dedupeVolumes, buildContainerRows, summarizeComposeProjects } from './containerRows';
 export type { DockerPort, DockerNetworkEntry, DockerNetworkSettings, DockerMount, DockerContainerRaw, DockerImageRaw, ContainerVolume, PortMapping, ContainerServiceDetail, ContainerRow, UnmContainerRow, ImageRow, UnmImageRow, ComposeProjectEntry, ComposeProjectSummary, ContainerNetDetail, ContainerNetDetailResolver, ContainerRowsOptions } from './containerRows';
-export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler } from './server';
+export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler, configActionHandler, ConfigActionSoftError } from './server';
 export type { TlsEnrollHandle } from './server';
 export type { PluginServerOptions, PluginServer, DiscoveryExtras } from './server';
+// POST /config action-route factory shared by the device plugins (additive —
+// quickActionHandler & friends untouched). See server.ts.
+export type { ConfigActionHandlerOptions, ConfigActionRequestInfo, ConfigActionAddressGuard, ConfigActionErrorLogInfo, ConfigActionErrorLogEntry, ConfigActionResultInfo } from './server';
 // Push-based self-registration with the UNM API (POST /plugin/register) — the
 // primary discovery mechanism; no pre-configured endpoint list needed. See register.ts.
 export { startRegistration, registerWithApi } from './register';

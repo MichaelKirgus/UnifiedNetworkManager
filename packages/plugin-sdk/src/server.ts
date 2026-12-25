@@ -16,6 +16,7 @@ import { startRegistration } from './register';
 import { describeTlsCert, ensureTlsIdentity, resolveTlsIdentifiers, scheduleTlsRenewal, TlsCertInfo, TlsIdentity } from './tlsIdentity';
 import { createSelfMetrics } from './selfMetrics';
 import {
+  ActionResult,
   CatalogEntry,
   CredentialSlotDescriptor,
   DeviceModelEntry,
@@ -34,6 +35,11 @@ import {
 } from './types';
 import { DeviceSupport } from './deviceSupport';
 import type { AutomationTemplate } from './automations';
+import { validateInput } from './actions';
+import type { ActionDescriptor, ActionRegistry, ValidationIssue } from './actions';
+import { readSettings } from './settings';
+import { isTransientTransportError } from './http';
+import type { PluginLogger } from './logging';
 
 /** Extra /discover fields beyond the identity core (all optional). */
 export interface DiscoveryExtras {
@@ -643,6 +649,326 @@ export function quickActionHandler(
     } catch (err) {
       console.error(`[${logTag ?? 'plugin'}] /quick-action failed:`, err instanceof Error ? err.message : err);
       res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// configActionHandler — the POST /config route factory shared by ~20 device
+// plugins. Every plugin used to hand-roll the same ~66-line route: body parsing
+// (registry `actionId`/`input` with the legacy `action`/`payload` fallbacks),
+// readSettings + logger.setEnabled, the 400 guards, the registry lookup,
+// validateInput against action.inputSchema, execute + the 200 JSON envelope,
+// and the transient-error `retryable` flag. The factory reproduces that shape
+// verbatim; everything plugin-specific (credential resolution, client
+// construction, host derivation, result post-processing) rides on the hooks
+// below. ADDITIVE — no existing export changes; consumer migration is a
+// separate task.
+// ---------------------------------------------------------------------------
+
+/** Parsed request context handed to `buildContext` (after guards + registry lookup). */
+export interface ConfigActionRequestInfo<Context = unknown> {
+  /** The raw express request (settings were already read from its headers). */
+  req: express.Request;
+  /** Parsed body (`req.body ?? {}`). */
+  body: Record<string, unknown>;
+  /** Plugin settings via readSettings(req, settingsOptions). */
+  settings: Record<string, unknown>;
+  /** `body.deviceId` when it is a string, else null. */
+  deviceId: string | null;
+  /** `body.managementAddress` when it is a string, else '' — raw, NOT trimmed. */
+  managementAddress: string;
+  /** Resolved action id (registry `actionId`, legacy `action` when enabled). */
+  actionId: string;
+  /** Validated input (`body.input`, legacy `body.payload`, else {}). */
+  input: Record<string, unknown>;
+  /** The registry entry the request resolved to. */
+  action: ActionDescriptor<Context>;
+}
+
+/** Info handed to the `formatErrorLog` hook in the catch path. */
+export interface ConfigActionErrorLogInfo {
+  actionId: string;
+  managementAddress: string;
+  deviceId: string | null;
+  /** The thrown error (ConfigActionSoftError included). */
+  err: unknown;
+  /** Extracted message: `err.message` for Errors, String(err) otherwise. */
+  message: string;
+}
+
+/** The log line + optional structured context `formatErrorLog` returns. */
+export interface ConfigActionErrorLogEntry {
+  message: string;
+  context?: Record<string, unknown>;
+}
+
+/** Info handed to `transformResult` after execute, before the 200 response. */
+export interface ConfigActionResultInfo<Context = unknown> {
+  action: ActionDescriptor<Context>;
+  actionId: string;
+  deviceId: string | null;
+  managementAddress: string;
+}
+
+/**
+ * Throw from `buildContext` (or an action's execute) to answer with a
+ * deterministic `{ success: false, result: { error } }` body — the
+ * credential-gate / soft-failure shape the plugin routes hand-roll today —
+ * WITHOUT the catch-path error logging and retryable classification.
+ *
+ * `status` defaults to 200 (generic-windows' post-registry address guard uses
+ * 400). `logMessage`, when set, is logged verbatim instead of the default
+ * `Config action … failed for …` line (shelly's detect-failure log); the log
+ * context still comes from `formatErrorLog` / the default. Must be constructed
+ * with `new` — a bare throw of a plain object is not recognized.
+ */
+export class ConfigActionSoftError extends Error {
+  readonly status: number;
+  readonly logMessage?: string;
+  constructor(message: string, opts: { status?: number; logMessage?: string } = {}) {
+    super(message);
+    this.name = 'ConfigActionSoftError';
+    this.status = opts.status ?? 200;
+    this.logMessage = opts.logMessage;
+  }
+}
+
+/** Refinements for the pre-registry managementAddress guard. */
+export interface ConfigActionAddressGuard {
+  /** HTTP status for the guard response. Default 400 (generic-ipmi/netcup-scp use 200). */
+  status?: number;
+  /** Error message. Default 'Missing managementAddress'. */
+  message?: string;
+  /**
+   * Default true — the guard tests `managementAddress.trim() !== ''`.
+   * false → bare truthiness (whitespace-only passes; generic-ssh/openwrt/
+   * lancom-* / mikrotik-* use the bare form).
+   */
+  trim?: boolean;
+  /**
+   * Custom presence test (settings + parsed body) — overrides the trim form.
+   * generic-ipmi/netcup-scp derive host/baseUrl from the address + settings
+   * first and guard on the derived value.
+   */
+  present?: (settings: Record<string, unknown>, body: Record<string, unknown>) => boolean;
+}
+
+/** Options for `configActionHandler`. The defaults reproduce the canonical route. */
+export interface ConfigActionHandlerOptions<Context = unknown> {
+  /** Action registry the route dispatches against. */
+  registry: ActionRegistry<Context>;
+  /**
+   * Builds the executor context (credentials, client, host, …) from the parsed
+   * request info. May throw: plain throws take the catch path (log + 200 +
+   * retryable classification); ConfigActionSoftError answers directly
+   * (credential gates, post-registry guards like generic-windows').
+   */
+  buildContext: (info: ConfigActionRequestInfo<Context>) => Context | Promise<Context>;
+  /** Plugin logger — setEnabled(settings.logToApi) + catch-path error logging. Omit to skip both. */
+  logger?: PluginLogger;
+  /** Plugin option descriptors for readSettings (x-unm-settings header). Default []. */
+  settingsOptions?: PluginOptionDescriptor[];
+  /** Emit the pre-registry managementAddress guard. Default true (docker/generic-windows suppress it and guard in buildContext). */
+  requireAddress?: boolean;
+  /** Guard refinements (status/message/trim/present) — see ConfigActionAddressGuard. */
+  addressGuard?: ConfigActionAddressGuard;
+  /** Missing-actionId message. Default 'Missing actionId (or legacy "action")' (generic-ipmi/generic-windows/netcup-scp use 'Missing actionId'). */
+  missingActionIdMessage?: string;
+  /** Accept the legacy `body.action` field as an actionId fallback. Default true (generic-ipmi/netcup-scp: false). */
+  legacyActionField?: boolean;
+  /** Accept the legacy `body.payload` field as an input fallback. Default true (generic-ipmi/netcup-scp: false). */
+  legacyPayloadField?: boolean;
+  /**
+   * Validate input BEFORE buildContext (generic-ipmi/mailcow/zabbix/netcup-scp/
+   * docker/nginxproxymanager/ix-truenas/lancom-lx validate outside the try).
+   * Default false — build then validate (wled/shelly/generic-ssh/generic-windows/
+   * openwrt/opnsense/mikrotik-* / lancom-lcos/lancom-sx validate inside).
+   */
+  validateBeforeContext?: boolean;
+  /** Validation-failure message. Default `Invalid input for <id>: <path>: <msg>; …` (generic-windows uses the short form). */
+  formatValidationIssues?: (actionId: string, issues: ValidationIssue[]) => string;
+  /** Retryable classifier for the catch path. Default isTransientTransportError (plugins with API-error classes exclude them first). */
+  isRetryable?: (err: unknown) => boolean;
+  /**
+   * Catch-path log line + context. Default
+   * `Config action <id> failed for <address>: <msg>` with context
+   * { host: <address>, actionId }. Must be pure — it also feeds
+   * ConfigActionSoftError logMessage logging.
+   */
+  formatErrorLog?: (info: ConfigActionErrorLogInfo) => ConfigActionErrorLogEntry;
+  /**
+   * Post-execute hook: mutate or replace the ActionResult before the 200
+   * (ix-truenas details→error normalization; mikrotik-routeros verified flag;
+   * the failure warns generic-ssh/openwrt/mikrotik-swos/lancom-* emit).
+   * Return the (possibly mutated) result, or nothing to keep it in place.
+   */
+  transformResult?: (
+    result: ActionResult,
+    info: ConfigActionResultInfo<Context>
+  ) => ActionResult | void | Promise<ActionResult | void>;
+}
+
+/** The pre-registry managementAddress guard (trim form by default). */
+function addressPresent(
+  guard: ConfigActionAddressGuard,
+  settings: Record<string, unknown>,
+  body: Record<string, unknown>,
+  managementAddress: string
+): boolean {
+  if (guard.present) return guard.present(settings, body);
+  const value = guard.trim === false ? managementAddress : managementAddress.trim();
+  return value !== '';
+}
+
+/**
+ * Express handler factory for the POST /config endpoint — the route ~20 device
+ * plugins share. Reproduces the canonical plugin route verbatim:
+ *
+ *  1. Parse the body: deviceId / managementAddress / actionId (legacy `action`
+ *     fallback) / input (legacy `payload` fallback).
+ *  2. readSettings(req, settingsOptions) + logger.setEnabled(logToApi).
+ *  3. 400 `{ success: false, result: { error } }` guards — missing actionId,
+ *     missing managementAddress (trim form by default), unknown action.
+ *  4. validateInput(action.inputSchema, input) → 200 invalid-input body.
+ *  5. buildContext(info) → action.execute(ctx, input) → transformResult →
+ *     200 `{ success: result.success, result: { ...result } }`.
+ *  6. Throws → logger.error + 200 `{ success: false, result: { error, retryable? } }`
+ *     (retryable via isRetryable, default isTransientTransportError).
+ *     ConfigActionSoftError short-circuits to `{ success: false, result: { error } }`
+ *     at its status without logging (unless logMessage is set).
+ *
+ * Status codes mirror the plugins verbatim: guard/lookup failures are 400;
+ * validation failures, credential gates and execution errors are 200 with the
+ * error in the body (the API's plan executor reads result.retryable from there).
+ */
+export function configActionHandler<Context = unknown>(
+  options: ConfigActionHandlerOptions<Context>
+): express.RequestHandler {
+  const {
+    registry,
+    buildContext,
+    logger,
+    settingsOptions = [],
+    requireAddress = true,
+    addressGuard = {},
+    missingActionIdMessage = 'Missing actionId (or legacy "action")',
+    legacyActionField = true,
+    legacyPayloadField = true,
+    validateBeforeContext = false,
+    formatValidationIssues,
+    isRetryable = isTransientTransportError,
+    formatErrorLog,
+    transformResult,
+  } = options;
+
+  return async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const deviceId = typeof body.deviceId === 'string' ? (body.deviceId as string) : null;
+    const managementAddress =
+      typeof body.managementAddress === 'string' ? (body.managementAddress as string) : '';
+    // Registry shape preferred; the legacy `{ action, payload }` body maps onto it.
+    const actionId: string | undefined =
+      typeof body.actionId === 'string'
+        ? (body.actionId as string)
+        : legacyActionField && typeof body.action === 'string'
+          ? (body.action as string)
+          : undefined;
+    const input: Record<string, unknown> =
+      body.input && typeof body.input === 'object'
+        ? (body.input as Record<string, unknown>)
+        : legacyPayloadField && body.payload && typeof body.payload === 'object'
+          ? (body.payload as Record<string, unknown>)
+          : {};
+
+    const settings = readSettings(req, settingsOptions);
+    logger?.setEnabled(settings['logToApi'] === true);
+
+    if (!actionId) {
+      res.status(400).json({ success: false, result: { error: missingActionIdMessage } });
+      return;
+    }
+    if (requireAddress && !addressPresent(addressGuard, settings, body, managementAddress)) {
+      res.status(addressGuard.status ?? 400).json({
+        success: false,
+        result: { error: addressGuard.message ?? 'Missing managementAddress' },
+      });
+      return;
+    }
+    const action = registry.getAction(actionId);
+    if (!action) {
+      res.status(400).json({ success: false, result: { error: `Unknown action "${actionId}"` } });
+      return;
+    }
+
+    const info: ConfigActionRequestInfo<Context> = {
+      req,
+      body,
+      settings,
+      deviceId,
+      managementAddress,
+      actionId,
+      input,
+      action,
+    };
+
+    const validate = (): boolean => {
+      const issues = validateInput(action.inputSchema, input);
+      if (issues.length === 0) return false;
+      const message = formatValidationIssues
+        ? formatValidationIssues(actionId, issues)
+        : `Invalid input for ${actionId}: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`;
+      res.status(200).json({ success: false, result: { error: message } });
+      return true;
+    };
+
+    const logFailure = (err: unknown, message: string, overrideMessage?: string): void => {
+      if (!logger) return;
+      const entry = formatErrorLog
+        ? formatErrorLog({ actionId, managementAddress, deviceId, err, message })
+        : {
+            message: `Config action ${actionId} failed for ${managementAddress}: ${message}`,
+            context: { host: managementAddress, actionId },
+          };
+      logger.error(overrideMessage ?? entry.message, {
+        deviceId,
+        ...(entry.context ? { context: entry.context } : {}),
+      });
+    };
+
+    try {
+      let ctx: Context;
+      if (validateBeforeContext) {
+        if (validate()) return;
+        ctx = await buildContext(info);
+      } else {
+        ctx = await buildContext(info);
+        if (validate()) return;
+      }
+      let result = await action.execute(ctx, input);
+      if (transformResult) {
+        const transformed = (await transformResult(result, {
+          action,
+          actionId,
+          deviceId,
+          managementAddress,
+        })) as ActionResult | undefined;
+        if (transformed !== undefined && transformed !== null) result = transformed;
+      }
+      res.status(200).json({ success: result.success, result: { ...result } });
+    } catch (err) {
+      if (err instanceof ConfigActionSoftError) {
+        if (err.logMessage !== undefined) logFailure(err, err.message, err.logMessage);
+        res.status(err.status).json({ success: false, result: { error: err.message } });
+        return;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      logFailure(err, message);
+      const retryable = isRetryable(err);
+      res.status(200).json({
+        success: false,
+        result: { error: message, ...(retryable ? { retryable: true } : {}) },
+      });
     }
   };
 }
