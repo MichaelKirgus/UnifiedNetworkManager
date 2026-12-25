@@ -35,6 +35,7 @@ import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { allowedDeviceIds } from '../deviceAccess';
 import { loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
+import { parsePagination } from '../utils/pagination';
 import { getEffectiveValues } from '../systemSettings';
 import { cveFetchCycle } from '../cve/worker';
 
@@ -76,36 +77,6 @@ async function resolveScope(req: Parameters<typeof allowedDeviceIds>[0], deviceI
 }
 
 // ── Shared filter/pagination helpers (both list endpoints) ───────────────────
-
-const PAGE_SIZE_DEFAULT = 50;
-const PAGE_SIZE_MAX = 200; // hard cap — unbounded pages are exactly what this exists to prevent
-
-/** Parse + validate page/pageSize/all. Non-numeric → error; pageSize is CLAMPED to the max.
- * `all=true` disables pagination entirely (every matching row in one response) — an
- * opt-in escape hatch for exports and small filtered sets; it wins over any explicit
- * page/pageSize (the 200 cap exists precisely so nobody ships unbounded pages by accident). */
-function parsePagination(query: Record<string, string | undefined>): { all: boolean; page: number; pageSize: number } | { error: string } {
-  let page = 1;
-  let pageSize = PAGE_SIZE_DEFAULT;
-  if (query.page !== undefined) {
-    const n = Number(query.page);
-    if (!Number.isInteger(n) || n < 1) return { error: `"page" must be a positive integer` };
-    page = n;
-  }
-  if (query.pageSize !== undefined) {
-    const n = Number(query.pageSize);
-    if (!Number.isInteger(n) || n < 1) return { error: `"pageSize" must be a positive integer` };
-    pageSize = Math.min(n, PAGE_SIZE_MAX);
-  }
-  // The OpenAPI validator (express-openapi-validator v5 forces coerceTypes) converts
-  // declared boolean params to REAL booleans before this handler runs — accept both.
-  const allRaw = query.all as boolean | string | undefined;
-  if (allRaw !== undefined && typeof allRaw !== 'boolean' && !['true', 'false'].includes(allRaw)) {
-    return { error: `"all" must be "true" or "false"` };
-  }
-  const all = allRaw === true || allRaw === 'true';
-  return { all, page, pageSize };
-}
 
 /** Severity rank ordering — critical first, then high/medium/low/unknown. */
 const SEVERITY_ORDER = sql`CASE "severityRank" WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`;
