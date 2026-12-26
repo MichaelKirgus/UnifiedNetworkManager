@@ -9,9 +9,11 @@
  *   - POST /monitoring  → metrics + health (ok / critical unreachable / low-heap warning),
  *                         updates row emission (available / empty when current==latest /
  *                         OMITTED on feed failure — never wiped)
- *   - POST /config      → wled.firmware.update (multipart field "update" captured, PIN 401
- *                         path, simulated reboot + version verification), wled.rename
- *                         round-trip, wled.state.set clamping
+ *   - POST /config      → wled.firmware.update (PIN-unlock pre-flight + multipart field
+ *                         "update" captured, PIN 401 path, simulated reboot + version
+ *                         verification), wled.firmware.revert (16.1.0 evidence gate +
+ *                         rollback-image semantics), wled.rename round-trip,
+ *                         wled.state.set clamping, wled.config.backup (file-repo upload)
  *   - POST /quick-action → web-UI URL resolution
  */
 
@@ -47,6 +49,14 @@ interface DeviceState {
   freeheap: number;
   rssi: number;
   pin: string | null; // settings PIN (null = none)
+  /** WLED's device-wide correctPIN flag — settable only via the JSON pin field
+   *  of POST /json/cfg (WLED never reads a PIN from the /update form). */
+  correctPin: boolean;
+  /** ESP32 rollback image state (Update.canRollBack()) — true only after an
+   *  OTA update installed one; single-use. */
+  rollbackAvailable: boolean;
+  rollbackVer: string; // version the rollback image carries
+  arch: string; // /json/info arch ("esp32" / chip model / "esp8266")
   downUntil: number; // simulated reboot window (epoch ms)
   /** Simulated flash-write delay before /update answers (ms). Real WLED writes
    *  the image to SPI flash WHILE serving the request — a slow box takes well
@@ -54,6 +64,7 @@ interface DeviceState {
   updateDelayMs: number;
   fsUsedKb: number; // /json/info fs.u (KB)
   fsTotalKb: number; // /json/info fs.t (KB)
+  ssid: string; // preferred WiFi SSID (surfaced via GET /json/cfg nw.ins[0])
   /** Captured from the last /update multipart. */
   updateFieldNames: string[];
   updateFileName: string | null;
@@ -69,6 +80,10 @@ const deviceState: DeviceState = {
   freeheap: 131_616,
   rssi: -73,
   pin: null,
+  correctPin: true,
+  rollbackAvailable: false,
+  rollbackVer: '',
+  arch: 'esp32',
   downUntil: 0,
   updateDelayMs: 0,
   fsUsedKb: 196,
@@ -89,14 +104,13 @@ function deviceInfo(): Record<string, unknown> {
     cn: 'Niji',
     release: 'ESP32',
     repo: 'wled/WLED',
-    arch: 'esp32',
+    arch: deviceState.arch,
     core: '4.4.8.240628',
     freeheap: deviceState.freeheap,
     uptime: 2_341_116,
     name: deviceState.name,
     wifi: { bssid: '00:11:22:33:44:55', rssi: deviceState.rssi, signal: 54, channel: 1 },
     leds: { count: 160, pwr: 1602, fps: 43, maxpwr: 5_000 },
-    mac: 'A4:CB:88:11:22:33',
     fs: { u: deviceState.fsUsedKb, t: deviceState.fsTotalKb },
     mac: 'f8b3b75921e8',
     ip: `localhost:${MOCK_DEVICE_PORT}`,
@@ -145,6 +159,28 @@ function parseMultipart(raw: Buffer, contentType: string): { fields: Record<stri
   return { fields, files };
 }
 
+/**
+ * Mock-side emulation of WLED 16.1's `isTrustedSource(requireEvidence=true)`
+ * (wled_server.cpp): a HEADERLESS GET is NOT trusted; Origin/Referer from a
+ * local origin (IP literal, single-label host, or local suffix) IS. The mock
+ * device is addressed as localhost (single label) — mirrors isLocalHost().
+ */
+function hasTrustedEvidence(h: http.IncomingHttpHeaders): boolean {
+  const site = h['sec-fetch-site'];
+  if (typeof site === 'string' && site.toLowerCase() !== 'cross-site') return true;
+  const origin = h['origin'] ?? h['referer'];
+  if (typeof origin !== 'string') return false; // headerless GET → untrusted
+  let host = '';
+  try {
+    host = new URL(origin).hostname;
+  } catch {
+    return false;
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return true; // IP literal → same-origin-by-IP path
+  if (!host.includes('.')) return true; // single-label host (localhost) → isLocalHost
+  return /\.(local|lan|internal|home\.arpa|localdomain|fritz\.box)$/.test(host);
+}
+
 function makeMockDevice(): http.Server {
   const server = http.createServer((req, res) => {
     // Simulated reboot: drop the connection while "down".
@@ -161,26 +197,42 @@ function makeMockDevice(): http.Server {
     }
 
     if (url.startsWith('/update')) {
+      // GET /update?revert — WLED 16.1.0 semantics (source-verified
+      // wled_server.cpp): the revert branch sits behind (a) the settings PIN
+      // (PIN page → 401), (b) requireEvidence=true — a headerless GET is NOT
+      // trusted and the device answers 200 with its update page WITHOUT
+      // reverting (the silent no-op), (c) Update.canRollBack() — false when
+      // no rollback image exists. ESP32-only (ARDUINO_ARCH_ESP32).
+      if (req.method === 'GET') {
+        if (deviceState.pin !== null && !deviceState.correctPin) {
+          res.writeHead(401, { 'Content-Type': 'text/plain' });
+          return res.end('Unlock configuration to proceed');
+        }
+        if (!hasTrustedEvidence(req.headers) || !deviceState.rollbackAvailable) {
+          res.writeHead(200, { 'Content-Type': 'text/html' });
+          return res.end('<html><body><h2>Update</h2><p>settings page — no revert performed</p></body></html>');
+        }
+        deviceState.ver = deviceState.rollbackVer;
+        deviceState.rollbackAvailable = false; // ESP32 rollback is single-use
+        deviceState.downUntil = Date.now() + 1_200;
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        return res.end('<html><body><h1>Reverted to previous version!</h1></body></html>');
+      }
+
       const chunks: Buffer[] = [];
       req.on('data', (c) => chunks.push(c));
       req.on('end', async () => {
         const raw = Buffer.concat(chunks);
-        // GET /update?revert — ESP8266 only; this mock is esp32 → 404 like a real box.
-        if (req.method === 'GET') {
-          res.writeHead(404, { 'Content-Type': 'text/plain' });
-          return res.end('not found');
-        }
-
         const { fields, files } = parseMultipart(raw, String(req.headers['content-type'] ?? ''));
         deviceState.updateFieldNames.push(...Object.keys(files));
         deviceState.updatePinSent = fields['pin'] ?? null;
 
-        // PIN gate (source-verified: 401 when a PIN is set and missing/wrong).
-        if (deviceState.pin !== null) {
-          if (!fields['pin'] || fields['pin'] !== deviceState.pin) {
-            res.writeHead(401, { 'Content-Type': 'text/plain' });
-            return res.end('PIN required');
-          }
+        // PIN gate — WLED never reads a PIN from the /update multipart
+        // (source-verified 16.0.1 + 16.1.0): the gate is the device-wide
+        // correctPIN flag, unlocked beforehand via POST /json/cfg {"pin":…}.
+        if (deviceState.pin !== null && !deviceState.correctPin) {
+          res.writeHead(401, { 'Content-Type': 'text/plain' });
+          return res.end('Unlock configuration to proceed');
         }
 
         const fw = files['update'];
@@ -199,8 +251,14 @@ function makeMockDevice(): http.Server {
         }
 
         // Accept → the box reboots into the new firmware (simulated: down 1.2 s, then new ver).
+        const prevVer = deviceState.ver;
         const targetM = fw.filename.match(/(\d+\.\d+(?:\.\d+)?)/);
         if (targetM) deviceState.ver = targetM[1];
+        // A successful OTA leaves a single-use rollback image (ESP32).
+        if (targetM && targetM[1] !== prevVer) {
+          deviceState.rollbackVer = prevVer;
+          deviceState.rollbackAvailable = true;
+        }
         deviceState.downUntil = Date.now() + 1_200;
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         return res.end('Update successful!');
@@ -232,9 +290,16 @@ function makeMockDevice(): http.Server {
           return res.end();
         }
         deviceState.cfgWrites.push(body);
-        if (deviceState.pin !== null && String((body as Record<string, unknown>)['pin'] ?? '') !== deviceState.pin) {
+        // WLED consumes the JSON `pin` field FIRST (checkSettingsPIN → the
+        // device-wide correctPIN flag), then gates cfg writes behind it
+        // (16.1.0: the consume step is CSRF-gated — a headerless non-browser
+        // client passes; a wrong PIN leaves correctPIN false → 401).
+        if ((body as Record<string, unknown>)['pin'] !== undefined) {
+          deviceState.correctPin = String((body as Record<string, unknown>)['pin']) === deviceState.pin;
+        }
+        if (deviceState.pin !== null && !deviceState.correctPin) {
           res.writeHead(401, { 'Content-Type': 'text/plain' });
-          return res.end('PIN required');
+          return res.end('Unlock configuration to proceed');
         }
         const id = (body as Record<string, unknown>)['id'];
         if (id && typeof id === 'object' && typeof (id as Record<string, unknown>)['name'] === 'string') {
@@ -288,9 +353,11 @@ const FIRMWARE_BYTES = Buffer.alloc(4096, 0xab); // fake .bin payload
 interface BrokerState {
   fail: boolean; // simulate upstream/provider outage → 502/503
   fetches: string[]; // URLs requested (asserts egress went through the broker)
+  /** Uploads captured by the mock file-repo route (config.backup contract). */
+  uploads: { name: string; bytes: Buffer }[];
 }
 
-const brokerState: BrokerState = { fail: false, fetches: [] };
+const brokerState: BrokerState = { fail: false, fetches: [], uploads: [] };
 
 function makeMockBroker(): http.Server {
   const server = http.createServer((req, res) => {
@@ -328,6 +395,35 @@ function makeMockBroker(): http.Server {
           'x-webfetch-size-bytes': String(payload.length),
         });
         return res.end(payload);
+      });
+      return;
+    }
+
+    // Mock file-repo upload (POST /v1/plugin/files — octet-stream + x-file-name
+    // header; the config.backup action stores its snapshot here). The SDK's
+    // upload() returns the response JSON as-is, so a FileRepoEntry-shaped body
+    // with an id is all the action needs.
+    if (req.url === '/v1/plugin/files' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const bytes = Buffer.concat(chunks);
+        const name = String(req.headers['x-file-name'] ?? 'upload');
+        brokerState.uploads.push({ name, bytes });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(
+          JSON.stringify({
+            id: `mock-file-${brokerState.uploads.length}`,
+            name,
+            category: 'config-backup',
+            tags: [],
+            sizeBytes: bytes.length,
+            sha256: 'mock',
+            uploadedBy: null,
+            createdAt: new Date().toISOString(),
+            providerId: null,
+          })
+        );
       });
       return;
     }
@@ -496,6 +592,7 @@ async function main(): Promise<void> {
   // --- wled.firmware.update: PIN gate first (401 without pin) ---------------------------
   console.log('\n/config wled.firmware.update (PIN 401 path)');
   deviceState.pin = '1234';
+  deviceState.correctPin = false; // a freshly-set PIN device boots locked
   let cfg = await post('/config', {
     deviceId: 'test-device',
     managementAddress: `localhost:${MOCK_DEVICE_PORT}`,
@@ -504,7 +601,7 @@ async function main(): Promise<void> {
   });
   check('rejected without PIN (success:false)', cfg.data.success === false, cfg.data);
   const pinDetails = (cfg.data.result?.details ?? {}) as any;
-  check('error mentions the upload rejection + PIN hint', /PIN/i.test(String(pinDetails.error ?? '')) && /pin/i.test(String(pinDetails.hint ?? '')), cfg.data.result);
+  check('error surfaces the device 401 + PIN hint', /rejected the firmware upload/.test(String(pinDetails.error ?? '')) && /PIN/i.test(String(pinDetails.hint ?? '')), cfg.data.result);
 
   // --- wled.firmware.update: full flow with PIN (download via broker → multipart → reboot)
   console.log('\n/config wled.firmware.update (full flow)');
@@ -520,9 +617,9 @@ async function main(): Promise<void> {
   check('details.from 16.0.0 → details.to 16.0.1', fwDetails.from === '16.0.0' && fwDetails.to === '16.0.1', cfg.data.result);
   const newFetches = brokerState.fetches.slice(fetchesBefore);
   check('firmware downloaded THROUGH the web-fetch broker (no direct egress)', newFetches.includes('https://download.wled.me/WLED_16.0.1_ESP32.bin'), newFetches);
-  check('multipart field name is "update"', deviceState.updateFieldNames.includes('update') && !deviceState.updateFieldNames.some((f) => f !== 'update' && f !== 'pin'), deviceState.updateFieldNames);
+  check('multipart field name is "update" (no extra form fields)', deviceState.updateFieldNames.includes('update') && !deviceState.updateFieldNames.some((f) => f !== 'update'), deviceState.updateFieldNames);
   check('file part carried the original file name', deviceState.updateFileName === 'WLED_16.0.1_ESP32.bin', deviceState.updateFileName);
-  check('PIN form param sent to /update', deviceState.updatePinSent === '1234', deviceState.updatePinSent);
+  check('PIN unlocked via the /json/cfg pre-flight — NOT via a multipart field', deviceState.updatePinSent === null && deviceState.cfgWrites.some((w) => typeof (w as any)['pin'] === 'string' && !('id' in w)), deviceState.cfgWrites);
   deviceState.pin = null;
 
   // --- updates row now EMPTY (current == latest → authoritative wipe) -------------------
@@ -564,16 +661,38 @@ async function main(): Promise<void> {
   const lastState = deviceState.stateWrites[deviceState.stateWrites.length - 1] as any;
   check('bri=128 + on=false applied verbatim', lastState?.state?.bri === 128 && lastState?.state?.on === false, lastState);
 
-  // --- wled.firmware.revert: ESP32 guard -------------------------------------------------
-  console.log('\n/config wled.firmware.revert (ESP32 guard)');
-  cfg = await post('/config', {
+  // --- wled.firmware.revert: arch gate + 16.1.0 evidence/rollback semantics ---------------
+  // The mock emulates WLED 16.1.0's revert gate: PIN → evidence (a headerless
+  // GET gets 200 + the update page = silent no-op) → canRollBack. The action
+  // must send Origin and verify the response BODY — a 200 alone proves nothing.
+  console.log('\n/config wled.firmware.revert (arch gate + 16.1.0 evidence/rollback)');
+  const revertBody = {
     deviceId: 'test-device',
     managementAddress: `localhost:${MOCK_DEVICE_PORT}`,
     actionId: 'wled.firmware.revert',
     input: {},
-  });
-  const revertDetails = (cfg.data.result?.details ?? {}) as any;
-  check('refused on esp32 with a clear error', cfg.data.success === false && /ESP8266/.test(String(revertDetails.error ?? '')), cfg.data);
+  };
+  // (a) rollback is ESP32-only — an esp8266 box must be refused with a clear error.
+  deviceState.arch = 'esp8266';
+  cfg = await post('/config', revertBody);
+  check('refused on esp8266 with a clear error', cfg.data.success === false && /ESP32/.test(String((cfg.data.result?.details ?? {}).error ?? '')), cfg.data);
+  deviceState.arch = 'esp32';
+  // (b) no rollback image → the device answers its update page (200) — the
+  //     action must NOT report success. (A regressed, Origin-less GET would
+  //     land here too — the body check is the silent-no-op guard.)
+  deviceState.rollbackAvailable = false;
+  cfg = await post('/config', revertBody);
+  check('no rollback image → refused, never a silent success', cfg.data.success === false && /did not perform the revert/i.test(String((cfg.data.result?.details ?? {}).error ?? '')), cfg.data);
+  // (c) rollback image present (as a just-completed OTA leaves it) → revert
+  //     runs: Origin evidence accepted + body verified + version rolls back.
+  //     (This is the regression guard for the Origin header: without it the
+  //     device would answer the update page and every check here would fail.)
+  deviceState.rollbackVer = '16.0.0';
+  deviceState.rollbackAvailable = true;
+  cfg = await post('/config', revertBody);
+  check('revert succeeds with evidence + rollback image', cfg.data.success === true && cfg.data.result?.applied === true, cfg.data);
+  check('device rolled back to the previous version', deviceState.ver === '16.0.0', deviceState.ver);
+  await new Promise((r) => setTimeout(r, 1400)); // let the simulated reboot window pass
 
   // --- wled.config.backup: full cfg snapshot ---------------------------------------------
   console.log('\n/config wled.config.backup');
@@ -584,12 +703,13 @@ async function main(): Promise<void> {
     input: {},
   });
   const bkDetails = (cfg.data.result?.details ?? {}) as any;
-  check('backup success + base64 payload + size', cfg.data.success === true && typeof bkDetails.backupBase64 === 'string' && Number(bkDetails.sizeBytes) > 0, { size: bkDetails.sizeBytes });
+  check('backup success + stored in the file repo', cfg.data.success === true && /^mock-file-/.test(String(bkDetails.repoFileId ?? '')) && Number(bkDetails.sizeBytes) > 0, { size: bkDetails.sizeBytes, details: bkDetails });
   let decodedCfg: Record<string, unknown> = {};
   try {
-    decodedCfg = JSON.parse(Buffer.from(String(bkDetails.backupBase64), 'base64').toString('utf8')) as Record<string, unknown>;
+    const stored = brokerState.uploads[brokerState.uploads.length - 1];
+    decodedCfg = JSON.parse(stored.bytes.toString('utf8')) as Record<string, unknown>;
   } catch { /* leave empty → next check fails */ }
-  check('decoded backup carries the wifi network list (ssid)', String((decodedCfg['nw'] as any)?.ins?.[0]?.ssid ?? '') === 'SampleNET_IoT', decodedCfg);
+  check('stored backup carries the wifi network list (ssid)', String((decodedCfg['nw'] as any)?.ins?.[0]?.ssid ?? '') === 'SampleNET_IoT', decodedCfg);
 
   // --- input validation ------------------------------------------------------------------
   console.log('\n/config (input validation)');

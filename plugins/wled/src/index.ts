@@ -54,7 +54,12 @@ const identity = resolvePluginIdentity({
   // 0.3.0 — config backup: new read-level wled.config.backup action (full
   // /json/cfg snapshot as base64 in the step result), auto-prepended best-effort
   // before every firmware flash; schedulable on its own for periodic backups.
-  version: '0.4.0',
+  // 0.5.0 — WLED 16.1 security compatibility: revert sends Origin evidence and
+  // verifies the response body (16.1.0 silently no-ops evidence-less GETs);
+  // firmware upload unlocks the settings PIN via POST /json/cfg first (WLED
+  // never reads a PIN from the /update form); revert arch gate corrected to
+  // ESP32 — WLED's rollback is ARDUINO_ARCH_ESP32-only (was inverted).
+  version: '0.5.0',
   vendors: ['wled'],
   // monitoring: /json/info metrics every poll.
   // updates: GitHub release feed (via UNM's web-fetch broker) → Updates page rows.
