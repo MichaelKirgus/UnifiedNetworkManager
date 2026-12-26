@@ -10,8 +10,9 @@ import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
 import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
+import { api, isReauthError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
@@ -197,7 +198,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -328,7 +329,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -485,7 +486,7 @@ export default function Storage() {
   // Plans created by this page are tracked ONLY for data freshness: when one
   // settles the touched devices are force-refreshed once so capacity/status
   // update immediately. Execution status lives in the top-bar plans icon.
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   /** Dismissible status banner (info / error only). */
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
@@ -572,12 +573,9 @@ export default function Storage() {
       }
       trackPlan(planId, [row.deviceId]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk filesystem action (selection bar) ---------------------------------
@@ -610,12 +608,9 @@ export default function Storage() {
           setNotice({ kind: 'ok', text: `${label}: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
         }
       };
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-        else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(label, attempt, (err) =>
+        setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     };
   }
 
@@ -1140,16 +1135,7 @@ export default function Storage() {
         )}
 
         {/* 2FA revalidation (plan create/execute returned 401) */}
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              setReauth(null);
-              await reauth.retry();
-            }}
-          />
-        )}
+        {dialog}
       </div>
     </Layout>
   );

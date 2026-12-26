@@ -9,8 +9,9 @@ import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
 import { formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, ShareRow, ShareSessionRow } from '../api/client';
+import { api, isReauthError, ShareRow, ShareSessionRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
@@ -153,7 +154,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -359,7 +360,7 @@ export default function Shares() {
   }
 
   // --- Plan tracking → auto-refresh -------------------------------------------
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog: reauthDialog } = useReauthAction();
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
   const { trackPlan } = usePlanTracking({
@@ -386,12 +387,9 @@ export default function Shares() {
       }
       trackPlan(planId, [row.deviceId]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${key}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${key}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk delete (selection bar) --------------------------------------------
@@ -427,12 +425,9 @@ export default function Shares() {
           setNotice({ kind: 'ok', text: `Delete selected shares: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
         }
       };
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected shares', retry: attempt });
-        else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth('Delete selected shares', attempt, (err) =>
+        setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     }
   }
 
@@ -774,16 +769,7 @@ export default function Shares() {
         {dialog && <ShareDialog mode={dialog.mode} type={dialog.type} row={dialog.row} onClose={() => setDialog(null)} />}
 
         {/* 2FA revalidation (plan create/execute returned 401) */}
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              setReauth(null);
-              await reauth.retry();
-            }}
-          />
-        )}
+        {reauthDialog}
       </div>
     </Layout>
   );

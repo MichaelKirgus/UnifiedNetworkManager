@@ -8,9 +8,10 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
+import { api, isReauthError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
@@ -229,7 +230,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -444,7 +445,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -659,7 +660,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -857,7 +858,7 @@ export default function Mail() {
 
   // --- Plan tracking → auto-refresh -------------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog: reauthDialog } = useReauthAction();
 
   const { trackPlan } = usePlanTracking({
     invalidateKey: ['mail'],
@@ -877,10 +878,9 @@ export default function Mail() {
       if (mode === 'plan') { setNotice({ kind: 'ok', text: `Delete ${row.domain}: saved as a plan — not executed. Open the Plans center to run it later.` }); return; }
       trackPlan(planId, [row.deviceId]);
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${row.domain}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${row.domain}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function deleteMailbox(row: MailMailboxRow) {
@@ -893,10 +893,9 @@ export default function Mail() {
       if (mode === 'plan') { setNotice({ kind: 'ok', text: `Delete ${row.username}: saved as a plan — not executed. Open the Plans center to run it later.` }); return; }
       trackPlan(planId, [row.deviceId]);
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${row.username}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${row.username}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function deleteAlias(row: MailAliasRow) {
@@ -910,10 +909,9 @@ export default function Mail() {
       if (mode === 'plan') { setNotice({ kind: 'ok', text: `Delete ${row.address}: saved as a plan — not executed. Open the Plans center to run it later.` }); return; }
       trackPlan(planId, [row.deviceId]);
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${row.address}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${row.address}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk deletes (selection bar) --------------------------------------------
@@ -931,10 +929,9 @@ export default function Mail() {
       }
       if (mode === 'plan' && savedCount > 0) setNotice({ kind: 'ok', text: `Delete selected domains: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected domains', retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Delete selected domains', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function bulkDeleteMailboxes(rows: MailMailboxRow[]) {
@@ -950,10 +947,9 @@ export default function Mail() {
       }
       if (mode === 'plan' && savedCount > 0) setNotice({ kind: 'ok', text: `Delete selected mailboxes: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected mailboxes', retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Delete selected mailboxes', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function bulkDeleteAliases(rows: MailAliasRow[]) {
@@ -973,10 +969,9 @@ export default function Mail() {
       if (skipped > 0) setNotice({ kind: 'info', text: `${skipped} selected alias${skipped === 1 ? '' : 'es'} skipped — no numeric mailcow id available.` });
       else if (mode === 'plan' && savedCount > 0) setNotice({ kind: 'ok', text: `Delete selected aliases: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected aliases', retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Delete selected aliases', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Filtered rows ------------------------------------------------------------
@@ -1349,17 +1344,7 @@ export default function Mail() {
       {dialog?.kind === 'alias' && <AliasDialog state={dialog} devices={mailDevices} hasAction={hasAction} onClose={() => setDialog(null)} />}
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {reauthDialog}
     </Layout>
   );
 }
