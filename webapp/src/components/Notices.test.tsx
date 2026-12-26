@@ -7,8 +7,9 @@ import { ReadOnlyBanner } from './ReadOnlyBanner';
 import { bannerSuccessCls } from './styles';
 import { READONLY_MESSAGE } from '../executionMode';
 
-// Exact wrapper class strings the shared banners must reproduce byte-for-byte
-// (GC2). These mirror the markup that was inlined at each replaced site.
+// Exact wrapper class strings and pinned banner text the shared banners must
+// reproduce byte-for-byte (GC2). These mirror the markup that was inlined at
+// each replaced site, trailing ')' included.
 const SUCCESS_WRAPPER = `text-success-fg ${bannerSuccessCls}`;
 const READONLY_WRAPPER =
   'flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg';
@@ -19,12 +20,12 @@ describe('SavedPlanBanner', () => {
 
   it('renders the success wrapper class, the text, and an icon', () => {
     const { container } = render(
-      <SavedPlanBanner text="Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it." />
+      <SavedPlanBanner text="Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
     );
     const div = container.querySelector('div');
     expect(div?.getAttribute('class')).toBe(SUCCESS_WRAPPER);
     expect(div?.textContent).toBe(
-      'Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it.'
+      'Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).'
     );
     // A 14px success icon (CheckCircle2 by default) is present.
     expect(container.querySelector('svg')).toBeTruthy();

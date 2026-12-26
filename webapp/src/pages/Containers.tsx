@@ -239,7 +239,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
           </button>
         }
       >
-        <SavedPlanBanner text="Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans center to run it later (or schedule it." />
+        <SavedPlanBanner text="Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -371,7 +371,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       >
 
         {saved ? (
-          <SavedPlanBanner text="Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it." />
+          <SavedPlanBanner text="Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
         ) : (
           <>
             {isReadOnly && (

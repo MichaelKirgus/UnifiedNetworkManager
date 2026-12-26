@@ -170,7 +170,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
           </button>
         }
       >
-        <SavedPlanBanner text="Share change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it." />
+        <SavedPlanBanner text="Share change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }

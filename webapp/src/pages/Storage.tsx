@@ -212,7 +212,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
           </button>
         }
       >
-        <SavedPlanBanner text="Snapshot saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it." />
+        <SavedPlanBanner text="Snapshot saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -337,7 +337,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
           </button>
         }
       >
-        <SavedPlanBanner text="Quota change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it." />
+        <SavedPlanBanner text="Quota change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
