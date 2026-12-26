@@ -27,6 +27,7 @@ import {
   suggestFreeIp,
 } from '../utils/hostAutofill';
 import { CsvImportField, CSV_IMPORT_FIELDS, parseCsv, splitCellValues, suggestHeaderMapping } from '../utils/csv';
+import { PlacementPickerModal } from '../components/PlacementPickerModal';
 import { bannerDangerCls, bannerWarningCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCompactCls } from '../components/styles';
 
 /**
@@ -1015,74 +1016,6 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Bulk placement picker — sets a site or layer on every selected row in one
-// bulk call (the registries are the SAME ones devices use).
-// ---------------------------------------------------------------------------
-
-interface PlacementPickerProps {
-  kind: 'site' | 'layer';
-  /** Ids of the selected rows to update. */
-  ids: string[];
-  sites: Site[];
-  layers: NetworkLayer[];
-  onClose: () => void;
-}
-
-function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPickerProps) {
-  const queryClient = useQueryClient();
-  const [value, setValue] = useState(''); // '' = not chosen yet; 'clear' = unassign
-  const options = kind === 'site' ? sites : layers;
-  const label = kind === 'site' ? 'Site' : 'Layer';
-
-  function apply() {
-    if (!value) return;
-    const targetId = value === 'clear' ? null : value;
-    api.bulkSetDocumentedHostPlacement(ids, kind === 'site' ? { siteId: targetId } : { layerId: targetId })
-      .then((res) => {
-        queryClient.invalidateQueries({ queryKey: ['documentedHosts'] });
-        // The table is server-paginated under its own key — refresh it too.
-        void queryClient.invalidateQueries({ queryKey: ['serverTable', 'documented-hosts'] });
-        if (res.missing.length > 0) alert(`${res.updated} updated, ${res.missing.length} id(s) no longer exist.`);
-      })
-      .catch((err) => alert(`Failed to set ${label.toLowerCase()}: ${(err as Error).message}`));
-    onClose();
-  }
-
-  return (
-    <DialogShell
-      title={`Set ${label.toLowerCase()} for ${ids.length} selected host${ids.length === 1 ? '' : 's'}`}
-      subtitle={<>Assigns the chosen {label.toLowerCase()} to every selected row in one call — no per-row editing needed.</>}
-      onClose={onClose}
-      zIndex="z-40"
-      maxWidth="max-w-sm"
-      footer={
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className={btnGhostCls}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!value}
-            onClick={apply}
-            className={btnPrimaryCls}
-          >
-            Apply to {ids.length} host{ids.length === 1 ? '' : 's'}
-          </button>
-        </div>
-      }
-    >
-      <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={value} onChange={(e) => setValue(e.target.value)}>
-        <option value="">— choose {label.toLowerCase()} —</option>
-        {options.map((o) => (
-          <option key={o.id} value={o.id}>{o.name}</option>
-        ))}
-        <option value="clear">— unassign (clear) —</option>
-      </select>
-    </DialogShell>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
 
@@ -1647,7 +1580,8 @@ export default function DocumentedHosts() {
 
       {placementPicker && canWrite && (
         <PlacementPickerModal
-          kind={placementPicker.kind}
+          kind="host"
+          registry={placementPicker.kind}
           ids={placementPicker.ids}
           sites={sitesQuery.data ?? []}
           layers={layersQuery.data ?? []}
