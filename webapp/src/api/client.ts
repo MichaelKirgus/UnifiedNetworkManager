@@ -5218,25 +5218,39 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
   return res.json();
 }
 
-/** Query string for the two CVE list endpoints (shared filter/pagination params). */
-function cveQuerySuffix(params?: CveListParams): string {
+/**
+ * Query-string builder: skips undefined/null/'' values and coerces the rest with
+ * String(), preserving key insertion order (URLSearchParams semantics). An explicit
+ * 0 is KEPT — numeric 0 is meaningful to the API (e.g. page=0); only undefined/null/''
+ * are omitted so server defaults apply. Returns '' when nothing remains.
+ */
+function buildQuery(params?: Record<string, string | number | boolean | undefined | null>): string {
   const qs = new URLSearchParams();
-  if (params?.deviceId) qs.set('deviceId', params.deviceId);
-  if (params?.siteId) qs.set('siteId', params.siteId);
-  if (params?.severityRank) qs.set('severityRank', params.severityRank);
-  if (params?.ecosystem) qs.set('ecosystem', params.ecosystem);
-  if (params?.component) qs.set('component', params.component);
-  if (params?.q) qs.set('q', params.q);
-  if (params?.all) {
-    qs.set('all', 'true'); // unpaginated — page/pageSize are meaningless and omitted
-  } else {
-    if (params?.page && params.page > 1) qs.set('page', String(params.page));
-    if (params?.pageSize && params.pageSize !== 50) qs.set('pageSize', String(params.pageSize)); // 50 = server default, omit to keep URLs clean
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value === undefined || value === null || value === '') continue;
+    qs.set(key, String(value));
   }
-  if (params?.sort) qs.set('sort', params.sort);
-  if (params?.dir && params.sort) qs.set('dir', params.dir); // dir without sort is meaningless — the API ignores it too
   const s = qs.toString();
   return s ? `?${s}` : '';
+}
+
+/** Query string for the two CVE list endpoints (shared filter/pagination params). */
+function cveQuerySuffix(params?: CveListParams): string {
+  return buildQuery({
+    deviceId: params?.deviceId,
+    siteId: params?.siteId,
+    severityRank: params?.severityRank,
+    ecosystem: params?.ecosystem,
+    component: params?.component,
+    q: params?.q,
+    // all wins over pagination — page/pageSize are meaningless and omitted
+    all: params?.all ? 'true' : undefined,
+    page: params?.all ? undefined : params?.page && params.page > 1 ? params.page : undefined,
+    pageSize: params?.all ? undefined : params?.pageSize && params.pageSize !== 50 ? params.pageSize : undefined,
+    sort: params?.sort,
+    // dir without sort is meaningless — the API ignores it too
+    dir: params?.dir && params.sort ? params.dir : undefined,
+  });
 }
 
 // --- Device diagnostics (device-as-vantage network troubleshooting) -----------
@@ -5521,12 +5535,11 @@ export const api = {
   devices: () => apiFetch<Device[]>('/devices'),
   /** Devices with filters (vendor/siteId/groupId). */
   listDevices: (params?: { vendor?: string; siteId?: string; groupId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.vendor) qs.set('vendor', params.vendor);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.groupId) qs.set('groupId', params.groupId);
-    const s = qs.toString();
-    return apiFetch<Device[]>(`/devices${s ? `?${s}` : ''}`);
+    return apiFetch<Device[]>(`/devices${buildQuery({
+      vendor: params?.vendor,
+      siteId: params?.siteId,
+      groupId: params?.groupId,
+    })}`);
   },
   createDevice: (body: DeviceCreateRequest) =>
     apiFetch<Device & { plugins?: DevicePluginAssignment[] }>('/devices', {
@@ -5734,11 +5747,7 @@ export const api = {
   deleteLayer: (id: string) => apiFetch<void>(`/layers/${id}`, { method: 'DELETE' }),
   // Cross-device inventory views (Networks + Hosts pages).
   networks: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<NetworkRow[]>(`/networks${suffix}`);
+    return apiFetch<NetworkRow[]>(`/networks${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   /** Free-range suggestions from gaps in the live inventory (rollout dialog one-click fills). */
   networksSuggestions: () => apiFetch<NetworkSuggestions>('/networks/suggestions'),
@@ -5757,28 +5766,26 @@ export const api = {
     sort?: 'mac' | 'hostname' | 'lastSeenAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.source) qs.set('source', params.source);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<HostRow[] | HostPagedResponse>(`/hosts${suffix}`);
+    return apiFetch<HostRow[] | HostPagedResponse>(`/hosts${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      source: params?.source,
+      q: params?.q,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Per-endpoint firewall state snapshots + churn over a window (default 24h).
    * Powers the "States" columns on the Hosts and Networks pages. */
   hostStates: (params?: { deviceId?: string; siteId?: string; windowHours?: number }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.windowHours !== undefined) qs.set('windowHours', String(params.windowHours));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<{ rows: HostStateRow[]; devices: Record<string, HostStateDeviceView>; windowHours: number }>(`/host-states${suffix}`);
+    return apiFetch<{ rows: HostStateRow[]; devices: Record<string, HostStateDeviceView>; windowHours: number }>(`/host-states${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      windowHours: params?.windowHours,
+    })}`);
   },
   // Documented hosts — the user-maintained host documentation page.
   // Paged mode: pass page/pageSize/all → returns a DocumentedHostPagedResponse
@@ -5792,16 +5799,15 @@ export const api = {
     sort?: 'updatedAt' | 'createdAt' | 'lastSeenAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DocumentedHost[] | DocumentedHostPagedResponse>(`/documented-hosts${suffix}`);
+    return apiFetch<DocumentedHost[] | DocumentedHostPagedResponse>(`/documented-hosts${buildQuery({
+      siteId: params?.siteId,
+      q: params?.q,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   createDocumentedHost: (body: DocumentedHostRequest) =>
     apiFetch<DocumentedHost>('/documented-hosts', { method: 'POST', body: JSON.stringify(body) }),
@@ -5831,10 +5837,7 @@ export const api = {
     apiFetch<DocumentedHostInventoryImportResult>('/documented-hosts/import-from-inventory', { method: 'POST', body: JSON.stringify(body) }),
   // Documented networks — the user-maintained network documentation page.
   documentedNetworks: (params?: { siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DocumentedNetwork[]>(`/documented-networks${suffix}`);
+    return apiFetch<DocumentedNetwork[]>(`/documented-networks${buildQuery({siteId: params?.siteId})}`);
   },
   createDocumentedNetwork: (body: DocumentedNetworkRequest) =>
     apiFetch<DocumentedNetwork>('/documented-networks', { method: 'POST', body: JSON.stringify(body) }),
@@ -5860,52 +5863,46 @@ export const api = {
   importDocumentedNetworksFromInventory: (body: DocumentedNetworkInventoryImportOptions = {}) =>
     apiFetch<DocumentedNetworkInventoryImportResult>('/documented-networks/import-from-inventory', { method: 'POST', body: JSON.stringify(body) }),
   tunnels: (params?: { deviceId?: string; siteId?: string; type?: 'wireguard' | 'openvpn' | 'ipsec' | 'pppoe' | 'gre' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.type) qs.set('type', params.type);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<TunnelRow[]>(`/tunnels${suffix}`);
+    return apiFetch<TunnelRow[]>(`/tunnels${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      type: params?.type,
+    })}`);
   },
   services: (params?: { deviceId?: string; siteId?: string; type?: string; status?: 'running' | 'stopped' | 'failed' | 'unknown' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.type) qs.set('type', params.type);
-    if (params?.status) qs.set('status', params.status);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<ServiceRow[]>(`/services${suffix}`);
+    return apiFetch<ServiceRow[]>(`/services${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      type: params?.type,
+      status: params?.status,
+    })}`);
   },
   mailDomains: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<MailDomainRow[]>(`/mail/domains${suffix}`);
+    return apiFetch<MailDomainRow[]>(`/mail/domains${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   mailMailboxes: (params?: { deviceId?: string; siteId?: string; domain?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.domain) qs.set('domain', params.domain);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<MailMailboxRow[]>(`/mail/mailboxes${suffix}`);
+    return apiFetch<MailMailboxRow[]>(`/mail/mailboxes${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      domain: params?.domain,
+    })}`);
   },
   mailAliases: (params?: { deviceId?: string; siteId?: string; domain?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.domain) qs.set('domain', params.domain);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<MailAliasRow[]>(`/mail/aliases${suffix}`);
+    return apiFetch<MailAliasRow[]>(`/mail/aliases${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      domain: params?.domain,
+    })}`);
   },
   certificates: (params?: { deviceId?: string; siteId?: string; type?: 'https' | 'ssh' | 'mtls' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.type) qs.set('type', params.type);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<CertificateRow[]>(`/certificates${suffix}`);
+    return apiFetch<CertificateRow[]>(`/certificates${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      type: params?.type,
+    })}`);
   },
   /** Fingerprint history of one endpoint (newest first). */
   certificateHistory: (deviceId: string, name: string, limit = 20) => {
@@ -5919,30 +5916,28 @@ export const api = {
       body: JSON.stringify({ deviceId, name, ...(fingerprint ? { fingerprint } : {}) }),
     }),
   firewallRules: (params?: { deviceId?: string; siteId?: string; ruleType?: 'filter' | 'dnat' | 'snat' | 'one-to-one' | 'npt' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.ruleType) qs.set('ruleType', params.ruleType);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FirewallRuleRow[]>(`/firewall-rules${suffix}`);
+    return apiFetch<FirewallRuleRow[]>(`/firewall-rules${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      ruleType: params?.ruleType,
+    })}`);
   },
   /** Firewall event-log rows (blocked/allowed traffic) across devices. Paged mode: pass page/pageSize/all → response gains total/page/pageSize. */
   firewallEvents: (params?: { from?: string; to?: string; deviceId?: string; siteId?: string; action?: 'pass' | 'block' | 'rdr' | 'nat' | 'binat' | 'other'; search?: string; limit?: number; page?: number; pageSize?: number; all?: boolean; sort?: 'tsMs'; dir?: 'asc' | 'desc' }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.action) qs.set('action', params.action);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FirewallEventsResponse>(`/firewall-events${suffix}`);
+    return apiFetch<FirewallEventsResponse>(`/firewall-events${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      action: params?.action,
+      search: params?.search,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Per-device live connection-state overview (sessions + adaptive timeouts). */
   firewallSessions: () => apiFetch<{ devices: FirewallSessionRow[] }>('/firewall-sessions'),
@@ -5953,55 +5948,41 @@ export const api = {
    * collectedAtMs shows how fresh each snapshot is.
    */
   firewallSessionsPaged: (params?: { deviceId?: string; siteId?: string; search?: string; page?: number; pageSize?: number; all?: boolean; sort?: 'collectedAtMs' | 'srcIp' | 'dstIp' | 'state'; dir?: 'asc' | 'desc' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all !== undefined) qs.set('all', '1');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FirewallSessionsPagedResponse>(`/firewall-sessions${suffix}`);
+    return apiFetch<FirewallSessionsPagedResponse>(`/firewall-sessions${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      search: params?.search,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all !== undefined ? '1' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   routes: (params?: { deviceId?: string; siteId?: string; protocol?: 'static' | 'connected' | 'ospf' | 'bgp' | 'rip' | 'other' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.protocol) qs.set('protocol', params.protocol);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<RouteRow[]>(`/routes${suffix}`);
+    return apiFetch<RouteRow[]>(`/routes${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      protocol: params?.protocol,
+    })}`);
   },
   /** Gateway groups (routing/groupsettings) with per-member live health. */
   getGatewayGroups: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<GatewayGroupRow[]>(`/gateway-groups${suffix}`);
+    return apiFetch<GatewayGroupRow[]>(`/gateway-groups${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Static DNS entries across devices, grouped by lowercase name. */
   dns: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DnsRow[]>(`/dns${suffix}`);
+    return apiFetch<DnsRow[]>(`/dns${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   /** Configured DHCP networks + static reservations across devices. */
   dhcp: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DhcpOverview>(`/dhcp${suffix}`);
+    return apiFetch<DhcpOverview>(`/dhcp${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   wifi: (params?: { siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<WifiOverview>(`/wifi${suffix}`);
+    return apiFetch<WifiOverview>(`/wifi${buildQuery({siteId: params?.siteId})}`);
   },
   /** Per-device WLAN configuration mirror (Managed WLAN tab; needs wifi:read). */
   wlanOverview: (params: { deviceId: string }) => {
@@ -6027,25 +6008,16 @@ export const api = {
   wlanImport: (body: { deviceId: string }) =>
     apiFetch<WlanImportSummary>('/wlan/import', { method: 'POST', body: JSON.stringify(body) }),
   storage: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<StorageOverview>(`/storage${suffix}`);
+    return apiFetch<StorageOverview>(`/storage${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   shares: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<SharesOverview>(`/shares${suffix}`);
+    return apiFetch<SharesOverview>(`/shares${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   containers: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<ContainersOverview>(`/containers${suffix}`);
+    return apiFetch<ContainersOverview>(`/containers${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   // Durable application identities (GET /applications returns a bare array).
   applications: () => apiFetch<SerializedApplication[]>('/applications'),
@@ -6058,26 +6030,24 @@ export const api = {
     id: string,
     params?: { from?: number; to?: number; before?: number; level?: string; q?: string; limit?: number },
   ) => {
-    const qs = new URLSearchParams();
-    if (params?.from !== undefined) qs.set('from', String(params.from));
-    if (params?.to !== undefined) qs.set('to', String(params.to));
-    if (params?.before !== undefined) qs.set('before', String(params.before));
-    if (params?.level) qs.set('level', params.level);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<AppLogPage>(`/applications/${encodeURIComponent(id)}/logs${suffix}`);
+    return apiFetch<AppLogPage>(`/applications/${encodeURIComponent(id)}/logs${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      before: params?.before,
+      level: params?.level,
+      q: params?.q,
+      limit: params?.limit,
+    })}`);
   },
   /** Collected app metric samples (Plan 3b Task 5 read API, gated
    *  appmetrics:read). `from`/`to` are epoch-ms bounds (the API normalizes
    *  them to ISO strings for the text-ISO collectedAt column). */
   appMetrics: (id: string, params?: { from?: number; to?: number; limit?: number }) => {
-    const qs = new URLSearchParams();
-    if (params?.from !== undefined) qs.set('from', String(params.from));
-    if (params?.to !== undefined) qs.set('to', String(params.to));
-    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<AppMetricPage>(`/applications/${encodeURIComponent(id)}/metrics${suffix}`);
+    return apiFetch<AppMetricPage>(`/applications/${encodeURIComponent(id)}/metrics${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit,
+    })}`);
   },
   // Per-application plugin bindings (per-app-bindings Task 6). GET returns the
   // enriched view (apps:read); POST/PATCH return the plain row (apps:write);
@@ -6105,29 +6075,20 @@ export const api = {
     apiFetch<void>(`/applications/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}`, { method: 'DELETE' }),
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DeviceTimeOverview>(`/device-time${suffix}`);
+    return apiFetch<DeviceTimeOverview>(`/device-time${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Public NTP reference overview — the fleet's time-base check (Time page). */
   ntpReferences: () => apiFetch<NtpReferenceOverview>('/ntp-references'),
   vms: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<VmsOverview>(`/vms${suffix}`);
+    return apiFetch<VmsOverview>(`/vms${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   // --- Central file repository (device-independent store) ---------------------
   /** Lists repo files, newest first. Optional category and/or tag filter. */
   repoFiles: (category?: string, tag?: string) => {
-    const params = new URLSearchParams();
-    if (category) params.set('category', category);
-    if (tag) params.set('tag', tag);
-    const suffix = params.toString() ? `?${params.toString()}` : '';
-    return apiFetch<{ files: RepoFileEntry[] }>(`/files${suffix}`);
+    return apiFetch<{ files: RepoFileEntry[] }>(`/files${buildQuery({category, tag})}`);
   },
   /** Distinct tags across all repo files (filter chips). */
   listRepoTags: () => apiFetch<{ tags: string[] }>('/files/tags'),
@@ -6239,21 +6200,16 @@ export const api = {
    *  status / time window. Only DEFINED params ride the query string —
    *  undefined ones are omitted so the server defaults apply. */
   listDiagnosticRuns: (params: { deviceId?: string; testType?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number; all?: boolean }) => {
-    const qs = new URLSearchParams();
-    if (params.deviceId) qs.set('deviceId', params.deviceId);
-    if (params.testType) qs.set('testType', params.testType);
-    if (params.status) qs.set('status', params.status);
-    if (params.from) qs.set('from', params.from);
-    if (params.to) qs.set('to', params.to);
-    // Numbers: !== undefined (not truthiness) — an explicit 0 must not be
-    // silently dropped; the server rejects it with a 400 the caller can see.
-    if (params.page !== undefined) qs.set('page', String(params.page));
-    if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    // Unpaginated "All" view — the server drops LIMIT/OFFSET and reports one
-    // page (mirrors unifiedLogs; parsePagination accepts the real boolean).
-    if (params.all) qs.set('all', 'true');
-    const s = qs.toString();
-    return apiFetch<DiagnosticRunsPagedResponse>(`/diagnostics/runs${s ? `?${s}` : ''}`);
+    return apiFetch<DiagnosticRunsPagedResponse>(`/diagnostics/runs${buildQuery({
+      deviceId: params.deviceId,
+      testType: params.testType,
+      status: params.status,
+      from: params.from,
+      to: params.to,
+      page: params.page,
+      pageSize: params.pageSize,
+      all: params.all ? 'true' : undefined,
+    })}`);
   },
   /** One run with everything: summary fields + persisted params + structured
    *  result (capture runs carry the DiagnosticCaptureSummary; the pcap is an
@@ -6335,22 +6291,20 @@ export const api = {
     apiFetch<{ report: SyncReport }>('/replication/sync', { method: 'POST', body: JSON.stringify({ targetId }) }),
   /** Cross-device update center — available updates + stack self-update info. */
   updates: (params?: { deviceId?: string; siteId?: string; kind?: 'firmware' | 'os-package' | 'docker-image' | 'app' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.kind) qs.set('kind', params.kind);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<UpdatesResponse>(`/updates${suffix}`);
+    return apiFetch<UpdatesResponse>(`/updates${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      kind: params?.kind,
+    })}`);
   },
   /** Cross-device security findings — actionable checks only (warning/critical). */
   securityChecks: (params?: { deviceId?: string; siteId?: string; kind?: string; status?: 'info' | 'warning' | 'critical' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.kind) qs.set('kind', params.kind);
-    if (params?.status) qs.set('status', params.status);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<SecurityChecksResponse>(`/security-checks${suffix}`);
+    return apiFetch<SecurityChecksResponse>(`/security-checks${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      kind: params?.kind,
+      status: params?.status,
+    })}`);
   },
   /** CVE matches on installed packages — one row per (device × package × advisory).
    * Server-side paginated: pass page/pageSize; the response carries `total`. */
@@ -6381,31 +6335,28 @@ export const api = {
   },
   // Flows page — sFlow/NetFlow traffic visibility (aggregate tables only).
   flowsTopTalkers: (params?: { from?: string; to?: string; limit?: number; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowTopTalkersResponse>(`/flows/top-talkers${suffix}`);
+    return apiFetch<FlowTopTalkersResponse>(`/flows/top-talkers${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsInternet: (params?: { from?: string; to?: string; deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowInternetResponse>(`/flows/internet${suffix}`);
+    return apiFetch<FlowInternetResponse>(`/flows/internet${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsPairs: (params?: { from?: string; to?: string; limit?: number; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowPairsResponse>(`/flows/pairs${suffix}`);
+    return apiFetch<FlowPairsResponse>(`/flows/pairs${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Connection history for one IP — abuse-notice triage ("what did this IP
    *  talk to, when, how much, which device owns it"). `ip` is required;
@@ -6426,12 +6377,11 @@ export const api = {
   /** Traffic pairs for the world-map tab — international country→country and
    * national site→site (Flows page "Map" tab). */
   flowsMap: (params?: { from?: string; to?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowMapResponse>(`/flows/map${suffix}`);
+    return apiFetch<FlowMapResponse>(`/flows/map${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      siteId: params?.siteId,
+    })}`);
   },
   /** World-map basemap: worker status + stored GeoJSON (refetch while building). */
   mapBasemap: () => apiFetch<MapBasemapResponse>('/flows/map/basemap'),
@@ -6440,70 +6390,63 @@ export const api = {
     apiFetch<{ requested: boolean; lastAttemptAt: string | null; lastSuccessAt: string | null; lastError: string; progress: string }>('/flows/map/fetch-basemap', { method: 'POST' }),
   /** Per-device TOTAL traffic over the window — topology node sizing. */
   flowsDevices: (params?: { from?: string; to?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowDevicesResponse>(`/flows/devices${suffix}`);
+    return apiFetch<FlowDevicesResponse>(`/flows/devices${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsTimeseries: (params?: { from?: string; to?: string; bucket?: '5m' | '1h'; deviceId?: string; class?: 'internet' | 'internal'; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.bucket) qs.set('bucket', params.bucket);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.class) qs.set('class', params.class);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowTimeseriesResponse>(`/flows/timeseries${suffix}`);
+    return apiFetch<FlowTimeseriesResponse>(`/flows/timeseries${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      bucket: params?.bucket,
+      deviceId: params?.deviceId,
+      class: params?.class,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsPorts: (params?: { from?: string; to?: string; limit?: number; ip?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.ip) qs.set('ip', params.ip);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowPortsResponse>(`/flows/ports${suffix}`);
+    return apiFetch<FlowPortsResponse>(`/flows/ports${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      ip: params?.ip,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsNetworks: (params?: { from?: string; to?: string; limit?: number; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowNetworksResponse>(`/flows/networks${suffix}`);
+    return apiFetch<FlowNetworksResponse>(`/flows/networks${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Traffic statistics keyed for the Hosts/Networks pages (per endpoint IP +
    * per logical network) — powers their "Traffic" columns. */
   flowsInventory: (params?: { from?: string; to?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowsInventoryResponse>(`/flows/inventory${suffix}`);
+    return apiFetch<FlowsInventoryResponse>(`/flows/inventory${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      siteId: params?.siteId,
+    })}`);
   },
   flowCollectors: () => apiFetch<FlowCollectorsResponse>('/flow-collectors'),
   /** Per-exporter source stats — which IPs send flow data to which collector, and when they last spoke (window clamped to the raw tier retention). */
   flowCollectorSources: (params?: { from?: string; to?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowCollectorSourcesResponse>(`/flows/collectors/sources${suffix}`);
+    return apiFetch<FlowCollectorSourcesResponse>(`/flows/collectors/sources${buildQuery({
+      from: params?.from,
+      to: params?.to,
+    })}`);
   },
   /** Security findings from the flow tiers (new destinations, port scans, egress baseline breaches). */
   flowsSecurity: (params?: { limit?: number; kind?: FlowSecurityFindingKind; status?: 'open' | 'resolved' | 'all' }) => {
-    const qs = new URLSearchParams();
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.kind) qs.set('kind', params.kind);
-    if (params?.status) qs.set('status', params.status);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowsSecurityResponse>(`/flows/security${suffix}`);
+    return apiFetch<FlowsSecurityResponse>(`/flows/security${buildQuery({
+      limit: params?.limit || undefined,
+      kind: params?.kind,
+      status: params?.status,
+    })}`);
   },
   // Threat intelligence (Security page) — IOC feed sources + worker status.
   threatIntel: () => apiFetch<ThreatIntelResponse>('/threat-intel'),
@@ -6538,14 +6481,13 @@ export const api = {
     apiFetch<FeedSyncResult & { feed: LogRuleFeed }>(`/log-rule-feeds/${encodeURIComponent(id)}/sync`, { method: 'POST', body: '{}' }),
   /** DNS query events from appliance resolvers (unbound qstats) + window aggregates. */
   dnsQueries: (params?: { sinceHours?: number; deviceId?: string; action?: 'pass' | 'block' | 'drop'; q?: string; limit?: number }) => {
-    const qs = new URLSearchParams();
-    if (params?.sinceHours) qs.set('sinceHours', String(params.sinceHours));
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.action) qs.set('action', params.action);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DnsQueriesResponse>(`/dns-queries${suffix}`);
+    return apiFetch<DnsQueriesResponse>(`/dns-queries${buildQuery({
+      sinceHours: params?.sinceHours || undefined,
+      deviceId: params?.deviceId,
+      action: params?.action,
+      q: params?.q,
+      limit: params?.limit || undefined,
+    })}`);
   },
   // Plugin log entries (global Logs page + per-device section in DeviceDetail).
   // Paged mode: pass page/pageSize/all → returns a LogPagedResponse envelope instead of a plain array.
@@ -6563,21 +6505,20 @@ export const api = {
     sort?: 'emittedAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.pluginId) qs.set('pluginId', params.pluginId);
-    if (params?.level) qs.set('level', params.level);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<LogEntry[] | LogPagedResponse>(`/logs${suffix}`);
+    return apiFetch<LogEntry[] | LogPagedResponse>(`/logs${buildQuery({
+      deviceId: params?.deviceId,
+      pluginId: params?.pluginId,
+      level: params?.level,
+      search: params?.search,
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Unified Logs view — plugin operational logs + device log lines (syslog, tailed files) in ONE time-ordered table. Paged mode only. */
   unifiedLogs: (params?: {
@@ -6594,29 +6535,24 @@ export const api = {
     sort?: 'emittedAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.source) qs.set('source', params.source);
-    if (params?.level) qs.set('level', params.level);
-    if (params?.pluginId) qs.set('pluginId', params.pluginId);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<UnifiedLogsResponse>(`/logs/unified${suffix}`);
+    return apiFetch<UnifiedLogsResponse>(`/logs/unified${buildQuery({
+      source: params?.source,
+      level: params?.level,
+      pluginId: params?.pluginId,
+      deviceId: params?.deviceId,
+      search: params?.search,
+      from: params?.from,
+      to: params?.to,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Per-source syslog volume — which IP/device sent how many log messages in [from, to). Default window: last 24h (server-side cap: 31d). */
   syslogSources: (params?: { from?: string; to?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<SyslogSourcesResponse>(`/logs/syslog-sources${suffix}`);
+    return apiFetch<SyslogSourcesResponse>(`/logs/syslog-sources${buildQuery({from: params?.from, to: params?.to})}`);
   },
   // Notification center (bell badge + panel + full page with filters).
   // Paged mode: pass page/pageSize → returns a NotificationPagedResponse envelope instead of a plain array.
@@ -6635,21 +6571,20 @@ export const api = {
     sort?: 'lastSeenAt' | 'createdAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.status) qs.set('status', params.status);
-    if (params?.severity) qs.set('severity', params.severity);
-    if (params?.source) qs.set('source', params.source);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.pluginId) qs.set('pluginId', params.pluginId);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.all) qs.set('all', 'true');
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<Notification[] | NotificationPagedResponse>(`/notifications${suffix}`);
+    return apiFetch<Notification[] | NotificationPagedResponse>(`/notifications${buildQuery({
+      status: params?.status,
+      severity: params?.severity,
+      source: params?.source,
+      deviceId: params?.deviceId,
+      pluginId: params?.pluginId,
+      search: params?.search,
+      all: params?.all ? 'true' : undefined,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   notificationCount: () => apiFetch<{ count: number }>('/notifications/count'),
   acknowledgeNotifications: (ids?: string[], all?: boolean) =>
@@ -6688,12 +6623,11 @@ export const api = {
     apiFetch<void>(`/notification-rules/${id}`, { method: 'DELETE' }),
 
   notificationDeliveries: (params?: { ruleId?: string; channelId?: string; limit?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.ruleId) q.set('ruleId', params.ruleId);
-    if (params?.channelId) q.set('channelId', params.channelId);
-    if (params?.limit) q.set('limit', String(params.limit));
-    const suffix = q.toString() ? `?${q.toString()}` : '';
-    return apiFetch<NotificationDelivery[]>(`/notification-deliveries${suffix}`);
+    return apiFetch<NotificationDelivery[]>(`/notification-deliveries${buildQuery({
+      ruleId: params?.ruleId,
+      channelId: params?.channelId,
+      limit: params?.limit || undefined,
+    })}`);
   },
   // Per-user navigation preferences (order + hidden pages) — self-service.
   getNavPrefs: () => apiFetch<NavPreferences>('/auth/me/preferences'),
@@ -7004,25 +6938,23 @@ export const api = {
   /** Recent auth attempts (accept AND reject) — the failed-login audit trail.
    * Paged mode: pass page/pageSize → returns a RadiusAuthLogPagedResponse envelope instead of a plain array. */
   radiusAuthLog: (params?: { result?: 'reject' | 'accept'; search?: string; limit?: number; page?: number; pageSize?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.result) q.set('result', params.result);
-    if (params?.search) q.set('search', params.search);
-    if (params?.limit) q.set('limit', String(params.limit));
-    if (params?.page !== undefined) q.set('page', String(params.page));
-    if (params?.pageSize !== undefined) q.set('pageSize', String(params.pageSize));
-    const qs = q.toString();
-    return apiFetch<RadiusAuthLogRow[] | RadiusAuthLogPagedResponse>(`/radius/auth-log${qs ? `?${qs}` : ''}`);
+    return apiFetch<RadiusAuthLogRow[] | RadiusAuthLogPagedResponse>(`/radius/auth-log${buildQuery({
+      result: params?.result,
+      search: params?.search,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+    })}`);
   },
   // --- RADIUS failover slaves (monitored from the primary) -------------------
   /** Every push replication target carrying `radius`, with its monitor snapshot. */
   radiusSlaves: () => apiFetch<{ slaves: RadiusSlaveStatus[] }>('/radius/slaves'),
   /** Auth attempts MIRRORED from one slave (best-effort copy of its radpostauth). */
   radiusSlaveEvents: (targetId: string, params?: { result?: 'reject' | 'accept'; limit?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.result) q.set('result', params.result);
-    if (params?.limit) q.set('limit', String(params.limit));
-    const qs = q.toString();
-    return apiFetch<{ targetId: string; events: RadiusAuthLogRow[] }>(`/radius/slaves/${encodeURIComponent(targetId)}/events${qs ? `?${qs}` : ''}`);
+    return apiFetch<{ targetId: string; events: RadiusAuthLogRow[] }>(`/radius/slaves/${encodeURIComponent(targetId)}/events${buildQuery({
+      result: params?.result,
+      limit: params?.limit || undefined,
+    })}`);
   },
   /** Download a WiFi client cert bundle + private key as one PEM file. */
   caWifiDownload: async (serial: string): Promise<Blob> => {
@@ -7116,11 +7048,10 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/ca/wifi-cert-invites/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify({ reason: reason ?? null }) }),
   /** CA security audit trail (password reveals, invite lifecycle, portal redemptions). */
   caAudit: (params?: { limit?: number; offset?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.limit !== undefined) q.set('limit', String(params.limit));
-    if (params?.offset !== undefined) q.set('offset', String(params.offset));
-    const qs = q.toString();
-    return apiFetch<{ entries: CaAuditEntry[] }>(`/ca/audit${qs ? `?${qs}` : ''}`);
+    return apiFetch<{ entries: CaAuditEntry[] }>(`/ca/audit${buildQuery({
+      limit: params?.limit,
+      offset: params?.offset,
+    })}`);
   },
   // In-session 2FA re-validation (mint a fresh token without a full re-login).
   revalidateChallenge: () => apiFetch<RevalidateChallenge>('/auth/revalidate/challenge', { method: 'POST' }),
