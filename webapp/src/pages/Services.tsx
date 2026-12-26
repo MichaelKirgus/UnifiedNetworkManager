@@ -6,9 +6,9 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
-import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, ServiceRow } from '../api/client';
+import { api, ServiceRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 
 /** Small colored pill for the init system / service framework. */
@@ -85,7 +85,7 @@ export default function Services() {
 
   // --- Action feedback + plan tracking ---------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // device force-refreshes and the row's status badge catches up.
   const { trackPlan } = usePlanTracking({ invalidateKey: ['services'], onNotice: setNotice });
@@ -103,12 +103,9 @@ export default function Services() {
       }
       trackPlan(planId, [row.deviceId], [row.name]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   const columns: DataTableColumn<ServiceRow>[] = [
@@ -267,17 +264,7 @@ export default function Services() {
       )}
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
     </Layout>
   );
 }

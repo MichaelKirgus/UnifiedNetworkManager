@@ -7,9 +7,9 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { DialogShell } from '../components/DialogShell';
-import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, runAction, useExecutionMode } from '../executionMode';
-import { api, ApiError, DnsRow } from '../api/client';
+import { api, DnsRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { bannerInfoCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
@@ -282,7 +282,7 @@ export default function Dns() {
 
   // --- Action feedback + plan tracking ---------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   // Per-device IP editor target (row + the device chip being edited).
   const [editing, setEditing] = useState<{ row: DnsRow; member: DnsRow['devices'][number] } | null>(null);
   // Global rename target (the whole row — applied on every supporting device).
@@ -323,12 +323,9 @@ export default function Dns() {
       }
       for (const planId of created) trackPlan(planId, row.devices.map((d) => d.deviceId), [row.name]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete DNS entry ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete DNS entry ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Change which addresses ONE device holds for the name — diff against the
@@ -368,12 +365,10 @@ export default function Dns() {
       }
       trackPlan(planId, [member.deviceId], [`${row.name} @ ${member.deviceName ?? member.deviceId}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Edit IPs of DNS entry ${row.name}`, retry: attempt });
-      else { setNotice({ kind: 'error', text: `IP change failed: ${err instanceof Error ? err.message : String(err)}` }); setEditing(null); }
-    }
+    await runWithReauth(`Edit IPs of DNS entry ${row.name}`, attempt, (err) => {
+      setNotice({ kind: 'error', text: `IP change failed: ${err instanceof Error ? err.message : String(err)}` });
+      setEditing(null);
+    });
   }
 
   /** Rename a DNS entry GLOBALLY — one dns.rename plan per supporting plugin,
@@ -408,12 +403,10 @@ export default function Dns() {
       }
       for (const planId of created) trackPlan(planId, row.devices.map((d) => d.deviceId), [`${row.name} → ${newName}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Rename DNS entry ${row.name}`, retry: attempt });
-      else { setNotice({ kind: 'error', text: `Rename failed: ${err instanceof Error ? err.message : String(err)}` }); setRenaming(null); }
-    }
+    await runWithReauth(`Rename DNS entry ${row.name}`, attempt, (err) => {
+      setNotice({ kind: 'error', text: `Rename failed: ${err instanceof Error ? err.message : String(err)}` });
+      setRenaming(null);
+    });
   }
 
   /** Bulk delete — every selected row, fanned out per plugin to all devices of
@@ -449,12 +442,9 @@ export default function Dns() {
       const allDeviceIds = [...new Set(rows.flatMap((r) => r.devices.map((d) => d.deviceId)))];
       for (const planId of created) trackPlan(planId, allDeviceIds, rows.map((r) => r.name));
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${rows.length} DNS entries`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Bulk delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${rows.length} DNS entries`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Bulk delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Delete ONE address of the name on ONE device (chip-level X). */
@@ -475,12 +465,9 @@ export default function Dns() {
       }
       trackPlan(planId, [member.deviceId], [`${row.name} @ ${member.deviceName ?? member.deviceId}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete DNS entry ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete DNS entry ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   const columns: DataTableColumn<DnsRow>[] = [
@@ -707,17 +694,7 @@ export default function Dns() {
       )}
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
     </Layout>
   );
 }

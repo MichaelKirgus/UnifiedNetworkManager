@@ -6,9 +6,9 @@ import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, type ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
-import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, UpdateRow, FixesSummary } from '../api/client';
+import { api, UpdateRow, FixesSummary } from '../api/client';
 import { can } from '../auth/permissions';
 import { updateRowsForRepoFiles } from '../utils/updateRows';
 import { btnIconCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
@@ -506,7 +506,7 @@ export default function Updates() {
   }
 
   // --- Plan tracking → auto-refresh (same contract as Storage) -----------------
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
   const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
   const pendingRef = useRef(pendingPlans);
@@ -562,12 +562,9 @@ export default function Updates() {
       }
       setNotice({ kind: 'ok', text: `${label}: ${count === 1 ? 'plan saved' : `${count} plans saved`} — see the Plans page for progress.` });
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `Could not start update plan: ${(err as Error).message}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Could not start update plan: ${(err as Error).message}` }),
+    );
   }
 
   /** Parent-row action: one bulk step per kind-group (firmware / all packages /
@@ -1106,17 +1103,7 @@ export default function Updates() {
           }}
         />
 
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              const r = reauth;
-              setReauth(null);
-              if (r) await r.retry();
-            }}
-          />
-        )}
+        {dialog}
 
         {/* Release-notes text viewer — device-provided notes (e.g. TrueNAS feed). */}
         {notesView && (
