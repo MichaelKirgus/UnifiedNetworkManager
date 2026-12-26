@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { useQueries } from '@tanstack/react-query';
 import { CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from 'lucide-react';
-import { api, ApiError, CatalogEntry, DeviceTimeRow } from '../api/client';
+import { api, isReauthError, CatalogEntry, DeviceTimeRow } from '../api/client';
 import { ReauthDialog } from './ReauthDialog';
 import { DialogShell } from './DialogShell';
 import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from './styles';
@@ -153,7 +153,7 @@ export function ClockSyncDialog({ devices, consensusMs, onClose }: ClockSyncDial
         await api.executePlan(plan.id);
         out[i] = { label: g.label, status: 'ok', detail: `${g.deviceIds.length} device${g.deviceIds.length === 1 ? '' : 's'}` };
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) return i; // → reauth + resume at this group
+        if (isReauthError(err)) return i; // → reauth + resume at this group
         out[i] = { label: g.label, status: 'failed', detail: err instanceof Error ? err.message : String(err) };
       }
       setResults([...out]);
