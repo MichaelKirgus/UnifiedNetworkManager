@@ -1,12 +1,11 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, EyeOff } from 'lucide-react';
+import { useMemo } from 'react';
+import { AlertTriangle } from 'lucide-react';
 import clsx from 'clsx';
 import { SchemaForm, validateSchema, defaultValues } from './SchemaForm';
 import { DialogShell } from './DialogShell';
-import { api, ApiError, CatalogEntry, InputSchema, StateItem } from '../api/client';
-import { runAction, savedPlanIdOf, useExecutionMode } from '../executionMode';
-import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnPrimaryCls, btnSecondaryCls } from './styles';
+import { api, CatalogEntry, InputSchema, StateItem } from '../api/client';
+import { bannerDangerCls, btnSecondaryCls } from './styles';
+import { useActionSubmit } from '../hooks/useActionSubmit';
 
 /**
  * BulkActionDialog — applies ONE catalog action to MANY ports of the same
@@ -46,10 +45,6 @@ function splitFields(
 }
 
 export function BulkActionDialog({ deviceId, pluginId, entry, items, onClose }: BulkActionDialogProps) {
-  const navigate = useNavigate();
-  const { mode } = useExecutionMode();
-  // Set when the plan was created in Plan mode (not executed).
-  const [savedPlanId, setSavedPlanId] = useState<string | null>(null);
   const schema: InputSchema = entry.inputSchema ?? {};
 
   // Per-item prefills for THIS action (the state document carries one ref per item).
@@ -75,13 +70,31 @@ export function BulkActionDialog({ deviceId, pluginId, entry, items, onClose }: 
     return { ...v, ...sharedValues };
   }, [visibleSchema, sharedValues]);
 
-  const [values, setValues] = useState<Record<string, unknown>>(initialValues);
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const count = items.length;
+  const {
+    mode,
+    values,
+    setValues,
+    fieldErrors,
+    setFieldErrors,
+    submitError,
+    pending,
+    submit,
+    savedDialog,
+    readonlyBanner,
+  } = useActionSubmit({
+    initialValues,
+    onClose,
+    savedTitle: entry.label,
+    savedBanner: (
+      <>
+        Plan saved with {count} step{count === 1 ? '' : 's'} — it was NOT executed. Open the Plans center to run it
+        later (or schedule it).
+      </>
+    ),
+  });
 
   const dangerous = entry.riskLevel === 'dangerous';
-  const count = items.length;
   const isPlanMode = mode === 'plan';
   // Read-Only: nothing can be executed or saved — the submit control is disabled.
   const isReadOnly = mode === 'readonly';
@@ -106,78 +119,31 @@ export function BulkActionDialog({ deviceId, pluginId, entry, items, onClose }: 
     if (dangerous && !window.confirm(`"${entry.label}" is a DANGEROUS action and will be applied to ${count} ports. Continue?`)) {
       return;
     }
-    setPending(true);
-    setSubmitError(null);
-    try {
-      // Step 1: create the plan with the first item's full input (the plugin's
-      // /plan endpoint validates it and may prepend a best-effort backup step).
-      const firstInput = { ...prefills[0], ...values };
-      const create = async () => {
-        const plan = await api.createPlan({
-          pluginId,
-          intentActionId: entry.id,
-          inputs: firstInput,
-          devices: [{ deviceId }],
+    // Step 1: create the plan with the first item's full input (the plugin's
+    // /plan endpoint validates it and may prepend a best-effort backup step).
+    const firstInput = { ...prefills[0], ...values };
+    // Steps 2..n: append one step per remaining item (server-side validated).
+    await submit(async () => {
+      const plan = await api.createPlan({
+        pluginId,
+        intentActionId: entry.id,
+        inputs: firstInput,
+        devices: [{ deviceId }],
+      });
+      for (let i = 1; i < count; i++) {
+        await api.addPlanStep(plan.id, {
+          deviceId,
+          actionId: entry.id,
+          input: { ...prefills[i], ...values },
         });
-        // Steps 2..n: append one step per remaining item (server-side validated).
-        for (let i = 1; i < count; i++) {
-          await api.addPlanStep(plan.id, {
-            deviceId,
-            actionId: entry.id,
-            input: { ...prefills[i], ...values },
-          });
-        }
-        return plan;
-      };
-      if (mode === 'plan') {
-        const plan = await create();
-        setSavedPlanId(plan.id);
-        return;
       }
-      const planId = await runAction(create, (id) => api.executePlan(id), mode);
-      navigate(`/plans/${planId}`);
-    } catch (err) {
-      const savedId = savedPlanIdOf(err);
-      if (err instanceof ApiError && err.status === 401) {
-        setSubmitError('Two-factor authentication required — sign in again and retry.');
-      } else {
-        let msg = err instanceof Error ? err.message : String(err);
-        if (savedId) msg += ` The plan was saved (${savedId}) and can be executed from the Plans center.`;
-        setSubmitError(msg);
-      }
-      setPending(false);
-    }
+      return plan;
+    });
   }
 
   // Plan mode: the plan was created but not executed — offer to open it in
   // the Plans center (where it can be run later or scheduled).
-  if (savedPlanId) {
-    return (
-      <DialogShell
-        title={entry.label}
-        onClose={onClose}
-        footer={
-          <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} className={btnSecondaryCls}>
-              Close
-            </button>
-            <button type="button" onClick={() => navigate(`/plans/${savedPlanId}`)} className={btnPrimaryCls}>
-              Open in Plans
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-3">
-            <div className={`text-success-fg ${bannerSuccessCls}`}>
-              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Plan saved with {count} step{count === 1 ? '' : 's'} — it was NOT executed. Open the Plans center to run it
-              later (or schedule it).
-            </div>
-          <p className="text-xs text-faint">Plan ID: {savedPlanId}</p>
-        </div>
-      </DialogShell>
-    );
-  }
+  if (savedDialog) return savedDialog;
 
   return (
     <DialogShell
@@ -186,12 +152,7 @@ export function BulkActionDialog({ deviceId, pluginId, entry, items, onClose }: 
       onClose={onClose}
     >
       <div>
-          {isReadOnly && (
-            <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
-              <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Read-only mode is active — this action cannot be executed or saved. Switch to Plan or Execute in the top bar.
-            </div>
-          )}
+          {readonlyBanner}
 
           {dangerous && (
             <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>

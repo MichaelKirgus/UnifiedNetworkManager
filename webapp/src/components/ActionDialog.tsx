@@ -1,12 +1,10 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, EyeOff } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import clsx from 'clsx';
 import { SchemaForm, validateSchema, defaultValues } from './SchemaForm';
 import { DialogShell } from './DialogShell';
-import { api, ApiError, CatalogEntry } from '../api/client';
-import { runAction, savedPlanIdOf, useExecutionMode } from '../executionMode';
-import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnPrimaryCls, btnSecondaryCls } from './styles';
+import { api, CatalogEntry } from '../api/client';
+import { bannerDangerCls, btnSecondaryCls } from './styles';
+import { useActionSubmit } from '../hooks/useActionSubmit';
 
 /**
  * ActionDialog — the bridge between the device Config page and the plan
@@ -28,18 +26,26 @@ interface ActionDialogProps {
 }
 
 export function ActionDialog({ deviceId, pluginId, entry, prefill, onClose }: ActionDialogProps) {
-  const navigate = useNavigate();
-  const { mode } = useExecutionMode();
-  const [values, setValues] = useState<Record<string, unknown>>(() => ({
-    ...defaultValues(entry.inputSchema ?? {}),
-    ...(prefill ?? {}),
-  }));
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
-  // Set when the plan was created in Plan mode (not executed) — the dialog
-  // switches to a saved-state panel instead of navigating.
-  const [savedPlanId, setSavedPlanId] = useState<string | null>(null);
+  const {
+    mode,
+    values,
+    setValues,
+    fieldErrors,
+    setFieldErrors,
+    submitError,
+    pending,
+    submit,
+    savedDialog,
+    readonlyBanner,
+  } = useActionSubmit({
+    initialValues: () => ({
+      ...defaultValues(entry.inputSchema ?? {}),
+      ...(prefill ?? {}),
+    }),
+    onClose,
+    savedTitle: entry.label,
+    savedBanner: 'Plan saved — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+  });
 
   const dangerous = entry.riskLevel === 'dangerous';
   const isPlanMode = mode === 'plan';
@@ -59,77 +65,27 @@ export function ActionDialog({ deviceId, pluginId, entry, prefill, onClose }: Ac
     if (dangerous && !window.confirm(`"${entry.label}" is a DANGEROUS action and may disrupt this device. Continue?`)) {
       return;
     }
-    setPending(true);
-    setSubmitError(null);
-    try {
-      // 1-step plan for THIS device. In Execute mode it runs immediately — the
-      // executor dispatches to the plugin's /config with fresh credentials +
-      // settings; in Plan mode it is saved (draft/ready) and NOT executed.
-      const create = () =>
-        api.createPlan({
-          pluginId,
-          intentActionId: entry.id,
-          inputs: values,
-          devices: [{ deviceId }],
-        });
-      if (mode === 'plan') {
-        const plan = await create();
-        setSavedPlanId(plan.id);
-        return;
-      }
-      const planId = await runAction(create, (id) => api.executePlan(id), mode);
-      navigate(`/plans/${planId}`);
-    } catch (err) {
-      const savedId = savedPlanIdOf(err);
-      if (err instanceof ApiError && err.status === 401) {
-        setSubmitError('Two-factor authentication required — sign in again and retry.');
-      } else {
-        let msg = err instanceof Error ? err.message : String(err);
-        if (savedId) msg += ` The plan was saved (${savedId}) and can be executed from the Plans center.`;
-        setSubmitError(msg);
-      }
-      setPending(false);
-    }
+    // 1-step plan for THIS device. In Execute mode it runs immediately — the
+    // executor dispatches to the plugin's /config with fresh credentials +
+    // settings; in Plan mode it is saved (draft/ready) and NOT executed.
+    await submit(() =>
+      api.createPlan({
+        pluginId,
+        intentActionId: entry.id,
+        inputs: values,
+        devices: [{ deviceId }],
+      }),
+    );
   }
 
   // Plan mode: the plan was created but not executed — offer to open it in
   // the Plans center (where it can be run later or scheduled).
-  if (savedPlanId) {
-    return (
-      <DialogShell
-        title={entry.label}
-        onClose={onClose}
-        footer={
-          <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} className={btnSecondaryCls}>
-              Close
-            </button>
-            <button type="button" onClick={() => navigate(`/plans/${savedPlanId}`)} className={btnPrimaryCls}>
-              Open in Plans
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-3">
-          <div className={`text-success-fg ${bannerSuccessCls}`}>
-            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            Plan saved — it was NOT executed. Open the Plans center to run it later (or schedule it).
-          </div>
-          <p className="text-xs text-faint">Plan ID: {savedPlanId}</p>
-        </div>
-      </DialogShell>
-    );
-  }
+  if (savedDialog) return savedDialog;
 
   return (
     <DialogShell title={entry.label} subtitle={entry.description || undefined} onClose={onClose}>
       <div>
-          {isReadOnly && (
-            <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
-              <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              Read-only mode is active — this action cannot be executed or saved. Switch to Plan or Execute in the top bar.
-            </div>
-          )}
+          {readonlyBanner}
 
           {dangerous && (
             <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>
