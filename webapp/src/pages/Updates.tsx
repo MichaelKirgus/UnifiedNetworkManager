@@ -7,7 +7,7 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, type ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { ReauthDialog } from '../components/ReauthDialog';
-import { runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
+import { createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, UpdateRow, FixesSummary } from '../api/client';
 import { can } from '../auth/permissions';
 import { updateRowsForRepoFiles } from '../utils/updateRows';
@@ -104,35 +104,6 @@ function FixesChips({ fixes }: { fixes: FixesSummary | null }) {
       ))}
     </span>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Storage / Containers pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin + action. In Execute mode it is also executed;
- * in Plan mode it is saved without executing. Throws on failure — callers catch
- * ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
 }
 
 // ---------------------------------------------------------------------------

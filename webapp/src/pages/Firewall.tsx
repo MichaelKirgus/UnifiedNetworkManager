@@ -10,7 +10,7 @@ import { RuleAddressCell } from '../components/FirewallAddressCell';
 import { formatBytes } from '../components/formatMetric';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { api, ApiError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device, GatewayVerdict } from '../api/client';
-import { useExecutionMode, runAction, READONLY_MESSAGE } from '../executionMode';
+import { useExecutionMode, createAndExecutePlan, READONLY_MESSAGE } from '../executionMode';
 import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
 import { ReauthDialog } from '../components/ReauthDialog';
@@ -369,39 +369,13 @@ export default function Firewall() {
   }, [sessionSearchDraft]);
 
   // --- Rule write path (plan-based) ──────────────────────────────────────────
-  /** Create a plan for ONE plugin, executing it unless Plan mode (saved, unexecuted).
-   * For staged vendors the plan carries an extra `firewall.apply` step as its
-   * last step (same plugin, one step per mutation step) so the rule only becomes
-   * live after the operator explicitly confirms the apply. */
-  async function createAndExecutePlan(
-    pluginId: string,
-    actionId: string,
-    steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-    staged: boolean,
-  ): Promise<string> {
-    const first = steps[0];
-    const create = async () => {
-      const plan = await api.createPlan({
-        pluginId,
-        intentActionId: actionId,
-        inputs: first.input,
-        devices: [{ deviceId: first.deviceId }],
-      });
-      const extra: Array<{ deviceId: string; actionId: string; input: Record<string, unknown> }> = [];
-      for (const s of steps.slice(1)) {
-        extra.push({ deviceId: s.deviceId, actionId, input: s.input });
-      }
-      if (staged) {
-        for (const s of steps) {
-          extra.push({ deviceId: s.deviceId, actionId: INTENT_APPLY, input: {} });
-        }
-      }
-      if (extra.length > 0) {
-        await api.addPlanStepsBulk(plan.id, extra);
-      }
-      return plan;
-    };
-    return runAction(create, (id) => api.executePlan(id), mode);
+  /** Staged-vendor option for the SHARED createAndExecutePlan: when the
+   * plugin advertises firewall.apply, the plan carries one extra apply step
+   * per mutation step (INCLUDING the first, which rides on createPlan itself)
+   * so the rule only becomes live after the operator explicitly confirms the
+   * apply. Non-staged vendors get undefined — no apply steps, same as before. */
+  function stagedFor(pluginId: string): { applyActionId: string } | undefined {
+    return isStagedVendor(pluginId) ? { applyActionId: INTENT_APPLY } : undefined;
   }
 
   const rowIsBusy = (row: FirewallRuleRow) => Boolean(busyKeys[rowKey(row)]);
@@ -436,7 +410,9 @@ export default function Firewall() {
           row.pluginId,
           stepActionId,
           [{ deviceId: row.deviceId, input: buildInput() }],
-          isStagedVendor(row.pluginId),
+          mode,
+          undefined,
+          stagedFor(row.pluginId),
         );
         if (isPlanMode) {
           setNotice({ kind: 'ok', text: `${planNote}: saved as a plan — not executed. Open the Plans center to run it later.` });
@@ -507,7 +483,9 @@ export default function Firewall() {
           pluginId,
           kind === 'delete' ? INTENT_DELETE : INTENT_TOGGLE,
           steps,
-          isStagedVendor(pluginId),
+          mode,
+          undefined,
+          stagedFor(pluginId),
         );
         created.push(planId);
       }
@@ -577,7 +555,9 @@ export default function Firewall() {
         built.pluginId,
         INTENT_ADD,
         built.steps,
-        isStagedVendor(built.pluginId),
+        mode,
+        undefined,
+        stagedFor(built.pluginId),
       );
       if (isPlanMode) {
         setNotice({ kind: 'ok', text: `Copy of ${built.steps.length} rule(s) → ${target.name}: saved as a plan — not executed.` });
@@ -612,7 +592,9 @@ export default function Firewall() {
           built.pluginId,
           INTENT_ADD,
           built.steps,
-          isStagedVendor(built.pluginId),
+          mode,
+          undefined,
+          stagedFor(built.pluginId),
         );
         if (!isPlanMode) trackPlan(planId, [member.id], [`Copy → ${member.name}`]);
         plans.push(planId);
@@ -658,7 +640,9 @@ export default function Firewall() {
           targetPlugin.pluginId,
           INTENT_ADD,
           [{ deviceId: targetDeviceId, input: values }],
-          isStagedVendor(targetPlugin.pluginId),
+          mode,
+          undefined,
+          stagedFor(targetPlugin.pluginId),
         );
         if (isPlanMode) {
           setNotice({ kind: 'ok', text: `Add rule to ${target.name}: saved as a plan — not executed. Open the Plans center to run it later.` });
@@ -694,7 +678,9 @@ export default function Firewall() {
           row.pluginId,
           INTENT_UPDATE,
           [{ deviceId: row.deviceId, input }],
-          isStagedVendor(row.pluginId),
+          mode,
+          undefined,
+          stagedFor(row.pluginId),
         );
         if (isPlanMode) {
           setNotice({ kind: 'ok', text: `Edit of ${row.description || 'rule'}: saved as a plan — not executed. Open the Plans center to run it later.` });

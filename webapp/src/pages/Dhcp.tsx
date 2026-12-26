@@ -7,7 +7,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
 import { PageTabs } from '../components/PageTabs';
 import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
@@ -167,34 +167,6 @@ export function resolveNetworkDelete(actions: CatalogEntry[] | undefined): {
   const del = actions.find((a) => a.id === 'dhcp.network.delete');
   if (!del || !schemaHas(del.inputSchema, 'refId')) return null;
   return { actionId: del.id, byField: 'refId', needsReconfigure: !!actions.some((a) => a.id === 'dhcp.reconfigure') };
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the DNS / Services pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin from explicit steps. In Execute mode it is also
- * executed in the background; in Plan mode it is saved WITHOUT executing and only
- * its id is returned — callers surface a "saved" notice instead of tracking execution. */
-async function createAndExecutePlan(
-  pluginId: string,
-  firstStep: PlanStep,
-  extraSteps: PlanStep[],
-  mode: ExecutionMode,
-): Promise<string> {
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: firstStep.actionId,
-      inputs: firstStep.input,
-      devices: [{ deviceId: firstStep.deviceId }],
-    });
-    if (extraSteps.length > 0) {
-      await api.addPlanStepsBulk(plan.id, extraSteps.map((s) => ({ deviceId: s.deviceId, actionId: s.actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
 }
 
 // ---------------------------------------------------------------------------
@@ -744,7 +716,17 @@ export default function Dhcp() {
     if (steps.length === 0) return;
     const attempt = async () => {
       if (isReadOnly) { setNotice({ kind: 'info', text: READONLY_MESSAGE }); return; }
-      const planId = await createAndExecutePlan(pluginId, steps[0], steps.slice(1), mode);
+      // Shared helper: the first step carries its own actionId as the plan
+      // intent; any further steps ride along as extraSteps (each with its own
+      // actionId) in ONE addPlanStepsBulk round-trip — same payloads the
+      // page-local copy built before the consolidation.
+      const planId = await createAndExecutePlan(
+        pluginId,
+        steps[0].actionId,
+        [{ deviceId: steps[0].deviceId, input: steps[0].input }],
+        mode,
+        steps.slice(1),
+      );
       if (isPlanMode) {
         setNotice({ kind: 'ok', text: `${label}: saved as a plan — not executed. Open the Plans center to run it later.` });
         return;

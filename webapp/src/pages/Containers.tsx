@@ -14,7 +14,7 @@ import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { DialogShell } from '../components/DialogShell';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
@@ -166,40 +166,6 @@ function liveStartedAtOf(row: ContainerRow, states?: Record<string, LiveContaine
     }
   }
   return best ? best.iso : null;
-}
-
-/**
- * Creates a plan for ONE plugin and executes it in the background (no navigation).
- * The first step is the plan's intent; any further steps are appended in one bulk
- * round-trip. Every step targets a single device with its own input, so this fans
- * out across devices that share the same plugin. Throws on failure — callers catch
- * ApiError 401 to offer two-factor revalidation and then retry from scratch.
- */
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background (no navigation); in Plan mode it is saved WITHOUT executing and
- * only its id is returned — callers surface a "saved" notice instead of
- * tracking execution progress. Throws on failure — callers catch ApiError 401
- * to offer two-factor revalidation and then retry from scratch. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
 }
 
 /**
