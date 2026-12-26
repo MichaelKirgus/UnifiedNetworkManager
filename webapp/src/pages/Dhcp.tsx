@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Loader2, Network, Pencil, Plus, Trash2, Wifi } from 'lucide-react';
@@ -9,6 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
 import { PageTabs } from '../components/PageTabs';
 import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
@@ -675,41 +676,14 @@ export default function Dhcp() {
   }, [hostsQuery.data, dhcpQuery.data, reservedMacs]);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the tables catch up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
+  const { trackPlan, isTracking } = usePlanTracking({
+    invalidateKey: ['dhcp'],
+    onNotice: setNotice,
+    // The hosts/reservation-source tables back the editor — refresh on settle too.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['hosts', 'dhcp-source'] }); },
+  });
 
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['dhcp'] });
-        void queryClient.invalidateQueries({ queryKey: ['hosts', 'dhcp-source'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
-
-  const busy = Object.keys(pendingPlans).length > 0;
+  const busy = isTracking;
 
   /** Builds + executes (or saves) a plan from explicit steps. */
   async function runSteps(pluginId: string, steps: PlanStep[], label: string): Promise<void> {
