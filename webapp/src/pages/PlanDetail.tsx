@@ -24,9 +24,9 @@ import { Layout } from '../components/Layout';
 import { StatusBadge } from '../components/StatusBadge';
 import { StepSegments } from '../components/PlanStepProgress';
 import { SchemaForm, validateSchema, defaultValues } from '../components/SchemaForm';
-import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { ScheduleDialog } from '../components/ScheduleDialog';
-import { api, ApiError, CatalogEntry, Device, PlanDetail as PlanDetailType, PlanStep } from '../api/client';
+import { api, isReauthError, CatalogEntry, Device, PlanDetail as PlanDetailType, PlanStep } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, bannerInfoCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipSuccessCls, chipWarningCls } from '../components/styles';
@@ -75,7 +75,7 @@ export default function PlanDetail() {
 
   // Retry duplicates the plan (same payload + provisioned secrets) and executes
   // the copy — 2FA-gated server-side, so a 401 opens in-session revalidation.
-  const [reauth, setReauth] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   const [retryError, setRetryError] = useState<string | null>(null);
   // Schedule dialog (relative/absolute due time + down-policy).
   const [showSchedule, setShowSchedule] = useState(false);
@@ -85,12 +85,9 @@ export default function PlanDetail() {
       const fresh = await api.retryPlan(id);
       window.location.href = `/plans/${fresh.id}`;
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Retry ${plan?.intentActionId ?? 'plan'}`, retry: attempt });
-      else setRetryError(describeError(err));
-    }
+    await runWithReauth(`Retry ${plan?.intentActionId ?? 'plan'}`, attempt, (err) =>
+      setRetryError(describeError(err)),
+    );
   }
 
   const executeMutation = useMutation({
@@ -396,17 +393,7 @@ export default function PlanDetail() {
         />
       )}
 
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
     </Layout>
   );
 }
@@ -781,5 +768,5 @@ function AddStepModal({ plan, onDone, onClose }: { plan: PlanDetailType; onDone:
 
 function describeError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
-  return err instanceof ApiError && err.status === 401 ? `${msg} — sign in again to complete two-factor authentication.` : msg;
+  return isReauthError(err) ? `${msg} — sign in again to complete two-factor authentication.` : msg;
 }

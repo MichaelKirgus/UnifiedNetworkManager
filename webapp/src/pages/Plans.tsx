@@ -8,9 +8,9 @@ import { DataTable, DataTableBulkAction, DataTableColumn, ExpandChildContext } f
 import { StatusBadge } from '../components/StatusBadge';
 import { StepRatioBar, StepSegments, stepBarTone } from '../components/PlanStepProgress';
 import { SchemaForm, validateSchema, defaultValues } from '../components/SchemaForm';
-import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { ScheduleDialog } from '../components/ScheduleDialog';
-import { api, ApiError, isReauthError, CatalogEntry, Device, Plan } from '../api/client';
+import { api, isReauthError, CatalogEntry, Device, Plan } from '../api/client';
 import { can } from '../auth/permissions';
 import { activePlanCount, usePlanActivity } from '../planActivity';
 import { useTimeFormat } from '../utils/time';
@@ -57,7 +57,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
 
   // Retry duplicates the plan and executes the copy — 2FA-gated server-side,
   // so a 401 opens the in-session revalidation dialog before retrying.
-  const [reauth, setReauth] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   const [notice, setNotice] = useState<string | null>(null);
 
   // Schedule dialog — single plan (row button) or a bulk selection.
@@ -68,12 +68,9 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
       const fresh = await api.retryPlan(plan.id);
       window.location.href = `/plans/${fresh.id}`;
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Retry ${plan.intentActionId}`, retry: attempt });
-      else setNotice(`Retry failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    await runWithReauth(`Retry ${plan.intentActionId}`, attempt, (err) =>
+      setNotice(`Retry failed: ${err instanceof Error ? err.message : String(err)}`),
+    );
   }
 
   // Execute a saved (never-run) plan directly from the list — the follow-up to
@@ -83,12 +80,9 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
       await api.executePlan(plan.id);
       window.location.href = `/plans/${plan.id}`;
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Execute ${plan.intentActionId}`, retry: attempt });
-      else setNotice(`Execute failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    await runWithReauth(`Execute ${plan.intentActionId}`, attempt, (err) =>
+      setNotice(`Execute failed: ${err instanceof Error ? err.message : String(err)}`),
+    );
   }
 
   // --- Bulk actions (selection bar) -----------------------------------------
@@ -111,12 +105,9 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
       if (out.errors.length > 0) parts.push(out.errors.map((e) => `${e.id.slice(0, 8)}…: ${e.error}`).join('\n'));
       setNotice(parts.join('\n\n'));
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Execute ${targets.length} plans`, retry: attempt });
-      else setNotice(`Bulk execute failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    await runWithReauth(`Execute ${targets.length} plans`, attempt, (err) =>
+      setNotice(`Bulk execute failed: ${err instanceof Error ? err.message : String(err)}`),
+    );
   }
 
   async function bulkUnschedule(rows: Plan[]) {
@@ -417,17 +408,7 @@ function PlansList({ onCreate }: { onCreate?: () => void }) {
         />
       )}
 
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
     </Layout>
   );
 }
