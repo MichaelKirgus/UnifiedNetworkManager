@@ -9,12 +9,13 @@ import { PageTabs } from '../components/PageTabs';
 import { RuleAddressCell } from '../components/FirewallAddressCell';
 import { formatBytes } from '../components/formatMetric';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
-import { api, ApiError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device, GatewayVerdict } from '../api/client';
+import { api, isReauthError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device, GatewayVerdict } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { useExecutionMode, createAndExecutePlan, READONLY_MESSAGE } from '../executionMode';
 import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 import { orDash } from '../utils/format';
 
@@ -198,7 +199,7 @@ export default function Firewall() {
   // Action feedback (row edit/toggle/delete + new/bulk) — surfaces failures
   // without leaving the table.
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+  const { reauth, setReauth, runWithReauth } = useReauthAction();
   // Per-row/bulk busy flags, keyed by row unique id (`rowKey`) or the bulk action id.
   const [busyKeys, setBusyKeys] = useState<Record<string, true>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -392,12 +393,9 @@ export default function Firewall() {
         markBusy(busy, false);
       }
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Row-level enable/disable — immediate toggle, idempotent by contract. */
@@ -465,12 +463,9 @@ export default function Firewall() {
       const allDeviceIds = [...new Set(rows.map((r) => r.deviceId))];
       for (const planId of created) trackPlan(planId, allDeviceIds, [`Bulk ${kind} (${rows.length} rule(s))`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Bulk action', retry: attempt });
-      else setNotice({ kind: 'error', text: `Bulk ${kind} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Bulk action', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Bulk ${kind} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Bulk copy — one plan per target device per source row (same rule, distinct device).
@@ -534,12 +529,9 @@ export default function Firewall() {
       }
       trackPlan(planId, [targetDeviceId], [`Copy → ${target.name}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Copy rules', retry: attempt });
-      else setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Copy rules', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Copy rules to every writable member of a device group (one plan per target device). */
@@ -581,12 +573,9 @@ export default function Firewall() {
           : `Copy of ${copied} rule(s) → group ${group.name}: ${plans.length} plan(s).${failureNote}`,
       });
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Copy rules', retry: attempt });
-      else setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Copy rules', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Dialog-driven adds / edits ─────────────────────────────────────────────
@@ -620,7 +609,7 @@ export default function Firewall() {
         }
         setNewRuleOpen(false);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) { setReauth({ label: 'Add rule', retry: attempt }); return; }
+        if (isReauthError(err)) { setReauth({ label: 'Add rule', retry: attempt }); return; }
         setSubmitError(err instanceof Error ? err.message : String(err));
       } finally {
         markBusy('new', false);
@@ -658,7 +647,7 @@ export default function Firewall() {
         }
         setEditingRule(null);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) { setReauth({ label, retry: attempt }); return; }
+        if (isReauthError(err)) { setReauth({ label, retry: attempt }); return; }
         setSubmitError(err instanceof Error ? err.message : String(err));
       } finally {
         markBusy(busyKey, false);
