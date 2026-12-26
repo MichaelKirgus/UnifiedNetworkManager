@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Activity, ListFilter, Loader2, Pencil, Plus, Power, PowerOff, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { Layout } from '../components/Layout';
@@ -10,6 +10,7 @@ import { RuleAddressCell } from '../components/FirewallAddressCell';
 import { formatBytes } from '../components/formatMetric';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { api, ApiError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device, GatewayVerdict } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
 import { useExecutionMode, createAndExecutePlan, READONLY_MESSAGE } from '../executionMode';
 import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
@@ -182,7 +183,6 @@ type FwTab = 'rules' | 'sessions';
  * each device's snapshot is. Gated by `firewall:read`.
  */
 export default function Firewall() {
-  const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
   const isReadOnly = mode === 'readonly';
@@ -206,9 +206,7 @@ export default function Firewall() {
   const [copyRows, setCopyRows] = useState<FirewallRuleRow[] | null>(null);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the table catches up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
+  const { trackPlan } = usePlanTracking({ invalidateKey: ['firewallRules'], onNotice: setNotice });
 
   function markBusy(id: string, busy: boolean) {
     setBusyKeys((prev) => {
@@ -218,35 +216,6 @@ export default function Firewall() {
       return next;
     });
   }
-
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!p || !['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['firewallRules'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
 
   // The API polls plugins every 30s and upserts these rows — refresh at the
   // same cadence so the view tracks live inventory.

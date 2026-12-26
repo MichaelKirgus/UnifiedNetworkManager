@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Globe2, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
@@ -10,6 +10,7 @@ import { DialogShell } from '../components/DialogShell';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, createAndExecutePlan, runAction, useExecutionMode } from '../executionMode';
 import { api, ApiError, DnsRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
 import { bannerInfoCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
 /** Canonical intent ids the dns-capable plugins advertise (plugin-sdk). */
@@ -244,7 +245,6 @@ function RenameDnsDialog({
 
 export default function Dns() {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
   const isReadOnly = mode === 'readonly';
@@ -289,38 +289,7 @@ export default function Dns() {
   const [renaming, setRenaming] = useState<DnsRow | null>(null);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the table catches up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['dns'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan, isTracking } = usePlanTracking({ invalidateKey: ['dns'], onNotice: setNotice });
 
   /** Delete a whole entry (all addresses) on every device that holds it and
    * supports dns.delete — one plan per plugin. */
@@ -593,7 +562,7 @@ export default function Dns() {
               member={m}
               canDelete={hasAction(m.pluginId, INTENT_DELETE)}
               canEdit={hasAction(m.pluginId, INTENT_SET)}
-              busy={Object.keys(pendingPlans).length > 0}
+              busy={isTracking}
               readOnly={isReadOnly}
               onDelete={deleteChip}
               onEdit={(r, m2) => setEditing({ row: r, member: m2 })}
@@ -612,7 +581,7 @@ export default function Dns() {
         const anyDelete = row.devices.some((m) => hasAction(m.pluginId, INTENT_DELETE));
         const anyRename = row.devices.some((m) => hasAction(m.pluginId, INTENT_RENAME));
         if (!anyDelete && !anyRename) return <span className="text-faint">—</span>;
-        const busy = Object.keys(pendingPlans).length > 0;
+        const busy = isTracking;
         return (
           <span className="flex items-center gap-1">
             {anyRename && (
@@ -688,7 +657,7 @@ export default function Dns() {
         </div>
       )}
 
-      {Object.keys(pendingPlans).length > 0 && (
+      {isTracking && (
         <div className={`mb-3 text-info-fg ${bannerInfoCls}`}>
           <Loader2 className="h-4 w-4 animate-spin" />
           Waiting for plan execution to settle — the table refreshes automatically.
@@ -721,7 +690,7 @@ export default function Dns() {
         <EditDnsIpsDialog
           row={editing.row}
           member={editing.member}
-          busy={Object.keys(pendingPlans).length > 0}
+          busy={isTracking}
           onClose={() => setEditing(null)}
           onSave={(newIps) => void saveMemberIps(editing.row, editing.member, newIps)}
         />
@@ -731,7 +700,7 @@ export default function Dns() {
       {renaming && (
         <RenameDnsDialog
           row={renaming}
-          busy={Object.keys(pendingPlans).length > 0}
+          busy={isTracking}
           onClose={() => setRenaming(null)}
           onRename={(newName) => void renameRow(renaming, newName)}
         />

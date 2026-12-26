@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Play, RotateCw, Square } from 'lucide-react';
 import { Layout } from '../components/Layout';
@@ -9,6 +9,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, ServiceRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
 
 /** Small colored pill for the init system / service framework. */
 const TYPE_STYLES: Record<string, string> = {
@@ -32,7 +33,6 @@ function TypeBadge({ type }: { type: string }) {
 export default function Services() {
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
   const isReadOnly = mode === 'readonly';
@@ -88,38 +88,7 @@ export default function Services() {
   const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // device force-refreshes and the row's status badge catches up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['services'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan } = usePlanTracking({ invalidateKey: ['services'], onNotice: setNotice });
 
   /** One-click per-service action — runs a single-step plan through the standard
    * workflow (2FA-gated) and tracks it so the row auto-refreshes when execution
