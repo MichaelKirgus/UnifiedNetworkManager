@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { ArrowDownToLine, ArrowUpFromLine, Camera, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Database, EyeOff, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
@@ -12,6 +12,7 @@ import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
 import { orDash } from '../utils/format';
@@ -434,7 +435,6 @@ export default function Storage() {
     queryFn: () => api.storage(),
     refetchInterval: 30_000,
   });
-  const queryClient = useQueryClient();
 
   // --- Action catalogs (drive per-row action availability GENERICALLY) -------
   // A button only renders when the row's plugin advertises that action id — so
@@ -489,38 +489,11 @@ export default function Storage() {
   /** Dismissible status banner (info / error only). */
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
-  /** Plan id → the devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['storage'] });
-        if (p.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: `A storage plan finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['storage'],
+    onNotice: setNotice,
+    errorMessage: 'A storage plan finished with errors — check the Plans page.',
+  });
 
   // --- Row-type predicates (drive action eligibility) ----------------------------
   // NOTE: some plugins mislabel datasets as `zfs-pool` even when the name contains

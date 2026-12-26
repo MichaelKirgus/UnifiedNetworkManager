@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Ban, Unlock, Zap } from 'lucide-react';
 import { Layout } from '../components/Layout';
@@ -8,6 +8,7 @@ import { DeviceChip } from '../components/DeviceChip';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, type Device } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
 import {
   bannerDangerCls,
   bannerInfoCls,
@@ -72,7 +73,6 @@ type Notice = { kind: 'ok' | 'info' | 'error'; text: string };
 export default function Llm() {
   const { mode } = useExecutionMode();
   const isReadOnly = mode === 'readonly';
-  const queryClient = useQueryClient();
 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [reauth, setReauth] = useState<{ contextLabel: string; onRetry: () => void | Promise<void> } | null>(null);
@@ -116,46 +116,12 @@ export default function Llm() {
     return out;
   }, [devicesQuery.data, catalogsQuery.data]);
 
-  // --- Plan tracking (Mail.tsx pattern): poll pending plans, refresh on done.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => {
-    pendingRef.current = pendingPlans;
-  }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let plan;
-        try {
-          plan = await api.getPlan(planId);
-        } catch {
-          continue; // transient API error — keep waiting
-        }
-        if (!['succeeded', 'failed', 'cancelled'].includes(plan.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try {
-          await api.refreshDevices(entry.deviceIds);
-        } catch {
-          /* fall back to the 30s poll */
-        }
-        void queryClient.invalidateQueries({ queryKey: ['llm'] });
-        if (plan.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: 'An LLM plan finished with errors — check the Plans page.' });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  // --- Plan tracking: poll pending plans via the shared hook, refresh on settle.
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['llm'],
+    onNotice: setNotice,
+    errorMessage: 'An LLM plan finished with errors — check the Plans page.',
+  });
 
   // --- Dispatch --------------------------------------------------------------
   // Uses the SHARED createAndExecutePlan from ../executionMode (its signature is
