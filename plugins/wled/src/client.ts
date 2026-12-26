@@ -15,6 +15,15 @@
  *   GET /json/cfg  → { nw: { ins: [{ ssid, bssid, … }] }, … } — the preferred-
  *                      network list (source of the connected SSID; reads are
  *                      PIN-free, only POSTs require the settings PIN)
+ *
+ * Since WLED 16.1.0 sensitive endpoints carry CSRF / DNS-rebinding protection
+ * (source-verified against wled_server.cpp `isTrustedSource`): headerless
+ * non-browser clients stay trusted everywhere EXCEPT evidence-gated GETs —
+ * GET /update?revert demands same-origin evidence and answers 200 with its
+ * update page WITHOUT reverting when it is missing (a silent no-op).
+ * `get(..., sendOrigin)` attaches Origin: <candidate base> for exactly that
+ * endpoint — trusted for the IP/local-hostname targets this plugin supports,
+ * refused by design for controllers reached via a PUBLIC domain.
  */
 
 import http from 'http';
@@ -74,7 +83,11 @@ async function request<T>(
   headers?: Record<string, string>,
   /** Per-call timeout override (ms) — e.g. firmware uploads need far more than
    *  the default poll budget to transfer + flash over WiFi. */
-  callTimeoutMs?: number
+  callTimeoutMs?: number,
+  /** Attach `Origin: <candidate base>` — WLED 16.1+ evidence-gated endpoints
+   *  (GET /update?revert; see the module header). An explicit `headers`
+   *  Origin, if any, wins. */
+  sendOrigin?: boolean
 ): Promise<WledResult<T>> {
   const candidates = wledCandidates(opts);
   if (candidates.length === 0) return { ok: false, status: 0, error: 'No candidate endpoints for address' };
@@ -101,7 +114,7 @@ async function request<T>(
             port: target.port,
             path: target.path,
             method,
-            headers: { 'User-Agent': 'UnifiedNetworkManager/0.1 (wled plugin)', ...(body ? { 'Content-Length': String(Buffer.byteLength(body)) } : {}), ...headers },
+            headers: { 'User-Agent': 'UnifiedNetworkManager/0.1 (wled plugin)', ...(body ? { 'Content-Length': String(Buffer.byteLength(body)) } : {}), ...(sendOrigin ? { Origin: base } : {}), ...headers },
             // WLED boxes may present a self-signed cert when TLS is enabled — accept it;
             // the point of this client is to reach the device, not to judge its chain.
             rejectUnauthorized: false,
@@ -195,9 +208,11 @@ export function getCfg(opts: WledClientOptions): Promise<WledResult<WledCfg>> {
   return request<WledCfg>(opts, 'GET', '/json/cfg');
 }
 
-/** Plain GET against an arbitrary path (e.g. /update?revert). */
-export function get(opts: WledClientOptions, path: string): Promise<WledResult<unknown>> {
-  return request(opts, 'GET', path);
+/** Plain GET against an arbitrary path. `sendOrigin` attaches the Origin
+ *  header — required for WLED 16.1+'s evidence-gated GET /update?revert (see
+ *  the module header); leave it off for ordinary reads. */
+export function get(opts: WledClientOptions, path: string, sendOrigin?: boolean): Promise<WledResult<unknown>> {
+  return request(opts, 'GET', path, undefined, undefined, undefined, sendOrigin);
 }
 
 /** POST a JSON body to a path (e.g. /json/cfg with {"id":{"name":…}} or /json state). */
@@ -207,7 +222,10 @@ export function postJson(opts: WledClientOptions, path: string, body: Record<str
 
 /**
  * Builds a multipart/form-data body. `file` (when present) is the firmware blob;
- * extra form fields ride along as plain parts (e.g. the optional PIN).
+ * extra form fields ride along as plain parts. The firmware upload sends NONE:
+ * WLED never reads a PIN from the /update form (source-verified 16.0.1 +
+ * 16.1.0 — the official UI form carries only the "update" file part), the
+ * settings PIN is unlocked via POST /json/cfg first (see actions.ts).
  */
 export function buildMultipart(fields: Record<string, string>, file?: { name: string; filename: string; contentType: string; data: Buffer }): { body: Buffer; contentType: string } {
   const boundary = `----wledunm${Date.now().toString(16)}${Math.floor(Math.random() * 0xffff).toString(16)}`;
