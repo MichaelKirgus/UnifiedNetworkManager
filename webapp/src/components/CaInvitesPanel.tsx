@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Eye, KeyRound, Mail, Plus, RefreshCw, ShieldOff, X } from 'lucide-react';
 import {
   api,
-  ApiError,
+  isReauthError,
   NotificationChannel,
   WifiCertInviteCreateResult,
   WifiCertInviteView,
@@ -11,11 +11,6 @@ import {
 import { can } from '../auth/permissions';
 import { ReauthDialog } from './ReauthDialog';
 import { btnIconCls, btnSecondaryCls, chipNeutralCls, fieldCompactCls, labelCls } from './styles';
-
-/** True when an error is a 401 (expired 2FA) — callers open the reauth dialog. */
-function isReauthError(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 401;
-}
 
 async function copyToClipboard(text: string): Promise<void> {
   try {

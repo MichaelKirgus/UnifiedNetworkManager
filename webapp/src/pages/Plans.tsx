@@ -10,16 +10,11 @@ import { StepRatioBar, StepSegments, stepBarTone } from '../components/PlanStepP
 import { SchemaForm, validateSchema, defaultValues } from '../components/SchemaForm';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { ScheduleDialog } from '../components/ScheduleDialog';
-import { api, ApiError, CatalogEntry, Device, Plan } from '../api/client';
+import { api, ApiError, isReauthError, CatalogEntry, Device, Plan } from '../api/client';
 import { can } from '../auth/permissions';
 import { activePlanCount, usePlanActivity } from '../planActivity';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
-
-/** True when the user lacks a 2FA-completed session (server returns this on execute/create). */
-function isTwoFactorError(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 401;
-}
 
 export default function Plans() {
   const [mode, setMode] = useState<'list' | 'create'>('list');
@@ -743,5 +738,5 @@ function CreatePlan({ onDone, onCancel }: { onDone: () => void; onCancel: () => 
 
 function describeError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
-  return isTwoFactorError(err) ? `${msg} — sign in again to complete two-factor authentication.` : msg;
+  return isReauthError(err) ? `${msg} — sign in again to complete two-factor authentication.` : msg;
 }

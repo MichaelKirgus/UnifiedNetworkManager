@@ -7,7 +7,7 @@
 // across 77 endpoint calls). Do NOT change an expected URL without a matching API
 // contract change — these pin the behavior-preserving guarantee of the de-dup.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { api } from './client';
+import { api, isReauthError, ApiError } from './client';
 
 let lastUrl = '';
 
@@ -65,4 +65,28 @@ describe('buildQuery (via endpoint URL construction)', () => {
       expect(lastUrl).toBe(expected);
     });
   }
+});
+
+// Task 13d: the exported isReauthError() check — the single ApiError-401 test that
+// replaced the identical local helpers in Radius.tsx, Plans.tsx and CaInvitesPanel.tsx.
+describe('isReauthError', () => {
+  it('is true for an ApiError with status 401', () => {
+    expect(isReauthError(new ApiError('unauthorized', 401))).toBe(true);
+  });
+
+  it('is false for an ApiError with a non-401 status', () => {
+    expect(isReauthError(new ApiError('forbidden', 403))).toBe(false);
+    expect(isReauthError(new ApiError('server error', 500))).toBe(false);
+  });
+
+  it('is false for a non-ApiError Error', () => {
+    expect(isReauthError(new Error('boom'))).toBe(false);
+  });
+
+  it('is false for non-Error values (duck-typed objects, strings, null/undefined)', () => {
+    expect(isReauthError('401')).toBe(false);
+    expect(isReauthError(null)).toBe(false);
+    expect(isReauthError(undefined)).toBe(false);
+    expect(isReauthError({ status: 401 })).toBe(false);
+  });
 });

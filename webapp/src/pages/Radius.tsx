@@ -8,7 +8,7 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, Device, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WlanMobileconfigSsid, WifiClientCert } from '../api/client';
+import { api, ApiError, isReauthError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, Device, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WlanMobileconfigSsid, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
@@ -45,11 +45,6 @@ function ReadOnlyNotice() {
 /** Error box for a failed plan-based action. */
 function ActionError({ message }: { message: string }) {
   return <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{message}</div>;
-}
-
-/** True when an error is a 401 (expired 2FA) — callers open the reauth dialog. */
-function isReauthError(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 401;
 }
 
 /** Triggers a browser download of an already-fetched blob under `name`. */

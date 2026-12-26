@@ -39,6 +39,14 @@ export class ApiError extends Error {
   }
 }
 
+/** True when `err` is an ApiError carrying HTTP 401 — an expired or missing
+ *  two-factor session. Single source of truth for the reauth check: replaced
+ *  the identical local copies in Radius.tsx, Plans.tsx (as `isTwoFactorError`)
+ *  and CaInvitesPanel.tsx. Foundation for the useReauthAction hook (Task 16). */
+export function isReauthError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401;
+}
+
 export interface Secret {
   id: string;
   label: string;
