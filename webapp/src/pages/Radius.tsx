@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldCheck, ShieldOff, Trash2, TriangleAlert, Upload } from 'lucide-react';
+import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldCheck, ShieldOff, Trash2, TriangleAlert, Upload } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { DialogShell } from '../components/DialogShell';
@@ -8,6 +8,9 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
+import { SavedPlanBanner, ActionError } from '../components/Notices';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { PlanDeleteButton } from '../components/PlanDeleteButton';
 import { api, ApiError, isReauthError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, Device, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WlanMobileconfigSsid, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
@@ -21,31 +24,6 @@ import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPri
  * Plan mode it is saved without executing ("saved" notice); in Read-Only mode
  * nothing happens. A 401 (expired 2FA) opens the revalidation dialog and retries.
  */
-
-/** Inline "plan saved, not executed" notice for Plan mode. */
-function SavedPlanNotice({ text }: { text: string }) {
-  return (
-    <div className={`text-success-fg ${bannerSuccessCls}`}>
-      <Check size={14} className="mt-0.5 shrink-0" />
-      {text}
-    </div>
-  );
-}
-
-/** Read-only banner for dialogs/forms when the global mode is readonly. */
-function ReadOnlyNotice() {
-  return (
-    <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-      <EyeOff size={14} className="mt-0.5 shrink-0" />
-      Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar.
-    </div>
-  );
-}
-
-/** Error box for a failed plan-based action. */
-function ActionError({ message }: { message: string }) {
-  return <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{message}</div>;
-}
 
 /** Triggers a browser download of an already-fetched blob under `name`. */
 function saveBlob(blob: Blob, name: string): void {
@@ -1047,10 +1025,10 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
             The validity is clamped to the CA chain expiry minus a 7-day safety margin — issued certificates can never outlive their issuer.
             Post-quantum key types (e.g. ML-DSA) are not offered yet: current supplicant/EAP-TLS stacks do not accept them; ECDSA P-256 is the default.
           </p>
-          {isReadOnly && <div className="mt-2"><ReadOnlyNotice /></div>}
+          {isReadOnly && <div className="mt-2"><ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." /></div>}
           {savedPlan && (
             <div className="mt-2">
-              <SavedPlanNotice text={`Enrollment of ${name.trim() || 'the certificate'} saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
+              <SavedPlanBanner icon={Check} text={`Enrollment of ${name.trim() || 'the certificate'} saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
             </div>
           )}
           {error && !reauth && <div className="mt-2"><ActionError message={error} /></div>}
@@ -1874,14 +1852,26 @@ function RadiusNasClientsSection() {
             sortable: false,
             filterable: false,
             excludeFromExport: true,
-            render: (row: RadiusNasClient) => (
-              <div className="flex gap-1">
-                <button type="button" aria-label={`Edit NAS client ${row.name || row.ip}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this NAS client" className={btnIconCls}>
-                  <Pencil className="h-4 w-4" />
-                </button>
-                <RadiusDeleteButton id={row.id} label={`${row.name || row.ip}`} onError={(msg) => setRowError(msg)} />
-              </div>
-            ),
+            render: (row: RadiusNasClient) => {
+              const label = `${row.name || row.ip}`;
+              return (
+                <div className="flex gap-1">
+                  <button type="button" aria-label={`Edit NAS client ${row.name || row.ip}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this NAS client" className={btnIconCls}>
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <PlanDeleteButton
+                    actionId="radius.nas-client.delete"
+                    invalidateKey="radiusNasClients"
+                    id={row.id}
+                    onError={(msg) => setRowError(msg)}
+                    ariaLabel={`Remove NAS client ${label}`}
+                    confirmText={`Remove NAS client "${label}"? It will no longer be able to authenticate.`}
+                    executeTitle="Remove this NAS client"
+                    reauthContextLabel={`Remove NAS client ${label}`}
+                  />
+                </div>
+              );
+            },
           },
         ]
       : []),
@@ -1973,65 +1963,6 @@ function RadiusNasClientsSection() {
   );
 }
 
-/** Delete with confirm — runs through a system plan (radius.nas-client.delete).
- *  Icon-only button; failures surface via `onError` (section-level banner) or the reauth dialog. */
-function RadiusDeleteButton({ id, label, onError }: { id: string; label: string; onError?: (msg: string) => void }) {
-  const queryClient = useQueryClient();
-  const { mode } = useExecutionMode();
-  const [busy, setBusy] = useState(false);
-  const [reauth, setReauth] = useState(false);
-
-  async function doDelete() {
-    if (mode === 'readonly') return; // Read-Only — safety net.
-    setBusy(true);
-    const attempt = async () => {
-      const planId = await createAndExecuteSystemPlan('radius.nas-client.delete', { id }, mode);
-      if (mode !== 'plan') {
-        await waitForPlan(planId);
-        void queryClient.invalidateQueries({ queryKey: ['radiusNasClients'] });
-      }
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else onError?.((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        aria-label={`Remove NAS client ${label}`}
-        onClick={() => {
-          if (!window.confirm(`Remove NAS client "${label}"? It will no longer be able to authenticate.`)) return;
-          void doDelete();
-        }}
-        disabled={busy || mode === 'readonly'}
-        title={mode === 'readonly' ? 'Read-only mode — switch to Plan or Execute to make changes' : mode === 'plan' ? 'Save removal as plan (not executed)' : 'Remove this NAS client'}
-        className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg disabled:opacity-50"
-      >
-        {busy ? <Loader2 size={16} className="animate-spin" /> : <Trash2 className="h-4 w-4" />}
-      </button>
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Remove NAS client ${label}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await doDelete(); } catch { /* error surfaced via onError */ }
-            }}
-          />
-        </div>
-      )}
-    </>
-  );
-}
-
 /** Add / edit dialog — IP + name + secret picker (same pattern as device forms).
  *  Submits through a system plan (radius.nas-client.create | .update). */
 export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusNasClient | null; secrets: Secret[]; onClose: () => void }) {
@@ -2088,7 +2019,7 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
           </button>
         }
       >
-        <SavedPlanNotice text={`NAS client change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
+        <SavedPlanBanner icon={Check} text={`NAS client change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
       </DialogShell>
     );
   }
@@ -2157,7 +2088,7 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
           Single-value secrets (API key, PSK) are used directly as the RADIUS shared secret; for multi-field types the password/secret half applies. The
           value is resolved from the credentials provider at render time — it never leaves UNM in plaintext here.
         </p>
-        {isReadOnly && <ReadOnlyNotice />}
+        {isReadOnly && <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />}
         {error && !reauth && <ActionError message={error} />}
       </form>
       </DialogShell>
@@ -2288,14 +2219,26 @@ function RadiusUserProfilesSection() {
             sortable: false,
             filterable: false,
             excludeFromExport: true,
-            render: (row: RadiusUserProfile) => (
-              <div className="flex gap-1">
-                <button type="button" aria-label={`Edit profile ${row.certName || row.name || row.serial.slice(0, 16)}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this profile" className={btnIconCls}>
-                  <Pencil className="h-4 w-4" />
-                </button>
-                <RadiusProfileDeleteButton id={row.id} label={row.certName || row.name || row.serial.slice(0, 16)} onError={(msg) => setRowError(msg)} />
-              </div>
-            ),
+            render: (row: RadiusUserProfile) => {
+              const label = row.certName || row.name || row.serial.slice(0, 16);
+              return (
+                <div className="flex gap-1">
+                  <button type="button" aria-label={`Edit profile ${row.certName || row.name || row.serial.slice(0, 16)}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this profile" className={btnIconCls}>
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <PlanDeleteButton
+                    actionId="radius.profile.delete"
+                    invalidateKey="radiusUserProfiles"
+                    id={row.id}
+                    onError={(msg) => setRowError(msg)}
+                    ariaLabel={`Remove profile ${label}`}
+                    confirmText={`Remove the RADIUS profile for "${label}"? The client will get plain access again.`}
+                    executeTitle="Remove this profile"
+                    reauthContextLabel={`Remove RADIUS profile ${label}`}
+                  />
+                </div>
+              );
+            },
           },
         ]
       : []),
@@ -2387,66 +2330,6 @@ function RadiusUserProfilesSection() {
   );
 }
 
-/** Delete with confirm — runs through a system plan (radius.profile.delete). */
-/** Delete with confirm — runs through a system plan (radius.profile.delete).
- *  Icon-only button; failures surface via `onError` (section-level banner) or the reauth dialog. */
-function RadiusProfileDeleteButton({ id, label, onError }: { id: string; label: string; onError?: (msg: string) => void }) {
-  const queryClient = useQueryClient();
-  const { mode } = useExecutionMode();
-  const [busy, setBusy] = useState(false);
-  const [reauth, setReauth] = useState(false);
-
-  async function doDelete() {
-    if (mode === 'readonly') return; // Read-Only — safety net.
-    setBusy(true);
-    const attempt = async () => {
-      const planId = await createAndExecuteSystemPlan('radius.profile.delete', { id }, mode);
-      if (mode !== 'plan') {
-        await waitForPlan(planId);
-        void queryClient.invalidateQueries({ queryKey: ['radiusUserProfiles'] });
-      }
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else onError?.((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        aria-label={`Remove profile ${label}`}
-        onClick={() => {
-          if (!window.confirm(`Remove the RADIUS profile for "${label}"? The client will get plain access again.`)) return;
-          void doDelete();
-        }}
-        disabled={busy || mode === 'readonly'}
-        title={mode === 'readonly' ? 'Read-only mode — switch to Plan or Execute to make changes' : mode === 'plan' ? 'Save removal as plan (not executed)' : 'Remove this profile'}
-        className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg disabled:opacity-50"
-      >
-        {busy ? <Loader2 size={16} className="animate-spin" /> : <Trash2 className="h-4 w-4" />}
-      </button>
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Remove RADIUS profile ${label}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await doDelete(); } catch { /* error surfaced via onError */ }
-            }}
-          />
-        </div>
-      )}
-    </>
-  );
-}
-
 /** Add / edit dialog — cert serial picker + VLAN / static IP / session limits.
  *  Submits through a system plan (radius.profile.create | .update). */
 export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initial: RadiusUserProfile | null; wifiCerts: WifiClientCert[]; onClose: () => void }) {
@@ -2519,7 +2402,7 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
           </button>
         }
       >
-        <SavedPlanNotice text={`Profile change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
+        <SavedPlanBanner icon={Check} text={`Profile change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
       </DialogShell>
     );
   }
@@ -2615,7 +2498,7 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
           All fields optional — empty means the NAS default applies. The VLAN is sent as Tunnel-Type=IEEE-802 +
           Tunnel-Medium-Type=IEEE-802 + Tunnel-Private-Group-ID; re-auth adds Termination-Action=RESTART.
         </p>
-        {isReadOnly && <ReadOnlyNotice />}
+        {isReadOnly && <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />}
         {error && !reauth && <ActionError message={error} />}
       </form>
     </DialogShell>
@@ -3159,7 +3042,7 @@ export function CaSection() {
         </button>
       </div>
 
-      {isReadOnly && <ReadOnlyNotice />}
+      {isReadOnly && <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />}
 
       {identityQuery.isLoading && (
         <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
