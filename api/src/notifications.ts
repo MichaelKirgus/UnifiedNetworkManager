@@ -29,6 +29,24 @@ export type NotificationSeverity = (typeof NOTIFICATION_SEVERITIES)[number];
 export const NOTIFICATION_SOURCES = ['system', 'device', 'plugin'] as const;
 export type NotificationSource = (typeof NOTIFICATION_SOURCES)[number];
 
+/** Closed catalog of security-alert families storable in notifications.kind.
+ * The first nine mirror FLOW_SECURITY_KINDS (workers/flowSecurity.ts:72) —
+ * duplicated, not imported, to keep this module dependency-free of the workers
+ * (house precedent: automations/types.ts FLOW_SECURITY_FINDING_KINDS). */
+export const NOTIFICATION_KINDS = [
+  'new-destination', 'port-scan', 'egress-baseline', 'beacon',
+  'ioc-hit', 'dns-ioc-hit', 'dga', 'dns-tunnel', 'log-rule',
+  'cve', 'seccheck', 'radius-auth-fail',
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+/** Coerces an emitted kind against the catalog — unknown degrades to null, never throws. */
+export function coerceKind(raw: unknown): NotificationKind | null {
+  return typeof raw === 'string' && (NOTIFICATION_KINDS as readonly string[]).includes(raw)
+    ? (raw as NotificationKind)
+    : null;
+}
+
 export const NOTIFICATION_STATUSES = ['open', 'acknowledged', 'resolved', 'closed'] as const;
 export type NotificationStatus = (typeof NOTIFICATION_STATUSES)[number];
 
@@ -46,6 +64,8 @@ export interface EmitNotificationInput {
   source: NotificationSource;
   title: string;
   message?: string;
+  /** Security-alert family (a NOTIFICATION_KINDS value) — unknown values store null. */
+  kind?: string | null;
   /** Stable identity of an ongoing condition — omit for one-shot events. */
   dedupeKey?: string | null;
   pluginId?: string | null;
@@ -58,6 +78,7 @@ export interface NotificationRow {
   dedupeKey: string | null;
   severity: NotificationSeverity;
   source: NotificationSource;
+  kind: string | null;
   pluginId: string | null;
   deviceId: string | null;
   title: string;
@@ -88,6 +109,7 @@ function serialize(row: typeof schema.notifications.$inferSelect): NotificationR
     dedupeKey: row.dedupeKey,
     severity: row.severity as NotificationSeverity,
     source: row.source as NotificationSource,
+    kind: row.kind,
     pluginId: row.pluginId,
     deviceId: row.deviceId,
     title: row.title,
@@ -150,6 +172,7 @@ export async function emitNotification(input: EmitNotificationInput): Promise<st
         dedupeKey: input.dedupeKey ?? null,
         severity,
         source,
+        kind: coerceKind(input.kind),
         pluginId: input.pluginId ?? null,
         deviceId: input.deviceId ?? null,
         title,

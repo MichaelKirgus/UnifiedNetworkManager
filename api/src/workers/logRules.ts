@@ -193,6 +193,7 @@ async function handleHit(
   try {
     await emitNotification({
       severity,
+      kind: 'log-rule',
       source: deviceId ? 'device' : 'system',
       deviceId: deviceId ?? undefined,
       title: `Log rule hit: ${cr.rule.name}`,

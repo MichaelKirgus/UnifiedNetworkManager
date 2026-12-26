@@ -81,10 +81,37 @@ describe('ruleMatches', () => {
     // Same filter, wrong vendor → no match.
     expect(ruleMatches(ok, ROW, { ...DEVICE, vendor: 'mikrotik' })).toBe(false);
   });
+
+  it('kinds are any-match against the row kind', () => {
+    const row = { ...ROW, kind: 'log-rule' };
+    expect(ruleMatches({ kinds: ['log-rule'] }, row, null)).toBe(true);
+    expect(ruleMatches({ kinds: ['ioc-hit', 'log-rule'] }, row, null)).toBe(true);
+    expect(ruleMatches({ kinds: ['ioc-hit'] }, row, null)).toBe(false);
+  });
+
+  it('a row without a kind never matches a non-empty kinds list', () => {
+    expect(ruleMatches({ kinds: ['log-rule'] }, ROW, null)).toBe(false);
+    expect(ruleMatches({ kinds: ['log-rule'] }, { ...ROW, kind: null }, null)).toBe(false);
+  });
+
+  it('kinds absent or empty is unconstrained', () => {
+    expect(ruleMatches({}, ROW, null)).toBe(true);
+    expect(ruleMatches({ kinds: [] }, { ...ROW, kind: 'dga' }, null)).toBe(true);
+    expect(ruleMatches({ kinds: ['', '  '] }, { ...ROW, kind: 'dga' }, null)).toBe(true);
+  });
+
+  it('kinds AND with other dimensions', () => {
+    // Brief deviation: the brief's verbatim row ({ ...ROW, kind: 'port-scan' }) has
+    // severity 'warning', which cannot satisfy its own severities:['critical'] → true
+    // assertion. Adding severity:'critical' keeps both assertion lines verbatim.
+    const row = { ...ROW, kind: 'port-scan', severity: 'critical' };
+    expect(ruleMatches({ kinds: ['port-scan'], severities: ['critical'] }, row, null)).toBe(true);
+    expect(ruleMatches({ kinds: ['port-scan'], severities: ['info'] }, row, null)).toBe(false);
+  });
 });
 
 describe('buildNotificationVars', () => {
-  const NROW = {
+  const ROW_BASE = {
     title: 'WAN link down',
     message: 'wan0 lost carrier since 12:03',
     severity: 'critical',
@@ -96,7 +123,7 @@ describe('buildNotificationVars', () => {
   };
 
   it('exposes all notification tokens (occurrences stringified)', () => {
-    const vars = buildNotificationVars(NROW, null, null, null);
+    const vars = buildNotificationVars(ROW_BASE, null, null, null);
     expect(vars['notification.title']).toBe('WAN link down');
     expect(vars['notification.message']).toBe('wan0 lost carrier since 12:03');
     expect(vars['notification.severity']).toBe('critical');
@@ -108,7 +135,7 @@ describe('buildNotificationVars', () => {
   });
 
   it('adds device tokens only when a device is present', () => {
-    const withDevice = buildNotificationVars(NROW, DEVICE, null, null);
+    const withDevice = buildNotificationVars(ROW_BASE, DEVICE, null, null);
     expect(withDevice['device.name']).toBe('OPNSENSE01');
     expect(withDevice['device.address']).toBe('192.168.1.1');
     expect(withDevice['device.vendor']).toBe('opnsense');
@@ -117,13 +144,13 @@ describe('buildNotificationVars', () => {
     expect(withDevice['device.site']).toBe('HQ');
     expect(withDevice['device.status']).toBe('down');
 
-    const without = buildNotificationVars(NROW, null, null, null);
+    const without = buildNotificationVars(ROW_BASE, null, null, null);
     expect(without['device.name']).toBeUndefined();
   });
 
   it('omits empty device sub-fields (no address/tags/site)', () => {
     const sparse = buildNotificationVars(
-      NROW,
+      ROW_BASE,
       { name: 'X', address: null, vendor: 'generic', tags: [], deviceTypes: ['host'], siteName: null, status: 'ok' },
       null,
       null,
@@ -135,16 +162,23 @@ describe('buildNotificationVars', () => {
   });
 
   it('adds plugin.name only when known', () => {
-    expect(buildNotificationVars(NROW, null, 'opnsense-plugin', null)['plugin.name']).toBe('opnsense-plugin');
-    expect(buildNotificationVars(NROW, null, null, null)['plugin.name']).toBeUndefined();
+    expect(buildNotificationVars(ROW_BASE, null, 'opnsense-plugin', null)['plugin.name']).toBe('opnsense-plugin');
+    expect(buildNotificationVars(ROW_BASE, null, null, null)['plugin.name']).toBeUndefined();
   });
 
   it('flattens scalar context values under context.* and skips objects/nulls', () => {
-    const vars = buildNotificationVars(NROW, null, null, { from: '10.0.0.1', to: '10.0.0.2', nested: { a: 1 }, nothing: null });
+    const vars = buildNotificationVars(ROW_BASE, null, null, { from: '10.0.0.1', to: '10.0.0.2', nested: { a: 1 }, nothing: null });
     expect(vars['context.from']).toBe('10.0.0.1');
     expect(vars['context.to']).toBe('10.0.0.2');
     expect(vars['context.nested']).toBeUndefined();
     expect(vars['context.nothing']).toBeUndefined();
+  });
+
+  it('exposes notification.kind (empty string when null)', () => {
+    const vars = buildNotificationVars({ ...ROW_BASE, kind: 'ioc-hit' }, null, null, null);
+    expect(vars['notification.kind']).toBe('ioc-hit');
+    const none = buildNotificationVars({ ...ROW_BASE, kind: null }, null, null, null);
+    expect(none['notification.kind']).toBe('');
   });
 });
 
