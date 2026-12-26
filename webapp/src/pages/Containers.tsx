@@ -16,6 +16,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { DialogShell } from '../components/DialogShell';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ApiError, CatalogEntry, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
@@ -1480,15 +1481,12 @@ export default function Containers() {
   // the touched devices are force-refreshed once so states update immediately
   // (container state is inventory data that otherwise re-collects every ~15
   // min). Execution status/progress lives in the top-bar plans icon.
-  /** Plan id → the apps + devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  /** Track a plan created by this page so its devices refresh on settle. */
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['containers'],
+    onNotice: setNotice,
+    // Keep re-polling while apps transition — the settle watch below takes over.
+    onSettled: (_plan, entry) => { watchSettle(entry.deviceIds, entry.names ?? []); },
+  });
 
   // --- Settle watch (transitional states after a plan) -----------------------
   /** Apps still in an in-flight state (DEPLOYING / STOPPING / RESTARTING) after
@@ -1677,32 +1675,6 @@ export default function Containers() {
     }, 3_000);
     return () => clearInterval(timer);
   }, [settleWatch, queryClient]);
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['containers'] });
-        watchSettle(entry.deviceIds, entry.names); // keep re-polling while apps transition
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
 
   // State sets used to filter which selected rows are eligible for an action.
   const STOPPED_STATES = useMemo(() => new Set(['STOPPED', 'STOPPING']), []);
