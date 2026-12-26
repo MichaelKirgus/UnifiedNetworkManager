@@ -6,8 +6,9 @@ import { Layout } from '../components/Layout';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, type Device } from '../api/client';
+import { api, type Device } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import {
   bannerDangerCls,
@@ -75,7 +76,7 @@ export default function Llm() {
   const isReadOnly = mode === 'readonly';
 
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [reauth, setReauth] = useState<{ contextLabel: string; onRetry: () => void | Promise<void> } | null>(null);
+  const { reauth, setReauth, runWithReauth } = useReauthAction();
 
   // --- Discovery: which devices run an LLM gateway plugin? ------------------
   const devicesQuery = useQuery({ queryKey: ['llm', 'devices'], queryFn: () => api.devices() });
@@ -152,18 +153,12 @@ export default function Llm() {
       trackPlan(planId, [opts.deviceId]);
       setNotice({ kind: 'ok', text: `${opts.label} submitted for execution.` });
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setReauth({ contextLabel: opts.label, onRetry: attempt });
-        return;
-      }
+    await runWithReauth(opts.label, attempt, (err) => {
       // 403 (e.g. missing llm:write) and any other failure surface the server
       // message verbatim so the operator sees why the action was rejected.
       const msg = err instanceof Error ? err.message : String(err);
       setNotice({ kind: 'error', text: `${opts.label} failed: ${msg}` });
-    }
+    });
   }
 
   // --- Render ----------------------------------------------------------------
@@ -208,9 +203,9 @@ export default function Llm() {
 
       {reauth && (
         <ReauthDialog
-          contextLabel={reauth.contextLabel}
+          contextLabel={reauth.label}
           onClose={() => setReauth(null)}
-          onSuccess={() => void reauth.onRetry()}
+          onSuccess={() => void reauth.retry()}
         />
       )}
     </Layout>
