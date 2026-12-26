@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { CheckCircle2, ChevronDown, ChevronUp, EyeOff, FolderTree, HardDrive, Loader2, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, FolderTree, HardDrive, Loader2, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Layout } from '../components/Layout';
 import { DialogShell } from '../components/DialogShell';
@@ -14,7 +14,9 @@ import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, isReauthError, ShareRow, ShareSessionRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
-import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
+import { btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
+import { SavedPlanBanner } from '../components/Notices';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { groupByDevice } from '../utils/grouping';
 import { orDash } from '../utils/format';
 
@@ -168,10 +170,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
           </button>
         }
       >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Share change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Share change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it." />
       </DialogShell>
     );
   }
@@ -202,10 +201,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
           )}
           {error && !reauth && (
             <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>

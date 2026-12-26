@@ -4,6 +4,7 @@ import { EyeOff, Loader2, Monitor, Pencil, Pause, Play, Plus, RotateCw, Square, 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConsoleDialog } from '../components/ConsoleDialog';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
@@ -586,10 +587,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar." />
           )}
           {loading && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading attachable device types…</p>
@@ -991,10 +989,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar." />
           )}
           {loading && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading current device values…</p>
@@ -1344,10 +1339,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar." />
           )}
           {loading && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading current VM settings…</p>

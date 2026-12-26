@@ -1,9 +1,10 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { AtSign, ChevronRight, EyeOff, Loader2, Mail as MailIcon, Pencil, Plus, Trash2 } from 'lucide-react';
+import { AtSign, ChevronRight, Loader2, Mail as MailIcon, Pencil, Plus, Trash2 } from 'lucide-react';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes } from '../components/formatMetric';
@@ -254,10 +255,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
     >
       <div className="space-y-4">
         {isReadOnly && (
-          <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-            <EyeOff size={14} className="mt-0.5 shrink-0" />
-            Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-          </div>
+          <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
         )}
         {error && !reauth && (
           <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -436,10 +434,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
     >
       <div className="space-y-4">
         {isReadOnly && (
-          <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-            <EyeOff size={14} className="mt-0.5 shrink-0" />
-            Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-          </div>
+          <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
         )}
         {error && !reauth && (
           <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -618,10 +613,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
     >
       <div className="space-y-4">
         {isReadOnly && (
-          <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-            <EyeOff size={14} className="mt-0.5 shrink-0" />
-            Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-          </div>
+          <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
         )}
         {error && !reauth && (
           <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>

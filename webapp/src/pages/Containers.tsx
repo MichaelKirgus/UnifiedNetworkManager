@@ -21,6 +21,7 @@ import { api, isReauthError, CatalogEntry, ContainerNetwork, ContainerRow, Conta
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
+import { SavedPlanBanner } from '../components/Notices';
 import { groupByDevice } from '../utils/grouping';
 
 /** One container's live stat snapshot from a probe (key 'containerStats'). */
@@ -238,11 +239,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
           </button>
         }
       >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans
-          center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans center to run it later (or schedule it." />
       </DialogShell>
     );
   }
@@ -374,10 +371,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       >
 
         {saved ? (
-          <div className={`text-success-fg ${bannerSuccessCls}`}>
-            <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-            Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-          </div>
+          <SavedPlanBanner text="Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it." />
         ) : (
           <>
             {isReadOnly && (
