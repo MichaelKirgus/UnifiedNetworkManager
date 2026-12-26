@@ -9,10 +9,11 @@ import { DataTable, DataTableColumn, ExpandChildContext } from '../components/Da
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { DialogShell } from '../components/DialogShell';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
+import { api, isReauthError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { useTimeFormat } from '../utils/time';
 import type { CreateVmTarget } from './CreateVmPage';
@@ -566,7 +567,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -1005,7 +1006,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -1354,7 +1355,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -1643,7 +1644,7 @@ export default function Vms() {
   // Plans created by this page are tracked ONLY for data freshness: when one
   // settles the touched devices are force-refreshed once (vm.query re-runs) so
   // states update immediately. Execution status lives in the top-bar plans icon.
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   /** Dismissible status banner (info / error only). */
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
@@ -1664,12 +1665,9 @@ export default function Vms() {
       }
       trackPlan(planId, [row.deviceId]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk VM action (selection bar) -------------------------------------------
@@ -1695,12 +1693,9 @@ export default function Vms() {
           setNotice({ kind: 'ok', text: `${label}: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
         }
       };
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-        else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(label, attempt, (err) =>
+        setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     };
   }
 
@@ -1753,12 +1748,9 @@ export default function Vms() {
       trackPlan(planId, [row.deviceId]);
     };
     (async () => {
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label: `Detach device — ${row.name}`, retry: attempt });
-        else setNotice({ kind: 'error', text: `Detach device failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(`Detach device — ${row.name}`, attempt, (err) =>
+        setNotice({ kind: 'error', text: `Detach device failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     })();
   }
 
@@ -1777,12 +1769,9 @@ export default function Vms() {
       trackPlan(planId, [row.deviceId]);
     };
     (async () => {
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label: `Detach NIC ${mac} — ${row.name}`, retry: attempt });
-        else setNotice({ kind: 'error', text: `Detach NIC failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(`Detach NIC ${mac} — ${row.name}`, attempt, (err) =>
+        setNotice({ kind: 'error', text: `Detach NIC failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     })();
   }
 
@@ -2226,16 +2215,7 @@ export default function Vms() {
         )}
 
         {/* 2FA revalidation (plan create/execute returned 401) */}
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              setReauth(null);
-              await reauth.retry();
-            }}
-          />
-        )}
+        {dialog}
       </div>
     </Layout>
   );

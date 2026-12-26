@@ -13,9 +13,10 @@ import { DataTable, DataTableColumn, ExpandChildContext } from '../components/Da
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { DialogShell } from '../components/DialogShell';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
+import { api, isReauthError, CatalogEntry, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
@@ -217,7 +218,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
       }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -335,7 +336,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       if (isPlanMode) { setSaved(true); return; }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -522,7 +523,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
       if (isPlanMode && saved > 0) { setSavedCount(saved); return; }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -1431,7 +1432,7 @@ export default function Containers() {
 
   // --- Bulk actions + YAML editor (plan-workflow backed) ---------------------
   /** In-session 2FA revalidation prompt (shown when a plan call returns 401). */
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
 
   // --- Filesystem browser (capability 'filesystem') ---------------------------
   // The Browse icon on volume leaves only renders when the owning plugin advertises
@@ -1715,12 +1716,9 @@ export default function Containers() {
         });
       }
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** One-click row action — runs a single-app plan and tracks it so the row
@@ -1735,12 +1733,9 @@ export default function Containers() {
       }
       trackPlan(planId, [row.deviceId], [row.name]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** One-click PER-CONTAINER action — runs a single-member plan (`*-one`
@@ -1760,12 +1755,9 @@ export default function Containers() {
       }
       trackPlan(planId, [node.deviceId!], []);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Container bulk action — filters eligible rows by state, groups per device. */
@@ -1809,12 +1801,9 @@ export default function Containers() {
       }
       trackPlan(planId, [row.deviceId], []);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Image bulk pull/update — groups selected images per device by their ref.
@@ -2476,17 +2465,7 @@ export default function Containers() {
       </div>
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
 
       {/* Custom-app compose YAML editor. */}
       {yamlApp && <YamlEditorDialog app={yamlApp} onClose={() => setYamlApp(null)} />}
