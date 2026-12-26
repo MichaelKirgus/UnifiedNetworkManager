@@ -1,6 +1,6 @@
 import { useQueries, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { CheckCircle2, EyeOff, Loader2, Monitor, Pencil, Pause, Play, Plus, RotateCw, Square, Terminal, Trash2, Unplug, X, Zap } from 'lucide-react';
+import { EyeOff, Loader2, Monitor, Pencil, Pause, Play, Plus, RotateCw, Square, Terminal, Trash2, Unplug, X, Zap } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConsoleDialog } from '../components/ConsoleDialog';
@@ -8,16 +8,16 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
-import { ReauthDialog } from '../components/ReauthDialog';
 import { useReauthAction } from '../hooks/useReauthAction';
+import { usePlanFormSubmit } from '../hooks/usePlanFormSubmit';
 import { DialogShell } from '../components/DialogShell';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, isReauthError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
+import { api, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { useTimeFormat } from '../utils/time';
 import type { CreateVmTarget } from './CreateVmPage';
-import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
+import { btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
 
 // ---------------------------------------------------------------------------
@@ -351,7 +351,6 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
   const row = target.row;
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [types, setTypes] = useState<VmDeviceTypeDescriptor[]>([]);
   const [dtype, setDtype] = useState('');
   const [values, setValues] = useState<Record<string, unknown>>({});
@@ -365,11 +364,6 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
   const [cdromIsoFiles, setCdromIsoFiles] = useState<{ path: string; name: string; sizeBytes: number | null }[]>([]);
   const [cdromIsoPath, setCdromIsoPath] = useState('');
   const [cdromManualPath, setCdromManualPath] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [reauth, setReauth] = useState(false);
-  // Plan mode: the attach plan was saved without executing.
-  const [saved, setSaved] = useState(false);
-
   // Load the descriptor catalog that drives this whole dialog.
   useEffect(() => {
     let cancelled = false;
@@ -509,88 +503,70 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
     return cdromManualPath.trim().startsWith('/mnt/');
   }, [selectedType, values, cdromIsoPath, cdromManualPath]);
 
-  async function submit() {
-    if (isReadOnly || !selectedType) return; // safety net — the button is disabled
-    const errors: Record<string, string> = validateSchema(selectedType.inputSchema, values);
-    // Conditional requirements SchemaForm can't express on its own.
-    if (choiceField && choiceData && !(values[choiceField] !== undefined && values[choiceField] !== '')) {
-      errors[choiceField] = 'Required';
-    }
-    if (selectedType.dtype === 'DISK' && String(values['mode'] ?? 'existing') === 'new-zvol') {
-      if (!values['dataset']) errors['dataset'] = 'Required';
-      if (typeof values['sizeBytes'] !== 'number') errors['sizeBytes'] = 'Required';
-    }
-    // CD-ROM — the source section's pickers are outside SchemaForm, so their
-    // requirements are checked here.
-    if (selectedType.dtype === 'CDROM' && !cdromCanSubmit) {
-      const s = String(values['source'] ?? 'repo');
-      if (s === 'repo') {
-        if (!values['repoFileId']) errors['repoFileId'] = 'Required';
+  const { saving, error, setError, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode: mode,
+    reauthLabel: `Add device to ${row.name}`,
+    savedTitle: `Add device — ${row.name}`,
+    savedBanner: 'Device attach saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: () => {
+      if (isReadOnly || !selectedType) return null; // safety net — the button is disabled
+      const errors: Record<string, string> = validateSchema(selectedType.inputSchema, values);
+      // Conditional requirements SchemaForm can't express on its own.
+      if (choiceField && choiceData && !(values[choiceField] !== undefined && values[choiceField] !== '')) {
+        errors[choiceField] = 'Required';
+      }
+      if (selectedType.dtype === 'DISK' && String(values['mode'] ?? 'existing') === 'new-zvol') {
         if (!values['dataset']) errors['dataset'] = 'Required';
-      } else if (s === 'dataset') {
-        if (!cdromIsoPath) errors['path'] = 'Select an ISO';
-      } else if (!cdromManualPath.trim().startsWith('/mnt/')) {
-        errors['path'] = 'Must start with /mnt/';
+        if (typeof values['sizeBytes'] !== 'number') errors['sizeBytes'] = 'Required';
       }
-    }
-    setFieldErrors(errors);
-    if (Object.keys(errors).length > 0) return;
-
-    // Only the ACTIVE fields ride along — stale mode-irrelevant values are dropped.
-    const input: Record<string, unknown> = { name: row.name };
-    for (const k of Object.keys(selectedType.inputSchema)) {
-      if (skippedKeys.has(k)) continue;
-      const v = values[k];
-      if (v !== undefined && v !== '') input[k] = v;
-    }
-    // CD-ROM — the source section owns its fields, so build them explicitly.
-    if (selectedType.dtype === 'CDROM') {
-      const s = String(values['source'] ?? 'repo');
-      if (s === 'repo') {
-        input['repoFileId'] = values['repoFileId'];
-        input['dataset'] = values['dataset'];
-      } else if (s === 'dataset') {
-        input['path'] = cdromIsoPath;
-      } else {
-        input['path'] = cdromManualPath.trim();
+      // CD-ROM — the source section's pickers are outside SchemaForm, so their
+      // requirements are checked here.
+      if (selectedType.dtype === 'CDROM' && !cdromCanSubmit) {
+        const s = String(values['source'] ?? 'repo');
+        if (s === 'repo') {
+          if (!values['repoFileId']) errors['repoFileId'] = 'Required';
+          if (!values['dataset']) errors['dataset'] = 'Required';
+        } else if (s === 'dataset') {
+          if (!cdromIsoPath) errors['path'] = 'Select an ISO';
+        } else if (!cdromManualPath.trim().startsWith('/mnt/')) {
+          errors['path'] = 'Must start with /mnt/';
+        }
       }
-    }
+      setFieldErrors(errors);
+      if (Object.keys(errors).length > 0) return null;
 
-    setSaving(true);
-    setError(null);
-    const actionId = `vms.${selectedType.dtype.toLowerCase()}-attach`;
-    const attempt = async () => {
-      await createAndExecutePlan(row.pluginId, actionId, [{ deviceId: row.deviceId, input }], mode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
+      // Only the ACTIVE fields ride along — stale mode-irrelevant values are dropped.
+      const input: Record<string, unknown> = { name: row.name };
+      for (const k of Object.keys(selectedType.inputSchema)) {
+        if (skippedKeys.has(k)) continue;
+        const v = values[k];
+        if (v !== undefined && v !== '') input[k] = v;
+      }
+      // CD-ROM — the source section owns its fields, so build them explicitly.
+      if (selectedType.dtype === 'CDROM') {
+        const s = String(values['source'] ?? 'repo');
+        if (s === 'repo') {
+          input['repoFileId'] = values['repoFileId'];
+          input['dataset'] = values['dataset'];
+        } else if (s === 'dataset') {
+          input['path'] = cdromIsoPath;
+        } else {
+          input['path'] = cdromManualPath.trim();
+        }
+      }
+
+      return {
+        pluginId: row.pluginId,
+        actionId: `vms.${selectedType.dtype.toLowerCase()}-attach`,
+        deviceId: row.deviceId,
+        input,
+      };
+    },
+  });
 
   // Plan mode: the plan was saved without executing — offer to close.
-  if (saved) {
-    return (
-      <DialogShell
-        title={`Add device — ${row.name}`}
-        onClose={onClose}
-        maxWidth="max-w-md"
-        footer={
-          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-        }
-      >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Device attach saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -792,18 +768,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
         </div>
       </DialogShell>
 
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Add device to ${row.name}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await submit(); } catch { /* dialog stays open */ }
-            }}
-          />
-        </div>
-      )}
+      {reauthDialog}
     </>
   );
 }
@@ -823,7 +788,6 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
   const row = target.row;
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [descriptor, setDescriptor] = useState<VmDeviceTypeDescriptor | null>(null);
   const [values, setValues] = useState<Record<string, unknown>>({});
   /** The values vms.device-get reported — the diff baseline for submit. */
@@ -836,11 +800,6 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
   const [cdromDatasets, setCdromDatasets] = useState<{ name: string; mountpoint: string }[]>([]);
   const [cdromIsoFiles, setCdromIsoFiles] = useState<{ path: string; name: string; sizeBytes: number | null }[]>([]);
   const [cdromIsoPath, setCdromIsoPath] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [reauth, setReauth] = useState(false);
-  // Plan mode: the edit plan was saved without executing.
-  const [saved, setSaved] = useState(false);
-
   // Load the descriptor for this dtype + the device's current values (prefill).
   useEffect(() => {
     let cancelled = false;
@@ -962,74 +921,57 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
 
   const needsStopped = descriptor?.requiresStopped === true && !stopped;
 
-  async function submit() {
-    if (isReadOnly || !descriptor) return; // safety net — the button is disabled
-    const errors: Record<string, string> = validateSchema(editSchema, values);
-    if (isCdrom && !cdromCanSubmit) {
-      const s = String(values['source'] ?? 'path');
-      if (s === 'repo') {
-        if (!values['repoFileId']) errors['repoFileId'] = 'Required';
-        if (!values['dataset']) errors['dataset'] = 'Required';
-      } else if (s === 'dataset') {
-        if (!cdromIsoPath) errors['path'] = 'Select an ISO';
-      } else if (!String(values['path'] ?? '').trim().startsWith('/mnt/')) {
-        errors['path'] = 'Must start with /mnt/';
+  const { saving, error, setError, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode: mode,
+    reauthLabel: `Edit device on ${row.name}`,
+    savedTitle: `Edit device — ${row.name}`,
+    savedBanner: 'Device edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: () => {
+      if (isReadOnly || !descriptor) return null; // safety net — the button is disabled
+      const errors: Record<string, string> = validateSchema(editSchema, values);
+      if (isCdrom && !cdromCanSubmit) {
+        const s = String(values['source'] ?? 'path');
+        if (s === 'repo') {
+          if (!values['repoFileId']) errors['repoFileId'] = 'Required';
+          if (!values['dataset']) errors['dataset'] = 'Required';
+        } else if (s === 'dataset') {
+          if (!cdromIsoPath) errors['path'] = 'Select an ISO';
+        } else if (!String(values['path'] ?? '').trim().startsWith('/mnt/')) {
+          errors['path'] = 'Must start with /mnt/';
+        }
       }
-    }
-    setFieldErrors(errors);
-    if (Object.keys(errors).length > 0) return;
+      setFieldErrors(errors);
+      if (Object.keys(errors).length > 0) return null;
 
-    // Build the fields payload — only what actually changed.
-    const fields: Record<string, unknown> = {};
-    for (const k of changedKeys) {
-      if (skippedKeys.has(k)) continue; // picker/section-owned — handled below
-      fields[k] = values[k];
-    }
-    if (isCdrom) {
-      const s = String(values['source'] ?? 'path');
-      if (s === 'repo') { fields['repoFileId'] = values['repoFileId']; fields['dataset'] = values['dataset']; }
-      else if (s === 'dataset') { fields['path'] = cdromIsoPath; }
-      else { fields['path'] = String(values['path'] ?? '').trim(); }
-    } else if (descriptor.choicesActionId === 'vms.nic-choices') {
-      // The NIC picker owns nicAttach — include it only when it actually changed.
-      const v = values['nicAttach'];
-      if (typeof v === 'string' && v !== '' && String(v) !== String(originals['nicAttach'] ?? '')) fields['nicAttach'] = v;
-    }
+      // Build the fields payload — only what actually changed.
+      const fields: Record<string, unknown> = {};
+      for (const k of changedKeys) {
+        if (skippedKeys.has(k)) continue; // picker/section-owned — handled below
+        fields[k] = values[k];
+      }
+      if (isCdrom) {
+        const s = String(values['source'] ?? 'path');
+        if (s === 'repo') { fields['repoFileId'] = values['repoFileId']; fields['dataset'] = values['dataset']; }
+        else if (s === 'dataset') { fields['path'] = cdromIsoPath; }
+        else { fields['path'] = String(values['path'] ?? '').trim(); }
+      } else if (descriptor.choicesActionId === 'vms.nic-choices') {
+        // The NIC picker owns nicAttach — include it only when it actually changed.
+        const v = values['nicAttach'];
+        if (typeof v === 'string' && v !== '' && String(v) !== String(originals['nicAttach'] ?? '')) fields['nicAttach'] = v;
+      }
 
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(row.pluginId, 'vms.device-update', [{ deviceId: row.deviceId, input: { name: row.name, deviceId: target.devId, fields } }], mode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
+      return {
+        pluginId: row.pluginId,
+        actionId: 'vms.device-update',
+        deviceId: row.deviceId,
+        input: { name: row.name, deviceId: target.devId, fields },
+      };
+    },
+  });
 
   // Plan mode: the plan was saved without executing — offer to close.
-  if (saved) {
-    return (
-      <DialogShell
-        title={`Edit device — ${row.name}`}
-        onClose={onClose}
-        maxWidth="max-w-md"
-        footer={
-          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-        }
-      >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Device edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -1191,18 +1133,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
         </div>
       </DialogShell>
 
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Edit device on ${row.name}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await submit(); } catch { /* dialog stays open */ }
-            }}
-          />
-        </div>
-      )}
+      {reauthDialog}
     </>
   );
 }
@@ -1240,16 +1171,11 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
   const isReadOnly = mode === 'readonly';
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [fields, setFields] = useState<VmEditField[]>([]);
   const [values, setValues] = useState<Record<string, unknown>>({});
   /** The values vms.vm-get reported — the diff baseline for submit. */
   const [originals, setOriginals] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
-  const [reauth, setReauth] = useState(false);
-  // Plan mode: the edit plan was saved without executing.
-  const [saved, setSaved] = useState(false);
 
   // Load the field catalog + the VM's current values (prefill).
   useEffect(() => {
@@ -1306,79 +1232,62 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
   // Appliance rule — strict vCPU pinning needs a cpuset covering every vCPU.
   const pinVcpusBroken = values['pinVcpus'] === true && String(values['cpuset'] ?? '') === '';
 
-  async function submit() {
-    if (isReadOnly || needsStopped) return; // safety net — the button is disabled
-    const errors: Record<string, string> = {};
-    for (const f of fields) {
-      const v = values[f.key];
-      if (f.clearable) {
-        // '' clears the setting — a real value, nothing to validate. Non-empty
-        // values still get their type validation.
-        if (v === '') continue;
+  const { saving, error, setError, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode: mode,
+    reauthLabel: `Edit VM ${row.name}`,
+    savedTitle: `Edit VM — ${row.name}`,
+    savedBanner: 'VM edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: () => {
+      if (isReadOnly || needsStopped) return null; // safety net — the button is disabled
+      const errors: Record<string, string> = {};
+      for (const f of fields) {
+        const v = values[f.key];
+        if (f.clearable) {
+          // '' clears the setting — a real value, nothing to validate. Non-empty
+          // values still get their type validation.
+          if (v === '') continue;
+          if (f.type === 'number') {
+            const n = typeof v === 'string' ? Number(v) : v;
+            if (typeof n !== 'number' || !Number.isFinite(n)) errors[f.key] = 'Must be a number';
+            else if (f.min !== undefined && n < f.min) errors[f.key] = `Must be >= ${f.min}`;
+          } else if (typeof v === 'string' && f.pattern) {
+            try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Invalid format — e.g. "0", "1" or "0-3"`; } catch { /* ignore */ }
+          }
+          continue;
+        }
+        if (v === undefined || v === null || v === '') {
+          if (f.required) errors[f.key] = 'Required';
+          continue;
+        }
         if (f.type === 'number') {
+          // Clearable numbers: '' is a real value (clears the setting), not "empty".
+          if (f.clearable && v === '') continue;
           const n = typeof v === 'string' ? Number(v) : v;
           if (typeof n !== 'number' || !Number.isFinite(n)) errors[f.key] = 'Must be a number';
           else if (f.min !== undefined && n < f.min) errors[f.key] = `Must be >= ${f.min}`;
+          else if (f.max !== undefined && n > f.max) errors[f.key] = `Must be <= ${f.max}`;
         } else if (typeof v === 'string' && f.pattern) {
-          try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Invalid format — e.g. "0", "1" or "0-3"`; } catch { /* ignore */ }
+          try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Does not match pattern ${f.pattern}`; } catch { /* ignore */ }
         }
-        continue;
       }
-      if (v === undefined || v === null || v === '') {
-        if (f.required) errors[f.key] = 'Required';
-        continue;
-      }
-      if (f.type === 'number') {
-        // Clearable numbers: '' is a real value (clears the setting), not "empty".
-        if (f.clearable && v === '') continue;
-        const n = typeof v === 'string' ? Number(v) : v;
-        if (typeof n !== 'number' || !Number.isFinite(n)) errors[f.key] = 'Must be a number';
-        else if (f.min !== undefined && n < f.min) errors[f.key] = `Must be >= ${f.min}`;
-        else if (f.max !== undefined && n > f.max) errors[f.key] = `Must be <= ${f.max}`;
-      } else if (typeof v === 'string' && f.pattern) {
-        try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Does not match pattern ${f.pattern}`; } catch { /* ignore */ }
-      }
-    }
-    setFieldErrors(errors);
-    if (Object.keys(errors).length > 0) return;
+      setFieldErrors(errors);
+      if (Object.keys(errors).length > 0) return null;
 
-    const fieldsPayload: Record<string, unknown> = {};
-    for (const k of changedKeys) fieldsPayload[k] = values[k];
+      const fieldsPayload: Record<string, unknown> = {};
+      for (const k of changedKeys) fieldsPayload[k] = values[k];
 
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(row.pluginId, 'vms.vm-update', [{ deviceId: row.deviceId, input: { name: row.name, fields: fieldsPayload } }], mode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
+      return {
+        pluginId: row.pluginId,
+        actionId: 'vms.vm-update',
+        deviceId: row.deviceId,
+        input: { name: row.name, fields: fieldsPayload },
+      };
+    },
+  });
 
   // Plan mode: the plan was saved without executing — offer to close.
-  if (saved) {
-    return (
-      <DialogShell
-        title={`Edit VM — ${row.name}`}
-        onClose={onClose}
-        maxWidth="max-w-md"
-        footer={
-          <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-        }
-      >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          VM edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  if (saved) return savedDialog;
 
   /** Renders ONE catalog field (same styling as SchemaForm) — clearable strings keep '' as a real value. */
   function renderField(f: VmEditField) {
@@ -1482,18 +1391,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
 
       </DialogShell>
 
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Edit VM ${row.name}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await submit(); } catch { /* dialog stays open */ }
-            }}
-          />
-        </div>
-      )}
+      {reauthDialog}
     </>
   );
 }
