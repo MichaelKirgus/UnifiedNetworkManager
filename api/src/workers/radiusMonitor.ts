@@ -665,6 +665,7 @@ async function scanRejectBursts(): Promise<void> {
           title: n.title,
           message: n.message,
           dedupeKey,
+          kind: 'radius-auth-fail',
           context: {
             clientKey,
             rejects: Number(row.rejects),

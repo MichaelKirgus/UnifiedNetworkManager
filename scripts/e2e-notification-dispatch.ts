@@ -278,6 +278,7 @@ async function phaseD2(sender: PluginRow, channelId: string): Promise<void> {
     cooldownSec: 0,
   });
   check('kinds rule created (201)', rule.status === 201, `status=${rule.status}`);
+  if (!rule.data?.id) return; // degenerate response — never run the delivery query with an empty ruleId
   const ruleId = rule.data?.id ?? '';
 
   // Same trigger shape case C uses: a kindless plugin-source notification.
@@ -287,13 +288,13 @@ async function phaseD2(sender: PluginRow, channelId: string): Promise<void> {
     notifications: [{ severity: 'warning', title: 'e2e-notify-dispatch-kinds-neg', message: 'kindless push probe' }],
   }, { 'x-plugin-api-key': pluginKey });
 
-  // Short retry window (~3s total) — dispatch is fire-and-forget.
+  // Full retry window (3x1s) — always poll it, even after a silent probe, so a
+  // slow-dispatch regression can't false-pass a one-second observation.
   let sentRows = -1;
   for (let i = 0; i < 3; i++) {
     await sleep(1_000);
     const d = await api<DeliveryRow[]>('GET', `/notification-deliveries?ruleId=${ruleId}&limit=10`);
     sentRows = (d.data ?? []).filter((x) => x.status === 'sent').length;
-    if (sentRows === 0) break; // silent from the first probe — nothing more to wait for
   }
   check('kinds rule received no delivery for a kindless push', sentRows === 0, `sentRows=${sentRows}`);
   const gotKindsNeg = sinkHits.slice(before).some((h) => h.title.includes('[E2E-KINDS-NEG]'));
