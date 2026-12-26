@@ -129,12 +129,27 @@ export function savedPlanIdOf(err: unknown): string | undefined {
  * background (no navigation); in Plan mode it is saved WITHOUT executing and
  * only its id is returned — callers surface a "saved" notice instead of
  * tracking execution progress. Throws on failure — callers catch ApiError 401
- * to offer two-factor revalidation and then retry from scratch. */
+ * to offer two-factor revalidation and then retry from scratch.
+ *
+ * Extra bulk steps, appended after `steps[1..]` in ONE addPlanStepsBulk
+ * round-trip (skipped entirely when there are none, as before):
+ *  - `extraSteps`: further steps that each carry their OWN actionId (e.g. the
+ *    DHCP reservation flows, where a mutation step is followed by a
+ *    reconfigure step on the same plan).
+ *  - `staged`: `{ applyActionId }` — for staged vendors, ONE extra step per
+ *    step of `steps` (INCLUDING the first, which rides on createPlan itself)
+ *    is appended with this actionId and empty input, so the mutation only
+ *    becomes live after the operator confirms the apply (e.g. Firewall's
+ *    `firewall.apply`). The actionId is a parameter, not baked in, so this
+ *    module stays free of plugin-specific intent ids.
+ * The 4-argument call shape is unchanged; both new parameters are optional. */
 export async function createAndExecutePlan(
   pluginId: string,
   actionId: string,
   steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
   mode: ExecutionMode,
+  extraSteps?: Array<{ deviceId: string; actionId: string; input: Record<string, unknown> }>,
+  staged?: { applyActionId: string },
 ): Promise<string> {
   const first = steps[0];
   const create = async () => {
@@ -144,8 +159,22 @@ export async function createAndExecutePlan(
       inputs: first.input,
       devices: [{ deviceId: first.deviceId }],
     });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
+    const bulk: Array<{ deviceId: string; actionId: string; input: Record<string, unknown> }> = [];
+    for (const s of steps.slice(1)) {
+      bulk.push({ deviceId: s.deviceId, actionId, input: s.input });
+    }
+    if (extraSteps) {
+      for (const s of extraSteps) {
+        bulk.push({ deviceId: s.deviceId, actionId: s.actionId, input: s.input });
+      }
+    }
+    if (staged) {
+      for (const s of steps) {
+        bulk.push({ deviceId: s.deviceId, actionId: staged.applyActionId, input: {} });
+      }
+    }
+    if (bulk.length > 0) {
+      await api.addPlanStepsBulk(plan.id, bulk);
     }
     return plan;
   };
