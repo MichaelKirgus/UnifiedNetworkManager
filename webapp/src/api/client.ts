@@ -2141,6 +2141,16 @@ export interface SyslogSourcesResponse {
 
 export type NotificationSeverity = 'info' | 'warning' | 'critical';
 export type NotificationSource = 'system' | 'device' | 'plugin';
+export type NotificationKind =
+  | 'new-destination' | 'port-scan' | 'egress-baseline' | 'beacon'
+  | 'ioc-hit' | 'dns-ioc-hit' | 'dga' | 'dns-tunnel' | 'log-rule'
+  | 'cve' | 'seccheck' | 'radius-auth-fail';
+/** Mirror of the API's NOTIFICATION_KINDS — order matters for the editor grid. */
+export const NOTIFICATION_KINDS: NotificationKind[] = [
+  'new-destination', 'port-scan', 'egress-baseline', 'beacon',
+  'ioc-hit', 'dns-ioc-hit', 'dga', 'dns-tunnel', 'log-rule',
+  'cve', 'seccheck', 'radius-auth-fail',
+];
 export type NotificationStatus = 'open' | 'acknowledged' | 'resolved' | 'closed';
 
 /** One notification-center row (see GET /notifications). */
@@ -2150,6 +2160,8 @@ export interface Notification {
   dedupeKey?: string | null;
   severity: NotificationSeverity;
   source: NotificationSource;
+  /** Security-alert family (a NOTIFICATION_KINDS value); null for non-security notifications. */
+  kind?: string | null;
   pluginId?: string | null;
   pluginName?: string | null;
   deviceId?: string | null;
@@ -2239,6 +2251,7 @@ export interface NotificationChannelInput {
 export interface NotificationRuleFilter {
   severities?: NotificationSeverity[];
   sources?: NotificationSource[];
+  kinds?: NotificationKind[];
   deviceTags?: string[];
   vendors?: string[];
   deviceTypes?: string[];

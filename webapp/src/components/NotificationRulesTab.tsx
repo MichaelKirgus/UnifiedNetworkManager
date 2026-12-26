@@ -5,7 +5,7 @@ import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { DataTable, DataTableColumn } from './DataTable';
 import { DialogShell } from './DialogShell';
 import { ChipInput } from './ChipInput';
-import { api, NotificationRule, NotificationRuleAudience, NotificationRuleFilter, NotificationSeverity, NotificationSource } from '../api/client';
+import { api, NOTIFICATION_KINDS, NotificationKind, NotificationRule, NotificationRuleAudience, NotificationRuleFilter, NotificationSeverity, NotificationSource } from '../api/client';
 import { can } from '../auth/permissions';
 import { btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from './styles';
 
@@ -81,6 +81,7 @@ export function NotificationRulesTab() {
     const parts: string[] = [];
     if (f.severities?.length) parts.push(`severity: ${f.severities.join('/')}`);
     if (f.sources?.length) parts.push(`source: ${f.sources.join('/')}`);
+    if (f.kinds?.length) parts.push(`kind: ${f.kinds.join('/')}`);
     if (f.deviceTags?.length) parts.push(`${f.deviceTags.length} tag(s)`);
     if (f.vendors?.length) parts.push(f.vendors.join(', '));
     if (f.deviceTypes?.length) parts.push(`type: ${f.deviceTypes.join('/')}`);
@@ -227,6 +228,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
   const [cooldownSec, setCooldownSec] = useState<string>(String(initial?.cooldownSec ?? 300));
   const [severities, setSeverities] = useState<NotificationSeverity[]>(initial?.filter.severities ?? []);
   const [sources, setSources] = useState<NotificationSource[]>(initial?.filter.sources ?? []);
+  const [kinds, setKinds] = useState<NotificationKind[]>(initial?.filter.kinds ?? []);
   const [deviceTags, setDeviceTags] = useState<string[]>(initial?.filter.deviceTags ?? []);
   const [vendors, setVendors] = useState<string[]>(initial?.filter.vendors ?? []);
   const [deviceTypes, setDeviceTypes] = useState<string[]>(initial?.filter.deviceTypes ?? []);
@@ -307,6 +309,7 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
       const filter: NotificationRuleFilter = {};
       if (severities.length > 0) filter.severities = severities;
       if (sources.length > 0) filter.sources = sources;
+      if (kinds.length > 0) filter.kinds = kinds;
       if (deviceTags.length > 0) filter.deviceTags = deviceTags;
       if (vendors.length > 0) filter.vendors = vendors;
       if (deviceTypes.length > 0) filter.deviceTypes = deviceTypes;
@@ -394,6 +397,17 @@ function RuleDialog({ initial, onClose }: { initial?: NotificationRule; onClose:
                 {s} source
               </label>
             ))}
+          </div>
+          <div className="mt-3">
+            <p className="mb-1.5 block text-xs font-medium text-secondary">Kinds (security alert families)</p>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+              {NOTIFICATION_KINDS.map((k) => (
+                <label key={k} className="flex cursor-pointer items-center gap-2 text-sm capitalize text-secondary">
+                  <input type="checkbox" checked={kinds.includes(k)} onChange={() => setKinds((prev) => toggle(prev, k))} className="h-4 w-4 rounded border-border" />
+                  {k}
+                </label>
+              ))}
+            </div>
           </div>
           <div className="mt-3 space-y-2.5">
             <div>
