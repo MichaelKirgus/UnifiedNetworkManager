@@ -6,6 +6,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { api, TunnelRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
+import { orDash } from '../utils/format';
 
 /** Small colored pill for the tunnel technology. */
 const TYPE_STYLES: Record<TunnelRow['type'], string> = {
@@ -22,11 +23,6 @@ function TypeBadge({ type }: { type: TunnelRow['type'] }) {
       {type}
     </span>
   );
-}
-
-/** "—" for empty/unknown values (the API stores '' for unknown addresses). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 export default function Tunnels() {

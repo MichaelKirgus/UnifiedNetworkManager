@@ -13,6 +13,7 @@ import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } fro
 import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Action-id mapping (GENERIC contract — a button only renders when the row's
@@ -58,11 +59,6 @@ async function createAndExecutePlan(
 // ---------------------------------------------------------------------------
 // Small display helpers
 // ---------------------------------------------------------------------------
-
-/** "—" for empty/unknown values (the API stores '' / null for unknown fields). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
 
 /** Quota cell: used/total with a percent, or just the total. Null = unlimited. */
 function quotaCell(usedBytes?: number | null, totalBytes?: number | null): ReactNode {

@@ -11,6 +11,7 @@ import { DeviceChip } from '../components/DeviceChip';
 import { PageTabs } from '../components/PageTabs';
 import { bannerDangerCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
 import { api, ApiError, SecurityCheckRow, CvePackageRow, CveVulnerabilityRow, ThreatIntelSource, ThreatIntelSourceInput, ThreatIntelSourceTemplate, LogRule, LogRuleFeed, FeedSyncResult, LogRuleImportResult, DnsQueryEvent } from '../api/client';
+import { orDash } from '../utils/format';
 
 /** Check-kind pill — the vocabulary is shared across all plugins (SDK contract). */
 const KIND_STYLES: Record<string, string> = {
@@ -72,11 +73,6 @@ function StatusBadge({ status }: { status: string }) {
       <Info className="h-3 w-3" /> info
     </span>
   );
-}
-
-/** "—" for empty/unknown values. */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** Relative age of the last observation ("2m ago") — findings refresh on each inventory poll. */

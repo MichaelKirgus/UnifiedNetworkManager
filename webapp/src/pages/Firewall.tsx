@@ -15,6 +15,7 @@ import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { btnPrimaryCls, btnSecondaryCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 /** Canonical intent ids (plugin-sdk) for firewall rule writes. */
 const INTENT_ADD = 'firewall.rule.add';
@@ -94,11 +95,6 @@ function VerdictBadge({ verdict }: { verdict: GatewayVerdict | null | undefined 
       {verdict.state}
     </span>
   );
-}
-
-/** "—\" for empty/unknown values (the API stores '' for any/unknown). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** IP-family pill — v4 blue, v6 violet, both slate. */

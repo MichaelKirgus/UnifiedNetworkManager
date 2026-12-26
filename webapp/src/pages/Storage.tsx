@@ -14,6 +14,7 @@ import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } fro
 import { api, ApiError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Badges + usage cells (unchanged visual language)
@@ -160,11 +161,6 @@ function UsageCell({ row }: { row: StorageFilesystemRow }) {
       </div>
     </div>
   );
-}
-
-/** "—" for empty/unknown values. */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 // ---------------------------------------------------------------------------

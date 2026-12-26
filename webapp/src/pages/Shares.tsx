@@ -13,6 +13,7 @@ import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } fro
 import { api, ApiError, ShareRow, ShareSessionRow } from '../api/client';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Badges + helpers (same visual language as the Storage page)
@@ -39,11 +40,6 @@ function TypeBadge({ type }: { type: string }) {
       {TYPE_LABELS[type] ?? type}
     </span>
   );
-}
-
-/** "—" for empty/unknown values (the API stores '' / null for unknown fields). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@ import { api, ApiError, UpdateRow, FixesSummary } from '../api/client';
 import { can } from '../auth/permissions';
 import { updateRowsForRepoFiles } from '../utils/updateRows';
 import { btnIconCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Kind badge + helpers (same visual language as the other inventory pages)
@@ -41,10 +42,6 @@ function ActionIconButton({ label, onClick, icon }: { label: string; onClick: ()
       {icon}
     </button>
   );
-}
-
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 // ---------------------------------------------------------------------------

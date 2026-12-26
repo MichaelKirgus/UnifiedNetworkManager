@@ -7,6 +7,7 @@ import { api, CertificateRow, CertificateHistoryRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { btnPrimaryCls, chipDangerCls, chipNeutralCls, chipSuccessCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 /** Short fingerprint for inline display ("SHA256:abc…xyz"). */
 function shortFp(fp?: string | null): string {
@@ -138,11 +139,6 @@ function TypeBadge({ type }: { type: CertificateRow['type'] }) {
       {type}
     </span>
   );
-}
-
-/** "—" for empty/unknown values. */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /**
