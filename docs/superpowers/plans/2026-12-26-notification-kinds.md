@@ -81,7 +81,9 @@ it('kinds absent or empty is unconstrained', () => {
 });
 
 it('kinds AND with other dimensions', () => {
-  const row = { ...ROW, kind: 'port-scan' };
+  // ROW.severity is 'warning' (test-file fixture); the positive assertion
+  // needs a row that also satisfies the severities gate.
+  const row = { ...ROW, kind: 'port-scan', severity: 'critical' };
   expect(ruleMatches({ kinds: ['port-scan'], severities: ['critical'] }, row, null)).toBe(true);
   expect(ruleMatches({ kinds: ['port-scan'], severities: ['info'] }, row, null)).toBe(false);
 });
