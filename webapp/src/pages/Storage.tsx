@@ -13,6 +13,7 @@ import { ReauthDialog } from '../components/ReauthDialog';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
+import { groupByDevice } from '../utils/grouping';
 
 // ---------------------------------------------------------------------------
 // Badges + usage cells (unchanged visual language)
@@ -194,18 +195,6 @@ async function createAndExecutePlan(
     return plan;
   };
   return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
 }
 
 // ---------------------------------------------------------------------------

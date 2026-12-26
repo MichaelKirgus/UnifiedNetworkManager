@@ -12,6 +12,7 @@ import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
 import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
+import { groupByDevice } from '../utils/grouping';
 
 // ---------------------------------------------------------------------------
 // Action-id mapping (GENERIC contract — a button only renders when the row's
@@ -52,18 +53,6 @@ async function createAndExecutePlan(
     return plan;
   };
   return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => unknown): Map<string, { pluginId: string; deviceId: string; values: unknown[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: unknown[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
 }
 
 // ---------------------------------------------------------------------------

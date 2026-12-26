@@ -16,6 +16,7 @@ import { api, ApiError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevi
 import { useTimeFormat } from '../utils/time';
 import type { CreateVmTarget } from './CreateVmPage';
 import { bannerSuccessCls, btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
+import { groupByDevice } from '../utils/grouping';
 
 // ---------------------------------------------------------------------------
 // State badge (case-tolerant — live probe states are lowercase libvirt strings)
@@ -275,18 +276,6 @@ async function createAndExecutePlan(
     return plan;
   };
   return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
 }
 
 // ---------------------------------------------------------------------------
