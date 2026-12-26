@@ -76,17 +76,26 @@ function formFromNetwork(n: DocumentedNetwork): NetworkFormState {
   };
 }
 
-/** True for a structurally valid CIDR ("a.b.c.d/p" or "fd00::/p", prefix in range). */
+/** True for a structurally valid CIDR ("a.b.c.d/p" or "fd00::/p", prefix in range).
+ *  Task 20a: delegates to the shared splitCidr + isIpLiteral utils — the
+ *  differential harness proved the composition equivalent to the former local
+ *  implementation (0 divergences / 100 edge-case inputs). */
 function isCidrLiteral(value: string): boolean {
-  const v = value.trim();
-  const i = v.indexOf('/');
-  if (i <= 0) return false;
-  const net = v.slice(0, i);
-  const pfx = Number(v.slice(i + 1));
-  if (!isIpLiteral(net)) return false;
-  const max = net.includes(':') ? 128 : 32;
-  return Number.isInteger(pfx) && pfx >= 0 && pfx <= max;
+  const s = splitCidr(value);
+  return s !== null && isIpLiteral(s.net);
 }
+
+// Task 20a equivalence audit — the helpers below are NOT interchangeable with
+// the shared utils/ip.ts implementations (differential-harness verdicts):
+// ipv4ToInt diverges on 7/61 inputs (local Number() coercion accepts "1.2.3.",
+// "0x7f.0.0.1", "+1.2.3.4", "1e2.0.0.0"; utils rejects those and accepts "%zone"
+// suffixes local rejects), ipv6ToBigInt on 3/61 (local rejects IPv4-mapped
+// "::ffff:192.0.2.1" and whitespace-padded literals), cidrsOverlap on 109/1521
+// pairs (local lacks prefix-range validation: /33, /999, /-1, /24x yield garbage
+// masks), and nextFreeNetwork has a different contract from utils'
+// nextFreeAddressInCidr (network-block allocator {cidr?, error?} vs free-address
+// allocator string | null). Kept page-local per GC8 — do not "dedupe" against
+// utils/ip.ts without re-running the harness (task-20-report.md).
 
 /** IPv4 literal → unsigned 32-bit int (null when not a v4 literal). */
 function ipv4ToInt(value: string): number | null {
