@@ -349,6 +349,7 @@ async function pollOneSlave(target: { id: string; name: string; baseUrl: string;
         title: n.title,
         message: n.message,
         dedupeKey: `radius:slave-auth-fail:${target.id}:${username}`,
+        kind: 'radius-auth-fail',
         context: { targetId: target.id, username, calledStationId: e.calledStationId ?? null, callingStationId: e.callingStationId ?? null },
       });
     }
@@ -541,6 +542,7 @@ async function scanAuthLog(): Promise<void> {
         title: n.title,
         message: n.message,
         dedupeKey: `radius:auth-fail:${row.username}`,
+        kind: 'radius-auth-fail',
         context: { username: row.username, calledStationId: row.CalledStationId ?? null, callingStationId: row.CallingStationId ?? null },
       });
     }

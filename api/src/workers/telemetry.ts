@@ -2950,6 +2950,7 @@ async function ingestInventory(
             title: `Security check ${v.status} on ${secDeviceName ?? deviceId}: ${v.name}`,
             message: (v.detail && v.detail.trim() !== '' ? v.detail : `${v.kind} check reported ${v.status}.`).slice(0, 2_000),
             dedupeKey: `seccheck:${deviceId}:${v.kind}:${v.name}`,
+            kind: 'seccheck',
             context: { kind: v.kind, name: v.name, status: v.status, count: v.count },
           });
         }

@@ -16,6 +16,8 @@
  *      row exists for the rule, and the negative rule produced nothing.
  *   D. Cooldown — a 3600s-cooldown rule fires exactly once across two
  *      back-to-back triggers (second is suppressed by the delivery window).
+ *   D2. kinds filter — a rule with filter.kinds:['log-rule'] must NOT receive
+ *      a kindless plugin push (negative case for fine-grained routing).
  *   E. Cleanup (set KEEP=1 to leave the test data in place).
  *
  * All test rows carry distinctive values (e2e-notify-* names) so cleanup
@@ -264,6 +266,40 @@ async function phaseD(sender: PluginRow, channelId: string): Promise<void> {
   check('second trigger suppressed by cooldown (exactly one delivery)', sentCount === 1, `sentRows=${sentCount}`);
 }
 
+// ── D2. kinds filter — a kindless push must not match a kinds-restricted rule ──
+async function phaseD2(sender: PluginRow, channelId: string): Promise<void> {
+  console.log('\n[D2] kinds filter — kindless plugin push stays out of a kinds rule');
+  const rule = await api<RuleRow>('POST', '/notification-rules', {
+    name: 'e2e-notify-kinds-negative',
+    filter: { kinds: ['log-rule'] },
+    channelIds: [channelId],
+    titleTemplate: '[E2E-KINDS-NEG] {{notification.title}}',
+    bodyTemplate: 'should never arrive',
+    cooldownSec: 0,
+  });
+  check('kinds rule created (201)', rule.status === 201, `status=${rule.status}`);
+  const ruleId = rule.data?.id ?? '';
+
+  // Same trigger shape case C uses: a kindless plugin-source notification.
+  const before = sinkHits.length;
+  await api('POST', '/plugin/notifications', {
+    pluginId: sender.id,
+    notifications: [{ severity: 'warning', title: 'e2e-notify-dispatch-kinds-neg', message: 'kindless push probe' }],
+  }, { 'x-plugin-api-key': pluginKey });
+
+  // Short retry window (~3s total) — dispatch is fire-and-forget.
+  let sentRows = -1;
+  for (let i = 0; i < 3; i++) {
+    await sleep(1_000);
+    const d = await api<DeliveryRow[]>('GET', `/notification-deliveries?ruleId=${ruleId}&limit=10`);
+    sentRows = (d.data ?? []).filter((x) => x.status === 'sent').length;
+    if (sentRows === 0) break; // silent from the first probe — nothing more to wait for
+  }
+  check('kinds rule received no delivery for a kindless push', sentRows === 0, `sentRows=${sentRows}`);
+  const gotKindsNeg = sinkHits.slice(before).some((h) => h.title.includes('[E2E-KINDS-NEG]'));
+  check('sink received nothing from the kinds rule', !gotKindsNeg, `hits=${JSON.stringify(sinkHits.slice(before)).slice(0, 160)}`);
+}
+
 // ── F. Audience fan-out to personal channels ────────────────────────────────
 async function phaseF(sender: PluginRow): Promise<void> {
   console.log('\n[F] Audience — per-user fan-out to personal channels');
@@ -373,6 +409,7 @@ async function main(): Promise<void> {
     const channelId = await phaseB(sender);
     await phaseC(sender, channelId);
     await phaseD(sender, channelId);
+    await phaseD2(sender, channelId);
     await phaseF(sender);
   } finally {
     await cleanup().catch((e) => console.error('cleanup error:', e.message));

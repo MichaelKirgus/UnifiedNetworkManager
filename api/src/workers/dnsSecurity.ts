@@ -239,6 +239,7 @@ async function notifyDnsSecurityFinding(f: FindingInput): Promise<void> {
       deviceId: f.deviceId ?? undefined,
       title,
       message: f.detail,
+      kind: f.kind,
       dedupeKey: f.dedupeKey ?? `flow-security:${f.kind}:${f.srcIp}`,
       context: { ...f.context, srcIp: f.srcIp },
     });
