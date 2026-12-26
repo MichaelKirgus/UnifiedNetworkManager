@@ -12,6 +12,7 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
+import { StateBadge } from '../components/StatusBadge';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { useReauthAction } from '../hooks/useReauthAction';
 import { DialogShell } from '../components/DialogShell';
@@ -696,18 +697,6 @@ const STATE_STYLES: Record<string, string> = {
   DEAD: 'bg-danger text-danger-fg border-danger-border',
 };
 
-function StateBadge({ state }: { state: string }) {
-  // Case-tolerant lookup — inventory states are UPPERCASE, live probe states
-  // are lowercase docker states; both must map to the same style (an unknown
-  // case variant must NOT fall through to the orange warning default).
-  const style = STATE_STYLES[state] ?? STATE_STYLES[state.toUpperCase()] ?? 'bg-warning text-warning-fg border-warning-border';
-  return (
-    <span className={clsx('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium', style)}>
-      {state.toLowerCase()}
-    </span>
-  );
-}
-
 /** Reads the `extra` JSON object defensively — corrupt rows must not break the table. */
 function extraOf(row: { extra?: Record<string, unknown> }): Record<string, unknown> {
   const e = row.extra;
@@ -1136,8 +1125,8 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
     case 'state': {
       // Fresh probe docker state wins over the cached inventory state — a
       // per-container start/stop flips its badge in ~3 s.
-      if (node.kind === 'container' && node.liveState) return <StateBadge state={node.liveState.toUpperCase()} />;
-      if (node.kind === 'container' && node.state) return <StateBadge state={node.state.toUpperCase()} />;
+      if (node.kind === 'container' && node.liveState) return <StateBadge state={node.liveState.toUpperCase()} styles={STATE_STYLES} />;
+      if (node.kind === 'container' && node.state) return <StateBadge state={node.state.toUpperCase()} styles={STATE_STYLES} />;
       return null;
     }
     case 'image': {
@@ -1919,7 +1908,7 @@ export default function Containers() {
         const live = freshLiveStates(r.deviceId, r.pluginId);
         const ls = live ? liveStateOf(r, live) : null;
         // Uppercase — inventory states are uppercase; StateBadge is case-tolerant.
-        return <StateBadge state={(ls ?? r.state).toUpperCase()} />;
+        return <StateBadge state={(ls ?? r.state).toUpperCase()} styles={STATE_STYLES} />;
       },
     },
     {

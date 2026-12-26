@@ -10,6 +10,7 @@ import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { useReauthAction } from '../hooks/useReauthAction';
 import { usePlanFormSubmit } from '../hooks/usePlanFormSubmit';
+import { StateBadge } from '../components/StatusBadge';
 import { DialogShell } from '../components/DialogShell';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
@@ -31,15 +32,6 @@ const STATE_STYLES: Record<string, string> = {
   PAUSED: 'bg-accent-sky text-accent-sky-fg border-accent-sky-border',
   ERROR: 'bg-danger text-danger-fg border-danger-border',
 };
-
-function StateBadge({ state }: { state: string }) {
-  const style = STATE_STYLES[state] ?? STATE_STYLES[state.toUpperCase()] ?? 'bg-warning text-warning-fg border-warning-border';
-  return (
-    <span className={clsx('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium', style)}>
-      {state.toLowerCase()}
-    </span>
-  );
-}
 
 /** Normalizes a raw libvirt/virsh state string to the canonical uppercase form. */
 function normalizeVmState(s: string): string {
@@ -1732,7 +1724,7 @@ export default function Vms() {
       key: 'state',
       width: 120,
       exportValue: (node) => node.row?.state ?? '',
-      render: (node) => (node.row ? <StateBadge state={effectiveState(node.row)} /> : null),
+      render: (node) => (node.row ? <StateBadge state={effectiveState(node.row)} styles={STATE_STYLES} /> : null),
     },
     {
       header: 'vCPUs',

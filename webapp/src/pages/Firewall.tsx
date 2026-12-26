@@ -5,6 +5,7 @@ import clsx from 'clsx';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { TypeBadge } from '../components/TypeBadge';
 import { PageTabs } from '../components/PageTabs';
 import { RuleAddressCell } from '../components/FirewallAddressCell';
 import { formatBytes } from '../components/formatMetric';
@@ -44,14 +45,6 @@ const TYPE_STYLES: Record<FirewallRuleRow['ruleType'], string> = {
   'one-to-one': 'bg-accent-purple text-accent-purple-fg',
   npt: 'bg-warning text-warning-fg',
 };
-
-function TypeBadge({ type }: { type: FirewallRuleRow['ruleType'] }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
 
 /** Verdict pill — allow green, deny red, NAT/other slate. */
 const ACTION_STYLES: Record<FirewallRuleRow['action'], string> = {
@@ -677,7 +670,7 @@ export default function Firewall() {
       header: 'Type',
       key: 'ruleType',
       width: 110,
-      render: (row) => <TypeBadge type={row.ruleType} />,
+      render: (row) => <TypeBadge type={row.ruleType} styles={TYPE_STYLES} />,
     },
     {
       // Order within the rule set on the device — shown as 1-based for humans.

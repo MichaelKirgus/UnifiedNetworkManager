@@ -7,6 +7,7 @@ import { DialogShell } from '../components/DialogShell';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
+import { TypeBadge } from '../components/TypeBadge';
 import { formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { useReauthAction } from '../hooks/useReauthAction';
@@ -35,14 +36,6 @@ const TYPE_LABELS: Record<string, string> = {
   iscsi: 'iSCSI',
   nvmeof: 'NVMe-oF',
 };
-
-function TypeBadge({ type }: { type: string }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {TYPE_LABELS[type] ?? type}
-    </span>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Share CRUD → action-id mapping (GENERIC contract)
@@ -491,7 +484,7 @@ export default function Shares() {
       header: 'Protocol',
       key: 'type',
       width: 110,
-      render: (row) => <TypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={TYPE_STYLES} labels={TYPE_LABELS} uppercase={false} />,
     },
     {
       header: 'Path / Dataset',
@@ -549,7 +542,7 @@ export default function Shares() {
       header: 'Protocol',
       key: 'type',
       width: 100,
-      render: (row) => <TypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={TYPE_STYLES} labels={TYPE_LABELS} uppercase={false} />,
     },
     {
       header: 'Share',

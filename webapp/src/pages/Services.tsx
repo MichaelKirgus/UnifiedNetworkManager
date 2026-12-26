@@ -6,6 +6,7 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
+import { TypeBadge } from '../components/TypeBadge';
 import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, ServiceRow } from '../api/client';
@@ -21,14 +22,6 @@ const TYPE_STYLES: Record<string, string> = {
   truenas: 'bg-success text-success-fg',
   openwrt: 'bg-accent-sky text-accent-sky-fg',
 };
-
-function TypeBadge({ type }: { type: string }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
 
 export default function Services() {
   const [typeFilter, setTypeFilter] = useState('');
@@ -126,7 +119,7 @@ export default function Services() {
       header: 'Init system',
       key: 'type',
       width: 120,
-      render: (row) => <TypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={TYPE_STYLES} />,
     },
     {
       header: 'Device',

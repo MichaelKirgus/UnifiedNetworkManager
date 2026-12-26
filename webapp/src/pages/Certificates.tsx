@@ -3,6 +3,7 @@ import { Check, History, ShieldAlert } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { TypeBadge } from '../components/TypeBadge';
 import { api, CertificateRow, CertificateHistoryRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
@@ -133,14 +134,6 @@ const TYPE_STYLES: Record<CertificateRow['type'], string> = {
   mtls: 'bg-accent-violet text-accent-violet-fg',
 };
 
-function TypeBadge({ type }: { type: CertificateRow['type'] }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
-
 /**
  * Expiry cell for the LEAF cert. Red when expired, amber within `warnDays`,
  * green otherwise. Also flags an EXPIRED ISSUER (chainDaysToExpiry < 0) even
@@ -270,7 +263,7 @@ export default function Certificates() {
       width: 150,
       render: (row) => (
         <div className="flex items-center gap-2">
-          <TypeBadge type={row.type} />
+          <TypeBadge type={row.type} styles={TYPE_STYLES} />
           <span className="font-mono text-xs">{row.name}</span>
         </div>
       ),

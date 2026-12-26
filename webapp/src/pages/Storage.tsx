@@ -8,6 +8,7 @@ import { FileBrowserDialog } from '../components/FileBrowserDialog';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
+import { TypeBadge } from '../components/TypeBadge';
 import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { useReauthAction } from '../hooks/useReauthAction';
@@ -31,14 +32,6 @@ const FS_TYPE_STYLES: Record<string, string> = {
   squashfs: 'bg-accent-violet text-accent-violet-fg',
   usb: 'bg-warning text-warning-fg',
 };
-
-function FsTypeBadge({ type }: { type: string }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium ${FS_TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
 
 // --- Boot pool / boot-environment rows (TrueNAS) ------------------------------
 // The OS boot pool is invisible to the generic storage RPCs by design, so the
@@ -718,7 +711,7 @@ export default function Storage() {
       header: 'Type',
       key: 'type',
       width: 120,
-      render: (row) => <FsTypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={FS_TYPE_STYLES} uppercase={false} />,
     },
     {
       header: 'Mountpoint',
@@ -798,7 +791,7 @@ export default function Storage() {
         );
       }
       case 'type':
-        return <FsTypeBadge type={child.type} />;
+        return <TypeBadge type={child.type} styles={FS_TYPE_STYLES} uppercase={false} />;
       case 'mountpoint':
         return <span className="font-mono text-xs">{orDash(child.mountpoint)}</span>;
       case 'sizeBytes':
