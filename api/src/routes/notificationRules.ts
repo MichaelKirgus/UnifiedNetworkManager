@@ -5,6 +5,7 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import type { NotificationRuleAudience } from '../notificationDispatch';
+import { NOTIFICATION_KINDS } from '../notifications';
 
 /**
  * Notification RULES — "when a notification matches this filter, render the
@@ -19,6 +20,7 @@ const SOURCES = ['system', 'device', 'plugin'];
 interface RuleFilter {
   severities?: string[];
   sources?: string[];
+  kinds?: string[];
   deviceTags?: string[];
   vendors?: string[];
   deviceTypes?: string[];
@@ -27,17 +29,17 @@ interface RuleFilter {
 }
 
 /** Validates a rule filter object. Returns the cleaned filter or an error. */
-function validateFilter(filter: unknown): { ok: true; value: RuleFilter } | { ok: false; error: string } {
+export function validateFilter(filter: unknown): { ok: true; value: RuleFilter } | { ok: false; error: string } {
   if (filter === undefined || filter === null) return { ok: true, value: {} };
   if (!filter || typeof filter !== 'object' || Array.isArray(filter)) return { ok: false, error: '"filter" must be an object' };
   const f = filter as Record<string, unknown>;
 
   const out: RuleFilter = {};
 
-  for (const key of ['severities', 'sources'] as const) {
+  for (const key of ['severities', 'sources', 'kinds'] as const) {
     if (f[key] === undefined || f[key] === null) continue;
     if (!Array.isArray(f[key])) return { ok: false, error: `"filter.${key}" must be an array` };
-    const allowed = key === 'severities' ? SEVERITIES : SOURCES;
+    const allowed: readonly string[] = key === 'severities' ? SEVERITIES : key === 'sources' ? SOURCES : NOTIFICATION_KINDS;
     for (const v of f[key]) {
       if (typeof v !== 'string') return { ok: false, error: `"filter.${key}" entries must be strings` };
       if (!allowed.includes(v)) return { ok: false, error: `"filter.${key}" contains invalid value "${v}" (allowed: ${allowed.join(', ')})` };

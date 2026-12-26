@@ -3083,6 +3083,9 @@ export const notifications = pgTable(
     // Source category: system (API itself) | device (mirrored from a device's
     // state/telemetry) | plugin (pushed by a plugin via POST /plugin/notifications).
     source: text('source').notNull().default('system'),
+    // Alert family for security-alert routing (NOTIFICATION_KINDS in notifications.ts).
+    // NULL for everything that is not a stamping security emitter.
+    kind: text('kind'),
     // The plugin instance that produced the notification (null for system/device).
     pluginId: text('pluginId'),
     // Device the notification relates to, when known.

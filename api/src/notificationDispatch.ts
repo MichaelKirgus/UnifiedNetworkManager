@@ -404,7 +404,7 @@ export async function dispatchNotification(notificationId: string): Promise<void
       const fanOutTypes = audience.fanOutTypes ?? [];
 
       const vars = buildNotificationVars(
-        { title: row.title, message: row.message ?? '', severity: row.severity, source: row.source, status: row.status, createdAt: row.createdAt, lastSeenAt: row.lastSeenAt, occurrences: row.occurrences ?? 1 },
+        { title: row.title, message: row.message ?? '', severity: row.severity, source: row.source, kind: row.kind, status: row.status, createdAt: row.createdAt, lastSeenAt: row.lastSeenAt, occurrences: row.occurrences ?? 1 },
         device,
         pluginName,
         (row.context as Record<string, unknown> | null) ?? null,
