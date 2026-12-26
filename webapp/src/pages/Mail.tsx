@@ -1,19 +1,19 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { AtSign, CheckCircle2, ChevronRight, EyeOff, Loader2, Mail as MailIcon, Pencil, Plus, Trash2 } from 'lucide-react';
+import { AtSign, ChevronRight, EyeOff, Loader2, Mail as MailIcon, Pencil, Plus, Trash2 } from 'lucide-react';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes } from '../components/formatMetric';
-import { ReauthDialog } from '../components/ReauthDialog';
 import { useReauthAction } from '../hooks/useReauthAction';
+import { usePlanFormSubmit } from '../hooks/usePlanFormSubmit';
 import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, isReauthError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
+import { api, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
-import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
+import { btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
 import { orDash } from '../utils/format';
 
@@ -182,74 +182,52 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
     active: row?.active ?? true,
   }));
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [reauth, setReauth] = useState(false);
-  const [saved, setSaved] = useState(false);
-
   function selectDevice(deviceId: string) {
     const d = devices.find((x) => x.deviceId === deviceId);
     if (!d) return;
     setForm((f) => ({ ...f, deviceId: d.deviceId, pluginId: d.pluginId }));
   }
 
-  async function submit() {
-    if (form.domain.trim() === '') { setError('A domain name is required.'); return; }
-    const quotaMB = parseNum(form.quotaMB);
-    if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Total quota" must be a number (MB).'); return; }
-    setSaving(true);
-    setError(null);
-
-    const actionId = state.mode === 'edit' ? ACTION_IDS.domain.update : ACTION_IDS.domain.create;
-    if (!hasAction(form.pluginId, actionId)) { setSaving(false); setError('This plugin does not advertise the required mail action.'); return; }
-
-    const input: Record<string, unknown> = { domain: form.domain.trim() };
-    if (state.mode === 'edit') {
-      input['active'] = form.active;
-      input['description'] = form.description.trim(); // '' clears it on edit
-    } else if (form.description.trim() !== '') {
-      input['description'] = form.description.trim();
-    }
-    const quota = parseNum(form.quotaMB);
-    if (quota !== undefined && !Number.isNaN(quota)) input['quotaMB'] = quota;
-    const maxQ = parseNum(form.maxQuotaPerMailboxMB);
-    if (maxQ !== undefined && !Number.isNaN(maxQ)) input['maxQuotaPerMailboxMB'] = maxQ;
-    const defQ = parseNum(form.defaultQuotaMB);
-    if (defQ !== undefined && !Number.isNaN(defQ)) input['defaultQuotaMB'] = defQ;
-    const mLimit = parseNum(form.mailboxLimit);
-    if (mLimit !== undefined && !Number.isNaN(mLimit)) input['mailboxLimit'] = Math.round(mLimit);
-    const aLimit = parseNum(form.aliasLimit);
-    if (aLimit !== undefined && !Number.isNaN(aLimit)) input['aliasLimit'] = Math.round(aLimit);
-    if (state.mode === 'create' || form.backupMx) input['backupMx'] = form.backupMx;
-
-    const attempt = async () => {
-      await createAndExecutePlan(form.pluginId, actionId, [{ deviceId: form.deviceId, input }], execMode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
-
   const title = state.mode === 'edit' ? `Edit domain ${row?.domain}` : 'New mail domain';
 
-  if (saved) {
-    return (
-      <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-      }>
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Domain change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  const { saving, error, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode,
+    reauthLabel: title,
+    savedTitle: title,
+    savedBanner: 'Domain change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: (setError) => {
+      if (form.domain.trim() === '') { setError('A domain name is required.'); return null; }
+      const quotaMB = parseNum(form.quotaMB);
+      if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Total quota" must be a number (MB).'); return null; }
+
+      const actionId = state.mode === 'edit' ? ACTION_IDS.domain.update : ACTION_IDS.domain.create;
+      if (!hasAction(form.pluginId, actionId)) { setError('This plugin does not advertise the required mail action.'); return null; }
+
+      const input: Record<string, unknown> = { domain: form.domain.trim() };
+      if (state.mode === 'edit') {
+        input['active'] = form.active;
+        input['description'] = form.description.trim(); // '' clears it on edit
+      } else if (form.description.trim() !== '') {
+        input['description'] = form.description.trim();
+      }
+      const quota = parseNum(form.quotaMB);
+      if (quota !== undefined && !Number.isNaN(quota)) input['quotaMB'] = quota;
+      const maxQ = parseNum(form.maxQuotaPerMailboxMB);
+      if (maxQ !== undefined && !Number.isNaN(maxQ)) input['maxQuotaPerMailboxMB'] = maxQ;
+      const defQ = parseNum(form.defaultQuotaMB);
+      if (defQ !== undefined && !Number.isNaN(defQ)) input['defaultQuotaMB'] = defQ;
+      const mLimit = parseNum(form.mailboxLimit);
+      if (mLimit !== undefined && !Number.isNaN(mLimit)) input['mailboxLimit'] = Math.round(mLimit);
+      const aLimit = parseNum(form.aliasLimit);
+      if (aLimit !== undefined && !Number.isNaN(aLimit)) input['aliasLimit'] = Math.round(aLimit);
+      if (state.mode === 'create' || form.backupMx) input['backupMx'] = form.backupMx;
+
+      return { pluginId: form.pluginId, actionId, deviceId: form.deviceId, input };
+    },
+  });
+
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -345,18 +323,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
       </div>
     </DialogShell>
 
-    {reauth && (
-      <div onClick={(e) => e.stopPropagation()}>
-        <ReauthDialog
-          contextLabel={title}
-          onClose={() => setReauth(false)}
-          onSuccess={async () => {
-            setReauth(false);
-            try { await submit(); } catch { /* dialog stays open */ }
-          }}
-        />
-      </div>
-    )}
+    {reauthDialog}
     </>
   );
 }
@@ -388,11 +355,6 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
     active: row?.active ?? true,
   }));
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [reauth, setReauth] = useState(false);
-  const [saved, setSaved] = useState(false);
-
   // Domain options for the selected device (fall back to all when none match).
   const domainOptions = useMemo(() => {
     const scoped = domains.filter((d) => d.deviceId === form.deviceId);
@@ -405,66 +367,49 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
     setForm((f) => ({ ...f, deviceId: d.deviceId, pluginId: d.pluginId }));
   }
 
-  async function submit() {
-    if (form.localPart.trim() === '') { setError('A local part is required.'); return; }
-    if (form.domain.trim() === '') { setError('A domain is required.'); return; }
-    const quotaMB = parseNum(form.quotaMB);
-    if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Quota" must be a number (MB).'); return; }
-
-    const username = `${form.localPart.trim()}@${form.domain.trim()}`;
-    const actionId = state.mode === 'edit' ? ACTION_IDS.mailbox.update : ACTION_IDS.mailbox.create;
-    if (!hasAction(form.pluginId, actionId)) { setSaving(false); setError('This plugin does not advertise the required mail action.'); return; }
-
-    const input: Record<string, unknown> = {};
-    if (state.mode === 'create') {
-      input['localPart'] = form.localPart.trim();
-      input['domain'] = form.domain.trim();
-      if (form.password.length < 8) { setError('The initial password must be at least 8 characters.'); return; }
-      input['password'] = form.password;
-    } else {
-      input['username'] = username;
-      input['active'] = form.active;
-      if (form.password !== '') {
-        if (form.password.length < 8) { setError('The new password must be at least 8 characters.'); return; }
-        input['newPassword'] = form.password; // sent as password+password2 by the plugin
-      }
-    }
-    const name = form.name.trim();
-    if (name !== '') input['name'] = name;
-    if (quotaMB !== undefined && !Number.isNaN(quotaMB)) input['quotaMB'] = quotaMB;
-    if (state.mode === 'edit' || form.forcePwUpdate) input['forcePwUpdate'] = form.forcePwUpdate;
-    if (state.mode === 'edit' || form.forceTfa) input['forceTfa'] = form.forceTfa;
-
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(form.pluginId, actionId, [{ deviceId: form.deviceId, input }], execMode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
-
   const title = state.mode === 'edit' ? `Edit mailbox ${row?.username}` : 'New mailbox';
 
-  if (saved) {
-    return (
-      <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-      }>
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Mailbox change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  const { saving, error, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode,
+    reauthLabel: title,
+    savedTitle: title,
+    savedBanner: 'Mailbox change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: (setError) => {
+      if (form.localPart.trim() === '') { setError('A local part is required.'); return null; }
+      if (form.domain.trim() === '') { setError('A domain is required.'); return null; }
+      const quotaMB = parseNum(form.quotaMB);
+      if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Quota" must be a number (MB).'); return null; }
+
+      const username = `${form.localPart.trim()}@${form.domain.trim()}`;
+      const actionId = state.mode === 'edit' ? ACTION_IDS.mailbox.update : ACTION_IDS.mailbox.create;
+      if (!hasAction(form.pluginId, actionId)) { setError('This plugin does not advertise the required mail action.'); return null; }
+
+      const input: Record<string, unknown> = {};
+      if (state.mode === 'create') {
+        input['localPart'] = form.localPart.trim();
+        input['domain'] = form.domain.trim();
+        if (form.password.length < 8) { setError('The initial password must be at least 8 characters.'); return null; }
+        input['password'] = form.password;
+      } else {
+        input['username'] = username;
+        input['active'] = form.active;
+        if (form.password !== '') {
+          if (form.password.length < 8) { setError('The new password must be at least 8 characters.'); return null; }
+          input['newPassword'] = form.password; // sent as password+password2 by the plugin
+        }
+      }
+      const name = form.name.trim();
+      if (name !== '') input['name'] = name;
+      if (quotaMB !== undefined && !Number.isNaN(quotaMB)) input['quotaMB'] = quotaMB;
+      if (state.mode === 'edit' || form.forcePwUpdate) input['forcePwUpdate'] = form.forcePwUpdate;
+      if (state.mode === 'edit' || form.forceTfa) input['forceTfa'] = form.forceTfa;
+
+      return { pluginId: form.pluginId, actionId, deviceId: form.deviceId, input };
+    },
+  });
+
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -573,18 +518,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
       </div>
     </DialogShell>
 
-    {reauth && (
-      <div onClick={(e) => e.stopPropagation()}>
-        <ReauthDialog
-          contextLabel={title}
-          onClose={() => setReauth(false)}
-          onSuccess={async () => {
-            setReauth(false);
-            try { await submit(); } catch { /* dialog stays open */ }
-          }}
-        />
-      </div>
-    )}
+    {reauthDialog}
     </>
   );
 }
@@ -612,74 +546,52 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
     active: row?.active ?? true,
   }));
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [reauth, setReauth] = useState(false);
-  const [saved, setSaved] = useState(false);
-
   function selectDevice(deviceId: string) {
     const d = devices.find((x) => x.deviceId === deviceId);
     if (!d) return;
     setForm((f) => ({ ...f, deviceId: d.deviceId, pluginId: d.pluginId }));
   }
 
-  async function submit() {
-    if (form.address.trim() === '') { setError('An alias address is required.'); return; }
-    const actionId = state.mode === 'edit' ? ACTION_IDS.alias.update : ACTION_IDS.alias.create;
-    if (!hasAction(form.pluginId, actionId)) { setSaving(false); setError('This plugin does not advertise the required mail action.'); return; }
-
-    const input: Record<string, unknown> = {};
-    if (state.mode === 'create') {
-      input['address'] = form.address.trim();
-      if (form.goto.trim() === '') { setError('At least one forwarding destination is required.'); return; }
-      input['goto'] = form.goto.trim();
-      input['sogoVisible'] = form.sogoVisible;
-      // Mailbox-bound ("internal") aliases attach the address to a specific mailbox.
-      if (form.internal) {
-        input['internal'] = true;
-        input['senderAllowed'] = form.senderAllowed;
-      }
-    } else {
-      const id = row?.mailcowId ?? null;
-      if (id === null) { setError('This alias has no numeric mailcow id — it cannot be edited. Refresh the device and try again.'); return; }
-      input['id'] = id;
-      input['active'] = form.active;
-      const goto = form.goto.trim();
-      if (goto !== '') input['goto'] = goto;
-      // sender_allowed is only meaningful for mailbox-bound aliases.
-      if (row?.isMailboxBound) input['senderAllowed'] = form.senderAllowed;
-    }
-
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(form.pluginId, actionId, [{ deviceId: form.deviceId, input }], execMode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
-
   const title = state.mode === 'edit' ? `Edit alias ${row?.address}` : 'New mail alias';
 
-  if (saved) {
-    return (
-      <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-      }>
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Alias change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  const { saving, error, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode,
+    reauthLabel: title,
+    savedTitle: title,
+    savedBanner: 'Alias change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: (setError) => {
+      if (form.address.trim() === '') { setError('An alias address is required.'); return null; }
+      const actionId = state.mode === 'edit' ? ACTION_IDS.alias.update : ACTION_IDS.alias.create;
+      if (!hasAction(form.pluginId, actionId)) { setError('This plugin does not advertise the required mail action.'); return null; }
+
+      const input: Record<string, unknown> = {};
+      if (state.mode === 'create') {
+        input['address'] = form.address.trim();
+        if (form.goto.trim() === '') { setError('At least one forwarding destination is required.'); return null; }
+        input['goto'] = form.goto.trim();
+        input['sogoVisible'] = form.sogoVisible;
+        // Mailbox-bound ("internal") aliases attach the address to a specific mailbox.
+        if (form.internal) {
+          input['internal'] = true;
+          input['senderAllowed'] = form.senderAllowed;
+        }
+      } else {
+        const id = row?.mailcowId ?? null;
+        if (id === null) { setError('This alias has no numeric mailcow id — it cannot be edited. Refresh the device and try again.'); return null; }
+        input['id'] = id;
+        input['active'] = form.active;
+        const goto = form.goto.trim();
+        if (goto !== '') input['goto'] = goto;
+        // sender_allowed is only meaningful for mailbox-bound aliases.
+        if (row?.isMailboxBound) input['senderAllowed'] = form.senderAllowed;
+      }
+
+      return { pluginId: form.pluginId, actionId, deviceId: form.deviceId, input };
+    },
+  });
+
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -784,18 +696,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
       </div>
     </DialogShell>
 
-    {reauth && (
-      <div onClick={(e) => e.stopPropagation()}>
-        <ReauthDialog
-          contextLabel={title}
-          onClose={() => setReauth(false)}
-          onSuccess={async () => {
-            setReauth(false);
-            try { await submit(); } catch { /* dialog stays open */ }
-          }}
-        />
-      </div>
-    )}
+    {reauthDialog}
     </>
   );
 }
