@@ -5,6 +5,8 @@ import { and, eq } from 'drizzle-orm';
 import { db, pool, getEffectivePermissions, getPluginPermissionCatalog } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { invalidateUserPermissions } from '../auth/livePermissions';
+import { clearApiTokenResolutionCache } from '../auth/apiTokens';
 import { generateSecret, buildOtpAuthUri, verifyTotp } from '../auth/totp';
 import { buildRegistrationOptions, verifyRegistration } from '../auth/webauthn';
 import { ALL_PERMISSIONS, PERMISSION_DESCRIPTIONS, KNOWN_ROLES, INITIAL_ADMIN_USERNAME, splitKnownFromUnknown } from '../auth/permissions';
@@ -257,6 +259,10 @@ router.post('/users', requireAuth, requirePermission('users:create'), async (req
     passwordChangedAt: new Date().toISOString(),
   });
 
+  // call both (D9): creation sets roles/permissions — drop both caches (defensive: a fresh id has no entries yet).
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
+
   const created = await db.query.users.findFirst({ where: eq(schema.users.username, username) });
   res.status(201).json({ user: await serializeUser(created!), enrollment: enrollmentPayload(username, totpSecret) });
 });
@@ -319,6 +325,10 @@ router.patch('/users/:id', requireAuth, requirePermission('users:write'), async 
   // applies immediately (not after the 5 s TTL).
   invalidateDeviceAccessCache();
 
+  // call both (D9): roles/permissions changed — drop the live-permission and token-resolution caches.
+  invalidateUserPermissions(String(req.params.id ?? ''));
+  clearApiTokenResolutionCache();
+
   const updated = await db.query.users.findFirst({ where: eq(schema.users.id, String(req.params.id ?? '')) });
   if (!updated) {
     res.status(500).json({ error: 'Failed to retrieve updated user' });
@@ -366,6 +376,11 @@ router.delete('/users/:id', requireAuth, requirePermission('users:write'), async
 
   await db.delete(schema.users).where(eq(schema.users.id, targetId));
   invalidateDeviceAccessCache(); // drop the deleted user's cached scope entry
+
+  // call both (D9): the deleted user's cached permissions/tokens must not survive deletion.
+  invalidateUserPermissions(targetId);
+  clearApiTokenResolutionCache();
+
   res.status(204).send();
 });
 

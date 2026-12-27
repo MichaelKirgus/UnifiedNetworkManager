@@ -6,6 +6,7 @@ import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { signToken } from '../auth/jwt';
 import { requireAuth } from '../auth/middleware';
+import { resolveUserEffectivePermissions } from '../auth/livePermissions';
 import { allowedDeviceIds } from '../deviceAccess';
 import {
   login,
@@ -138,13 +139,28 @@ async function mintSession(identity: {
 /**
  * Returns the authenticated user's own profile (no users:read needed).
  * Powers the self-service "My Account" page. `effectivePermissions` is the
- * session's JWT claim (explicit grants + role-derived); `permissions` are the
- * explicit grants stored on the account.
+ * user's LIVE effective set (explicit grants + role-derived, resolved through
+ * the shared 5 s cache — see auth/livePermissions.ts), so a webapp refresh
+ * reads current truth; `permissions` are the explicit grants stored on the
+ * account.
  */
 router.get('/auth/me', requireAuth, async (req, res) => {
   const row = await db.query.users.findFirst({ where: eq(schema.users.id, req.user!.sub) });
   if (!row) {
     res.status(401).json({ error: 'User no longer exists' });
+    return;
+  }
+
+  // Live effective permissions (requireAuth already resolved them on the JWT
+  // branch, but /auth/me must not depend on that — resolve here too; the call
+  // is a cache hit in the common case). Fail closed on resolver error.
+  let effectivePermissions: string[];
+  try {
+    effectivePermissions = await resolveUserEffectivePermissions(req.user!.sub);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[auth] /auth/me permission resolution failed:', err);
+    res.status(503).json({ error: 'Unable to verify permissions' });
     return;
   }
 
@@ -179,7 +195,7 @@ router.get('/auth/me', requireAuth, async (req, res) => {
 
   res.status(200).json({
     ...(await serializeUser(row)),
-    effectivePermissions: req.user?.permissions ?? [],
+    effectivePermissions,
     deviceAccessUnrestricted,
     instanceName,
     tablePageSizeOptions,

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../db';
 import * as schema from '../db/schema';
-import { expandRolePermissions } from '../routes/roles';
+import { resolveUserEffectivePermissions } from './livePermissions';
 
 /**
  * Long-lived API tokens for agents and scripts (MCP server, CI).
@@ -90,10 +90,9 @@ export async function createApiToken(input: {
   if (!user) throw Object.assign(new Error('User not found'), { status: 404 });
 
   // Validate the requested grant against the creator's CURRENT effective set —
-  // a token can never exceed what its creator has right now.
-  const roles = parseJsonArray(user.roles);
-  const explicit = parseJsonArray(user.permissions);
-  const effective = new Set(await expandRolePermissions(roles, explicit));
+  // a token can never exceed what its creator has right now. Resolved through
+  // the shared 5s live-permission cache so this path and requireAuth agree.
+  const effective = new Set(await resolveUserEffectivePermissions(input.userId));
   let granted: string[];
   if (input.permissions && input.permissions.length > 0) {
     for (const p of input.permissions) {
@@ -181,8 +180,9 @@ export async function resolveApiTokenPayload(rawToken: string): Promise<ApiToken
       const user = await db.query.users.findFirst({ where: eq(schema.users.id, row.userId) });
       if (user) {
         const roles = parseJsonArray(user.roles);
-        const explicit = parseJsonArray(user.permissions);
-        const effective = new Set(await expandRolePermissions(roles, explicit));
+        // Shared 5s live-permission cache — same resolver requireAuth uses, so
+        // token payloads and JWT sessions agree on the user's effective set.
+        const effective = new Set(await resolveUserEffectivePermissions(user.id));
         const granted = parseJsonArray(row.permissions);
         // Empty grant list = inherit the user's full current effective set.
         const permissions = granted.length === 0 ? [...effective] : granted.filter((p) => effective.has(p));
@@ -218,4 +218,14 @@ export async function resolveApiTokenPayload(rawToken: string): Promise<ApiToken
 export function invalidateApiTokenCache(tokenHash?: string): void {
   if (tokenHash) resolutionCache.delete(tokenHash);
   else resolutionCache.clear();
+}
+
+/**
+ * Drops the ENTIRE token-resolution cache (positive AND negative entries).
+ * Called by every mutation route that can change a user's roles or permissions
+ * (write-through invalidation, D9) so narrowed/expanded effective sets take
+ * effect on existing API tokens immediately instead of after the 30 s TTL.
+ */
+export function clearApiTokenResolutionCache(): void {
+  resolutionCache.clear();
 }

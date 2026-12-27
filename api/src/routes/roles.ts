@@ -3,6 +3,8 @@ import { eq } from 'drizzle-orm';
 import { db, pool, getEffectivePermissions } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { invalidateUserPermissions } from '../auth/livePermissions';
+import { clearApiTokenResolutionCache } from '../auth/apiTokens';
 import { splitKnownFromUnknown } from '../auth/permissions';
 import { parseDeviceScope, invalidateDeviceAccessCache, validateDeviceScopeField } from '../deviceAccess';
 
@@ -123,6 +125,10 @@ router.post('/roles', requireAuth, requirePermission('users:write'), async (req:
     createdAt: new Date().toISOString(),
   });
 
+  // call both (D9): a new role can instantly grant permissions to users carrying an orphan reference to it.
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
+
   const created = await db.query.roles.findFirst({ where: eq(schema.roles.name, check.values.name!) });
   res.status(201).json(serializeRole(created!));
 });
@@ -156,6 +162,10 @@ router.patch('/roles/:name', requireAuth, requirePermission('users:write'), asyn
   // this role see the new scope immediately (not after the 5 s TTL).
   invalidateDeviceAccessCache();
 
+  // call both (D9): role permission changes affect every member — drop the live-permission and token-resolution caches.
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
+
   const updated = await db.query.roles.findFirst({ where: eq(schema.roles.name, String(req.params.name ?? '')) });
   res.status(200).json(serializeRole(updated!));
 });
@@ -187,6 +197,11 @@ router.delete('/roles/:name', requireAuth, requirePermission('users:write'), asy
   }
 
   await db.delete(schema.roles).where(eq(schema.roles.name, name));
+
+  // call both (D9): deletion is guarded against assigned users, but a concurrent assignment could slip through — drop both caches anyway.
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
+
   res.status(204).send();
 });
 
