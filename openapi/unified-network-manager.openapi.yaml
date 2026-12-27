@@ -14601,6 +14601,7 @@ components:
           type: string
           enum: [system, device, plugin]
           description: "system = the API itself (plans/config jobs); device = mirrored from telemetry; plugin = pushed by a plugin"
+        kind: { type: [string, 'null'], nullable: true, description: "Security-alert family (NOTIFICATION_KINDS catalog); null for non-security notifications" }
         pluginId: { type: [string, 'null'] }
         pluginName: { type: [string, 'null'], description: "Display name of the producing plugin instance" }
         deviceId: { type: [string, 'null'] }
@@ -14724,6 +14725,10 @@ components:
         sources:
           type: array
           items: { type: string, enum: [system, device, plugin] }
+        kinds:
+          type: array
+          items: { type: string, enum: [new-destination, port-scan, egress-baseline, beacon, ioc-hit, dns-ioc-hit, dga, dns-tunnel, log-rule, cve, seccheck, radius-auth-fail] }
+          description: "Any-match against the notification kind; rows without a kind never match a non-empty list. Empty/absent = unconstrained."
         deviceTags:
           type: array
           items: { type: string }

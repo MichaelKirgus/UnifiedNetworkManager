@@ -43,7 +43,7 @@ app_log_micro (application logs, tier-2)            (builtin seeded at boot
              └── securityFinding automation trigger (existing watermark pattern)
 ```
 
-Everything downstream of `upsertFinding` already exists and is kind-agnostic.
+Everything downstream of `upsertFinding` already exists and is kind-agnostic. Notifications emitted on log-rule hits carry `kind: 'log-rule'` and can be routed via the notification-rules `kinds` filter (see [SECURITY.md](SECURITY.md)).
 
 ## 3. Schema changes (`api/src/db.ts`, idempotent boot DDL + drizzle defs in schema.ts)
 

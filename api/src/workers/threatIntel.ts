@@ -689,6 +689,7 @@ async function notifyIocHit(f: FindingInput): Promise<void> {
       deviceId: f.deviceId ?? undefined,
       title: `Threat-intel hit: ${listed}`,
       message: `${f.detail}${sources ? ` (feed${sources.length > 1 ? 's' : ''}: ${sources})` : ''}`,
+      kind: f.kind,
       dedupeKey: `flow-security:ioc-hit:${f.srcIp}:${f.dstIp ?? ''}`,
       context: { ...f.context, srcIp: f.srcIp, dstIp: f.dstIp },
     });
@@ -825,6 +826,7 @@ async function notifyDnsIocHit(f: FindingInput): Promise<void> {
       deviceId: f.deviceId ?? undefined,
       title: `Threat-intel hit: ${listed}`,
       message: `${f.detail}${sources ? ` (feed${sources.length > 1 ? 's' : ''}: ${sources})` : ''}`,
+      kind: f.kind,
       dedupeKey: `flow-security:dns-ioc-hit:${f.srcIp}:${String(f.context.domain ?? '')}`,
       context: { ...f.context, srcIp: f.srcIp },
     });

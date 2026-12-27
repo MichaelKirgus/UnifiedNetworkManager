@@ -13,6 +13,22 @@ How UNM protects itself and the devices it manages: RBAC, 2FA, secrets handling,
 
 The full catalog — all ~74 permissions, the API route → permission map, inline gates (secrets personal area, self-vs-other credential ops) and webapp page guards — is documented in [PERMISSIONS.md](PERMISSIONS.md).
 
+## Routing security alerts — notification kinds
+
+Security-alert notifications carry a `kind` stamped by the detector that fired; notification rules can filter on it with a `kinds` array (any-match — a rule with `kinds` only receives notifications of those families; rules without `kinds` are unaffected). The closed catalog, in catalog order:
+
+| Kind(s) | Family / owner |
+| --- | --- |
+| `new-destination`, `port-scan`, `egress-baseline`, `beacon` | flow-security worker (new internet destinations, port scans, unusual egress, beaconing) |
+| `ioc-hit`, `dns-ioc-hit` | threat-intel worker (IP and domain indicator hits) |
+| `dga`, `dns-tunnel` | DNS security (DGA-like domains, DNS tunneling) |
+| `log-rule` | log rules (Sigma-based detection over ingested logs) |
+| `cve` | vulnerability management |
+| `seccheck` | device security-check warning/critical transitions |
+| `radius-auth-fail` | RADIUS — per-user auth-failure alerts and per-client reject-burst (brute-force) alerts |
+
+Example routing: one rule with `kinds: ['ioc-hit','dns-ioc-hit','dga','dns-tunnel']` delivers threat-intel and DNS-security alerts to team A's channel; a second rule with `kinds: ['log-rule']` delivers log-rule hits to team B's. Personal channels and audience fan-out still deliver per-person on top of any rule. Notification templates can reference `{{notification.kind}}`. Design and rationale: [notification-kinds spec](superpowers/specs/2026-12-26-notification-kinds-design.md).
+
 ## Network exposure — keep it off the public internet
 
 > **UNM is a management appliance. The web UI must never, ever be made available on the public internet.**

@@ -571,6 +571,7 @@ async function notifyFinding(f: FindingInput): Promise<void> {
     }
     await emitNotification({
       severity: f.severity,
+      kind: f.kind,
       source: f.deviceId ? 'device' : 'system',
       deviceId: f.deviceId ?? undefined,
       title,
