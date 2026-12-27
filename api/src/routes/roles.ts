@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db, pool, getEffectivePermissions } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { splitKnownFromUnknown } from '../auth/permissions';
 import { parseDeviceScope, invalidateDeviceAccessCache, validateDeviceScopeField } from '../deviceAccess';
 
 const router = Router();
@@ -24,8 +25,16 @@ function serializeRole(row: typeof schema.roles.$inferSelect) {
   };
 }
 
-/** Validates a role payload; returns values or an error message. */
-async function validateRolePayload(body: Record<string, unknown>, partial: boolean) {
+/**
+ * Validates a role payload; returns values or an error message.
+ *
+ * `roleName` identifies the role being UPDATED (PATCH): its currently stored
+ * permission ids feed splitKnownFromUnknown as `alreadyStored`, so an orphan
+ * grant (id vanished from the catalog — e.g. its plugin was uninstalled) never
+ * locks the role out of edits. Create mode (POST) passes no name →
+ * alreadyStored = [].
+ */
+async function validateRolePayload(body: Record<string, unknown>, partial: boolean, roleName?: string) {
   const values: { name?: string; description?: string | null; permissions?: string[]; deviceScope?: Record<string, string[]> } = {};
 
   if (body.name !== undefined || !partial) {
@@ -50,7 +59,22 @@ async function validateRolePayload(body: Record<string, unknown>, partial: boole
     // Ruling C8: validate against the EFFECTIVE catalog — core permissions plus
     // the ones plugin action catalogs declare (they are grantable like core ones).
     const effective = await getEffectivePermissions();
-    const unknown = cleaned.filter((p) => !effective.includes(p));
+    // Orphan tolerance (fine-grained RBAC): on update, ids already stored on
+    // this role stay acceptable even when they vanished from the catalog; only
+    // genuinely NEW unknown ids are rejected (splitKnownFromUnknown).
+    let alreadyStored: string[] = [];
+    if (roleName !== undefined) {
+      const existing = await db.query.roles.findFirst({ where: eq(schema.roles.name, roleName) });
+      if (existing) {
+        try {
+          const stored = JSON.parse(existing.permissions);
+          if (Array.isArray(stored)) alreadyStored = stored.filter((p): p is string => typeof p === 'string');
+        } catch {
+          /* keep [] */
+        }
+      }
+    }
+    const unknown = splitKnownFromUnknown(cleaned, effective, alreadyStored);
     if (unknown.length > 0) {
       return { error: `Unknown permission id(s): ${unknown.join(', ')}` };
     }
@@ -106,7 +130,7 @@ router.post('/roles', requireAuth, requirePermission('users:write'), async (req:
 // PATCH /roles/:name — update a role's description/permissions (requires users:write).
 router.patch('/roles/:name', requireAuth, requirePermission('users:write'), async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const check = await validateRolePayload(body, true);
+  const check = await validateRolePayload(body, true, String(req.params.name ?? ''));
   if ('error' in check) {
     res.status(400).json({ error: check.error });
     return;

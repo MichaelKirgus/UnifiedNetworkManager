@@ -4,6 +4,7 @@ import { desc, eq } from 'drizzle-orm';
 import {db, dbTelemetry} from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { extractRequiredPermission } from '../auth/permissions';
 import { getRequiredSecretTypes } from '../secretsProvider';
 import { dispatchPluginAction, dispatchPluginActionForApplication } from '../utils/pluginDispatch';
 import { resolvePluginEndpoint } from '../utils/pluginEndpoint';
@@ -444,6 +445,17 @@ export async function executePluginAction(req: Request, res: Response): Promise<
   // Hard read-only gate — the persisted catalog is authoritative.
   if (entry.riskLevel !== 'read') {
     res.status(403).json({ error: `Action "${actionId}" is not a read action and must run through the plan workflow` });
+    return;
+  }
+  // Declared-permission enforcement (fine-grained RBAC): if the action's
+  // catalog entry declares a requiredPermission, the caller must carry it —
+  // the page gate alone is not enough for actions that name a specific
+  // permission. Same source of truth as db.ts's resolveActionRequiredPermission
+  // (the plugins row is already in scope, so the pure helper avoids a second
+  // query and keeps this route's test-double surface unchanged).
+  const required = extractRequiredPermission(row.actionDescriptors ?? '', actionId);
+  if (required && !(req.user?.permissions ?? []).includes(required)) {
+    res.status(403).json({ error: `Missing required permission: ${required}` });
     return;
   }
 

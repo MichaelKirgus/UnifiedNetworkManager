@@ -7,7 +7,7 @@ import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { generateSecret, buildOtpAuthUri, verifyTotp } from '../auth/totp';
 import { buildRegistrationOptions, verifyRegistration } from '../auth/webauthn';
-import { ALL_PERMISSIONS, PERMISSION_DESCRIPTIONS, KNOWN_ROLES, INITIAL_ADMIN_USERNAME } from '../auth/permissions';
+import { ALL_PERMISSIONS, PERMISSION_DESCRIPTIONS, KNOWN_ROLES, INITIAL_ADMIN_USERNAME, splitKnownFromUnknown } from '../auth/permissions';
 import { parseDeviceScope, invalidateDeviceAccessCache, validateDeviceScopeField } from '../deviceAccess';
 import { resolveCredentialPolicy, getGlobalPolicy, effectiveMinPasswordLength } from '../auth/credentialPolicy';
 
@@ -121,9 +121,21 @@ export async function serializeUser(row: typeof schema.users.$inferSelect) {
   };
 }
 
-/** Validates role/permission id arrays against the roles table + catalog. */
-async function validateRoleAndPermissionIds(roles: string[], permissions: string[]) {
-  const unknownPerms = permissions.filter((p) => !ALL_PERMISSIONS.includes(p));
+/**
+ * Validates role/permission id arrays against the roles table + catalog.
+ *
+ * `alreadyStored` = the user's currently stored permission ids (empty on
+ * create): ids the user already carries stay acceptable even when they
+ * vanished from the catalog — an orphan grant must not lock the user out of
+ * edits; only genuinely NEW unknown ids are rejected (splitKnownFromUnknown).
+ */
+async function validateRoleAndPermissionIds(roles: string[], permissions: string[], alreadyStored: string[] = []) {
+  // Ruling C8: validate against the EFFECTIVE catalog — core permissions plus
+  // the ones plugin action catalogs declare — mirroring roles.ts. (This
+  // previously checked ALL_PERMISSIONS only, so plugin-declared permissions
+  // were grantable to roles but not to users.)
+  const effective = await getEffectivePermissions();
+  const unknownPerms = splitKnownFromUnknown(permissions, effective, alreadyStored);
   if (unknownPerms.length > 0) {
     return `Unknown permission id(s): ${unknownPerms.join(', ')}`;
   }

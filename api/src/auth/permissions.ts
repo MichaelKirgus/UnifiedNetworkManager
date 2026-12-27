@@ -260,6 +260,24 @@ export function diffDeclaredPermissions(
 }
 
 /**
+ * Partition `submitted` ids into known vs unknown: the ids that appear in
+ * NEITHER the effective catalog NOR the row's already-stored permissions.
+ * Tolerant validation (fine-grained RBAC): an id the row already carries stays
+ * acceptable even when it vanished from the catalog — e.g. the plugin that
+ * declared it was uninstalled — so the role/user remains editable instead of
+ * being locked out by an orphan grant. Only genuinely NEW unknown ids are
+ * rejected. Pure: callers feed it the effective catalog + stored ids.
+ */
+export function splitKnownFromUnknown(
+  submitted: string[],
+  effective: string[],
+  alreadyStored: string[],
+): string[] {
+  const known = new Set([...effective, ...alreadyStored]);
+  return submitted.filter((id) => !known.has(id));
+}
+
+/**
  * Permission ids whose provenance rows are ALL for `pluginId` — i.e. no other
  * plugin declares them. Removing `pluginId` must purge exactly these grants;
  * an id also sourced by another plugin survives (the grant still resolves).
