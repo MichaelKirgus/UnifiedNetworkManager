@@ -175,7 +175,7 @@ const systemTimezoneSetAction: ActionDescriptor<TruenasActionContext> = {
     if (!tz) throw new Error('timezone is required');
     // system.general.update takes a PARTIAL object — only the fields we change.
     // Transport-tolerant — a lost response is confirmed by re-reading the config (the zone must match).
-    const dr = await dispatchWrite(ctx, 'system.general.update', [{ timezone: tz }], {
+    const dr = await dispatchWrite(ctx, 'system.general.update', [{ timezone: tz }], { verifyOnSuccess: true,
       verify: async () => {
         try {
           const general = await ctx.client.call<Record<string, unknown>>('system.general.config', [], ctx.creds);
@@ -185,7 +185,7 @@ const systemTimezoneSetAction: ActionDescriptor<TruenasActionContext> = {
         }
       },
     });
-    return { success: true, applied: true, details: { timezone: tz, ...(dr.note ? { transportNote: dr.note } : {}) } };
+    return { success: true, applied: true, verified: dr.verified, details: { timezone: tz, ...(dr.note ? { transportNote: dr.note } : {}) } };
   },
 };
 
@@ -815,7 +815,7 @@ const updateProfileSetAction: ActionDescriptor<TruenasActionContext> = {
     try {
       // update.update takes a PARTIAL object — only the fields we change.
       // Transport-tolerant — a lost response is confirmed by re-reading the config (the profile must match).
-      const dr = await dispatchWrite(ctx, 'update.update', [{ profile }], {
+      const dr = await dispatchWrite(ctx, 'update.update', [{ profile }], { verifyOnSuccess: true,
         verify: async () => {
           try {
             const cfg = await ctx.client.call<Record<string, unknown>>('update.config', [], ctx.creds);
@@ -826,7 +826,7 @@ const updateProfileSetAction: ActionDescriptor<TruenasActionContext> = {
         },
       });
       const updated = dr.value as Record<string, unknown> | undefined;
-      return { success: true, applied: true, details: { profile: pickString(updated ?? {}, ['profile']) ?? profile, note: 'Update branch changed — future updates now target this track. No reboot required.', ...(dr.note ? { transportNote: dr.note } : {}) } };
+      return { success: true, applied: true, verified: dr.verified, details: { profile: pickString(updated ?? {}, ['profile']) ?? profile, note: 'Update branch changed — future updates now target this track. No reboot required.', ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
       // The appliance rejects profiles it does not offer ("Invalid profile." /
       // "This profile is unavailable.") — surface verbatim with a hint.
@@ -1289,8 +1289,8 @@ function isTransportError(e: unknown): boolean {
   return e instanceof TruenasRpcError && /unresponsive|timed out/i.test(e.message);
 }
 
-/** Outcome of a transport-tolerant write dispatch (see dispatchWrite). `value` is undefined when the call's response was lost and the effect was confirmed by re-reading state instead. `unconfirmed` marks the one case where neither confirmation nor re-dispatch happened — callers must treat it as "not proven applied" (typically: fail unless a later state check confirms it). */
-interface DispatchResult<T> { value: T; note?: string; unconfirmed?: boolean }
+/** Outcome of a transport-tolerant write dispatch (see dispatchWrite). `value` is undefined when the call's response was lost and the effect was confirmed by re-reading state instead. `unconfirmed` marks the one case where neither confirmation nor re-dispatch happened — callers must treat it as "not proven applied" (typically: fail unless a later state check confirms it). `verified` is present only when success-path verification was requested (`verifyOnSuccess`) or the drop-path re-read confirmed the effect: true = device state confirms the write, false = it denies it, absent = state unreadable. */
+interface DispatchResult<T> { value: T; note?: string; unconfirmed?: boolean; verified?: boolean }
 
 /**
  * Dispatches a WRITE RPC tolerating ONE transport-level failure. When the socket
@@ -1311,11 +1311,21 @@ async function dispatchWrite<T>(
   ctx: TruenasActionContext,
   method: string,
   params: unknown[],
-  opts?: { timeoutMs?: number; verify?: () => Promise<boolean | null>; idempotentRetry?: boolean },
+  opts?: { timeoutMs?: number; verify?: () => Promise<boolean | null>; idempotentRetry?: boolean; verifyOnSuccess?: boolean },
 ): Promise<DispatchResult<T>> {
   const effTimeout = opts?.timeoutMs ?? WRITE_DISPATCH_TIMEOUT_MS;
   try {
-    return { value: await ctx.client.call<T>(method, params, ctx.creds, effTimeout) };
+    const value = await ctx.client.call<T>(method, params, ctx.creds, effTimeout);
+    // Normal path: the write RPC returned. When the caller opted into success-path
+    // verification, read the state back so the action can surface a top-level
+    // `verified` (true = re-read confirms, false = re-read denies, absent = unreadable).
+    if (opts?.verify && opts?.verifyOnSuccess) {
+      const seen = await opts.verify();
+      if (seen === true) return { value, verified: true };
+      if (seen === false) return { value, verified: false };
+      // seen === null: state unreadable — leave `verified` absent (unconfirmed).
+    }
+    return { value };
   } catch (e) {
     if (!isTransportError(e)) throw e;
   }
@@ -1325,7 +1335,7 @@ async function dispatchWrite<T>(
   }
   const seen = opts?.verify ? await opts.verify() : null;
   if (seen === true) {
-    return { value: undefined as T, note: 'Response lost to a transport drop — verified applied on re-read.' };
+    return { value: undefined as T, verified: true, note: 'Response lost to a transport drop — verified applied on re-read.' };
   }
   if (seen !== false) {
     return { value: undefined as T, unconfirmed: true, note: 'Response lost to a transport drop and state could not be confirmed — check the appliance.' };
@@ -5243,8 +5253,8 @@ const smbShareCreateAction: ActionDescriptor<TruenasActionContext> = {
     if (home !== undefined) params['options'] = { home };
     try {
       // Transport-tolerant — a lost response is confirmed by re-querying (the share must exist).
-      const dr = await dispatchWrite(ctx, 'sharing.smb.create', [params], { verify: async () => { try { return findShareId(ctx, 'sharing.smb.query', name) !== null; } catch { return null; } } });
-      return { success: true, applied: true, details: { name, path, ...(dr.note ? { transportNote: dr.note } : {}) } };
+      const dr = await dispatchWrite(ctx, 'sharing.smb.create', [params], { verify: async () => { try { return (await findShareId(ctx, 'sharing.smb.query', name)) !== null; } catch { return null; } }, verifyOnSuccess: true });
+      return { success: true, applied: true, verified: dr.verified, details: { name, path, ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
       if (isAlreadyExists(e)) return { success: true, applied: false, details: { name, note: 'Share already exists' } };
       return { success: false, details: { error: e instanceof Error ? e.message : String(e), name } };
@@ -5343,8 +5353,8 @@ const nfsShareCreateAction: ActionDescriptor<TruenasActionContext> = {
     if (inBool(input, 'readOnly')) params['ro'] = true;
     try {
       // Transport-tolerant — a lost response is confirmed by re-querying (the export must exist).
-      const dr = await dispatchWrite(ctx, 'sharing.nfs.create', [params], { verify: async () => { try { return findShareId(ctx, 'sharing.nfs.query', undefined, path) !== null; } catch { return null; } } });
-      return { success: true, applied: true, details: { path, ...(dr.note ? { transportNote: dr.note } : {}) } };
+      const dr = await dispatchWrite(ctx, 'sharing.nfs.create', [params], { verify: async () => { try { return (await findShareId(ctx, 'sharing.nfs.query', undefined, path)) !== null; } catch { return null; } }, verifyOnSuccess: true });
+      return { success: true, applied: true, verified: dr.verified, details: { path, ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
       if (isAlreadyExists(e)) return { success: true, applied: false, details: { path, note: 'NFS export already exists' } };
       return { success: false, details: { error: e instanceof Error ? e.message : String(e), path } };

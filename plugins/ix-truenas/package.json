@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "ts-node-dev --respawn src/index.ts",
     "build": "tsc",
+    "test": "jest --passWithNoTests",
     "start": "node dist/src/index.js"
   },
   "dependencies": {
