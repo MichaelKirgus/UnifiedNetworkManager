@@ -1,8 +1,8 @@
 import { Bonjour } from 'bonjour-service';
 import { eq } from 'drizzle-orm';
-import { db, backfillAdminRole, backfillAdminPermissions } from '../db';
+import { db, backfillAdminRole, backfillAdminPermissions, recordPermissionSources } from '../db';
 import * as schema from '../db/schema';
-import { diffDeclaredPermissions } from '../auth/permissions';
+import { diffDeclaredPermissions, collectDeclaredPermissions } from '../auth/permissions';
 import { probePluginEndpoint, removePluginTransport, setPluginTransport } from '../utils/pluginHttp';
 import type { PluginOptionDescriptor } from '../types/pluginOptions';
 import type { DeviceModelEntry } from '../types/deviceModels';
@@ -636,6 +636,21 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       createdAt: now,
       lastSeenAt: now,
     });
+  }
+
+  // Permission provenance (fine-grained RBAC, Task 1): record WHICH plugin
+  // declared each permission id in this catalog, so a later plugin removal can
+  // purge exactly its own grants (shared ids survive) and reinstalls start
+  // fail-closed. identity.name is the value persisted into plugins.name above.
+  // Best-effort: a DB hiccup here must never fail discovery — the startup
+  // backfills remain the safety net for anything this misses.
+  if (hasActions) {
+    try {
+      await recordPermissionSources(identity.uuid, identity.name, collectDeclaredPermissions(actionDescriptors!));
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn('[discovery] permission provenance recording failed (startup backfill will catch up):', err);
+    }
   }
 
   // Discovery-time admin resync (ruling C8 addendum): when this upsert's action
