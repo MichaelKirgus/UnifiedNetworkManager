@@ -1,9 +1,17 @@
 import { Router, Request, Response } from 'express';
 import { pluginAxios } from '../utils/pluginHttp';
 import { desc, eq } from 'drizzle-orm';
-import {db, dbTelemetry} from '../db';
+import {
+  db,
+  dbTelemetry,
+  permissionsSourcedExclusivelyBy,
+  purgePermissionGrants,
+  removePermissionSources,
+} from '../db';
 import * as schema from '../db/schema';
-import { requireAuth, requirePermission } from '../auth/middleware';
+import { requireAuth, requirePermission, require2FA } from '../auth/middleware';
+import { invalidateUserPermissions } from '../auth/livePermissions';
+import { clearApiTokenResolutionCache } from '../auth/apiTokens';
 import { extractRequiredPermission } from '../auth/permissions';
 import { getRequiredSecretTypes } from '../secretsProvider';
 import { dispatchPluginAction, dispatchPluginActionForApplication } from '../utils/pluginDispatch';
@@ -524,6 +532,55 @@ router.delete('/plugins/:id/settings', requireAuth, requirePermission('plugins:m
     await resetPluginSettings(id);
     const view = await getPluginOptions(id);
     res.status(200).json(view);
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
+// DELETE /plugins/:id - remove a plugin from the registry entirely (Task 5).
+// Gate chain mirrors POST /plans/:id/execute: requireAuth + requirePermission
+// ('plugins:delete') + require2FA. The three row deletes run in ONE transaction
+// (any failure rolls back entirely); the grant purge runs only AFTER the commit
+// succeeds - the Task-1 purge helpers are tx-less by design. A plugin never
+// polled since the upgrade has empty provenance, so its grants are not purged
+// here (inert dangling grants; self-heals after the first /discover poll).
+router.delete('/plugins/:id', requireAuth, requirePermission('plugins:delete'), require2FA, async (req, res) => {
+  const id = String(req.params.id ?? '');
+  const row = await db.query.plugins.findFirst({
+    where: (plugins, { eq }) => eq(plugins.id, id),
+  });
+  if (!row) {
+    res.status(404).json({ error: 'Plugin not found' });
+    return;
+  }
+  try {
+    // Exclusivity is computed BEFORE the provenance rows are removed - that is
+    // what makes a source exclusive (ids another plugin also declares survive).
+    const exclusive = await permissionsSourcedExclusivelyBy(id);
+    let removedDeviceAssignments = 0;
+    let removedSettings = 0;
+    await db.transaction(async (tx) => {
+      const devDel = await tx
+        .delete(schema.devicePlugins)
+        .where(eq(schema.devicePlugins.pluginId, id))
+        .returning({ id: schema.devicePlugins.id });
+      removedDeviceAssignments = devDel.length;
+      const setDel = await tx
+        .delete(schema.pluginSettings)
+        .where(eq(schema.pluginSettings.pluginId, id))
+        .returning({ id: schema.pluginSettings.id });
+      removedSettings = setDel.length;
+      await tx.delete(schema.plugins).where(eq(schema.plugins.id, id));
+    });
+    // COMMIT succeeded -> purge provenance + exclusively-sourced grants.
+    await removePermissionSources(id);
+    await purgePermissionGrants(exclusive);
+    // D9: live-permission caches must not keep serving purged grants.
+    invalidateUserPermissions();
+    clearApiTokenResolutionCache();
+    console.log(`[plugins] removed plugin ${id} (${row.name}) — purged ${exclusive.length} exclusively-sourced grant(s), removed ${removedDeviceAssignments} device assignment(s) and ${removedSettings} settings row(s)`);
+    res.status(200).json({ ok: true, purgedPermissions: exclusive, removedDeviceAssignments, removedSettings });
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });

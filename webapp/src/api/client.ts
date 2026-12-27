@@ -5698,6 +5698,12 @@ export const api = {
       `/devices/${deviceId}/telemetry?limit=${limit}`
     ),
   plugins: () => apiFetch<Plugin[]>('/plugins'),
+  /** Remove a plugin from the registry (purges its exclusively-sourced permission grants). */
+  deletePlugin: (pluginId: string) =>
+    apiFetch<{ ok: true; purgedPermissions: string[]; removedDeviceAssignments: number; removedSettings: number }>(
+      `/plugins/${pluginId}`,
+      { method: 'DELETE' },
+    ),
   secrets: () => apiFetch<Secret[]>('/secrets'),
   secretProviders: () => apiFetch<SecretProvider[]>('/secrets/providers'),
   createSecret: (body: {

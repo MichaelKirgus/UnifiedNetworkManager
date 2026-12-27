@@ -3793,6 +3793,46 @@ paths:
         '404':
           description: Secret not found
 
+  /plugins/{id}:
+    delete:
+      tags: [Plugins]
+      summary: Remove a plugin from the registry
+      description: >-
+        Requires 2FA-completed session and permission `plugins:delete`.
+        Deletes the plugin row, its device assignments and its settings in one
+        transaction, then purges the permission grants the plugin sourced
+        exclusively (grants shared with other plugins survive). Plans
+        referencing the plugin are never auto-deleted or auto-cancelled - they
+        fail with 409 at execute/retry time until removed. The server does not
+        block removal of a running plugin; stop it first.
+      x-2fa-required: true
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Plugin removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, purgedPermissions, removedDeviceAssignments, removedSettings]
+                properties:
+                  ok: { type: boolean }
+                  purgedPermissions:
+                    type: array
+                    items: { type: string }
+                  removedDeviceAssignments: { type: integer }
+                  removedSettings: { type: integer }
+        '401':
+          description: Authentication required (or 2FA-completed session missing)
+        '403':
+          description: Missing required permission
+        '404':
+          description: Plugin not found
+
   /plugins/{id}/icon:
     get:
       tags: [Plugins]

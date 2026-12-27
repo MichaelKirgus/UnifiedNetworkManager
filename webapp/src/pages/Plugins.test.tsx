@@ -14,7 +14,7 @@ import { type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Plugins from './Plugins';
 import type { Plugin } from '../api/client';
 
@@ -29,6 +29,8 @@ vi.mock('../api/client', async () => {
     api: {
       plugins: vi.fn(),
       pluginSelfMetrics: vi.fn(),
+      // Task 5: registry removal (DELETE /plugins/:id).
+      deletePlugin: vi.fn(),
       // DataTable reads the global page-size options via useQuery(['me']).
       me: vi.fn().mockResolvedValue({}),
     },
@@ -40,6 +42,7 @@ import { api } from '../api/client';
 
 const pluginsMock = api.plugins as unknown as ReturnType<typeof vi.fn>;
 const selfMetricsMock = api.pluginSelfMetrics as unknown as ReturnType<typeof vi.fn>;
+const deletePluginMock = api.deletePlugin as unknown as ReturnType<typeof vi.fn>;
 
 /** Online plugin — seen within the 5-minute window, declares metrics. */
 const onlinePlugin: Plugin = {
@@ -296,5 +299,75 @@ describe('Plugins page (scaffolding)', () => {
     for (const header of ['Name', 'ID', 'Version', 'Build', 'Vendors', 'Capabilities', 'CPU', 'Heap', 'RSS', 'Lag', 'In-flight', 'Last poll', 'Errors (20)', 'Metrics emitted', 'Log queue', 'Uptime', 'Endpoint', 'Status', 'Actions']) {
       expect(screen.getByRole('columnheader', { name: header })).toBeInTheDocument();
     }
+  });
+});
+
+describe('Plugins page — remove + stale badge (Task 5)', () => {
+  const PERMISSIONS_KEY = 'unm:permissions';
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it('renders the delete button DISABLED (never hidden) without plugins:delete', async () => {
+    // Ruling 1 supersedes the brief's Step-4 'hidden' wording: the control is
+    // rendered but disabled, so operators can see what they lack.
+    localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(['plugins:read']));
+    pluginsMock.mockResolvedValue([onlinePlugin, offlinePlugin]);
+    selfMetricsMock.mockResolvedValue({ pluginId: 'npm-plugin', latest: null, history: [] });
+    renderPage();
+    await screen.findByText('NPM Plugin');
+
+    const btn = screen.getByRole('button', { name: 'Delete NPM Plugin' });
+    expect(btn).toBeInTheDocument();
+    expect(btn).toBeDisabled();
+  });
+
+  it('marks a plugin stale once lastSeenAt is older than 14 days', async () => {
+    pluginsMock.mockResolvedValue([onlinePlugin, offlinePlugin]);
+    selfMetricsMock.mockResolvedValue({ pluginId: 'npm-plugin', latest: null, history: [] });
+    renderPage();
+    await screen.findByText('NPM Plugin');
+
+    // old-plugin was last seen in 2020 — far beyond the 14-day window.
+    const oldRow = screen.getByText('Old Plugin').closest('tr') as HTMLElement;
+    expect(within(oldRow).getByText('stale')).toBeInTheDocument();
+    // The freshly-seen plugin carries no badge.
+    const npmRow = screen.getByText('NPM Plugin').closest('tr') as HTMLElement;
+    expect(within(npmRow).queryByText('stale')).not.toBeInTheDocument();
+  });
+
+  it('asks for confirmation (warn: stop the plugin first) before calling the API', async () => {
+    localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(['plugins:read', 'plugins:delete']));
+    pluginsMock.mockResolvedValue([onlinePlugin]);
+    selfMetricsMock.mockResolvedValue({ pluginId: 'npm-plugin', latest: null, history: [] });
+    deletePluginMock.mockResolvedValue({
+      ok: true,
+      purgedPermissions: [],
+      removedDeviceAssignments: 0,
+      removedSettings: 0,
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    renderPage();
+    await screen.findByText('NPM Plugin');
+    const btn = screen.getByRole('button', { name: 'Delete NPM Plugin' });
+    expect(btn).toBeEnabled();
+
+    // Declined confirm → no API call; the warning must mention stopping first.
+    fireEvent.click(btn);
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(String(confirmSpy.mock.calls[0]?.[0])).toMatch(/stop/i);
+    expect(deletePluginMock).not.toHaveBeenCalled();
+
+    // Accepted confirm → the delete call fires with the plugin id.
+    confirmSpy.mockReturnValue(true);
+    fireEvent.click(btn);
+    await waitFor(() => expect(deletePluginMock).toHaveBeenCalledWith('npm-plugin'));
+    confirmSpy.mockRestore();
   });
 });

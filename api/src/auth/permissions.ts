@@ -140,6 +140,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'notifications:write': 'Change personal notification visibility settings',
   'configs:apply': 'Submit configuration jobs to devices (requires 2FA)',
   'plugins:manage': 'Change global plugin settings',
+  'plugins:delete': 'Remove a plugin from the registry (purges the permission grants it sourced exclusively)',
   'secrets:read': 'View secrets (metadata only — values stay encrypted)',
   'secrets:write': 'Create and update secrets',
   'secrets:delete': 'Delete secrets',
