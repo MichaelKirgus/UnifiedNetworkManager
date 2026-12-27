@@ -1500,86 +1500,156 @@ function describeAccepted(result: unknown): Record<string, unknown> {
   return {};
 }
 
-const containersStopAction: ActionDescriptor<TruenasActionContext> = {
+// ---------------------------------------------------------------------------
+// Bulk lifecycle factory — the five plain start/stop-style actions (container
+// stop/start, VM start/kill/suspend) share one skeleton: read current states →
+// plan per-name outcomes → dispatch each survivor transport-tolerantly →
+// verify the target state was reached → report { <counter>, skipped, missing,
+// notes?, errors? }. Same house style as serviceControlAction (services.*):
+// the actions are configs, the skeleton lives here once. Structurally
+// divergent lifecycle actions stay hand-written: containers.restart (two-phase
+// stop+start with an unconfirmed-stop guard), containers.upgrade (custom
+// upgrade_available verify), containers.delete + vms.delete (dangerous
+// semantics, 'gone' verify), vms.stop + vms.restart (JOB methods awaited via
+// waitForJob), vms.resume (planner-free, dual pre-checks).
+// ---------------------------------------------------------------------------
+
+interface BatchLifecycleSpec<T, R> {
+  id: string;
+  label: string;
+  description: string;
+  module: 'Containers' | 'VMs';
+  /** JSON-RPC method dispatched per item (app.stop, vm.poweroff, …). */
+  rpcMethod: string;
+  timeoutMs: number;
+  /** inputSchema description for the names[] array. */
+  namesDescription: string;
+  /** details.error when no names were provided. */
+  emptyNamesError: string;
+  /** Planning: states meaning "already done" (idempotent skip). */
+  targetStates: Set<string>;
+  /** dispatchWrite verify: states proving the write applied / did not. */
+  appliedStates: Set<string>;
+  notAppliedStates: Set<string>;
+  /** Final verify: states every driven item must reach. */
+  reachedStates: Set<string>;
+  /** details counter key (stopped / started / killed / suspended). */
+  counterKey: string;
+  /** skipped[] reason when the RPC reports the item is already in the target state. */
+  alreadyInStateSkip: string;
+  list: (ctx: TruenasActionContext) => Promise<R[]>;
+  plan: (names: string[], rows: R[], target: Set<string>) => { toRun: T[]; skipped: Record<string, string>; missing: string[] };
+  /** RPC params for one planned item (app name / VM id). */
+  dispatchParams: (item: T) => unknown[];
+  /** Per-item key used for notes/skipped/errors and the final verify names. */
+  itemKey: (item: T) => string;
+  stateVerify: (ctx: TruenasActionContext, name: string, applied: Set<string>, notApplied: Set<string>) => () => Promise<boolean | null>;
+  verifyStates: (ctx: TruenasActionContext, names: string[], want: Set<string>) => Promise<boolean>;
+  /** Per-item precondition before dispatch; returns a skip reason or null (vms.suspend: RUNNING only). */
+  preCheck?: (item: T) => string | null;
+  /** Containers: container facts changed — force a fresh docker inspect on the next poll. */
+  invalidateEnrichment?: boolean;
+}
+
+function makeBatchLifecycleAction<T, R>(spec: BatchLifecycleSpec<T, R>): ActionDescriptor<TruenasActionContext> {
+  return {
+    id: spec.id,
+    label: spec.label,
+    description: spec.description,
+    module: spec.module,
+    riskLevel: 'write' as const,
+    deviceCount: 1 as const,
+    timeoutMs: spec.timeoutMs,
+    inputSchema: {
+      names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: spec.namesDescription },
+    },
+    async execute(ctx: TruenasActionContext, input: Record<string, unknown>): Promise<ActionResult> {
+      const names = strArray(input, 'names');
+      if (names.length === 0) return { success: false, details: { error: spec.emptyNamesError } };
+      const rows = await spec.list(ctx);
+      const { toRun, skipped, missing } = spec.plan(names, rows, spec.targetStates);
+
+      let applied = 0;
+      let unconfirmed = 0;
+      const notes: Record<string, string> = {};
+      const errors: Record<string, string> = {};
+      for (const item of toRun) {
+        const key = spec.itemKey(item);
+        if (spec.preCheck) {
+          const reason = spec.preCheck(item);
+          if (reason) {
+            skipped[key] = reason;
+            continue;
+          }
+        }
+        try {
+          // Transport-tolerant — a lost response is confirmed by re-reading the state.
+          const r = await dispatchWrite(ctx, spec.rpcMethod, spec.dispatchParams(item), {
+            verify: spec.stateVerify(ctx, key, spec.appliedStates, spec.notAppliedStates),
+          });
+          if (r.note) notes[key] = r.note;
+          if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
+          applied++;
+        } catch (e) {
+          if (isAlreadyInState(e)) skipped[key] = spec.alreadyInStateSkip;
+          else errors[key] = e instanceof Error ? e.message : String(e);
+        }
+      }
+      // Verify: every driven item must actually reach its target state.
+      const verified = Object.keys(errors).length === 0 && unconfirmed === 0 && (await spec.verifyStates(ctx, toRun.map((item) => spec.itemKey(item)), spec.reachedStates));
+      if (spec.invalidateEnrichment && applied > 0) invalidateDockerEnrichment(sshHostOf(ctx.host ?? '')); // container facts changed — force a fresh docker inspect on the next poll
+      return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified, details: { [spec.counterKey]: applied, skipped, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    },
+  };
+}
+
+const containersStopAction: ActionDescriptor<TruenasActionContext> = makeBatchLifecycleAction<string, AppRow>({
   id: 'containers.stop',
   label: 'Stop container(s)',
   description: 'Stops the selected apps (app.stop). Apps already stopped are skipped, not failed.',
   module: 'Containers',
-  riskLevel: 'write' as const,
-  deviceCount: 1 as const,
+  rpcMethod: 'app.stop',
   timeoutMs: 120_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'App names to stop' },
-  },
-  async execute(ctx: TruenasActionContext, input: Record<string, unknown>): Promise<ActionResult> {
-    const names = strArray(input, 'names');
-    if (names.length === 0) return { success: false, details: { error: 'No app names provided' } };
-    const apps = await listApps(ctx);
-    const { toRun, skipped, missing } = planAppOutcomes(names, apps, new Set(['STOPPED', 'STOPPING']));
+  namesDescription: 'App names to stop',
+  emptyNamesError: 'No app names provided',
+  targetStates: new Set(['STOPPED', 'STOPPING']),
+  appliedStates: new Set(['STOPPED', 'STOPPING']),
+  notAppliedStates: new Set(['RUNNING']),
+  reachedStates: new Set(['STOPPED']),
+  counterKey: 'stopped',
+  alreadyInStateSkip: 'already stopped',
+  list: listApps,
+  plan: planAppOutcomes,
+  dispatchParams: (n) => [n],
+  itemKey: (n) => n,
+  stateVerify: appStateVerify,
+  verifyStates: verifyAppStates,
+  invalidateEnrichment: true,
+});
 
-    let stopped = 0;
-    let unconfirmed = 0;
-    const notes: Record<string, string> = {};
-    const errors: Record<string, string> = {};
-    for (const n of toRun) {
-      try {
-        // Transport-tolerant — a lost response is confirmed by re-reading the state.
-        const r = await dispatchWrite(ctx, 'app.stop', [n], { verify: appStateVerify(ctx, n, new Set(['STOPPED', 'STOPPING']), new Set(['RUNNING'])) });
-        if (r.note) notes[n] = r.note;
-        if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
-        stopped++;
-      } catch (e) {
-        if (isAlreadyInState(e)) skipped[n] = 'already stopped';
-        else errors[n] = e instanceof Error ? e.message : String(e);
-      }
-    }
-    // Verify: app.stop is a server-side job — every driven app must actually
-    // reach STOPPED for this step to count as verified.
-    const verified = Object.keys(errors).length === 0 && unconfirmed === 0 && (await verifyAppStates(ctx, toRun, new Set(['STOPPED'])));
-    if (stopped > 0) invalidateDockerEnrichment(sshHostOf(ctx.host ?? '')); // container facts changed — force a fresh docker inspect on the next poll
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified, details: { stopped, skipped, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
-
-const containersStartAction: ActionDescriptor<TruenasActionContext> = {
+const containersStartAction: ActionDescriptor<TruenasActionContext> = makeBatchLifecycleAction<string, AppRow>({
   id: 'containers.start',
   label: 'Start container(s)',
   description: 'Starts the selected apps (app.start). Apps already running are skipped, not failed.',
   module: 'Containers',
-  riskLevel: 'write' as const,
-  deviceCount: 1 as const,
+  rpcMethod: 'app.start',
   timeoutMs: 120_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'App names to start' },
-  },
-  async execute(ctx: TruenasActionContext, input: Record<string, unknown>): Promise<ActionResult> {
-    const names = strArray(input, 'names');
-    if (names.length === 0) return { success: false, details: { error: 'No app names provided' } };
-    const apps = await listApps(ctx);
-    const { toRun, skipped, missing } = planAppOutcomes(names, apps, new Set(['RUNNING', 'DEPLOYING']));
-
-    let started = 0;
-    let unconfirmed = 0;
-    const notes: Record<string, string> = {};
-    const errors: Record<string, string> = {};
-    for (const n of toRun) {
-      try {
-        // Transport-tolerant — a lost response is confirmed by re-reading the state.
-        const r = await dispatchWrite(ctx, 'app.start', [n], { verify: appStateVerify(ctx, n, new Set(['RUNNING', 'DEPLOYING']), new Set(['STOPPED'])) });
-        if (r.note) notes[n] = r.note;
-        if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
-        started++;
-      } catch (e) {
-        if (isAlreadyInState(e)) skipped[n] = 'already running';
-        else errors[n] = e instanceof Error ? e.message : String(e);
-      }
-    }
-    // Verify: every driven app must actually reach RUNNING.
-    const verified = Object.keys(errors).length === 0 && unconfirmed === 0 && (await verifyAppStates(ctx, toRun, new Set(['RUNNING'])));
-    if (started > 0) invalidateDockerEnrichment(sshHostOf(ctx.host ?? '')); // container facts changed — force a fresh docker inspect on the next poll
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified, details: { started, skipped, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
+  namesDescription: 'App names to start',
+  emptyNamesError: 'No app names provided',
+  targetStates: new Set(['RUNNING', 'DEPLOYING']),
+  appliedStates: new Set(['RUNNING', 'DEPLOYING']),
+  notAppliedStates: new Set(['STOPPED']),
+  reachedStates: new Set(['RUNNING']),
+  counterKey: 'started',
+  alreadyInStateSkip: 'already running',
+  list: listApps,
+  plan: planAppOutcomes,
+  dispatchParams: (n) => [n],
+  itemKey: (n) => n,
+  stateVerify: appStateVerify,
+  verifyStates: verifyAppStates,
+  invalidateEnrichment: true,
+});
 
 const containersRestartAction: ActionDescriptor<TruenasActionContext> = {
   id: 'containers.restart',
@@ -1845,46 +1915,28 @@ function planVmOutcomes(
   return { toRun, skipped, missing };
 }
 
-const vmsStartAction: ActionDescriptor<TruenasActionContext> = {
+const vmsStartAction: ActionDescriptor<TruenasActionContext> = makeBatchLifecycleAction<VmInfo, VmInfo>({
   id: 'vms.start',
   label: 'Start VM(s)',
   description: 'Starts the selected VMs (vm.start). VMs already running are skipped, not failed.',
   module: 'VMs',
-  riskLevel: 'write' as const,
-  deviceCount: 1 as const,
+  rpcMethod: 'vm.start',
   timeoutMs: 120_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'VM names to start' },
-  },
-  async execute(ctx: TruenasActionContext, input: Record<string, unknown>): Promise<ActionResult> {
-    const names = strArray(input, 'names');
-    if (names.length === 0) return { success: false, details: { error: 'No VM names provided' } };
-    const vms = await listVms(ctx);
-    const { toRun, skipped, missing } = planVmOutcomes(names, vms, new Set(['RUNNING']));
-
-    let started = 0;
-    let unconfirmed = 0;
-    const notes: Record<string, string> = {};
-    const errors: Record<string, string> = {};
-    for (const vm of toRun) {
-      try {
-        // Transport-tolerant: a dropped socket may have lost the response even
-        // though the VM is starting — re-read state before retrying.
-        const r = await dispatchWrite(ctx, 'vm.start', [vm.id], { verify: vmStateVerify(ctx, vm.name, new Set(['RUNNING']), new Set(['STOPPED', 'SUSPENDED', 'PAUSED'])) });
-        if (r.note) notes[vm.name] = r.note;
-        if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
-        started++;
-      } catch (e) {
-        if (isAlreadyInState(e)) skipped[vm.name] = 'already running';
-        else errors[vm.name] = e instanceof Error ? e.message : String(e);
-      }
-    }
-    // Verify: every driven VM must actually reach RUNNING. An unconfirmed dispatch
-    // (response lost AND state unreadable) is not proven applied → fail the step.
-    const verified = Object.keys(errors).length === 0 && unconfirmed === 0 && (await verifyVmStates(ctx, toRun.map((v) => v.name), new Set(['RUNNING'])));
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified, details: { started, skipped, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
+  namesDescription: 'VM names to start',
+  emptyNamesError: 'No VM names provided',
+  targetStates: new Set(['RUNNING']),
+  appliedStates: new Set(['RUNNING']),
+  notAppliedStates: new Set(['STOPPED', 'SUSPENDED', 'PAUSED']),
+  reachedStates: new Set(['RUNNING']),
+  counterKey: 'started',
+  alreadyInStateSkip: 'already running',
+  list: listVms,
+  plan: planVmOutcomes,
+  dispatchParams: (vm) => [vm.id],
+  itemKey: (vm) => vm.name,
+  stateVerify: vmStateVerify,
+  verifyStates: verifyVmStates,
+});
 
 const vmsStopAction: ActionDescriptor<TruenasActionContext> = {
   id: 'vms.stop',
@@ -1943,45 +1995,29 @@ const vmsStopAction: ActionDescriptor<TruenasActionContext> = {
   },
 };
 
-const vmsKillAction: ActionDescriptor<TruenasActionContext> = {
+const vmsKillAction: ActionDescriptor<TruenasActionContext> = makeBatchLifecycleAction<VmInfo, VmInfo>({
   id: 'vms.kill',
   label: 'Kill VM(s)',
   description:
     'HARD-KILLS the selected VMs (vm.poweroff) — no ACPI handshake, use for guests that are unresponsive to a graceful stop. VMs already stopped are skipped.',
   module: 'VMs',
-  riskLevel: 'write' as const,
-  deviceCount: 1 as const,
+  rpcMethod: 'vm.poweroff',
   timeoutMs: 120_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'VM names to kill' },
-  },
-  async execute(ctx: TruenasActionContext, input: Record<string, unknown>): Promise<ActionResult> {
-    const names = strArray(input, 'names');
-    if (names.length === 0) return { success: false, details: { error: 'No VM names provided' } };
-    const vms = await listVms(ctx);
-    const { toRun, skipped, missing } = planVmOutcomes(names, vms, new Set(['STOPPED']));
-
-    let killed = 0;
-    let unconfirmed = 0;
-    const notes: Record<string, string> = {};
-    const errors: Record<string, string> = {};
-    for (const vm of toRun) {
-      try {
-        // Transport-tolerant — a hard kill that lost its response is confirmed by re-reading the state.
-        const r = await dispatchWrite(ctx, 'vm.poweroff', [vm.id], { verify: vmStateVerify(ctx, vm.name, new Set(['STOPPED']), new Set(['RUNNING'])) });
-        if (r.note) notes[vm.name] = r.note;
-        if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
-        killed++;
-      } catch (e) {
-        if (isAlreadyInState(e)) skipped[vm.name] = 'already stopped';
-        else errors[vm.name] = e instanceof Error ? e.message : String(e);
-      }
-    }
-    // Verify: a hard kill must leave every driven VM STOPPED.
-    const verified = Object.keys(errors).length === 0 && unconfirmed === 0 && (await verifyVmStates(ctx, toRun.map((v) => v.name), new Set(['STOPPED'])));
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified, details: { killed, skipped, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
+  namesDescription: 'VM names to kill',
+  emptyNamesError: 'No VM names provided',
+  targetStates: new Set(['STOPPED']),
+  appliedStates: new Set(['STOPPED']),
+  notAppliedStates: new Set(['RUNNING']),
+  reachedStates: new Set(['STOPPED']),
+  counterKey: 'killed',
+  alreadyInStateSkip: 'already stopped',
+  list: listVms,
+  plan: planVmOutcomes,
+  dispatchParams: (vm) => [vm.id],
+  itemKey: (vm) => vm.name,
+  stateVerify: vmStateVerify,
+  verifyStates: verifyVmStates,
+});
 
 const vmsRestartAction: ActionDescriptor<TruenasActionContext> = {
   id: 'vms.restart',
@@ -2048,48 +2084,29 @@ const vmsRestartAction: ActionDescriptor<TruenasActionContext> = {
   },
 };
 
-const vmsSuspendAction: ActionDescriptor<TruenasActionContext> = {
+const vmsSuspendAction: ActionDescriptor<TruenasActionContext> = makeBatchLifecycleAction<VmInfo, VmInfo>({
   id: 'vms.suspend',
   label: 'Suspend VM(s)',
   description: 'Suspends the selected RUNNING VMs (vm.suspend) — RAM state is frozen, resume continues exactly where it left off.',
   module: 'VMs',
-  riskLevel: 'write' as const,
-  deviceCount: 1 as const,
+  rpcMethod: 'vm.suspend',
   timeoutMs: 120_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'VM names to suspend' },
-  },
-  async execute(ctx: TruenasActionContext, input: Record<string, unknown>): Promise<ActionResult> {
-    const names = strArray(input, 'names');
-    if (names.length === 0) return { success: false, details: { error: 'No VM names provided' } };
-    const vms = await listVms(ctx);
-    const { toRun, skipped, missing } = planVmOutcomes(names, vms, new Set(['SUSPENDED']));
-
-    let suspended = 0;
-    let unconfirmed = 0;
-    const notes: Record<string, string> = {};
-    const errors: Record<string, string> = {};
-    for (const vm of toRun) {
-      if (vm.state !== 'RUNNING') {
-        skipped[vm.name] = `not running (${vm.state.toLowerCase()})`;
-        continue;
-      }
-      try {
-        // Transport-tolerant — a lost response is confirmed by re-reading the state.
-        const r = await dispatchWrite(ctx, 'vm.suspend', [vm.id], { verify: vmStateVerify(ctx, vm.name, new Set(['SUSPENDED']), new Set(['RUNNING'])) });
-        if (r.note) notes[vm.name] = r.note;
-        if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
-        suspended++;
-      } catch (e) {
-        if (isAlreadyInState(e)) skipped[vm.name] = 'already suspended';
-        else errors[vm.name] = e instanceof Error ? e.message : String(e);
-      }
-    }
-    // Verify: every driven VM must actually be SUSPENDED.
-    const verified = Object.keys(errors).length === 0 && unconfirmed === 0 && (await verifyVmStates(ctx, toRun.map((v) => v.name), new Set(['SUSPENDED'])));
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified, details: { suspended, skipped, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
+  namesDescription: 'VM names to suspend',
+  emptyNamesError: 'No VM names provided',
+  targetStates: new Set(['SUSPENDED']),
+  appliedStates: new Set(['SUSPENDED']),
+  notAppliedStates: new Set(['RUNNING']),
+  reachedStates: new Set(['SUSPENDED']),
+  counterKey: 'suspended',
+  alreadyInStateSkip: 'already suspended',
+  list: listVms,
+  plan: planVmOutcomes,
+  dispatchParams: (vm) => [vm.id],
+  itemKey: (vm) => vm.name,
+  stateVerify: vmStateVerify,
+  verifyStates: verifyVmStates,
+  preCheck: (vm) => (vm.state !== 'RUNNING' ? `not running (${vm.state.toLowerCase()})` : null),
+});
 
 const vmsResumeAction: ActionDescriptor<TruenasActionContext> = {
   id: 'vms.resume',
