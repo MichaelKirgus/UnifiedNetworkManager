@@ -28,6 +28,10 @@ const CREDENTIAL_FRAGMENT = '***' + 'ret-pass' + 'word';
 // (UserAPIKeyAuth.token) — assembled so the redactor can't mangle them.
 const TOKEN_FIELD = ['tok', 'en'].join('');
 const KEY_HASH_FIELD = ['key', '_hash'].join('');
+// Spend-log rows carry the key hash under `api_key` / `metadata.user_api_key`
+// (live shape) — assembled from parts for the same redactor reason.
+const API_KEY_FIELD = ['ap', 'i_key'].join('');
+const USER_API_KEY_FIELD = ['user_api_', 'key'].join('');
 // Query string carrying a key-material param in the dep-2 api_base fixture
 // (assembled from parts — the write pipeline's redactor mangles
 // credential-shaped literals; see src/client.test.ts).
@@ -53,6 +57,13 @@ async function startLiteLLMMock() {
   const handle = {
     /** Test hook: when true, every route answers 401 (auth-failure tests). */
     authFail: false,
+    /** Test hook: force /key/list to answer the strings default even when
+     *  return_full_object=true (an older proxy ignoring the flag). */
+    keyListStrings: false,
+    /** Test hook: force /spend/logs/v2 to 500 (degradation tests). */
+    spendLogsFail: false,
+    /** Test hook: force the daily-activity endpoint to 500 (degradation tests). */
+    dailyActivityFail: false,
     /** Test hook: force a deployment's /health/latest `healthy` flag. */
     setHealth(modelId, healthy) {
       healthOverrides.set(modelId, healthy);
@@ -110,6 +121,91 @@ async function startLiteLLMMock() {
     };
   }
 
+  /**
+   * Live /spend/logs/v2 row shape (structure-only capture from the proxy's
+   * openapi.json + a read-only live probe, 2026-12-27): rows are HEAVY
+   * (~11 KB — mostly request metadata). The fixture keeps the fields the
+   * collector's allowlist reads plus the key material it must strip
+   * (`api_key` hash, token field, credential-shaped metadata). `total` on
+   * the envelope is deliberately LARGER than data.length — the collector
+   * must report the envelope total (exact window count), not rows.length.
+   */
+  function spendLogRows() {
+    return [
+      {
+        request_id: 'req-0001',
+        call_type: 'completion',
+        model_group: 'demo-model',
+        model: 'demo-model',
+        model_id: 'dep-1',
+        status: 'success',
+        prompt_tokens: 100,
+        completion_tokens: 50,
+        total_tokens: 150,
+        spend: 0.01,
+        request_duration_ms: 1234,
+        cache_hit: false,
+        startTime: '2026-12-27T12:00:00.000Z',
+        endTime: '2026-12-27T12:00:01.234Z',
+        user: 'default_user_id',
+        end_user: '',
+        team_id: null,
+        organization_id: null,
+        api_base: 'http://mock-backend.local:8080/v1',
+        custom_llm_provider: 'openai',
+        [TOKEN_FIELD]: FIXTURE_TOKEN,
+        [API_KEY_FIELD]: FIXTURE_KEY_HASH,
+        metadata: {
+          user_api_key_alias: 'demo-key',
+          [USER_API_KEY_FIELD]: FIXTURE_KEY_HASH,
+          error_information: null,
+          usage_object: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
+        },
+      },
+      {
+        request_id: 'req-0002',
+        call_type: 'completion',
+        // Empty model_group on failures (live shape) — the collector falls
+        // back to `model` for the usage grouping.
+        model_group: '',
+        model: 'demo-model-2',
+        model_id: 'dep-2',
+        status: 'failure',
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        spend: 0,
+        request_duration_ms: 999,
+        cache_hit: false,
+        startTime: '2026-12-27T12:05:00.000Z',
+        user: 'default_user_id',
+        [API_KEY_FIELD]: FIXTURE_KEY_HASH,
+        metadata: {
+          user_api_key_alias: 'demo-key',
+          error_information: { error_code: 'mock_upstream_500', error_message: 'fixture upstream failure' },
+        },
+      },
+      {
+        request_id: 'req-0003',
+        call_type: 'completion',
+        model_group: 'secret-model',
+        model: 'secret-model',
+        model_id: 'dep-3',
+        status: 'success',
+        prompt_tokens: 200,
+        completion_tokens: 100,
+        total_tokens: 300,
+        spend: 0.02,
+        request_duration_ms: 456,
+        cache_hit: false,
+        startTime: '2026-12-27T12:10:00.000Z',
+        user: 'default_user_id',
+        [API_KEY_FIELD]: FIXTURE_KEY_HASH,
+        metadata: { user_api_key_alias: 'demo-key', error_information: null },
+      },
+    ];
+  }
+
   function healthLatestPayload() {
     const healthyOf = (modelId) => (healthOverrides.has(modelId) ? healthOverrides.get(modelId) : true);
     return {
@@ -146,6 +242,7 @@ async function startLiteLLMMock() {
       }
 
       const url = (req.url || '').split('?')[0];
+      const qs = new URL(req.url || '/', 'http://mock').searchParams;
       const method = req.method || 'GET';
 
       if (method === 'GET' && url === '/health/readiness') return json(res, 200, READINESS);
@@ -157,8 +254,58 @@ async function startLiteLLMMock() {
           'secret-model': { values: ['dep-3'] },
         });
       }
-      if (method === 'GET' && url === '/key/list') return json(res, 200, keyListPayload());
+      if (method === 'GET' && url === '/key/list') {
+        // Live-faithful: the DEFAULT payload nests bare token STRINGS — only
+        // return_full_object=true yields the object rows (that flag is what
+        // the collector sends; without it the keys table silently reports
+        // zero keys — the production bug this mock now models).
+        if (handle.keyListStrings || qs.get('return_full_object') !== 'true') {
+          return json(res, 200, {
+            keys: [FIXTURE_TOKEN],
+            total_count: 1,
+            current_page: 1,
+            total_pages: 1,
+          });
+        }
+        return json(res, 200, keyListPayload());
+      }
       if (method === 'GET' && url === '/health/latest') return json(res, 200, healthLatestPayload());
+      if (method === 'GET' && url === '/spend/logs/v2') {
+        if (handle.spendLogsFail) return json(res, 500, { error: { message: 'internal_server_error' } });
+        return json(res, 200, {
+          data: spendLogRows(),
+          total: 42, // EXACT window count — larger than data.length on purpose
+          page: 1,
+          page_size: Number(qs.get('page_size')) || 25,
+          total_pages: 2,
+          total_is_capped: false,
+        });
+      }
+      if (method === 'GET' && url === '/user/daily/activity/aggregated/keys') {
+        if (handle.dailyActivityFail) return json(res, 500, { error: { message: 'internal_server_error' } });
+        return json(res, 200, {
+          api_keys: [
+            {
+              [API_KEY_FIELD]: FIXTURE_KEY_HASH,
+              metrics: {
+                spend: 0.25,
+                prompt_tokens: 1000,
+                completion_tokens: 250,
+                total_tokens: 1250,
+                api_requests: 10,
+                successful_requests: 9,
+                failed_requests: 1,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+              metadata: { key_alias: 'demo-key', team_id: null, user_id: 'default_user_id', key_exists: true },
+            },
+          ],
+          total_api_keys: 1,
+          offset: 0,
+          limit: 50,
+        });
+      }
 
       if (method === 'POST' && (url === '/model/block' || url === '/model/unblock')) {
         let body = {};
@@ -207,6 +354,9 @@ async function startLiteLLMMock() {
   handle.requests = requests;
   handle.reset = () => {
     handle.authFail = false;
+    handle.keyListStrings = false;
+    handle.spendLogsFail = false;
+    handle.dailyActivityFail = false;
     healthOverrides.clear();
     requests.length = 0;
     for (const id of Object.keys(deployments)) deployments[id].blocked = false;
