@@ -6,6 +6,7 @@ import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import type { NotificationRuleAudience } from '../notificationDispatch';
 import { NOTIFICATION_KINDS } from '../notifications';
+import { parseJson } from '../utils/json';
 
 /**
  * Notification RULES — "when a notification matches this filter, render the
@@ -258,16 +259,6 @@ async function validateRuleUpdate(input: RuleInput, existing: typeof schema.noti
   }
 
   return { values };
-}
-
-function parseJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return (parsed ?? fallback) as T;
-  } catch {
-    return fallback;
-  }
 }
 
 function serializeRule(row: typeof schema.notificationRules.$inferSelect, extra?: { channelNames?: string[] }) {

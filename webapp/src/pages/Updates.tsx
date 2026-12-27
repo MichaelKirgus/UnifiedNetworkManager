@@ -6,12 +6,13 @@ import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, type ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
-import { ReauthDialog } from '../components/ReauthDialog';
-import { runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, UpdateRow, FixesSummary } from '../api/client';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, UpdateRow, FixesSummary } from '../api/client';
 import { can } from '../auth/permissions';
 import { updateRowsForRepoFiles } from '../utils/updateRows';
 import { btnIconCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Kind badge + helpers (same visual language as the other inventory pages)
@@ -41,10 +42,6 @@ function ActionIconButton({ label, onClick, icon }: { label: string; onClick: ()
       {icon}
     </button>
   );
-}
-
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 // ---------------------------------------------------------------------------
@@ -107,35 +104,6 @@ function FixesChips({ fixes }: { fixes: FixesSummary | null }) {
       ))}
     </span>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Storage / Containers pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin + action. In Execute mode it is also executed;
- * in Plan mode it is saved without executing. Throws on failure — callers catch
- * ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
 }
 
 // ---------------------------------------------------------------------------
@@ -538,7 +506,7 @@ export default function Updates() {
   }
 
   // --- Plan tracking → auto-refresh (same contract as Storage) -----------------
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
   const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
   const pendingRef = useRef(pendingPlans);
@@ -594,12 +562,9 @@ export default function Updates() {
       }
       setNotice({ kind: 'ok', text: `${label}: ${count === 1 ? 'plan saved' : `${count} plans saved`} — see the Plans page for progress.` });
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `Could not start update plan: ${(err as Error).message}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Could not start update plan: ${(err as Error).message}` }),
+    );
   }
 
   /** Parent-row action: one bulk step per kind-group (firmware / all packages /
@@ -1138,17 +1103,7 @@ export default function Updates() {
           }}
         />
 
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              const r = reauth;
-              setReauth(null);
-              if (r) await r.retry();
-            }}
-          />
-        )}
+        {dialog}
 
         {/* Release-notes text viewer — device-provided notes (e.g. TrueNAS feed). */}
         {notesView && (

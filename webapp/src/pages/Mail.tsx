@@ -1,17 +1,23 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { AtSign, CheckCircle2, ChevronRight, EyeOff, Loader2, Mail as MailIcon, Pencil, Plus, Trash2 } from 'lucide-react';
+import { AtSign, ChevronRight, Loader2, Mail as MailIcon, Pencil, Plus, Trash2 } from 'lucide-react';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes } from '../components/formatMetric';
-import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { usePlanFormSubmit } from '../hooks/usePlanFormSubmit';
 import { PageTabs } from '../components/PageTabs';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
-import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
+import { btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
+import { groupByDevice } from '../utils/grouping';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Action-id mapping (GENERIC contract — a button only renders when the row's
@@ -25,55 +31,8 @@ const ACTION_IDS = {
 } as const;
 
 // ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Services / Shares pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background; in Plan mode it is saved WITHOUT executing and only its id is
- * returned — callers surface a "saved" notice instead of tracking execution.
- * Throws on failure — callers catch ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => unknown): Map<string, { pluginId: string; deviceId: string; values: unknown[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: unknown[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
-}
-
-// ---------------------------------------------------------------------------
 // Small display helpers
 // ---------------------------------------------------------------------------
-
-/** "—" for empty/unknown values (the API stores '' / null for unknown fields). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
 
 /** Quota cell: used/total with a percent, or just the total. Null = unlimited. */
 function quotaCell(usedBytes?: number | null, totalBytes?: number | null): ReactNode {
@@ -225,74 +184,52 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
     active: row?.active ?? true,
   }));
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [reauth, setReauth] = useState(false);
-  const [saved, setSaved] = useState(false);
-
   function selectDevice(deviceId: string) {
     const d = devices.find((x) => x.deviceId === deviceId);
     if (!d) return;
     setForm((f) => ({ ...f, deviceId: d.deviceId, pluginId: d.pluginId }));
   }
 
-  async function submit() {
-    if (form.domain.trim() === '') { setError('A domain name is required.'); return; }
-    const quotaMB = parseNum(form.quotaMB);
-    if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Total quota" must be a number (MB).'); return; }
-    setSaving(true);
-    setError(null);
-
-    const actionId = state.mode === 'edit' ? ACTION_IDS.domain.update : ACTION_IDS.domain.create;
-    if (!hasAction(form.pluginId, actionId)) { setSaving(false); setError('This plugin does not advertise the required mail action.'); return; }
-
-    const input: Record<string, unknown> = { domain: form.domain.trim() };
-    if (state.mode === 'edit') {
-      input['active'] = form.active;
-      input['description'] = form.description.trim(); // '' clears it on edit
-    } else if (form.description.trim() !== '') {
-      input['description'] = form.description.trim();
-    }
-    const quota = parseNum(form.quotaMB);
-    if (quota !== undefined && !Number.isNaN(quota)) input['quotaMB'] = quota;
-    const maxQ = parseNum(form.maxQuotaPerMailboxMB);
-    if (maxQ !== undefined && !Number.isNaN(maxQ)) input['maxQuotaPerMailboxMB'] = maxQ;
-    const defQ = parseNum(form.defaultQuotaMB);
-    if (defQ !== undefined && !Number.isNaN(defQ)) input['defaultQuotaMB'] = defQ;
-    const mLimit = parseNum(form.mailboxLimit);
-    if (mLimit !== undefined && !Number.isNaN(mLimit)) input['mailboxLimit'] = Math.round(mLimit);
-    const aLimit = parseNum(form.aliasLimit);
-    if (aLimit !== undefined && !Number.isNaN(aLimit)) input['aliasLimit'] = Math.round(aLimit);
-    if (state.mode === 'create' || form.backupMx) input['backupMx'] = form.backupMx;
-
-    const attempt = async () => {
-      await createAndExecutePlan(form.pluginId, actionId, [{ deviceId: form.deviceId, input }], execMode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
-
   const title = state.mode === 'edit' ? `Edit domain ${row?.domain}` : 'New mail domain';
 
-  if (saved) {
-    return (
-      <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-      }>
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Domain change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  const { saving, error, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode,
+    reauthLabel: title,
+    savedTitle: title,
+    savedBanner: 'Domain change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: (setError) => {
+      if (form.domain.trim() === '') { setError('A domain name is required.'); return null; }
+      const quotaMB = parseNum(form.quotaMB);
+      if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Total quota" must be a number (MB).'); return null; }
+
+      const actionId = state.mode === 'edit' ? ACTION_IDS.domain.update : ACTION_IDS.domain.create;
+      if (!hasAction(form.pluginId, actionId)) { setError('This plugin does not advertise the required mail action.'); return null; }
+
+      const input: Record<string, unknown> = { domain: form.domain.trim() };
+      if (state.mode === 'edit') {
+        input['active'] = form.active;
+        input['description'] = form.description.trim(); // '' clears it on edit
+      } else if (form.description.trim() !== '') {
+        input['description'] = form.description.trim();
+      }
+      const quota = parseNum(form.quotaMB);
+      if (quota !== undefined && !Number.isNaN(quota)) input['quotaMB'] = quota;
+      const maxQ = parseNum(form.maxQuotaPerMailboxMB);
+      if (maxQ !== undefined && !Number.isNaN(maxQ)) input['maxQuotaPerMailboxMB'] = maxQ;
+      const defQ = parseNum(form.defaultQuotaMB);
+      if (defQ !== undefined && !Number.isNaN(defQ)) input['defaultQuotaMB'] = defQ;
+      const mLimit = parseNum(form.mailboxLimit);
+      if (mLimit !== undefined && !Number.isNaN(mLimit)) input['mailboxLimit'] = Math.round(mLimit);
+      const aLimit = parseNum(form.aliasLimit);
+      if (aLimit !== undefined && !Number.isNaN(aLimit)) input['aliasLimit'] = Math.round(aLimit);
+      if (state.mode === 'create' || form.backupMx) input['backupMx'] = form.backupMx;
+
+      return { pluginId: form.pluginId, actionId, deviceId: form.deviceId, input };
+    },
+  });
+
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -319,10 +256,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
     >
       <div className="space-y-4">
         {isReadOnly && (
-          <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-            <EyeOff size={14} className="mt-0.5 shrink-0" />
-            Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-          </div>
+          <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
         )}
         {error && !reauth && (
           <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -388,18 +322,7 @@ function DomainDialog({ state, devices, hasAction, onClose }: { state: Extract<D
       </div>
     </DialogShell>
 
-    {reauth && (
-      <div onClick={(e) => e.stopPropagation()}>
-        <ReauthDialog
-          contextLabel={title}
-          onClose={() => setReauth(false)}
-          onSuccess={async () => {
-            setReauth(false);
-            try { await submit(); } catch { /* dialog stays open */ }
-          }}
-        />
-      </div>
-    )}
+    {reauthDialog}
     </>
   );
 }
@@ -431,11 +354,6 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
     active: row?.active ?? true,
   }));
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [reauth, setReauth] = useState(false);
-  const [saved, setSaved] = useState(false);
-
   // Domain options for the selected device (fall back to all when none match).
   const domainOptions = useMemo(() => {
     const scoped = domains.filter((d) => d.deviceId === form.deviceId);
@@ -448,66 +366,49 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
     setForm((f) => ({ ...f, deviceId: d.deviceId, pluginId: d.pluginId }));
   }
 
-  async function submit() {
-    if (form.localPart.trim() === '') { setError('A local part is required.'); return; }
-    if (form.domain.trim() === '') { setError('A domain is required.'); return; }
-    const quotaMB = parseNum(form.quotaMB);
-    if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Quota" must be a number (MB).'); return; }
-
-    const username = `${form.localPart.trim()}@${form.domain.trim()}`;
-    const actionId = state.mode === 'edit' ? ACTION_IDS.mailbox.update : ACTION_IDS.mailbox.create;
-    if (!hasAction(form.pluginId, actionId)) { setSaving(false); setError('This plugin does not advertise the required mail action.'); return; }
-
-    const input: Record<string, unknown> = {};
-    if (state.mode === 'create') {
-      input['localPart'] = form.localPart.trim();
-      input['domain'] = form.domain.trim();
-      if (form.password.length < 8) { setError('The initial password must be at least 8 characters.'); return; }
-      input['password'] = form.password;
-    } else {
-      input['username'] = username;
-      input['active'] = form.active;
-      if (form.password !== '') {
-        if (form.password.length < 8) { setError('The new password must be at least 8 characters.'); return; }
-        input['newPassword'] = form.password; // sent as password+password2 by the plugin
-      }
-    }
-    const name = form.name.trim();
-    if (name !== '') input['name'] = name;
-    if (quotaMB !== undefined && !Number.isNaN(quotaMB)) input['quotaMB'] = quotaMB;
-    if (state.mode === 'edit' || form.forcePwUpdate) input['forcePwUpdate'] = form.forcePwUpdate;
-    if (state.mode === 'edit' || form.forceTfa) input['forceTfa'] = form.forceTfa;
-
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(form.pluginId, actionId, [{ deviceId: form.deviceId, input }], execMode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
-
   const title = state.mode === 'edit' ? `Edit mailbox ${row?.username}` : 'New mailbox';
 
-  if (saved) {
-    return (
-      <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-      }>
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Mailbox change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  const { saving, error, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode,
+    reauthLabel: title,
+    savedTitle: title,
+    savedBanner: 'Mailbox change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: (setError) => {
+      if (form.localPart.trim() === '') { setError('A local part is required.'); return null; }
+      if (form.domain.trim() === '') { setError('A domain is required.'); return null; }
+      const quotaMB = parseNum(form.quotaMB);
+      if (quotaMB !== undefined && Number.isNaN(quotaMB)) { setError('"Quota" must be a number (MB).'); return null; }
+
+      const username = `${form.localPart.trim()}@${form.domain.trim()}`;
+      const actionId = state.mode === 'edit' ? ACTION_IDS.mailbox.update : ACTION_IDS.mailbox.create;
+      if (!hasAction(form.pluginId, actionId)) { setError('This plugin does not advertise the required mail action.'); return null; }
+
+      const input: Record<string, unknown> = {};
+      if (state.mode === 'create') {
+        input['localPart'] = form.localPart.trim();
+        input['domain'] = form.domain.trim();
+        if (form.password.length < 8) { setError('The initial password must be at least 8 characters.'); return null; }
+        input['password'] = form.password;
+      } else {
+        input['username'] = username;
+        input['active'] = form.active;
+        if (form.password !== '') {
+          if (form.password.length < 8) { setError('The new password must be at least 8 characters.'); return null; }
+          input['newPassword'] = form.password; // sent as password+password2 by the plugin
+        }
+      }
+      const name = form.name.trim();
+      if (name !== '') input['name'] = name;
+      if (quotaMB !== undefined && !Number.isNaN(quotaMB)) input['quotaMB'] = quotaMB;
+      if (state.mode === 'edit' || form.forcePwUpdate) input['forcePwUpdate'] = form.forcePwUpdate;
+      if (state.mode === 'edit' || form.forceTfa) input['forceTfa'] = form.forceTfa;
+
+      return { pluginId: form.pluginId, actionId, deviceId: form.deviceId, input };
+    },
+  });
+
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -534,10 +435,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
     >
       <div className="space-y-4">
         {isReadOnly && (
-          <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-            <EyeOff size={14} className="mt-0.5 shrink-0" />
-            Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-          </div>
+          <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
         )}
         {error && !reauth && (
           <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -616,18 +514,7 @@ function MailboxDialog({ state, devices, domains, hasAction, onClose }: {
       </div>
     </DialogShell>
 
-    {reauth && (
-      <div onClick={(e) => e.stopPropagation()}>
-        <ReauthDialog
-          contextLabel={title}
-          onClose={() => setReauth(false)}
-          onSuccess={async () => {
-            setReauth(false);
-            try { await submit(); } catch { /* dialog stays open */ }
-          }}
-        />
-      </div>
-    )}
+    {reauthDialog}
     </>
   );
 }
@@ -655,74 +542,52 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
     active: row?.active ?? true,
   }));
 
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [reauth, setReauth] = useState(false);
-  const [saved, setSaved] = useState(false);
-
   function selectDevice(deviceId: string) {
     const d = devices.find((x) => x.deviceId === deviceId);
     if (!d) return;
     setForm((f) => ({ ...f, deviceId: d.deviceId, pluginId: d.pluginId }));
   }
 
-  async function submit() {
-    if (form.address.trim() === '') { setError('An alias address is required.'); return; }
-    const actionId = state.mode === 'edit' ? ACTION_IDS.alias.update : ACTION_IDS.alias.create;
-    if (!hasAction(form.pluginId, actionId)) { setSaving(false); setError('This plugin does not advertise the required mail action.'); return; }
-
-    const input: Record<string, unknown> = {};
-    if (state.mode === 'create') {
-      input['address'] = form.address.trim();
-      if (form.goto.trim() === '') { setError('At least one forwarding destination is required.'); return; }
-      input['goto'] = form.goto.trim();
-      input['sogoVisible'] = form.sogoVisible;
-      // Mailbox-bound ("internal") aliases attach the address to a specific mailbox.
-      if (form.internal) {
-        input['internal'] = true;
-        input['senderAllowed'] = form.senderAllowed;
-      }
-    } else {
-      const id = row?.mailcowId ?? null;
-      if (id === null) { setError('This alias has no numeric mailcow id — it cannot be edited. Refresh the device and try again.'); return; }
-      input['id'] = id;
-      input['active'] = form.active;
-      const goto = form.goto.trim();
-      if (goto !== '') input['goto'] = goto;
-      // sender_allowed is only meaningful for mailbox-bound aliases.
-      if (row?.isMailboxBound) input['senderAllowed'] = form.senderAllowed;
-    }
-
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(form.pluginId, actionId, [{ deviceId: form.deviceId, input }], execMode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
-
   const title = state.mode === 'edit' ? `Edit alias ${row?.address}` : 'New mail alias';
 
-  if (saved) {
-    return (
-      <DialogShell title={title} onClose={onClose} maxWidth="max-w-md" footer={
-        <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
-      }>
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Alias change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  const { saving, error, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode,
+    reauthLabel: title,
+    savedTitle: title,
+    savedBanner: 'Alias change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: (setError) => {
+      if (form.address.trim() === '') { setError('An alias address is required.'); return null; }
+      const actionId = state.mode === 'edit' ? ACTION_IDS.alias.update : ACTION_IDS.alias.create;
+      if (!hasAction(form.pluginId, actionId)) { setError('This plugin does not advertise the required mail action.'); return null; }
+
+      const input: Record<string, unknown> = {};
+      if (state.mode === 'create') {
+        input['address'] = form.address.trim();
+        if (form.goto.trim() === '') { setError('At least one forwarding destination is required.'); return null; }
+        input['goto'] = form.goto.trim();
+        input['sogoVisible'] = form.sogoVisible;
+        // Mailbox-bound ("internal") aliases attach the address to a specific mailbox.
+        if (form.internal) {
+          input['internal'] = true;
+          input['senderAllowed'] = form.senderAllowed;
+        }
+      } else {
+        const id = row?.mailcowId ?? null;
+        if (id === null) { setError('This alias has no numeric mailcow id — it cannot be edited. Refresh the device and try again.'); return null; }
+        input['id'] = id;
+        input['active'] = form.active;
+        const goto = form.goto.trim();
+        if (goto !== '') input['goto'] = goto;
+        // sender_allowed is only meaningful for mailbox-bound aliases.
+        if (row?.isMailboxBound) input['senderAllowed'] = form.senderAllowed;
+      }
+
+      return { pluginId: form.pluginId, actionId, deviceId: form.deviceId, input };
+    },
+  });
+
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -749,10 +614,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
     >
       <div className="space-y-4">
         {isReadOnly && (
-          <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-            <EyeOff size={14} className="mt-0.5 shrink-0" />
-            Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-          </div>
+          <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
         )}
         {error && !reauth && (
           <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -827,18 +689,7 @@ function AliasDialog({ state, devices, hasAction, onClose }: { state: Extract<Di
       </div>
     </DialogShell>
 
-    {reauth && (
-      <div onClick={(e) => e.stopPropagation()}>
-        <ReauthDialog
-          contextLabel={title}
-          onClose={() => setReauth(false)}
-          onSuccess={async () => {
-            setReauth(false);
-            try { await submit(); } catch { /* dialog stays open */ }
-          }}
-        />
-      </div>
-    )}
+    {reauthDialog}
     </>
   );
 }
@@ -852,7 +703,6 @@ export default function Mail() {
   // are saved as (unexecuted) plans for later execution/scheduling.
   const { mode } = useExecutionMode();
   const isReadOnly = mode === 'readonly';
-  const queryClient = useQueryClient();
 
   const [tab, setTab] = useState<Tab>('domains');
   const [domainFilter, setDomainFilter] = useState('');
@@ -883,59 +733,17 @@ export default function Mail() {
     () => Array.from(new Set([...allDomains, ...allMailboxes, ...allAliases].map((r) => r.pluginId))),
     [allDomains, allMailboxes, allAliases],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'mail', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  /** True when the plugin's advertised action catalog contains `actionId`. */
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'mail');
 
   // --- Plan tracking → auto-refresh -------------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog: reauthDialog } = useReauthAction();
 
-  /** Plan id → the devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['mail'] });
-        if (p.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: `A mail plan finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['mail'],
+    onNotice: setNotice,
+    errorMessage: 'A mail plan finished with errors — check the Plans page.',
+  });
 
   // --- Single deletes (per-row trash button) ----------------------------------
 
@@ -949,10 +757,9 @@ export default function Mail() {
       if (mode === 'plan') { setNotice({ kind: 'ok', text: `Delete ${row.domain}: saved as a plan — not executed. Open the Plans center to run it later.` }); return; }
       trackPlan(planId, [row.deviceId]);
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${row.domain}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${row.domain}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function deleteMailbox(row: MailMailboxRow) {
@@ -965,10 +772,9 @@ export default function Mail() {
       if (mode === 'plan') { setNotice({ kind: 'ok', text: `Delete ${row.username}: saved as a plan — not executed. Open the Plans center to run it later.` }); return; }
       trackPlan(planId, [row.deviceId]);
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${row.username}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${row.username}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function deleteAlias(row: MailAliasRow) {
@@ -982,10 +788,9 @@ export default function Mail() {
       if (mode === 'plan') { setNotice({ kind: 'ok', text: `Delete ${row.address}: saved as a plan — not executed. Open the Plans center to run it later.` }); return; }
       trackPlan(planId, [row.deviceId]);
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${row.address}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${row.address}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk deletes (selection bar) --------------------------------------------
@@ -1003,10 +808,9 @@ export default function Mail() {
       }
       if (mode === 'plan' && savedCount > 0) setNotice({ kind: 'ok', text: `Delete selected domains: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected domains', retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Delete selected domains', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function bulkDeleteMailboxes(rows: MailMailboxRow[]) {
@@ -1022,10 +826,9 @@ export default function Mail() {
       }
       if (mode === 'plan' && savedCount > 0) setNotice({ kind: 'ok', text: `Delete selected mailboxes: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected mailboxes', retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Delete selected mailboxes', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   async function bulkDeleteAliases(rows: MailAliasRow[]) {
@@ -1045,10 +848,9 @@ export default function Mail() {
       if (skipped > 0) setNotice({ kind: 'info', text: `${skipped} selected alias${skipped === 1 ? '' : 'es'} skipped — no numeric mailcow id available.` });
       else if (mode === 'plan' && savedCount > 0) setNotice({ kind: 'ok', text: `Delete selected aliases: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
     };
-    try { await attempt(); } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected aliases', retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Delete selected aliases', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Filtered rows ------------------------------------------------------------
@@ -1421,17 +1223,7 @@ export default function Mail() {
       {dialog?.kind === 'alias' && <AliasDialog state={dialog} devices={mailDevices} hasAction={hasAction} onClose={() => setDialog(null)} />}
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {reauthDialog}
     </Layout>
   );
 }

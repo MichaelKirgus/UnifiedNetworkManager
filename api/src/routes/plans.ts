@@ -22,6 +22,8 @@ import { validateInput, type InputSchema } from '../utils/inputSchema';
 import { networkChecksForDevices, networkCheck, assertRolloutAllowed } from '../utils/networkCheck';
 import { suggestRolloutAddresses } from '../utils/ipAllocation';
 import { createPlanCore } from '../utils/createPlanCore';
+import { parseJson } from '../utils/json';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
 
@@ -154,16 +156,6 @@ const EDITABLE_STATUSES = ['draft', 'ready', 'scheduled'];
 // 'unverified' (applied but not confirmed) is schedulable too — re-running it
 // later re-applies and re-checks the outcome.
 const SCHEDULABLE_STATUSES = ['draft', 'ready', 'scheduled', 'succeeded', 'failed', 'cancelled', 'skipped', 'unverified'];
-
-function parseJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return (parsed ?? fallback) as T;
-  } catch {
-    return fallback;
-  }
-}
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -347,6 +339,39 @@ async function assertPlanAccess(req: Request, res: Response, planId: string): Pr
   if (await planVisibleTo(req, planId)) return true;
   res.status(404).json({ error: 'Plan not found' });
   return false;
+}
+
+/**
+ * Loads a plan and enforces the editable-status gate for mutation routes:
+ * responds 404 "Plan not found" when the plan does not exist and 409 when its
+ * status is not editable, returning the plan (or null once a response has been
+ * sent). Mirrors the assertPlanAccess pattern above.
+ *
+ * `action` parameterizes the trailing word of the 409 message so every route
+ * keeps its byte-identical string: "edited" (default) for the six mutation
+ * routes, "executed" for POST /plans/:id/execute.
+ *
+ * The device-scope assertPlanAccess call is deliberately NOT folded in: the
+ * call sites order it differently (before the load on the PATCH routes, after
+ * the status gate on reorder/execute, and absent where an allowedDeviceIds
+ * check covers the target device instead), so absorbing it would change which
+ * error wins.
+ */
+async function loadEditablePlan(
+  res: Response,
+  planId: string,
+  action: 'edited' | 'executed' = 'edited'
+): Promise<PlanRow | null> {
+  const plan = await loadPlan(planId);
+  if (!plan) {
+    res.status(404).json({ error: 'Plan not found' });
+    return null;
+  }
+  if (!EDITABLE_STATUSES.includes(plan.status)) {
+    res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be ${action}` });
+    return null;
+  }
+  return plan;
 }
 
 /**
@@ -907,15 +932,8 @@ router.patch(
   requirePermission('configs:apply'),
   async (req, res) => {
     if (!(await assertPlanAccess(req, res, String(req.params.id ?? '')))) return;
-    const plan = await loadPlan(String(req.params.id ?? ''));
-    if (!plan) {
-      res.status(404).json({ error: 'Plan not found' });
-      return;
-    }
-    if (!EDITABLE_STATUSES.includes(plan.status)) {
-      res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be edited` });
-      return;
-    }
+    const plan = await loadEditablePlan(res, String(req.params.id ?? ''));
+    if (!plan) return;
 
     const body = req.body ?? {};
     const updates: Record<string, unknown> = {};
@@ -958,15 +976,8 @@ router.patch(
   requirePermission('configs:apply'),
   async (req, res) => {
     if (!(await assertPlanAccess(req, res, String(req.params.id ?? '')))) return;
-    const plan = await loadPlan(String(req.params.id ?? ''));
-    if (!plan) {
-      res.status(404).json({ error: 'Plan not found' });
-      return;
-    }
-    if (!EDITABLE_STATUSES.includes(plan.status)) {
-      res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be edited` });
-      return;
-    }
+    const plan = await loadEditablePlan(res, String(req.params.id ?? ''));
+    if (!plan) return;
     const steps = await loadSteps(plan.id);
     const step = steps.find((s) => s.id === String(req.params.stepId ?? ''));
     if (!step) {
@@ -1059,15 +1070,8 @@ router.post(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const plan = await loadPlan(String(req.params.id ?? ''));
-    if (!plan) {
-      res.status(404).json({ error: 'Plan not found' });
-      return;
-    }
-    if (!EDITABLE_STATUSES.includes(plan.status)) {
-      res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be edited` });
-      return;
-    }
+    const plan = await loadEditablePlan(res, String(req.params.id ?? ''));
+    if (!plan) return;
 
     const body = req.body ?? {};
     // Device-level access control — a new step may only target the caller's devices.
@@ -1160,15 +1164,8 @@ router.post(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const plan = await loadPlan(String(req.params.id ?? ''));
-    if (!plan) {
-      res.status(404).json({ error: 'Plan not found' });
-      return;
-    }
-    if (!EDITABLE_STATUSES.includes(plan.status)) {
-      res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be edited` });
-      return;
-    }
+    const plan = await loadEditablePlan(res, String(req.params.id ?? ''));
+    if (!plan) return;
 
     const body = req.body ?? {};
     // Device-level access control — every new step must target the caller's devices.
@@ -1267,15 +1264,8 @@ router.delete(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const plan = await loadPlan(String(req.params.id ?? ''));
-    if (!plan) {
-      res.status(404).json({ error: 'Plan not found' });
-      return;
-    }
-    if (!EDITABLE_STATUSES.includes(plan.status)) {
-      res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be edited` });
-      return;
-    }
+    const plan = await loadEditablePlan(res, String(req.params.id ?? ''));
+    if (!plan) return;
     const steps = await loadSteps(plan.id);
     const step = steps.find((s) => s.id === String(req.params.stepId ?? ''));
     if (!step) {
@@ -1308,15 +1298,8 @@ router.patch(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const plan = await loadPlan(String(req.params.id ?? ''));
-    if (!plan) {
-      res.status(404).json({ error: 'Plan not found' });
-      return;
-    }
-    if (!EDITABLE_STATUSES.includes(plan.status)) {
-      res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be edited` });
-      return;
-    }
+    const plan = await loadEditablePlan(res, String(req.params.id ?? ''));
+    if (!plan) return;
     // Device-level access control (reorder touches every step's device).
     if (!(await assertPlanAccess(req, res, String(req.params.id ?? '')))) return;
 
@@ -1350,15 +1333,8 @@ router.post(
   require2FA,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const plan = await loadPlan(String(req.params.id ?? ''));
-    if (!plan) {
-      res.status(404).json({ error: 'Plan not found' });
-      return;
-    }
-    if (!EDITABLE_STATUSES.includes(plan.status)) {
-      res.status(409).json({ error: `Plan is ${plan.status} — only draft/ready plans can be executed` });
-      return;
-    }
+    const plan = await loadEditablePlan(res, String(req.params.id ?? ''), 'executed');
+    if (!plan) return;
     // Firewall plans re-check firewall:write at execution time (authoring can
     // be done ahead of time, the mutation itself must still pass the gate).
     if (plan.intentActionId?.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
@@ -1674,16 +1650,12 @@ router.post(
   require2FA,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+    const bulk = parseBulkIds(req.body, 'plan', 'execute');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk execute' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const started: string[] = [];
     const skipped: Array<{ id: string; status: string }> = [];
@@ -1740,16 +1712,12 @@ router.post(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+    const bulk = parseBulkIds(req.body, 'plan', 'unschedule');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk unschedule' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const unscheduled: string[] = [];
     const skipped: Array<{ id: string; status: string }> = [];
@@ -1801,16 +1769,12 @@ router.post(
   requireAuth,
   requirePermission('configs:apply'),
   async (req, res) => {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of plan ids' });
+    const bulk = parseBulkIds(req.body, 'plan', 'delete');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const deleted: string[] = [];
     const errors: Array<{ id: string; error: string }> = [];

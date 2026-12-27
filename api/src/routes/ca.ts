@@ -17,6 +17,7 @@ import { buildWifiP12 } from '../ca/p12Vault';
 import { listCaAudit, recordCaAudit } from '../ca/audit';
 import { pemToDer, pemToPkcs7 } from '../ca/rootFormats';
 import { recordRevokedSerial } from '../ca/mutations';
+import { isHexSerial } from '../ca/serial';
 import { readCaIdentity } from '../ca/identity';
 import { reissueIssuedWifiCerts, type ReissueSummary } from '../ca/reissue';
 import { issueRadiusServerCert, getRadiusServerCertStatus } from '../ca/serverCert';
@@ -179,7 +180,7 @@ router.post(
   async (req, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const serial = typeof body.serial === 'string' ? body.serial.trim() : '';
-    if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+    if (!isHexSerial(serial)) {
       res.status(400).json({ error: '"serial" must be a hex string (the certificate serial number)' });
       return;
     }
@@ -321,7 +322,7 @@ router.get(
   requirePermission('ca:manage'),
   async (req, res: Response) => {
     const serial = String(req.params.serial ?? '').trim();
-    if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+    if (!isHexSerial(serial)) {
       res.status(400).json({ error: 'serial must be a hex string' });
       return;
     }
@@ -397,7 +398,7 @@ export async function wifiCertMobileconfigHandler(
   res: Response,
 ): Promise<void> {
   const serial = String(req.params.serial ?? '').trim();
-  if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+  if (!isHexSerial(serial)) {
     res.status(400).json({ error: 'serial must be a hex string' });
     return;
   }
@@ -512,7 +513,7 @@ router.get(
   require2FA,
   async (req, res: Response) => {
     const serial = String(req.params.serial ?? '').trim();
-    if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+    if (!isHexSerial(serial)) {
       res.status(400).json({ error: 'serial must be a hex string' });
       return;
     }

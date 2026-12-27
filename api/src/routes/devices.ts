@@ -26,6 +26,7 @@ import {
   listAssignmentViewsForDevices,
   removeAssignment,
   reorderAssignments,
+  resolvePrimaryAssignment,
   setPrimary,
   updateAssignment,
 } from '../devicePlugins';
@@ -46,6 +47,7 @@ import { parseExtraCredentials } from '../types/credentialSlots';
 import { isValidAddress, addressError } from '../utils/address';
 import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
 import { forceRefreshDevices } from '../workers/telemetry';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
 
@@ -883,16 +885,12 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
 // is still referenced by plan steps, NOTHING is deleted and every blocker is
 // reported — so a bulk delete can never leave a half-deleted selection behind.
 router.post('/devices/bulk-delete', requireAuth, requirePermission('devices:write'), async (req, res) => {
-  const body = req.body ?? {};
-  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-  if (ids.length === 0) {
-    res.status(400).json({ error: '"ids" must be a non-empty array of device ids' });
+  const bulk = parseBulkIds(req.body, 'device', 'delete');
+  if (bulk.error) {
+    res.status(400).json({ error: bulk.error });
     return;
   }
-  if (ids.length > 5000) {
-    res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-    return;
-  }
+  const ids = bulk.ids!;
 
   try {
     const unique = Array.from(new Set(ids));
@@ -1249,15 +1247,10 @@ router.get('/devices/:id/state', requireAuth, requirePermission('devices:read'),
 
   try {
     // No explicit plugin → the device's primary assignment.
-    let effectivePluginId = pluginId;
+    const effectivePluginId = await resolvePrimaryAssignment(deviceId, pluginId);
     if (!effectivePluginId) {
-      const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-      const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-      if (!primary) {
-        res.status(400).json({ error: 'Device has no plugin assignment' });
-        return;
-      }
-      effectivePluginId = primary.pluginId;
+      res.status(400).json({ error: 'Device has no plugin assignment' });
+      return;
     }
 
     const result = await fetchDeviceState(deviceId, effectivePluginId);
@@ -1291,15 +1284,10 @@ router.get('/devices/:id/probe', requireAuth, requirePermission('devices:read'),
 
   try {
     // No explicit plugin → the device's primary assignment.
-    let effectivePluginId = pluginId;
+    const effectivePluginId = await resolvePrimaryAssignment(deviceId, pluginId);
     if (!effectivePluginId) {
-      const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-      const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-      if (!primary) {
-        res.status(400).json({ error: 'Device has no plugin assignment' });
-        return;
-      }
-      effectivePluginId = primary.pluginId;
+      res.status(400).json({ error: 'Device has no plugin assignment' });
+      return;
     }
 
     const result = await fetchDeviceProbe(deviceId, effectivePluginId, keys, names.length > 0 ? names : undefined);
@@ -1380,15 +1368,10 @@ router.post('/devices/:id/filesystem', requireAuth, requirePermission('devices:w
   const body = (req.body ?? {}) as Record<string, unknown>;
 
   // No explicit plugin → the device's primary assignment.
-  let pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
+  const pluginId = await resolvePrimaryAssignment(deviceId, typeof body.pluginId === 'string' ? body.pluginId : '');
   if (!pluginId) {
-    const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-    const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-    if (!primary) {
-      res.status(400).json({ error: 'Device has no plugin assignment' });
-      return;
-    }
-    pluginId = primary.pluginId;
+    res.status(400).json({ error: 'Device has no plugin assignment' });
+    return;
   }
 
   const op = typeof body.op === 'string' ? (body.op as FilesystemOp) : '';

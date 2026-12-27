@@ -1,6 +1,6 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ArrowDownToLine, ArrowUpFromLine, Camera, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Database, EyeOff, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, Camera, ChevronDown, ChevronRight, ChevronUp, Database, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Layout } from '../components/Layout';
 import { DialogShell } from '../components/DialogShell';
@@ -8,11 +8,19 @@ import { FileBrowserDialog } from '../components/FileBrowserDialog';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
+import { TypeBadge } from '../components/TypeBadge';
 import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
-import { bannerSuccessCls, btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, isReauthError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
+import { btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
+import { SavedPlanBanner } from '../components/Notices';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { groupByDevice } from '../utils/grouping';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Badges + usage cells (unchanged visual language)
@@ -27,14 +35,6 @@ const FS_TYPE_STYLES: Record<string, string> = {
   squashfs: 'bg-accent-violet text-accent-violet-fg',
   usb: 'bg-warning text-warning-fg',
 };
-
-function FsTypeBadge({ type }: { type: string }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium ${FS_TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
 
 // --- Boot pool / boot-environment rows (TrueNAS) ------------------------------
 // The OS boot pool is invisible to the generic storage RPCs by design, so the
@@ -161,53 +161,6 @@ function UsageCell({ row }: { row: StorageFilesystemRow }) {
   );
 }
 
-/** "—" for empty/unknown values. */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Containers / VMs pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background; in Plan mode it is saved WITHOUT executing and only its id is
- * returned — callers surface a "saved" notice instead of tracking execution.
- * Throws on failure — callers catch ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
-}
-
 // ---------------------------------------------------------------------------
 // Snapshot dialog — submits storage.snapshot through the plan workflow (2FA-gated).
 // ---------------------------------------------------------------------------
@@ -241,7 +194,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -260,10 +213,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
           </button>
         }
       >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Snapshot saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Snapshot saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -294,10 +244,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />
           )}
           {error && !reauth && (
             <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -372,7 +319,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -391,10 +338,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
           </button>
         }
       >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Quota change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Quota change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -425,10 +369,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />
           )}
           {error && !reauth && (
             <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -479,7 +420,6 @@ export default function Storage() {
     queryFn: () => api.storage(),
     refetchInterval: 30_000,
   });
-  const queryClient = useQueryClient();
 
   // --- Action catalogs (drive per-row action availability GENERICALLY) -------
   // A button only renders when the row's plugin advertises that action id — so
@@ -489,21 +429,7 @@ export default function Storage() {
     () => Array.from(new Set((storageQuery.data?.filesystems ?? []).map((r) => r.pluginId))),
     [storageQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'storage', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'storage');
 
   // --- Filesystem browser (capability 'filesystem') ---------------------------
   // The Browse button only renders when the row's plugin advertises the
@@ -530,42 +456,15 @@ export default function Storage() {
   // Plans created by this page are tracked ONLY for data freshness: when one
   // settles the touched devices are force-refreshed once so capacity/status
   // update immediately. Execution status lives in the top-bar plans icon.
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   /** Dismissible status banner (info / error only). */
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
-  /** Plan id → the devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['storage'] });
-        if (p.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: `A storage plan finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['storage'],
+    onNotice: setNotice,
+    errorMessage: 'A storage plan finished with errors — check the Plans page.',
+  });
 
   // --- Row-type predicates (drive action eligibility) ----------------------------
   // NOTE: some plugins mislabel datasets as `zfs-pool` even when the name contains
@@ -644,12 +543,9 @@ export default function Storage() {
       }
       trackPlan(planId, [row.deviceId]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk filesystem action (selection bar) ---------------------------------
@@ -682,12 +578,9 @@ export default function Storage() {
           setNotice({ kind: 'ok', text: `${label}: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
         }
       };
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-        else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(label, attempt, (err) =>
+        setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     };
   }
 
@@ -795,7 +688,7 @@ export default function Storage() {
       header: 'Type',
       key: 'type',
       width: 120,
-      render: (row) => <FsTypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={FS_TYPE_STYLES} uppercase={false} />,
     },
     {
       header: 'Mountpoint',
@@ -875,7 +768,7 @@ export default function Storage() {
         );
       }
       case 'type':
-        return <FsTypeBadge type={child.type} />;
+        return <TypeBadge type={child.type} styles={FS_TYPE_STYLES} uppercase={false} />;
       case 'mountpoint':
         return <span className="font-mono text-xs">{orDash(child.mountpoint)}</span>;
       case 'sizeBytes':
@@ -1212,16 +1105,7 @@ export default function Storage() {
         )}
 
         {/* 2FA revalidation (plan create/execute returned 401) */}
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              setReauth(null);
-              await reauth.retry();
-            }}
-          />
-        )}
+        {dialog}
       </div>
     </Layout>
   );

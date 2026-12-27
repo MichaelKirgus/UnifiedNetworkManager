@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Globe2, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { DialogShell } from '../components/DialogShell';
-import { ReauthDialog } from '../components/ReauthDialog';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, DnsRow } from '../api/client';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { READONLY_MESSAGE, createAndExecutePlan, runAction, useExecutionMode } from '../executionMode';
+import { api, DnsRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { bannerInfoCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
 /** Canonical intent ids the dns-capable plugins advertise (plugin-sdk). */
@@ -26,36 +28,6 @@ const HOSTNAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9
 /** Record type derived from the address shape — v4 = A record, v6 = AAAA. */
 function ipType(ip: string): 'A' | 'AAAA' {
   return ip.includes(':') ? 'AAAA' : 'A';
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Services / Shares pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background; in Plan mode it is saved WITHOUT executing and only its id is
- * returned — callers surface a "saved" notice instead of tracking execution.
- * Throws on failure — callers catch ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
 }
 
 /** One device chip with per-address remove (X) and edit (pencil) buttons.
@@ -274,7 +246,6 @@ function RenameDnsDialog({
 
 export default function Dns() {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
   const isReadOnly = mode === 'readonly';
@@ -293,64 +264,18 @@ export default function Dns() {
     () => Array.from(new Set((dnsQuery.data ?? []).flatMap((r) => r.devices.map((d) => d.pluginId)))),
     [dnsQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'dns', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  /** True when the plugin's advertised action catalog contains `actionId`. */
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'dns');
 
   // --- Action feedback + plan tracking ---------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   // Per-device IP editor target (row + the device chip being edited).
   const [editing, setEditing] = useState<{ row: DnsRow; member: DnsRow['devices'][number] } | null>(null);
   // Global rename target (the whole row — applied on every supporting device).
   const [renaming, setRenaming] = useState<DnsRow | null>(null);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the table catches up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['dns'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan, isTracking } = usePlanTracking({ invalidateKey: ['dns'], onNotice: setNotice });
 
   /** Delete a whole entry (all addresses) on every device that holds it and
    * supports dns.delete — one plan per plugin. */
@@ -384,12 +309,9 @@ export default function Dns() {
       }
       for (const planId of created) trackPlan(planId, row.devices.map((d) => d.deviceId), [row.name]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete DNS entry ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete DNS entry ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Change which addresses ONE device holds for the name — diff against the
@@ -429,12 +351,10 @@ export default function Dns() {
       }
       trackPlan(planId, [member.deviceId], [`${row.name} @ ${member.deviceName ?? member.deviceId}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Edit IPs of DNS entry ${row.name}`, retry: attempt });
-      else { setNotice({ kind: 'error', text: `IP change failed: ${err instanceof Error ? err.message : String(err)}` }); setEditing(null); }
-    }
+    await runWithReauth(`Edit IPs of DNS entry ${row.name}`, attempt, (err) => {
+      setNotice({ kind: 'error', text: `IP change failed: ${err instanceof Error ? err.message : String(err)}` });
+      setEditing(null);
+    });
   }
 
   /** Rename a DNS entry GLOBALLY — one dns.rename plan per supporting plugin,
@@ -469,12 +389,10 @@ export default function Dns() {
       }
       for (const planId of created) trackPlan(planId, row.devices.map((d) => d.deviceId), [`${row.name} → ${newName}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Rename DNS entry ${row.name}`, retry: attempt });
-      else { setNotice({ kind: 'error', text: `Rename failed: ${err instanceof Error ? err.message : String(err)}` }); setRenaming(null); }
-    }
+    await runWithReauth(`Rename DNS entry ${row.name}`, attempt, (err) => {
+      setNotice({ kind: 'error', text: `Rename failed: ${err instanceof Error ? err.message : String(err)}` });
+      setRenaming(null);
+    });
   }
 
   /** Bulk delete — every selected row, fanned out per plugin to all devices of
@@ -510,12 +428,9 @@ export default function Dns() {
       const allDeviceIds = [...new Set(rows.flatMap((r) => r.devices.map((d) => d.deviceId)))];
       for (const planId of created) trackPlan(planId, allDeviceIds, rows.map((r) => r.name));
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${rows.length} DNS entries`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Bulk delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${rows.length} DNS entries`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Bulk delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Delete ONE address of the name on ONE device (chip-level X). */
@@ -536,12 +451,9 @@ export default function Dns() {
       }
       trackPlan(planId, [member.deviceId], [`${row.name} @ ${member.deviceName ?? member.deviceId}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete DNS entry ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete DNS entry ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   const columns: DataTableColumn<DnsRow>[] = [
@@ -623,7 +535,7 @@ export default function Dns() {
               member={m}
               canDelete={hasAction(m.pluginId, INTENT_DELETE)}
               canEdit={hasAction(m.pluginId, INTENT_SET)}
-              busy={Object.keys(pendingPlans).length > 0}
+              busy={isTracking}
               readOnly={isReadOnly}
               onDelete={deleteChip}
               onEdit={(r, m2) => setEditing({ row: r, member: m2 })}
@@ -642,7 +554,7 @@ export default function Dns() {
         const anyDelete = row.devices.some((m) => hasAction(m.pluginId, INTENT_DELETE));
         const anyRename = row.devices.some((m) => hasAction(m.pluginId, INTENT_RENAME));
         if (!anyDelete && !anyRename) return <span className="text-faint">—</span>;
-        const busy = Object.keys(pendingPlans).length > 0;
+        const busy = isTracking;
         return (
           <span className="flex items-center gap-1">
             {anyRename && (
@@ -718,7 +630,7 @@ export default function Dns() {
         </div>
       )}
 
-      {Object.keys(pendingPlans).length > 0 && (
+      {isTracking && (
         <div className={`mb-3 text-info-fg ${bannerInfoCls}`}>
           <Loader2 className="h-4 w-4 animate-spin" />
           Waiting for plan execution to settle — the table refreshes automatically.
@@ -751,7 +663,7 @@ export default function Dns() {
         <EditDnsIpsDialog
           row={editing.row}
           member={editing.member}
-          busy={Object.keys(pendingPlans).length > 0}
+          busy={isTracking}
           onClose={() => setEditing(null)}
           onSave={(newIps) => void saveMemberIps(editing.row, editing.member, newIps)}
         />
@@ -761,24 +673,14 @@ export default function Dns() {
       {renaming && (
         <RenameDnsDialog
           row={renaming}
-          busy={Object.keys(pendingPlans).length > 0}
+          busy={isTracking}
           onClose={() => setRenaming(null)}
           onRename={(newName) => void renameRow(renaming, newName)}
         />
       )}
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
     </Layout>
   );
 }

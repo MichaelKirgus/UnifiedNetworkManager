@@ -10,9 +10,16 @@ export { resolvePluginIdentity, DEFAULT_PLUGIN_PORT } from './identity';
 export type { PluginIdentity, PluginIdentityInput } from './identity';
 export type { WorkloadAccessDescriptor, WorkloadResolveRequestBody, WorkloadResolveResult, WorkloadExecRequestBody, WorkloadExecResult, WorkloadLogsRequestBody, WorkloadLogsResult, WorkloadFilesRequestBody, WorkloadFilesResult } from './workload';
 export { parseDockerInspect, capOutput } from './workload';
-export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler } from './server';
+// Container-row contract (webapp containers[]/images[] metrics) + compose-project
+// grouping helpers, shared by plugins/docker and plugins/generic-ssh. See containerRows.ts.
+export { COMPOSE_PROJECT_LABEL, containerName, stateOf, cleanStartedAt, startedAtOf, engineApiNetDetail, inspectNetDetail, volumeMounts, serviceDetail, aggregateState, dedupePortMappings, dedupeVolumes, buildContainerRows, summarizeComposeProjects } from './containerRows';
+export type { DockerPort, DockerNetworkEntry, DockerNetworkSettings, DockerMount, DockerContainerRaw, DockerImageRaw, ContainerVolume, PortMapping, ContainerServiceDetail, ContainerRow, UnmContainerRow, ImageRow, UnmImageRow, ComposeProjectEntry, ComposeProjectSummary, ContainerNetDetail, ContainerNetDetailResolver, ContainerRowsOptions } from './containerRows';
+export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler, configActionHandler, ConfigActionSoftError } from './server';
 export type { TlsEnrollHandle } from './server';
 export type { PluginServerOptions, PluginServer, DiscoveryExtras } from './server';
+// POST /config action-route factory shared by the device plugins (additive —
+// quickActionHandler & friends untouched). See server.ts.
+export type { ConfigActionHandlerOptions, ConfigActionRequestInfo, ConfigActionAddressGuard, ConfigActionErrorLogInfo, ConfigActionErrorLogEntry, ConfigActionResultInfo } from './server';
 // Push-based self-registration with the UNM API (POST /plugin/register) — the
 // primary discovery mechanism; no pre-configured endpoint list needed. See register.ts.
 export { startRegistration, registerWithApi } from './register';
@@ -87,6 +94,32 @@ export type { BomPackage, BomProbeResult } from './bom';
 // Security checks (capability 'securityChecks'): row contract for the cross-device
 // Security page. See security.ts.
 export type { SecurityCheckKind, SecurityCheckRow } from './security';
+// Security checks (capability 'securityChecks'): shared TOFU file-integrity,
+// auth-failure classification, account-hygiene and best-effort wiring primitives
+// extracted from the generic-ssh/openwrt plugins. See securityChecks.ts.
+export {
+  FILE_INTEGRITY_NAMESPACE,
+  AUTH_FAILURE_LINE_RE,
+  ACCOUNT_HYGIENE_PROBE,
+  checkFiles,
+  extractMarkedSection,
+  topAuthSources,
+  classifyAuthFailures,
+  buildAuthFailureRow,
+  accountHygieneRows,
+  collectAccountHygiene,
+  parseSecurityChecksSettings,
+  securityChecksWiring,
+} from './securityChecks';
+export type {
+  SecurityChecksExecFn,
+  AuthSourceCount,
+  AuthFailureThresholds,
+  AuthFailureStatus,
+  AuthFailureRowOptions,
+  SecurityChecksSettings,
+  SecurityChecksWiringOptions,
+} from './securityChecks';
 // DHCP inventory (generic `dhcpNetworks[]` / `dhcpReservations[]` metrics):
 // row contract for the cross-device DHCP page. See dhcp.ts.
 export type { DhcpNetworkRow, DhcpReservationRow } from './dhcp';

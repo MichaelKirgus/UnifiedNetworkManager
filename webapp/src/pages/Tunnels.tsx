@@ -3,9 +3,11 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
+import { TypeBadge } from '../components/TypeBadge';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { api, TunnelRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
+import { orDash } from '../utils/format';
 
 /** Small colored pill for the tunnel technology. */
 const TYPE_STYLES: Record<TunnelRow['type'], string> = {
@@ -15,19 +17,6 @@ const TYPE_STYLES: Record<TunnelRow['type'], string> = {
   pppoe: 'bg-warning text-warning-fg',
   gre: 'bg-muted text-secondary',
 };
-
-function TypeBadge({ type }: { type: TunnelRow['type'] }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
-
-/** "—" for empty/unknown values (the API stores '' for unknown addresses). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
 
 export default function Tunnels() {
   const { formatDateTime } = useTimeFormat();
@@ -50,7 +39,7 @@ export default function Tunnels() {
       header: 'Type',
       key: 'type',
       width: 110,
-      render: (row) => <TypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={TYPE_STYLES} />,
     },
     {
       header: 'Device',

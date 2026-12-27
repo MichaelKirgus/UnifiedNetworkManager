@@ -25,6 +25,7 @@ import { getSecret, generateSecret, deleteSecret } from '../secretsProvider';
 import { settingsHeaders } from '../pluginSettings';
 import { parseExtraCredentials } from '../types/credentialSlots';
 import { isCanonicalIntent, type CatalogEntry } from '@unm/plugin-sdk';
+import { parseJson } from './json';
 
 export interface CreatePlanCoreInput {
   pluginId: string;
@@ -52,16 +53,6 @@ export class PlanBuildError extends Error {
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
-  }
-}
-
-function parseJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return (parsed ?? fallback) as T;
-  } catch {
-    return fallback;
   }
 }
 

@@ -3,10 +3,12 @@ import { Check, History, ShieldAlert } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { TypeBadge } from '../components/TypeBadge';
 import { api, CertificateRow, CertificateHistoryRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { btnPrimaryCls, chipDangerCls, chipNeutralCls, chipSuccessCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 /** Short fingerprint for inline display ("SHA256:abc…xyz"). */
 function shortFp(fp?: string | null): string {
@@ -131,19 +133,6 @@ const TYPE_STYLES: Record<CertificateRow['type'], string> = {
   ssh: 'bg-accent-indigo text-accent-indigo-fg',
   mtls: 'bg-accent-violet text-accent-violet-fg',
 };
-
-function TypeBadge({ type }: { type: CertificateRow['type'] }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
-
-/** "—" for empty/unknown values. */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
 
 /**
  * Expiry cell for the LEAF cert. Red when expired, amber within `warnDays`,
@@ -274,7 +263,7 @@ export default function Certificates() {
       width: 150,
       render: (row) => (
         <div className="flex items-center gap-2">
-          <TypeBadge type={row.type} />
+          <TypeBadge type={row.type} styles={TYPE_STYLES} />
           <span className="font-mono text-xs">{row.name}</span>
         </div>
       ),

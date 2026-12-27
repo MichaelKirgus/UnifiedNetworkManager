@@ -8,7 +8,7 @@
  * The webapp sends APP-level `names[]` for container actions and image `ids[]`
  * for images.delete. An "app" here is either a compose PROJECT (label
  * com.docker.compose.project=<name>) or a single standalone container — the
- * same grouping rows.ts uses to build inventory rows, so names line up 1:1 with
+ * same grouping inventory.ts uses to build inventory rows, so names line up 1:1 with
  * what the Containers page shows. We resolve each name to its member containers
  * via /containers/json and drive them through the Engine API (start/stop/
  * restart/delete). Idempotent by design: a container already in the target
@@ -550,7 +550,7 @@ const containersDeployComposeAction: ActionDescriptor<DockerActionContext> = {
 // Runs a SINGLE image as a standalone container via the Engine API (pull +
 // create + start) — NO SSH needed, works over tcp/tls/socket like every other
 // action here. The new container becomes a single-container "app" row on the
-// Containers page (rows.ts groups by compose project; standalones are their own app).
+// Containers page (inventory.ts groups by compose project; standalones are their own app).
 const PULL_TIMEOUT_MS = 570_000; // image pulls dominate
 
 /** Splits an image reference into { repo, tag } — handles registries with ports

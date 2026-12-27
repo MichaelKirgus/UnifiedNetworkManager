@@ -7,11 +7,13 @@ import { allowedDeviceIds } from '../deviceAccess';
 import { ipScope, subnetOf } from '@unm/plugin-sdk';
 import { consensusDrift } from '../workers/ntpReferences';
 import { suggestFreeRanges } from '../utils/networkCheck';
+import { sortAddresses } from '../utils/stringArrays';
 import { buildFirewallInventoryIndex, buildGatewayVerdict, enrichFirewallAddress, getCachedFirewallIndex } from '../utils/firewallEnrichment';
 import { loadGatewayRefIndex } from '../utils/gatewayRefIndex';
 import type { FirewallAddressResolution } from '../utils/firewallEnrichment';
 import { loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
 import { envelopePage, hasPaginationParams, limitOffset, parsePagination, type ParsedPagination } from '../utils/pagination';
+import { buildDeviceScopeFilter } from '../utils/deviceScope';
 
 /** One stored row of the `networks` table (per device + plugin instance). */
 type StoredNetwork = typeof schema.networks.$inferSelect;
@@ -144,15 +146,6 @@ function normalizeVersion(v: string | null): 'v4' | 'v6' | null {
   if (v === 'v4' || v === 'ipv4') return 'v4';
   if (v === 'v6' || v === 'ipv6') return 'v6';
   return null;
-}
-
-/** Sorts address strings IPv4-first, then lexicographically. */
-function sortAddresses(addrs: string[]): string[] {
-  return [...addrs].sort((a, b) => {
-    const av = a.includes(':') ? 1 : 0;
-    const bv = b.includes(':') ? 1 : 0;
-    return av !== bv ? av - bv : a.localeCompare(b);
-  });
 }
 
 /** One interface as seen on one device — the grouping unit. */
@@ -392,42 +385,13 @@ export function mergeNetworkRows(rows: StoredNetwork[]): MergedNetwork[] {
 // Query params: deviceId (exact), siteId (filter by device's site).
 router.get('/networks', requireAuth, requirePermission('networks:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.networks });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.networks.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.networks.deviceId, deviceId);
-    } else if (siteId) {
-      // Subquery: devices belonging to the site.
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.networks.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.networks.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.networks.findMany({
       ...(where ? { where } : {}),
@@ -709,41 +673,13 @@ export function mergeDnsRows(rows: typeof schema.deviceDnsEntries.$inferSelect[]
 // carries one chip per device+plugin instance.
 router.get('/dns', requireAuth, requirePermission('dns:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsEntries });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.deviceDnsEntries.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.deviceDnsEntries.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.deviceDnsEntries.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.deviceDnsEntries.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.deviceDnsEntries.findMany({
       ...(where ? { where } : {}),
@@ -785,41 +721,13 @@ router.get('/dns', requireAuth, requirePermission('dns:read'), async (_req, res:
 // here — they live in the hosts table (source 'dhcp') and the page joins them.
 router.get('/dhcp', requireAuth, requirePermission('dhcp:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDhcpNetworks });
+    if (scope.empty) {
       res.status(200).json({ networks: [], reservations: [] });
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json({ networks: [], reservations: [] });
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json({ networks: [], reservations: [] });
-        return;
-      }
-      where = eq(schema.deviceDhcpNetworks.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.deviceDhcpNetworks.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json({ networks: [], reservations: [] });
-        return;
-      }
-      where = inArray(schema.deviceDhcpNetworks.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.deviceDhcpNetworks.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const [networkRows, reservationRows] = await Promise.all([
       db.query.deviceDhcpNetworks.findMany({
@@ -1369,41 +1277,13 @@ router.get('/routes', requireAuth, requirePermission('routes:read'), async (_req
 // tiers[tierIdx][] = member objects shape.
 router.get('/gateway-groups', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.gatewayGroups });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.gatewayGroups.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.gatewayGroups.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.gatewayGroups.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.gatewayGroups.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.gatewayGroups.findMany({
       ...(where ? { where } : {}),
@@ -1446,41 +1326,13 @@ router.get('/gateway-groups', requireAuth, requirePermission('routes:read'), asy
 // Used to resolve rule.gateway/replyTo references that name plain gateways.
 router.get('/gateways', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.gateways });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.gateways.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.gateways.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.gateways.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.gateways.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.gateways.findMany({
       ...(where ? { where } : {}),
@@ -2782,41 +2634,13 @@ router.get('/ntp-references', requireAuth, requirePermission('time:read'), async
 // Query params: deviceId (exact), siteId (filter by device's site).
 router.get('/containers', requireAuth, requirePermission('containers:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.containers });
+    if (scope.empty) {
       res.status(200).json({ containers: [], images: [] });
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json({ containers: [], images: [] });
-      return;
-    }
-
-    let contWhere;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json({ containers: [], images: [] });
-        return;
-      }
-      contWhere = eq(schema.containers.deviceId, deviceId);
-    } else if (deviceId) {
-      contWhere = eq(schema.containers.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json({ containers: [], images: [] });
-        return;
-      }
-      contWhere = inArray(schema.containers.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      contWhere = inArray(schema.containers.deviceId, [...allowed]);
-    }
+    const contWhere = scope.where;
 
     const [rows, imageRows] = await Promise.all([
       db.query.containers.findMany({
@@ -2867,41 +2691,13 @@ router.get('/containers', requireAuth, requirePermission('containers:read'), asy
 // deviceId (exact), siteId (filter by device's site).
 router.get('/vms', requireAuth, requirePermission('vms:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.vms });
+    if (scope.empty) {
       res.status(200).json({ vms: [] });
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json({ vms: [] });
-      return;
-    }
-
-    let vmWhere;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json({ vms: [] });
-        return;
-      }
-      vmWhere = eq(schema.vms.deviceId, deviceId);
-    } else if (deviceId) {
-      vmWhere = eq(schema.vms.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json({ vms: [] });
-        return;
-      }
-      vmWhere = inArray(schema.vms.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      vmWhere = inArray(schema.vms.deviceId, [...allowed]);
-    }
+    const vmWhere = scope.where;
 
     const rows = await db.query.vms.findMany({
       ...(vmWhere ? { where: vmWhere } : {}),

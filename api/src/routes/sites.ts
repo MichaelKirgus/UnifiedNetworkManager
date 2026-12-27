@@ -4,6 +4,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
 
@@ -249,16 +250,12 @@ router.delete('/sites/:id', requireAuth, requirePermission('sites:write'), async
 // blocked, NOTHING is deleted and every blocker is reported — so a bulk delete
 // can never leave a half-deleted selection behind. Unknown ids are reported too.
 router.post('/sites/bulk', requireAuth, requirePermission('sites:write'), async (req: Request, res: Response) => {
-  const body = req.body ?? {};
-  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-  if (ids.length === 0) {
-    res.status(400).json({ error: '"ids" must be a non-empty array of site ids' });
+  const bulk = parseBulkIds(req.body, 'site', 'delete');
+  if (bulk.error) {
+    res.status(400).json({ error: bulk.error });
     return;
   }
-  if (ids.length > 5000) {
-    res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-    return;
-  }
+  const ids = bulk.ids!;
 
   const unique = Array.from(new Set(ids));
   const existing = await db.query.sites.findMany({ where: inArray(schema.sites.id, unique) });

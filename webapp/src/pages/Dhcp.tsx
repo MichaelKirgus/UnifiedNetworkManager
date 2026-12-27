@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Loader2, Network, Pencil, Plus, Trash2, Wifi } from 'lucide-react';
@@ -6,9 +6,11 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { DialogShell } from '../components/DialogShell';
-import { ReauthDialog } from '../components/ReauthDialog';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { PageTabs } from '../components/PageTabs';
 import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
@@ -167,34 +169,6 @@ export function resolveNetworkDelete(actions: CatalogEntry[] | undefined): {
   const del = actions.find((a) => a.id === 'dhcp.network.delete');
   if (!del || !schemaHas(del.inputSchema, 'refId')) return null;
   return { actionId: del.id, byField: 'refId', needsReconfigure: !!actions.some((a) => a.id === 'dhcp.reconfigure') };
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the DNS / Services pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin from explicit steps. In Execute mode it is also
- * executed in the background; in Plan mode it is saved WITHOUT executing and only
- * its id is returned — callers surface a "saved" notice instead of tracking execution. */
-async function createAndExecutePlan(
-  pluginId: string,
-  firstStep: PlanStep,
-  extraSteps: PlanStep[],
-  mode: ExecutionMode,
-): Promise<string> {
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: firstStep.actionId,
-      inputs: firstStep.input,
-      devices: [{ deviceId: firstStep.deviceId }],
-    });
-    if (extraSteps.length > 0) {
-      await api.addPlanStepsBulk(plan.id, extraSteps.map((s) => ({ deviceId: s.deviceId, actionId: s.actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
 }
 
 // ---------------------------------------------------------------------------
@@ -604,24 +578,11 @@ export default function Dhcp() {
     for (const d of devicesQuery.data ?? []) for (const p of d.plugins ?? []) ids.add(p.pluginId);
     return [...ids];
   }, [dhcpQuery.data, devicesQuery.data]);
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'dhcp', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function actionsOf(pluginId: string): CatalogEntry[] | undefined {
-    return catalogsQuery.data?.[pluginId];
-  }
+  const { catalogsQuery, actionsOf } = usePluginActionCatalogs(catalogPluginIds, 'dhcp');
 
   // --- Action feedback + plan tracking ---------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   // Add-reservation dialog state — either the header button (all devices) or a
   // per-network-row button (device fixed + interface prefilled from that row).
   const [addingReservation, setAddingReservation] = useState<{ prefill?: Partial<{ mac: string; ip: string; hostname: string; interface: string }>; fixedDevice?: { deviceId: string; pluginId: string } } | null>(null);
@@ -703,60 +664,40 @@ export default function Dhcp() {
   }, [hostsQuery.data, dhcpQuery.data, reservedMacs]);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the tables catch up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
+  const { trackPlan, isTracking } = usePlanTracking({
+    invalidateKey: ['dhcp'],
+    onNotice: setNotice,
+    // The hosts/reservation-source tables back the editor — refresh on settle too.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['hosts', 'dhcp-source'] }); },
+  });
 
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['dhcp'] });
-        void queryClient.invalidateQueries({ queryKey: ['hosts', 'dhcp-source'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
-
-  const busy = Object.keys(pendingPlans).length > 0;
+  const busy = isTracking;
 
   /** Builds + executes (or saves) a plan from explicit steps. */
   async function runSteps(pluginId: string, steps: PlanStep[], label: string): Promise<void> {
     if (steps.length === 0) return;
     const attempt = async () => {
       if (isReadOnly) { setNotice({ kind: 'info', text: READONLY_MESSAGE }); return; }
-      const planId = await createAndExecutePlan(pluginId, steps[0], steps.slice(1), mode);
+      // Shared helper: the first step carries its own actionId as the plan
+      // intent; any further steps ride along as extraSteps (each with its own
+      // actionId) in ONE addPlanStepsBulk round-trip — same payloads the
+      // page-local copy built before the consolidation.
+      const planId = await createAndExecutePlan(
+        pluginId,
+        steps[0].actionId,
+        [{ deviceId: steps[0].deviceId, input: steps[0].input }],
+        mode,
+        steps.slice(1),
+      );
       if (isPlanMode) {
         setNotice({ kind: 'ok', text: `${label}: saved as a plan — not executed. Open the Plans center to run it later.` });
         return;
       }
       trackPlan(planId, [...new Set(steps.map((s) => s.deviceId))], [label]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Reservation actions ----------------------------------------------------
@@ -1256,17 +1197,7 @@ export default function Dhcp() {
       )}
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
     </Layout>
   );
 }

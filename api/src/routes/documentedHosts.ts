@@ -9,8 +9,10 @@ import { requireAuth, requirePermission } from '../auth/middleware';
 import { mergeHostRows, mergeNetworkRows, type MergedHost } from './networks';
 import { loadSuggestedLayers } from './topology';
 import { classifyLayer } from '../utils/topology';
-import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
+import { readStringArray, parseStringArrayField, mergeTagLists, sortAddresses } from '../utils/stringArrays';
 import { envelopePage, hasPaginationParams, parsePagination, type ParsedPagination } from '../utils/pagination';
+import { parseBulkIds } from '../utils/bulkIds';
+import { resolveSiteAndLayer } from '../utils/placement';
 
 const router = Router();
 
@@ -64,18 +66,8 @@ function formatMac(compact: string): string {
   return compact.replace(/([0-9a-f]{2})(?=[0-9a-f])/g, '$1:');
 }
 
-// readStringArray / parseStringArrayField come from utils/stringArrays (shared).
-
-/** Case-insensitive union of tag lists — first occurrence's casing wins. */
-function mergeTagLists(...lists: string[][]): string[] {
-  const out: string[] = [];
-  for (const list of lists) {
-    for (const t of list) {
-      if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
-    }
-  }
-  return out;
-}
+// readStringArray / parseStringArrayField / mergeTagLists / sortAddresses come
+// from utils/stringArrays (shared).
 
 // ---------------------------------------------------------------------------
 // Live-observation lookup (discovery)
@@ -254,15 +246,6 @@ export interface DocumentedHostView {
 interface HostWithIps {
   host: typeof schema.documentedHosts.$inferSelect;
   ips: typeof schema.documentedHostIps.$inferSelect[];
-}
-
-/** Sorts addresses IPv4-first, then lexicographically (repo convention). */
-function sortAddresses(addrs: string[]): string[] {
-  return [...addrs].sort((a, b) => {
-    const av = a.includes(':') ? 1 : 0;
-    const bv = b.includes(':') ? 1 : 0;
-    return av !== bv ? av - bv : a.localeCompare(b);
-  });
 }
 
 /** Shapes one documented host (+ its IP rows) into the API view. */
@@ -474,20 +457,12 @@ async function validateHostInput(body: HostInput): Promise<{ ok: true; value: Va
   if (typeof body.isActive === 'boolean') isActive = body.isActive;
 
   // Site / layer references — must exist when provided.
-  let siteId: string | null = null;
-  if (body.siteId !== undefined && body.siteId !== null) {
-    if (typeof body.siteId !== 'string' || !body.siteId) return { ok: false, error: '"siteId" must be a non-empty string or null' };
-    const site = await db.query.sites.findFirst({ where: eq(schema.sites.id, body.siteId) });
-    if (!site) return { ok: false, error: `Unknown siteId "${body.siteId}"` };
-    siteId = site.id;
-  }
-  let layerId: string | null = null;
-  if (body.layerId !== undefined && body.layerId !== null) {
-    if (typeof body.layerId !== 'string' || !body.layerId) return { ok: false, error: '"layerId" must be a non-empty string or null' };
-    const layer = await db.query.networkLayers.findFirst({ where: eq(schema.networkLayers.id, body.layerId) });
-    if (!layer) return { ok: false, error: `Unknown layerId "${body.layerId}"` };
-    layerId = layer.id;
-  }
+  const siteRef = await resolveSiteAndLayer(body, 'siteId');
+  if (siteRef.error) return { ok: false, error: siteRef.error };
+  const siteId = siteRef.id ?? null;
+  const layerRef = await resolveSiteAndLayer(body, 'layerId');
+  if (layerRef.error) return { ok: false, error: layerRef.error };
+  const layerId = layerRef.id ?? null;
 
   // Free-form tags (same data basis as devices.tags). Absent/undefined keeps
   // the current value on a PATCH; an explicit [] clears them.
@@ -745,16 +720,12 @@ router.delete('/documented-hosts/:id', requireAuth, requirePermission('documente
 // never fatal. At most 5000 ids per call (same contract as the update bulk).
 router.post('/documented-hosts/bulk-delete', requireAuth, requirePermission('documented-hosts:write'), async (req: Request, res: Response) => {
   try {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of documented host ids' });
+    const bulk = parseBulkIds(req.body, 'documented host', 'delete');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const unique = Array.from(new Set(ids));
     const existing = await db.query.documentedHosts.findMany({ where: inArray(schema.documentedHosts.id, unique) });
@@ -932,15 +903,12 @@ router.post('/documented-hosts/import', requireAuth, requirePermission('document
 router.post('/documented-hosts/bulk', requireAuth, requirePermission('documented-hosts:write'), async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of documented host ids' });
+    const bulk = parseBulkIds(body, 'documented host', 'update');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk update' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     // Optional fields — each omitted = no-op on that field. siteId/layerId must
     // reference an existing registry entry (or null to clear the placement).

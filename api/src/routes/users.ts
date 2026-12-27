@@ -8,7 +8,7 @@ import { requireAuth, requirePermission } from '../auth/middleware';
 import { generateSecret, buildOtpAuthUri, verifyTotp } from '../auth/totp';
 import { buildRegistrationOptions, verifyRegistration } from '../auth/webauthn';
 import { ALL_PERMISSIONS, PERMISSION_DESCRIPTIONS, KNOWN_ROLES, INITIAL_ADMIN_USERNAME } from '../auth/permissions';
-import { parseDeviceScope, invalidateDeviceAccessCache } from '../deviceAccess';
+import { parseDeviceScope, invalidateDeviceAccessCache, validateDeviceScopeField } from '../deviceAccess';
 import { resolveCredentialPolicy, getGlobalPolicy, effectiveMinPasswordLength } from '../auth/credentialPolicy';
 
 const router = Router();
@@ -119,25 +119,6 @@ export async function serializeUser(row: typeof schema.users.$inferSelect) {
     // unioned on top server-side; see deviceAccess.ts).
     deviceScope: parseDeviceScope(row.deviceScope),
   };
-}
-
-/** Validates a device-scope object ({siteIds?, tags?, deviceIds?} — arrays of non-empty strings). */
-function validateDeviceScopeField(raw: unknown): { value?: Record<string, string[]>; error?: string } {
-  if (raw === null) return { value: {} }; // explicit clear
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds/groupIds arrays' };
-  }
-  const out: Record<string, string[]> = {};
-  for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
-    if (!(key in raw)) continue;
-    const arr = (raw as Record<string, unknown>)[key];
-    if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string' || String(v).trim() === '')) {
-      return { error: `"deviceScope.${key}" must be an array of non-empty strings` };
-    }
-    const cleaned = [...new Set((arr as string[]).map((s) => s.trim()))];
-    if (cleaned.length > 0) out[key] = cleaned;
-  }
-  return { value: out };
 }
 
 /** Validates role/permission id arrays against the roles table + catalog. */

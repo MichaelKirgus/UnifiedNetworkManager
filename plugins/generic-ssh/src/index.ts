@@ -35,6 +35,7 @@ import {
   resolveSshPort,
   dynamicSshHostVerifier,
   resolveSshCredentials,
+  securityChecksWiring,
   buildDeviceTimeInfo,
   ianaZoneToOffsetMinutes,
   collectAndPushFileTailLines,
@@ -54,7 +55,7 @@ import { createElevatedBackend } from './client/privilege';
 import { collectLive, collectMonitoring, getInventory, resolveZone } from './monitoring';
 import { collectProbeStates, collectProbeStats, type ProbeContainerStat, type ProbeContainerState } from './containers';
 import { stateStore } from './stateStore';
-import { collectSecurityChecks, DEFAULT_WATCHED_FILES, type SecuritySettings } from './security';
+import { collectSecurityChecks, DEFAULT_WATCHED_FILES } from './security';
 import { collectAndPushFirewallEvents } from './firewallEvents';
 import { buildPlan, listCatalogWithIntents, PlanningError } from './plan';
 import type { PlanRequest } from './plan';
@@ -400,6 +401,26 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
 // `logToApi` option via setEnabled().
 const logger = createPluginLogger(identity);
 
+/**
+ * Resolves the per-request context shared by every HTTP handler: reads the
+ * effective settings the API injects for THIS plugin's options (defaults ⊕
+ * user overrides), then gates structured API logging on the `logToApi`
+ * option. Returns the merged settings for the caller to derive host/port/
+ * credentials/backend from.
+ *
+ * Host/port/credential/backend resolution is intentionally NOT folded in: it
+ * diverges per endpoint (`targetOf` vs `hostFromAddress`+`sshPortOf`;
+ * `backendFor` vs `resolveSshCredentials`+`fsSftpPool`; distinct
+ * no-credential responses), so collapsing it would alter fallback order and
+ * error strings. Only the byte-identical readSettings+logger.setEnabled pair
+ * is shared across the six handlers.
+ */
+function resolveRequestContext(req: { headers?: Record<string, unknown> }): Record<string, unknown> {
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  return settings;
+}
+
 /** Reads the configured SSH port from effective settings (default 22). */
 function sshPortOf(settings: Record<string, unknown>): number {
   return resolveSshPort(settings.sshPort);
@@ -552,8 +573,7 @@ app.post('/monitoring', async (req, res) => {
   const selectedFirmware = typeof body.firmwareVersion === 'string' && body.firmwareVersion ? body.firmwareVersion : null;
 
   // Effective settings injected by the API (defaults ⊕ user overrides).
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   // Decrypted assignment fields: primary at top level + bound slots under
   // `slots` (the optional `root` slot when the user bound a second login).
@@ -616,23 +636,14 @@ app.post('/monitoring', async (req, res) => {
     // so they run at most once per inventory cycle. Failure → omit the key
     // entirely (absent = no wipe, per the ingestion contract). Lightweight mode
     // disables them too (the auth-failures check re-reads the journal).
-    if (collectInventoryFlag) {
-      try {
-        const secSettings: SecuritySettings = {
-          enabled: lw ? settings.securityChecksEnabled === true : settings.securityChecksEnabled !== false,
-          watchedFiles: String(settings.securityWatchedFiles ?? DEFAULT_WATCHED_FILES.join(', '))
-            .split(',')
-            .map((s) => s.trim())
-            .filter((s) => s.startsWith('/')),
-          authFailureWindowHours: Number(settings.securityAuthFailureWindowHours ?? 24),
-          authFailureWarnThreshold: Number(settings.securityAuthFailureWarnThreshold ?? 10),
-          authFailureCriticalThreshold: Number(settings.securityAuthFailureCriticalThreshold ?? 50),
-        };
-        result.metrics['securityChecks'] = await collectSecurityChecks(host, deviceId, backend, stateStore, secSettings);
-      } catch {
-        /* best-effort — a failed check must never sink the poll */
-      }
-    }
+    await securityChecksWiring({
+      collectInventory: collectInventoryFlag,
+      enabled: lw ? settings.securityChecksEnabled === true : settings.securityChecksEnabled !== false,
+      settings,
+      defaultWatchedFiles: DEFAULT_WATCHED_FILES,
+      collect: (secSettings) => collectSecurityChecks(host, deviceId, backend, stateStore, secSettings),
+      metrics: result.metrics,
+    });
 
     // Firewall events: read new kernel netfilter log lines since the last
     // cursor and push them to the API's internal endpoint. Fire-and-forget —
@@ -713,8 +724,7 @@ app.post('/monitoring', async (req, res) => {
 const PROBE_KEYS = new Set(['systemStats', 'traffic', 'deviceTime', 'containerStates', 'containerStats']);
 
 app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!body.managementAddress) throw new Error('Missing managementAddress');
   const { host, port } = targetOf(body.managementAddress, settings);
@@ -800,8 +810,7 @@ process.on('SIGINT', () => {
 app.post(
   '/filesystem',
   filesystemHandler(async (body, req) => {
-    const settings = readSettings(req, PLUGIN_OPTIONS);
-    logger.setEnabled(settings.logToApi === true);
+    const settings = resolveRequestContext(req);
 
     const host = hostFromAddress(body.managementAddress);
     if (!host) throw new Error('Missing managementAddress');
@@ -905,8 +914,7 @@ app.post('/config', async (req, res) => {
         ? (body.payload as Record<string, unknown>)
         : {};
 
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!actionId) {
     res.status(400).json({ success: false, result: { error: 'Missing actionId (or legacy "action")' } });
@@ -984,8 +992,7 @@ app.post('/preflight', async (req, res) => {
     return;
   }
 
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   try {
     // Same credential assembly as /config — primary secret + bound slots.
@@ -1055,8 +1062,7 @@ app.post('/plan', async (req, res) => {
 // current configuration; read-only (writes flow through actions).
 // ---------------------------------------------------------------------------
 app.post('/state', stateHandler(async (body: StateRequestBody, req) => {
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!body.managementAddress) throw new Error('Missing managementAddress');
 

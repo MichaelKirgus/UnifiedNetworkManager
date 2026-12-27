@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { Archive, CircleCheck, CircleX, DatabaseZap, GitMerge, Globe, NotebookPen, Pencil, Plus, Tag, Trash2, Upload, X } from 'lucide-react';
-import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 
@@ -12,8 +11,10 @@ import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { isIpLiteral } from '../utils/address';
 import { ipFamily, ipv4FromInt, ipv6FromBigInt, splitCidr } from '../utils/ip';
-import { NETWORK_CSV_IMPORT_FIELDS, NetworkCsvImportField, parseCsv, splitCellValues, suggestNetworkHeaderMapping } from '../utils/csv';
-import { bannerDangerCls, bannerWarningCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
+import { NETWORK_CSV_IMPORT_FIELDS, NetworkCsvImportField, splitCellValues, suggestNetworkHeaderMapping } from '../utils/csv';
+import { CsvImportModal } from '../components/CsvImportModal';
+import { PlacementPickerModal } from '../components/PlacementPickerModal';
+import { bannerDangerCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls } from '../components/styles';
 
 /**
  * Documented networks — the user-maintained network documentation page. The
@@ -76,17 +77,26 @@ function formFromNetwork(n: DocumentedNetwork): NetworkFormState {
   };
 }
 
-/** True for a structurally valid CIDR ("a.b.c.d/p" or "fd00::/p", prefix in range). */
+/** True for a structurally valid CIDR ("a.b.c.d/p" or "fd00::/p", prefix in range).
+ *  Task 20a: delegates to the shared splitCidr + isIpLiteral utils — the
+ *  differential harness proved the composition equivalent to the former local
+ *  implementation (0 divergences / 100 edge-case inputs). */
 function isCidrLiteral(value: string): boolean {
-  const v = value.trim();
-  const i = v.indexOf('/');
-  if (i <= 0) return false;
-  const net = v.slice(0, i);
-  const pfx = Number(v.slice(i + 1));
-  if (!isIpLiteral(net)) return false;
-  const max = net.includes(':') ? 128 : 32;
-  return Number.isInteger(pfx) && pfx >= 0 && pfx <= max;
+  const s = splitCidr(value);
+  return s !== null && isIpLiteral(s.net);
 }
+
+// Task 20a equivalence audit — the helpers below are NOT interchangeable with
+// the shared utils/ip.ts implementations (differential-harness verdicts):
+// ipv4ToInt diverges on 7/61 inputs (local Number() coercion accepts "1.2.3.",
+// "0x7f.0.0.1", "+1.2.3.4", "1e2.0.0.0"; utils rejects those and accepts "%zone"
+// suffixes local rejects), ipv6ToBigInt on 3/61 (local rejects IPv4-mapped
+// "::ffff:192.0.2.1" and whitespace-padded literals), cidrsOverlap on 109/1521
+// pairs (local lacks prefix-range validation: /33, /999, /-1, /24x yield garbage
+// masks), and nextFreeNetwork has a different contract from utils'
+// nextFreeAddressInCidr (network-block allocator {cidr?, error?} vs free-address
+// allocator string | null). Kept page-local per GC8 — do not "dedupe" against
+// utils/ip.ts without re-running the harness (task-20-report.md).
 
 /** IPv4 literal → unsigned 32-bit int (null when not a v4 literal). */
 function ipv4ToInt(value: string): number | null {
@@ -693,32 +703,8 @@ interface ImportModalProps {
 }
 
 function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
-  const [headers, setHeaders] = useState<string[]>([]);
-  const [rows, setRows] = useState<string[][]>([]);
-  const [fileName, setFileName] = useState('');
-  const [mapping, setMapping] = useState<Partial<Record<NetworkCsvImportField, number>>>({});
-  const [matchBy, setMatchBy] = useState<'name' | 'subnet'>('name');
-  const [updateExisting, setUpdateExisting] = useState(true);
-  // Client-side mapping errors (bad site/layer names, missing values) — shown
-  // alongside the server's per-row validation errors after an import run.
-  const [localErrors, setLocalErrors] = useState<{ index: number; error: string }[]>([]);
-  const [result, setResult] = useState<{ created: number; updated: number; skipped: number; errors: { index: number; error: string }[] } | null>(null);
-
-  function handleFile(file: File) {
-    file.text().then((text) => {
-      const matrix = parseCsv(text);
-      if (matrix.length < 2) return;
-      const head = matrix[0].map((h, i) => h.trim() || `Column ${i + 1}`);
-      setHeaders(head);
-      setRows(matrix.slice(1));
-      setMapping(suggestNetworkHeaderMapping(head));
-      setFileName(file.name);
-      setResult(null);
-    });
-  }
-
   /** Builds the structured import rows from the current mapping. */
-  function buildPayload(): { networks: DocumentedNetworkRequest[]; localErrors: { index: number; error: string }[] } {
+  function buildPayload(rows: string[][], mapping: Partial<Record<NetworkCsvImportField, number>>): { items: DocumentedNetworkRequest[]; localErrors: { index: number; error: string }[] } {
     const siteByName = new Map(sites.map((s) => [s.name.toLowerCase(), s.id] as const));
     const layerByName = new Map(layers.map((l) => [l.name.toLowerCase(), l.id] as const));
     const networks: DocumentedNetworkRequest[] = [];
@@ -829,232 +815,31 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
       });
     });
 
-    return { networks, localErrors };
+    return { items: networks, localErrors };
   }
-
-  const importMutation = useMutation({
-    mutationFn: (body: { networks: DocumentedNetworkRequest[]; matchBy: 'name' | 'subnet'; updateExisting: boolean }) =>
-      api.importDocumentedNetworks(body),
-    onSuccess: (res) => {
-      setResult(res);
-      onDone();
-    },
-  });
-
-  function runImport() {
-    const { networks, localErrors } = buildPayload();
-    setLocalErrors(localErrors);
-    if (networks.length === 0) return;
-    importMutation.mutate({ networks, matchBy, updateExisting });
-  }
-
-  /** True when a column index is claimed by any mapped field. */
-  const usedColumns = useMemo(() => new Set(Object.values(mapping).filter((c): c is number => typeof c === 'number' && c >= 0)), [mapping]);
-
-  const previewRows = rows.slice(0, 5);
 
   return (
-    <DialogShell
+    <CsvImportModal
       title="Import documented networks from CSV"
+      fields={NETWORK_CSV_IMPORT_FIELDS}
+      suggestMapping={suggestNetworkHeaderMapping}
+      matchByConfig={{
+        label: 'Match existing networks by',
+        defaultValue: 'name',
+        options: [
+          { value: 'name', label: 'name (then subnet overlap)' },
+          { value: 'subnet', label: 'subnet overlap' },
+        ],
+      }}
+      updateExistingLabel="Update matched networks (otherwise skip them)"
+      buildPayload={buildPayload}
+      importFn={(body) => api.importDocumentedNetworks({ networks: body.items, matchBy: body.matchBy, updateExisting: body.updateExisting })}
       onClose={onClose}
-      zIndex="z-40"
-      maxWidth="max-w-3xl"
-      footer={
-        result ? (
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} className={btnGhostCls}>
-              Close
-            </button>
-            <button
-              type="button"
-              onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }}
-              className={btnSecondaryCls}
-            >
-              Import another file
-            </button>
-          </div>
-        ) : headers.length > 0 ? (
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }} className={btnGhostCls}>
-              Choose another file
-            </button>
-            <button
-              type="button"
-              disabled={importMutation.isPending}
-              onClick={runImport}
-              className={btnPrimaryCls}
-            >
-              <Upload className="h-4 w-4" /> Import {rows.length} row(s)
-            </button>
-          </div>
-        ) : undefined
-      }
-    >
-        {/* Step 1 — pick the file */}
-        {headers.length === 0 && (
-          <label className="flex cursor-pointer flex-col items-center gap-2 rounded-md border-2 border-dashed border-border p-8 text-sm text-secondary hover:bg-muted">
-            <Upload className="h-6 w-6" />
-            Choose a CSV file (exported from your spreadsheet)
-            <input type="file" accept=".csv,text/csv,text/plain" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFile(f); }} />
-          </label>
-        )}
-
-        {/* Step 2 — header mapping */}
-        {headers.length > 0 && !result && (
-          <>
-            <p className="mb-3 text-sm text-secondary">
-              <span className="font-mono">{fileName}</span> — {rows.length} data row(s), {headers.length} column(s). Map each field to a
-              column; unmapped fields are left empty.
-            </p>
-
-            {/* Preview */}
-            <div className="mb-4 overflow-x-auto rounded-md border border-border">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-muted">
-                  <tr>
-                    {headers.map((h, i) => (
-                      <th key={i} className={`whitespace-nowrap px-2 py-1.5 font-medium ${usedColumns.has(i) ? 'text-primary' : ''}`}>
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {previewRows.map((r, i) => (
-                    <tr key={i} className="border-t border-border">
-                      {headers.map((_, j) => (
-                        <td key={j} className="max-w-[180px] truncate whitespace-nowrap px-2 py-1 font-mono">{r[j] ?? ''}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Mapping grid */}
-            <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {NETWORK_CSV_IMPORT_FIELDS.map(({ field, label, hint }) => (
-                <label key={field} className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm" title={hint}>
-                  <span className="text-secondary">{label}</span>
-                  <select
-                    className={`${fieldCompactCls} max-w-[180px]`}
-                    value={mapping[field] ?? -1}
-                    onChange={(e) => setMapping((m) => ({ ...m, [field]: Number(e.target.value) }))}
-                  >
-                    <option value={-1}>— skip —</option>
-                    {headers.map((h, i) => (
-                      <option key={i} value={i}>{h}</option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-            </div>
-
-            {/* Options */}
-            <div className="mb-4 flex flex-wrap items-center gap-5 text-sm">
-              <label className="flex items-center gap-2">
-                Match existing networks by
-                <select className={fieldCompactCls} value={matchBy} onChange={(e) => setMatchBy(e.target.value as 'name' | 'subnet')}>
-                  <option value="name">name (then subnet overlap)</option>
-                  <option value="subnet">subnet overlap</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={updateExisting} onChange={(e) => setUpdateExisting(e.target.checked)} />
-                Update matched networks (otherwise skip them)
-              </label>
-            </div>
-
-          </>
-        )}
-
-        {/* Step 3 — result */}
-        {result && (
-          <>
-            <div className="mb-4 flex flex-wrap gap-2 text-sm">
-              <span className="rounded bg-success px-2 py-1 font-medium text-success-fg">{result.created} created</span>
-              <span className="rounded bg-info px-2 py-1 font-medium text-info-fg">{result.updated} updated</span>
-              {result.skipped > 0 && <span className="rounded bg-muted px-2 py-1 font-medium text-secondary">{result.skipped} skipped</span>}
-            </div>
-            {[...localErrors, ...result.errors].length > 0 && (
-              <div className={`mb-4 max-h-48 overflow-y-auto text-warning-fg ${bannerWarningCls}`}>
-                {[...localErrors, ...result.errors].slice(0, 50).map((e, i) => (
-                  <p key={i}>Line {e.index}: {e.error}</p>
-                ))}
-                {[...localErrors, ...result.errors].length > 50 && <p>…and {[...localErrors, ...result.errors].length - 50} more</p>}
-              </div>
-            )}
-          </>
-        )}
-    </DialogShell>
+      onDone={onDone}
+    />
   );
 }
 
-// ---------------------------------------------------------------------------
-// Bulk placement picker — sets a site or layer on every selected row in one
-// bulk call (the registries are the SAME ones devices use).
-// ---------------------------------------------------------------------------
-
-interface PlacementPickerProps {
-  kind: 'site' | 'layer';
-  /** Ids of the selected rows to update. */
-  ids: string[];
-  sites: Site[];
-  layers: NetworkLayer[];
-  onClose: () => void;
-}
-
-function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPickerProps) {
-  const queryClient = useQueryClient();
-  const [value, setValue] = useState(''); // '' = not chosen yet; 'clear' = unassign
-  const options = kind === 'site' ? sites : layers;
-  const label = kind === 'site' ? 'Site' : 'Layer';
-
-  function apply() {
-    if (!value) return;
-    const targetId = value === 'clear' ? null : value;
-    api.bulkSetDocumentedNetworkPlacement(ids, kind === 'site' ? { siteId: targetId } : { layerId: targetId })
-      .then((res) => {
-        queryClient.invalidateQueries({ queryKey: ['documentedNetworks'] });
-        if (res.missing.length > 0) alert(`${res.updated} updated, ${res.missing.length} id(s) no longer exist.`);
-      })
-      .catch((err) => alert(`Failed to set ${label.toLowerCase()}: ${(err as Error).message}`));
-    onClose();
-  }
-
-  return (
-    <DialogShell
-      title={`Set ${label.toLowerCase()} for ${ids.length} selected network${ids.length === 1 ? '' : 's'}`}
-      subtitle={<>Assigns the chosen {label.toLowerCase()} to every selected row in one call — no per-row editing needed.</>}
-      onClose={onClose}
-      zIndex="z-40"
-      maxWidth="max-w-sm"
-      footer={
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className={btnGhostCls}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!value}
-            onClick={apply}
-            className={btnPrimaryCls}
-          >
-            Apply to {ids.length} network{ids.length === 1 ? '' : 's'}
-          </button>
-        </div>
-      }
-    >
-      <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={value} onChange={(e) => setValue(e.target.value)}>
-        <option value="">— choose {label.toLowerCase()} —</option>
-        {options.map((o) => (
-          <option key={o.id} value={o.id}>{o.name}</option>
-        ))}
-        <option value="clear">— unassign (clear) —</option>
-      </select>
-    </DialogShell>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Page
@@ -1600,7 +1385,8 @@ export default function DocumentedNetworks() {
 
       {placementPicker && canWrite && (
         <PlacementPickerModal
-          kind={placementPicker.kind}
+          kind="network"
+          registry={placementPicker.kind}
           ids={placementPicker.ids}
           sites={sitesQuery.data ?? []}
           layers={layersQuery.data ?? []}

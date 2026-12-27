@@ -6,6 +6,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { IpGroupChips } from '../components/IpGroups';
 import { api, RouteRow, GatewayGroupRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
+import { orDash } from '../utils/format';
 
 /** Small colored pill for the route protocol. */
 const PROTOCOL_STYLES: Record<RouteRow['protocol'], string> = {
@@ -23,11 +24,6 @@ function ProtocolBadge({ protocol }: { protocol: RouteRow['protocol'] }) {
       {protocol}
     </span>
   );
-}
-
-/** "—" for empty/unknown values (the API stores '' for unknown gateways). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** Member health text color keyed on the appliance's rollup label. */

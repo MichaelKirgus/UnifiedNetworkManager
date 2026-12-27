@@ -661,3 +661,23 @@ export async function hasAssignment(deviceId: string, pluginId: string): Promise
   const row = await findAssignment(deviceId, pluginId);
   return row !== undefined;
 }
+
+/**
+ * Resolves which plugin serves a device: an explicit (non-empty) pluginId
+ * wins WITHOUT a database query; otherwise the row flagged isPrimary wins,
+ * else the first assignment row. Returns null when the device has no
+ * assignments — callers keep their own error shape (400 "Device has no
+ * plugin assignment" in routes/devices.ts, DeviceConsoleError(400, …) in
+ * deviceConsole.ts).
+ *
+ * Extracted from four byte-identical copies: GET /devices/:id/state,
+ * GET /devices/:id/probe and POST /devices/:id/filesystem (routes/devices.ts)
+ * and resolveConsoleTarget (deviceConsole.ts). An empty-string pluginId is
+ * treated as "not provided", matching the original falsy checks.
+ */
+export async function resolvePrimaryAssignment(deviceId: string, pluginId?: string): Promise<string | null> {
+  if (pluginId) return pluginId;
+  const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
+  const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
+  return primary ? primary.pluginId : null;
+}

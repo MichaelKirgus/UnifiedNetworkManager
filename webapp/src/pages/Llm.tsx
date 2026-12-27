@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Ban, Unlock, Zap } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, type Device } from '../api/client';
+import { api, type Device } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import {
   bannerDangerCls,
   bannerInfoCls,
@@ -72,10 +75,9 @@ type Notice = { kind: 'ok' | 'info' | 'error'; text: string };
 export default function Llm() {
   const { mode } = useExecutionMode();
   const isReadOnly = mode === 'readonly';
-  const queryClient = useQueryClient();
 
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [reauth, setReauth] = useState<{ contextLabel: string; onRetry: () => void | Promise<void> } | null>(null);
+  const { reauth, setReauth, runWithReauth } = useReauthAction();
 
   // --- Discovery: which devices run an LLM gateway plugin? ------------------
   const devicesQuery = useQuery({ queryKey: ['llm', 'devices'], queryFn: () => api.devices() });
@@ -83,21 +85,7 @@ export default function Llm() {
     () => Array.from(new Set((devicesQuery.data ?? []).flatMap((d) => (d.plugins ?? []).map((p) => p.pluginId)))),
     [devicesQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'llm', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  const hasAction = (pluginId: string, actionId: string): boolean => {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  };
+  const { catalogsQuery, hasAction } = usePluginActionCatalogs(catalogPluginIds, 'llm');
 
   // A device is an LLM gateway when one of its assigned plugins advertises
   // llm.deployment.toggle OR llm.test_connection.
@@ -116,46 +104,12 @@ export default function Llm() {
     return out;
   }, [devicesQuery.data, catalogsQuery.data]);
 
-  // --- Plan tracking (Mail.tsx pattern): poll pending plans, refresh on done.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => {
-    pendingRef.current = pendingPlans;
-  }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let plan;
-        try {
-          plan = await api.getPlan(planId);
-        } catch {
-          continue; // transient API error — keep waiting
-        }
-        if (!['succeeded', 'failed', 'cancelled'].includes(plan.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try {
-          await api.refreshDevices(entry.deviceIds);
-        } catch {
-          /* fall back to the 30s poll */
-        }
-        void queryClient.invalidateQueries({ queryKey: ['llm'] });
-        if (plan.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: 'An LLM plan finished with errors — check the Plans page.' });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  // --- Plan tracking: poll pending plans via the shared hook, refresh on settle.
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['llm'],
+    onNotice: setNotice,
+    errorMessage: 'An LLM plan finished with errors — check the Plans page.',
+  });
 
   // --- Dispatch --------------------------------------------------------------
   // Uses the SHARED createAndExecutePlan from ../executionMode (its signature is
@@ -186,18 +140,12 @@ export default function Llm() {
       trackPlan(planId, [opts.deviceId]);
       setNotice({ kind: 'ok', text: `${opts.label} submitted for execution.` });
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setReauth({ contextLabel: opts.label, onRetry: attempt });
-        return;
-      }
+    await runWithReauth(opts.label, attempt, (err) => {
       // 403 (e.g. missing llm:write) and any other failure surface the server
       // message verbatim so the operator sees why the action was rejected.
       const msg = err instanceof Error ? err.message : String(err);
       setNotice({ kind: 'error', text: `${opts.label} failed: ${msg}` });
-    }
+    });
   }
 
   // --- Render ----------------------------------------------------------------
@@ -242,9 +190,9 @@ export default function Llm() {
 
       {reauth && (
         <ReauthDialog
-          contextLabel={reauth.contextLabel}
+          contextLabel={reauth.label}
           onClose={() => setReauth(null)}
-          onSuccess={() => void reauth.onRetry()}
+          onSuccess={() => void reauth.retry()}
         />
       )}
     </Layout>

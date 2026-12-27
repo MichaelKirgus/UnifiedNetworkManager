@@ -12,6 +12,7 @@ import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
 import { chipNeutralCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
 const PORT_NAMES: Record<number, string> = {
@@ -58,10 +59,6 @@ function ClassPill({ internal }: { internal: boolean }) {
       {internal ? 'internal' : 'external'}
     </span>
   );
-}
-
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** Compact relative age for the flow-sources table ("3m ago", "2h ago"). */

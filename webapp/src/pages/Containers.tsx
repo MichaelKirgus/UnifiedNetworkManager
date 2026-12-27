@@ -12,12 +12,18 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
+import { StateBadge } from '../components/StatusBadge';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { DialogShell } from '../components/DialogShell';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, isReauthError, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
+import { SavedPlanBanner } from '../components/Notices';
+import { groupByDevice } from '../utils/grouping';
 
 /** One container's live stat snapshot from a probe (key 'containerStats'). */
 interface LiveContainerStat {
@@ -168,52 +174,6 @@ function liveStartedAtOf(row: ContainerRow, states?: Record<string, LiveContaine
 }
 
 /**
- * Creates a plan for ONE plugin and executes it in the background (no navigation).
- * The first step is the plan's intent; any further steps are appended in one bulk
- * round-trip. Every step targets a single device with its own input, so this fans
- * out across devices that share the same plugin. Throws on failure — callers catch
- * ApiError 401 to offer two-factor revalidation and then retry from scratch.
- */
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background (no navigation); in Plan mode it is saved WITHOUT executing and
- * only its id is returned — callers surface a "saved" notice instead of
- * tracking execution progress. Throws on failure — callers catch ApiError 401
- * to offer two-factor revalidation and then retry from scratch. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
-}
-
-/**
  * YamlEditorDialog — edit the Docker Compose YAML of a single CUSTOM app. On open
  * it reads the current compose via the plugin's read-only `compose.config.read`
  * action (no plan row), shows it in an editable monospace textarea, and on save
@@ -261,7 +221,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
       }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -280,11 +240,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
           </button>
         }
       >
-        <div className={`text-success-fg ${bannerSuccessCls}`}>
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans
-          center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -379,7 +335,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       if (isPlanMode) { setSaved(true); return; }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -416,10 +372,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       >
 
         {saved ? (
-          <div className={`text-success-fg ${bannerSuccessCls}`}>
-            <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-            Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-          </div>
+          <SavedPlanBanner text="Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
         ) : (
           <>
             {isReadOnly && (
@@ -566,7 +519,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
       if (isPlanMode && saved > 0) { setSavedCount(saved); return; }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -738,18 +691,6 @@ const STATE_STYLES: Record<string, string> = {
   PAUSED: 'bg-accent-sky text-accent-sky-fg border-accent-sky-border',
   DEAD: 'bg-danger text-danger-fg border-danger-border',
 };
-
-function StateBadge({ state }: { state: string }) {
-  // Case-tolerant lookup — inventory states are UPPERCASE, live probe states
-  // are lowercase docker states; both must map to the same style (an unknown
-  // case variant must NOT fall through to the orange warning default).
-  const style = STATE_STYLES[state] ?? STATE_STYLES[state.toUpperCase()] ?? 'bg-warning text-warning-fg border-warning-border';
-  return (
-    <span className={clsx('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium', style)}>
-      {state.toLowerCase()}
-    </span>
-  );
-}
 
 /** Reads the `extra` JSON object defensively — corrupt rows must not break the table. */
 function extraOf(row: { extra?: Record<string, unknown> }): Record<string, unknown> {
@@ -1179,8 +1120,8 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
     case 'state': {
       // Fresh probe docker state wins over the cached inventory state — a
       // per-container start/stop flips its badge in ~3 s.
-      if (node.kind === 'container' && node.liveState) return <StateBadge state={node.liveState.toUpperCase()} />;
-      if (node.kind === 'container' && node.state) return <StateBadge state={node.state.toUpperCase()} />;
+      if (node.kind === 'container' && node.liveState) return <StateBadge state={node.liveState.toUpperCase()} styles={STATE_STYLES} />;
+      if (node.kind === 'container' && node.state) return <StateBadge state={node.state.toUpperCase()} styles={STATE_STYLES} />;
       return null;
     }
     case 'image': {
@@ -1310,22 +1251,7 @@ export default function Containers() {
     () => Array.from(new Set((containersQuery.data?.containers ?? []).map((r) => r.pluginId))),
     [containersQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  /** True when the plugin's advertised action catalog contains `actionId`. */
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds);
 
   // --- Create-app candidates ----------------------------------------------------
   // Any device whose assigned plugin advertises an install action (containers.install
@@ -1475,7 +1401,7 @@ export default function Containers() {
 
   // --- Bulk actions + YAML editor (plan-workflow backed) ---------------------
   /** In-session 2FA revalidation prompt (shown when a plan call returns 401). */
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
 
   // --- Filesystem browser (capability 'filesystem') ---------------------------
   // The Browse icon on volume leaves only renders when the owning plugin advertises
@@ -1525,15 +1451,12 @@ export default function Containers() {
   // the touched devices are force-refreshed once so states update immediately
   // (container state is inventory data that otherwise re-collects every ~15
   // min). Execution status/progress lives in the top-bar plans icon.
-  /** Plan id → the apps + devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  /** Track a plan created by this page so its devices refresh on settle. */
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['containers'],
+    onNotice: setNotice,
+    // Keep re-polling while apps transition — the settle watch below takes over.
+    onSettled: (_plan, entry) => { watchSettle(entry.deviceIds, entry.names ?? []); },
+  });
 
   // --- Settle watch (transitional states after a plan) -----------------------
   /** Apps still in an in-flight state (DEPLOYING / STOPPING / RESTARTING) after
@@ -1723,32 +1646,6 @@ export default function Containers() {
     return () => clearInterval(timer);
   }, [settleWatch, queryClient]);
 
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['containers'] });
-        watchSettle(entry.deviceIds, entry.names); // keep re-polling while apps transition
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
-
   // State sets used to filter which selected rows are eligible for an action.
   const STOPPED_STATES = useMemo(() => new Set(['STOPPED', 'STOPPING']), []);
   const RUNNING_STATES = useMemo(() => new Set(['RUNNING', 'DEPLOYING']), []);
@@ -1788,12 +1685,9 @@ export default function Containers() {
         });
       }
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** One-click row action — runs a single-app plan and tracks it so the row
@@ -1808,12 +1702,9 @@ export default function Containers() {
       }
       trackPlan(planId, [row.deviceId], [row.name]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** One-click PER-CONTAINER action — runs a single-member plan (`*-one`
@@ -1833,12 +1724,9 @@ export default function Containers() {
       }
       trackPlan(planId, [node.deviceId!], []);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Container bulk action — filters eligible rows by state, groups per device. */
@@ -1882,12 +1770,9 @@ export default function Containers() {
       }
       trackPlan(planId, [row.deviceId], []);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Image bulk pull/update — groups selected images per device by their ref.
@@ -2003,7 +1888,7 @@ export default function Containers() {
         const live = freshLiveStates(r.deviceId, r.pluginId);
         const ls = live ? liveStateOf(r, live) : null;
         // Uppercase — inventory states are uppercase; StateBadge is case-tolerant.
-        return <StateBadge state={(ls ?? r.state).toUpperCase()} />;
+        return <StateBadge state={(ls ?? r.state).toUpperCase()} styles={STATE_STYLES} />;
       },
     },
     {
@@ -2549,17 +2434,7 @@ export default function Containers() {
       </div>
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
 
       {/* Custom-app compose YAML editor. */}
       {yamlApp && <YamlEditorDialog app={yamlApp} onClose={() => setYamlApp(null)} />}

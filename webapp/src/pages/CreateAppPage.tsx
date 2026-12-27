@@ -7,7 +7,7 @@ import { SchemaForm, validateSchema } from '../components/SchemaForm';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { WizardLayout } from '../components/Wizard';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, ContainerRow, InputSchema } from '../api/client';
+import { api, isReauthError, CatalogEntry, ContainerRow, InputSchema } from '../api/client';
 import { bannerDangerCls, bannerSuccessCls, btnGhostCls, btnPrimaryCls, fieldCls, fieldCompactCls } from '../components/styles';
 
 /**
@@ -200,7 +200,7 @@ export default function CreateAppPage() {
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (isReauthError(err)) {
         // ReauthDialog takes over — the wizard stays open and retries after revalidation.
         setReauth({ label, retry: async () => { await doSubmit(candidate, appMode, input); } });
         return;

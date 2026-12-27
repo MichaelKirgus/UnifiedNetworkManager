@@ -7,6 +7,7 @@ import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../co
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { api, FirewallEventRow, FirewallEventsResponse } from '../api/client';
 import { useTimeFormat } from '../utils/time';
+import { orDash } from '../utils/format';
 
 /** Verdict pill — pass green, block red, NAT actions slate. */
 const ACTION_STYLES: Record<FirewallEventRow['action'], string> = {
@@ -24,11 +25,6 @@ function ActionBadge({ action }: { action: FirewallEventRow['action'] }) {
       {action}
     </span>
   );
-}
-
-/** "—" for empty/unknown values (the API stores '' for unknown). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** Combines an address with its port for compact display ("10.0.0.5:443"). */

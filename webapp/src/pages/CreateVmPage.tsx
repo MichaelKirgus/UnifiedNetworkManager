@@ -6,7 +6,7 @@ import { SchemaForm, validateSchema } from '../components/SchemaForm';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { WizardLayout } from '../components/Wizard';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, Device, InputSchema } from '../api/client';
+import { api, isReauthError, CatalogEntry, Device, InputSchema } from '../api/client';
 import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnGhostCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from '../components/styles';
 
 /**
@@ -354,7 +354,7 @@ function CreateVmForm({ targets, isPlanMode, isReadOnly, onCancel, onDone }: Cre
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
