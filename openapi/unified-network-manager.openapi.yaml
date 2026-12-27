@@ -16358,6 +16358,10 @@ components:
           items: { type: string }
           description: "SAN DNS names + IPs as reported by the certificate; empty for ssh rows"
         serialNumber: { type: string, description: "Serial number (hex); empty for ssh rows" }
+        meta:
+          type: ['object', 'null']
+          additionalProperties: true
+          description: 'Vendor-supplied metadata for display (e.g. NPM provider/nice_name); null when the reporting plugin sent none. Never key material.'
         valid: { type: [boolean, 'null'], description: "Chain-validation verdict — every cert in the served chain inside its validity window AND signatures verify. Null when no cert could be read." }
         invalidReason: { type: [string, 'null'], description: "Human-readable reason when valid === false (e.g. expired issuer), else null" }
         daysToExpiry: { type: [integer, 'null'], description: "Days until the LEAF expires (negative = already expired); null when n/a" }

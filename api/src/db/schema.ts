@@ -1969,6 +1969,9 @@ export const certificates = pgTable(
     // SAN DNS names + IPs (JSON array). Empty for ssh rows.
     sanNames: text('sanNames').notNull().default('[]'),
     serialNumber: text('serialNumber').notNull().default(''),
+    // Vendor-supplied metadata (JSON object; NULL when absent) — e.g. NPM
+    // provider/nice_name. Written verbatim by ingest (object, ≤8 KiB); never key material.
+    meta: text('meta'),
     // Chain-validation verdict (null = unknown / not a cert, e.g. some ssh rows).
     valid: boolean('valid'),
     invalidReason: text('invalidReason'),

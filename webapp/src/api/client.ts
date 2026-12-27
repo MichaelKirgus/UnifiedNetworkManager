@@ -1207,6 +1207,8 @@ export interface CertificateRow {
   signatureAlgorithm?: string;
   sanNames?: string[];
   serialNumber?: string;
+  /** Vendor metadata from the reporting plugin (e.g. NPM provider/nice_name); null when absent. */
+  meta?: Record<string, unknown> | null;
   /** Chain-validation verdict (null = unknown / not a cert). */
   valid?: boolean | null;
   invalidReason?: string | null;

@@ -8,8 +8,11 @@
  */
 import { createServer, type Server } from 'node:http';
 import { AddressInfo } from 'node:net';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { Express } from 'express';
 import { app } from './index';
+import type { NpmCertificate } from './client/npmClient';
 
 interface CapturedRequest {
   method: string;
@@ -76,14 +79,51 @@ async function getJson(path: string): Promise<{ status: number; json: Record<str
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
 
-/** Mock NPM that authenticates and answers proxy-host routes. */
-function npmOkHandler(hosts: { id: number; domain_names: string[]; enabled?: boolean }[]): RouteHandler {
+/** Certificate fixtures from the real test-fixtures PEMs (public test material). */
+const certFixture = (name: string): string =>
+  readFileSync(path.join(__dirname, '..', 'test-fixtures', name), 'utf8');
+
+/**
+ * Mock certificate list: id 7 = letsencrypt with leaf + intermediate PEMs
+ * (full observe-mode row), id 8 = custom with `expires_on` only (degraded,
+ * expiry-only row). Mirrors what GET /api/nginx/certificates returns.
+ */
+const CERT_FIXTURES: NpmCertificate[] = [
+  {
+    id: 7,
+    provider: 'letsencrypt',
+    nice_name: 'app.example.com',
+    domain_names: ['app.example.com'],
+    expires_on: '2029-03-31T20:34:06.000Z',
+    meta: { certificate: certFixture('leaf.pem'), intermediate_certificate: certFixture('ca.pem') },
+  },
+  {
+    id: 8,
+    provider: 'custom',
+    nice_name: 'legacy-upload',
+    domain_names: ['legacy.example.com'],
+    expires_on: '2030-06-01T00:00:00.000Z',
+    // no meta.certificate on purpose — degraded expiry-only row
+  },
+];
+
+/** What the mock's GET /api/nginx/certificates answers (default: healthy fixtures). */
+interface CertsBehavior {
+  status?: number;
+  body?: unknown;
+}
+
+/** Mock NPM that authenticates and answers proxy-host + certificate routes. */
+function npmOkHandler(hosts: { id: number; domain_names: string[]; enabled?: boolean }[], certs: CertsBehavior = {}): RouteHandler {
   return (req) => {
     if (req.url === '/api/tokens' && req.method === 'POST') {
       return { status: 200, body: { token: 'jwt-test', expires: 3600 } };
     }
     if (req.url === '/api/nginx/proxy-hosts' && req.method === 'GET') {
       return { status: 200, body: hosts };
+    }
+    if (req.url === '/api/nginx/certificates' && req.method === 'GET') {
+      return { status: certs.status ?? 200, body: certs.body === undefined ? CERT_FIXTURES : certs.body };
     }
     const m = /^\/api\/nginx\/proxy-hosts\/(\d+)(\/(enable|disable))?$/.exec(req.url);
     if (m) {
@@ -248,6 +288,79 @@ describe('POST /monitoring (Plan 4c Task 5)', () => {
     });
     expect(json['health']).toBe('critical');
     expect((json['metrics'] as Record<string, unknown>)['system.error']).toMatch(/managementAddress/i);
+  });
+
+  // --- certificate collection wiring (Task 6): inventory-gated, best-effort ----
+
+  test('collectInventory true → certificate rows emitted alongside proxyHostCount', async () => {
+    mock = await startMockNpm(npmOkHandler([{ id: 1, domain_names: ['a.example.com'] }]));
+    const address = mock.baseUrl.replace('http://', '');
+    const { status, json } = await postJson(
+      '/monitoring',
+      { deviceId: 'dev-1', managementAddress: address, collectInventory: true, credentials: { username: 'admin@example.com', password: 'pw' } },
+      { transport: 'http' },
+    );
+    expect(status).toBe(200);
+    expect(json['health']).toBe('ok');
+    const metrics = json['metrics'] as Record<string, unknown>;
+    expect(metrics['npm.proxyHostCount']).toBe(1); // proxy-host metric unaffected
+    const certs = metrics['certificates'] as Record<string, unknown>[];
+    expect(certs).toHaveLength(2);
+    const le = certs.find((c) => c['name'] === 'cert:7');
+    expect(le).toBeDefined();
+    expect(le!['pinning']).toBe(false); // observe mode — never pins
+    expect(String(le!['fingerprint'])).toMatch(/^SHA256:[A-Za-z0-9+/]+$/);
+    expect((le!['cert'] as Record<string, unknown>)['commonName']).toBe('app.example.com');
+    expect((le!['meta'] as Record<string, unknown>)['provider']).toBe('letsencrypt');
+    expect(le!['host']).toBe(address); // row host = the management address used
+    const custom = certs.find((c) => c['name'] === 'cert:8');
+    expect(custom).toBeDefined();
+    expect(custom!['cert']).toBeNull(); // degraded — no PEM to parse
+    expect(custom!['fingerprint']).toBeUndefined();
+    expect(typeof custom!['daysToExpiry']).toBe('number'); // expiry-only row from expires_on
+    expect((custom!['daysToExpiry'] as number)).toBeGreaterThan(0);
+  });
+
+  test('collectInventory false → no certificates key AND the certs endpoint is never called', async () => {
+    mock = await startMockNpm(npmOkHandler([{ id: 1, domain_names: ['a.example.com'] }]));
+    const { status, json } = await postJson(
+      '/monitoring',
+      { deviceId: 'dev-1', managementAddress: mock.baseUrl.replace('http://', ''), collectInventory: false, credentials: { username: 'admin@example.com', password: 'pw' } },
+      { transport: 'http' },
+    );
+    expect(status).toBe(200);
+    expect(json['health']).toBe('ok');
+    const metrics = json['metrics'] as Record<string, unknown>;
+    expect(metrics['npm.proxyHostCount']).toBe(1);
+    expect('certificates' in metrics).toBe(false); // PEMs never on 30 s metric polls
+    expect(mock.requests.some((r) => r.url === '/api/nginx/certificates')).toBe(false);
+  });
+
+  test('cert endpoint 500 → poll stays healthy, proxyHostCount intact, no certificates key', async () => {
+    mock = await startMockNpm(npmOkHandler([{ id: 1, domain_names: ['a.example.com'] }], { status: 500, body: { error: 'boom' } }));
+    const { status, json } = await postJson(
+      '/monitoring',
+      { deviceId: 'dev-1', managementAddress: mock.baseUrl.replace('http://', ''), collectInventory: true, credentials: { username: 'admin@example.com', password: 'pw' } },
+      { transport: 'http' },
+    );
+    expect(status).toBe(200);
+    expect(json['health']).toBe('ok'); // best-effort — a cert failure never fails the poll
+    const metrics = json['metrics'] as Record<string, unknown>;
+    expect(metrics['npm.proxyHostCount']).toBe(1);
+    expect('certificates' in metrics).toBe(false); // and never wipes existing rows
+  });
+
+  test('cert endpoint [] → metrics.certificates is [] (authoritative wipe semantics)', async () => {
+    mock = await startMockNpm(npmOkHandler([{ id: 1, domain_names: ['a.example.com'] }], { body: [] }));
+    const { status, json } = await postJson(
+      '/monitoring',
+      { deviceId: 'dev-1', managementAddress: mock.baseUrl.replace('http://', ''), collectInventory: true, credentials: { username: 'admin@example.com', password: 'pw' } },
+      { transport: 'http' },
+    );
+    expect(status).toBe(200);
+    expect(json['health']).toBe('ok');
+    const metrics = json['metrics'] as Record<string, unknown>;
+    expect(metrics['certificates']).toEqual([]); // empty array IS emitted (wipe)
   });
 });
 

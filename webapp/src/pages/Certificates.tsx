@@ -201,6 +201,33 @@ function keyLabel(row: CertificateRow): string {
   return alg;
 }
 
+/**
+ * Detail lines for the hidden-by-default "Details" column: everything the
+ * row knows beyond the primary columns, in display order. Pure + exported so
+ * the page test can assert it directly. Tolerates malformed `meta` (null,
+ * arrays, non-string values) — vendor plugins must not be able to break the
+ * table.
+ */
+export function certDetailsLines(row: CertificateRow): Array<[string, string]> {
+  const meta = row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta) ? row.meta : {};
+  const lines: Array<[string, string]> = [];
+  if (row.serialNumber) lines.push(['Serial', row.serialNumber]);
+  if (row.sanNames && row.sanNames.length > 0) {
+    lines.push(['SANs', row.sanNames.slice(0, 3).join(', ') + (row.sanNames.length > 3 ? ` +${row.sanNames.length - 3} more` : '')]);
+  }
+  if (typeof meta['provider'] === 'string' && meta['provider']) lines.push(['Provider', meta['provider']]);
+  if (typeof meta['nice_name'] === 'string' && meta['nice_name']) lines.push(['Nice name', meta['nice_name']]);
+  if (row.subject) lines.push(['Subject', row.subject]);
+  if (row.notBefore) lines.push(['Not before', row.notBefore]);
+  if (row.signatureAlgorithm) lines.push(['Signature', row.signatureAlgorithm]);
+  return lines;
+}
+
+/** CSV/JSON export text for the Details column: "; "-joined `k=v` pairs. */
+export function certDetailsExport(row: CertificateRow): string {
+  return certDetailsLines(row).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
 /** At-a-glance security overview: total endpoints, expiring soon, expired, invalid chains. */
 function SummaryStrip({ rows }: { rows: CertificateRow[] }) {
   const https = rows.filter((r) => r.type === 'https');
@@ -351,6 +378,26 @@ export default function Certificates() {
         ),
     },
     {
+      header: 'Details',
+      key: 'details',
+      width: 240,
+      hiddenByDefault: true,
+      exportValue: certDetailsExport,
+      render: (row) => {
+        const lines = certDetailsLines(row);
+        if (lines.length === 0) return <span className="text-faint">—</span>;
+        return (
+          <div className="flex flex-col gap-0.5 text-xs">
+            {lines.map(([k, v]) => (
+              <div key={k} className="truncate" title={v}>
+                <span className="text-muted-foreground">{k}:</span> <span className="font-mono">{v}</span>
+              </div>
+            ))}
+          </div>
+        );
+      },
+    },
+    {
       header: 'Collected',
       key: 'collectedAt',
       width: 170,
@@ -369,7 +416,9 @@ export default function Certificates() {
         <>
           <SummaryStrip rows={certsQuery.data} />
           <p className="mb-3 max-w-4xl text-xs text-muted-foreground">
-            TLS certificates served by device management endpoints and SSH host keys, collected per inventory poll. The chain is validated for
+            TLS certificates served by device management endpoints and SSH host keys, collected per inventory poll.
+            Application-managed certificates (e.g. Nginx Proxy Manager) ingest in observe mode — expiry + fingerprint
+            audit without pinning alerts. The chain is validated for
             expiry of every element — an expired issuer is flagged even when the leaf itself is still valid. Expiry/invalidity also raises a
             notification (auto-resolved once renewed). Violet <span className="font-medium uppercase">mtls</span> rows are UNM's own CA-issued
             leaves (plugins, api, mcp) from the certificate registry — they have no device and refresh on each metrics poll. RADIUS / 802.1X client
