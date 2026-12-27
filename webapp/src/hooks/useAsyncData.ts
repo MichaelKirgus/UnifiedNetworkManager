@@ -36,6 +36,13 @@ export interface UseAsyncDataResult<T> {
  *    commit), meaning a re-run always sees the closure from the render that
  *    changed the deps.
  *
+ * DEPS STABILITY: `deps` is spread into the effect dependency array (alongside
+ * the internal `tick`), so pass stable values only — primitives, refs, or
+ * memoized arrays. A fresh object/array literal per render (e.g. `[options]`
+ * built inline) is a new reference every commit and re-runs the fetch in an
+ * infinite loop; the exhaustive-deps lint is deliberately disabled here, so
+ * nothing else catches it.
+ *
  * Migrate only call sites whose manual effect matches this state machine one
  * to one (single data slot, same loading/error handling, same error
  * normalization). Sites with multi-setter fan-out, error-as-data writes,
