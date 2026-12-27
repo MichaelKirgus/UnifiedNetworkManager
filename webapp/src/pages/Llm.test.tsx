@@ -148,6 +148,44 @@ const llmMonitoring: DeviceMonitoring = {
         'llm.modelGroups': [
           { modelGroup: 'default', deploymentCount: 2, healthyCount: 1 },
         ],
+        'llm.requests24h': 1234,
+        'llm.tokensToday': 56789,
+        'llm.errorsToday': 2,
+        'llm.spendToday': 0.42,
+        'llm.activeKeys': 1,
+        'llm.usage': [
+          {
+            modelGroup: 'default',
+            requests: 10,
+            promptTokens: 1000,
+            completionTokens: 500,
+            totalTokens: 1500,
+            spendUsd: 0.25,
+            lastUsedAt: '2026-12-20T00:00:00Z',
+          },
+        ],
+        'llm.recentRequests': [
+          {
+            time: '2026-12-20T00:00:01Z',
+            model: 'demo-model',
+            status: 'success',
+            totalTokens: 150,
+            spendUsd: 0.01,
+            durationMs: 120,
+            keyAlias: 'prod-key',
+            error: '',
+          },
+          {
+            time: '2026-12-20T00:00:02Z',
+            model: 'demo-model',
+            status: 'failure',
+            totalTokens: 0,
+            spendUsd: 0,
+            durationMs: 999,
+            keyAlias: 'prod-key',
+            error: 'upstream 500',
+          },
+        ],
       },
     },
   ],
@@ -203,10 +241,12 @@ describe('Llm page', () => {
     expect(await screen.findByText('llm-proxy-01')).toBeInTheDocument();
     // Proxy health line from the llm.proxyHealth metric.
     expect(await screen.findByText(/db postgres/)).toBeInTheDocument();
-    // Deployment rows + the read-only keys table.
-    expect(screen.getByText('demo-model')).toBeInTheDocument();
+    // Deployment rows + the read-only keys table. 'demo-model' / 'prod-key'
+    // also appear in the recent-requests table (same fixture data) — count
+    // them there instead of a single match.
+    expect(screen.getAllByText('demo-model').length).toBeGreaterThan(0);
     expect(screen.getByText('backup-model')).toBeInTheDocument();
-    expect(screen.getByText('prod-key')).toBeInTheDocument();
+    expect(screen.getAllByText('prod-key').length).toBeGreaterThan(0);
   });
 
   it('excludes devices whose plugin catalog lacks the llm action ids', async () => {
@@ -306,6 +346,18 @@ describe('Llm page', () => {
     renderPage();
     await user.click(await screen.findByRole('button', { name: 'Test demo-model' }));
     expect(await screen.findByText(/llm:write permission/)).toBeInTheDocument();
+  });
+
+  it('renders the token-usage table + recent-requests log with headline chips', async () => {
+    renderPage();
+    expect(await screen.findByText('llm-proxy-01')).toBeInTheDocument();
+    // Headline chips — the same numbers the device overview's Metrics column shows.
+    expect(screen.getByText('1,234')).toBeInTheDocument(); // requests24h
+    expect(screen.getByText('56,789')).toBeInTheDocument(); // tokensToday
+    // Usage table row: per-model token flow.
+    expect(screen.getByText('1,500')).toBeInTheDocument(); // totalTokens
+    // Recent requests: the failure row's error snippet is visible.
+    expect(screen.getByText('upstream 500')).toBeInTheDocument();
   });
 
   it('empty state when no device advertises the llm actions', async () => {

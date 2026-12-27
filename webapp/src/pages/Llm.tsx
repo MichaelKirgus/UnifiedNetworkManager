@@ -28,10 +28,11 @@ import {
 const ACTION_TEST_CONNECTION = 'llm.test_connection';
 const ACTION_DEPLOYMENT_TOGGLE = 'llm.deployment.toggle';
 
-// Row shapes for the four llm.* metrics. These mirror the Task-4 descriptor
+// Row shapes for the llm.* metrics. These mirror the plugin's descriptor
 // columns exactly. `vendorRuleId` is the deployment's model_info.id (the write
 // identity the toggle action requires) and is carried DISTINCTLY from the
-// display id (`litellmModelId`).
+// display id (`litellmModelId`). The usage rows mirror the monitoring
+// collector's UsageRow / RecentRequestRow allowlists.
 interface DeploymentRow {
   modelGroup: string;
   litellmModelId: string;
@@ -53,6 +54,25 @@ interface ModelGroupRow {
   modelGroup: string;
   deploymentCount: number;
   healthyCount: number;
+}
+interface UsageRow {
+  modelGroup: string;
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  spendUsd: number;
+  lastUsedAt: string;
+}
+interface RecentRequestRow {
+  time: string;
+  model: string;
+  status: string;
+  totalTokens: number | null;
+  spendUsd: number | null;
+  durationMs: number | null;
+  keyAlias: string;
+  error: string;
 }
 
 interface LlmEntry {
@@ -227,6 +247,16 @@ function LlmDeviceSection({
   const keys = (metrics['llm.keys'] as KeyRow[] | undefined) ?? [];
   const groups = (metrics['llm.modelGroups'] as ModelGroupRow[] | undefined) ?? [];
   const proxyHealth = typeof metrics['llm.proxyHealth'] === 'string' ? metrics['llm.proxyHealth'] : '';
+  // Usage surface (plugin 0.2.0): per-model token flow + the recent-request
+  // log. Omitted entirely when the usage reads failed — the empty states say
+  // so (and the device verdict carries the warning).
+  const usage = (metrics['llm.usage'] as UsageRow[] | undefined) ?? [];
+  const recentRequests = (metrics['llm.recentRequests'] as RecentRequestRow[] | undefined) ?? [];
+  const requests24h = typeof metrics['llm.requests24h'] === 'number' ? metrics['llm.requests24h'] : null;
+  const tokensToday = typeof metrics['llm.tokensToday'] === 'number' ? metrics['llm.tokensToday'] : null;
+  const errorsToday = typeof metrics['llm.errorsToday'] === 'number' ? metrics['llm.errorsToday'] : null;
+  const spendToday = typeof metrics['llm.spendToday'] === 'number' ? metrics['llm.spendToday'] : null;
+  const activeKeys = typeof metrics['llm.activeKeys'] === 'number' ? metrics['llm.activeKeys'] : null;
 
   const canTest = hasAction(pluginId, ACTION_TEST_CONNECTION);
   const canToggle = hasAction(pluginId, ACTION_DEPLOYMENT_TOGGLE);
@@ -323,6 +353,65 @@ function LlmDeviceSection({
     { header: 'Healthy', key: 'healthyCount', render: (r) => r.healthyCount },
   ];
 
+  const usageColumns: DataTableColumn<UsageRow>[] = [
+    { header: 'Model group', key: 'modelGroup', render: (r) => r.modelGroup },
+    { header: 'Requests', key: 'requests', render: (r) => r.requests.toLocaleString() },
+    { header: 'Prompt tokens', key: 'promptTokens', render: (r) => r.promptTokens.toLocaleString() },
+    {
+      header: 'Completion tokens',
+      key: 'completionTokens',
+      render: (r) => r.completionTokens.toLocaleString(),
+    },
+    { header: 'Total tokens', key: 'totalTokens', render: (r) => r.totalTokens.toLocaleString() },
+    { header: 'Spend (USD)', key: 'spendUsd', render: (r) => r.spendUsd.toFixed(4) },
+    { header: 'Last used', key: 'lastUsedAt', render: (r) => r.lastUsedAt || '—' },
+  ];
+
+  const recentRequestColumns: DataTableColumn<RecentRequestRow>[] = [
+    { header: 'Time', key: 'time', render: (r) => (r.time ? `${r.time.replace('T', ' ').slice(0, 19)}Z` : '—') },
+    { header: 'Model', key: 'model', render: (r) => r.model || '—' },
+    {
+      header: 'Status',
+      key: 'status',
+      render: (r) =>
+        r.status === 'failure' ? (
+          <span className={chipWarningCls}>failure</span>
+        ) : r.status === 'success' ? (
+          <span className={chipSuccessCls}>success</span>
+        ) : (
+          r.status || '—'
+        ),
+    },
+    {
+      header: 'Tokens',
+      key: 'totalTokens',
+      render: (r) => (r.totalTokens == null ? '—' : r.totalTokens.toLocaleString()),
+    },
+    {
+      header: 'Spend (USD)',
+      key: 'spendUsd',
+      render: (r) => (r.spendUsd == null ? '—' : r.spendUsd.toFixed(4)),
+    },
+    {
+      header: 'Duration',
+      key: 'durationMs',
+      render: (r) => (r.durationMs == null ? '—' : `${r.durationMs} ms`),
+    },
+    { header: 'Key', key: 'keyAlias', render: (r) => r.keyAlias || '—' },
+    {
+      header: 'Error',
+      key: 'error',
+      render: (r) =>
+        r.error ? (
+          <span className="block max-w-[280px] truncate text-danger-fg" title={r.error}>
+            {r.error}
+          </span>
+        ) : (
+          '—'
+        ),
+    },
+  ];
+
   return (
     <section className="mb-6">
       <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -353,6 +442,54 @@ function LlmDeviceSection({
         rowKey={(r) => r.keyAlias}
         storageKey={`llm-keys-${device.id}`}
         emptyMessage="No keys reported."
+      />
+
+      <h3 className="mb-1 mt-4 text-sm font-medium">Token usage by model — last 24 h sample</h3>
+      <div className="mb-2 flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
+        <span>
+          Requests (24h):{' '}
+          <span className="font-semibold text-foreground">
+            {requests24h == null ? '—' : requests24h.toLocaleString()}
+          </span>
+        </span>
+        <span>
+          Tokens (today):{' '}
+          <span className="font-semibold text-foreground">
+            {tokensToday == null ? '—' : tokensToday.toLocaleString()}
+          </span>
+        </span>
+        <span>
+          Errors (today):{' '}
+          <span className="font-semibold text-foreground">
+            {errorsToday == null ? '—' : errorsToday.toLocaleString()}
+          </span>
+        </span>
+        <span>
+          Spend (today):{' '}
+          <span className="font-semibold text-foreground">
+            {spendToday == null ? '—' : `$${spendToday.toFixed(4)}`}
+          </span>
+        </span>
+        <span>
+          Active keys:{' '}
+          <span className="font-semibold text-foreground">{activeKeys == null ? '—' : activeKeys}</span>
+        </span>
+      </div>
+      <DataTable
+        columns={usageColumns}
+        rows={usage}
+        rowKey={(r) => r.modelGroup}
+        storageKey={`llm-usage-${device.id}`}
+        emptyMessage="No usage data reported — check the device verdict for spend-log read errors."
+      />
+
+      <h3 className="mb-1 mt-4 text-sm font-medium">Recent requests — last 24 h</h3>
+      <DataTable
+        columns={recentRequestColumns}
+        rows={recentRequests}
+        rowKey={(r) => `${r.time}|${r.model}|${r.status}|${r.totalTokens ?? ''}`}
+        storageKey={`llm-recent-requests-${device.id}`}
+        emptyMessage="No recent requests reported."
       />
 
       <h3 className="mb-1 mt-4 text-sm font-medium">Model groups</h3>

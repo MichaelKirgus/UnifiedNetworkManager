@@ -13,7 +13,7 @@ import { PluginOptionDescriptor } from '@unm/plugin-sdk';
 // secret and stored setting bound to this plugin).
 export const PLUGIN_UUID = '2ea45a04-e6be-44ef-99b0-0a5efa19c043';
 export const PLUGIN_NAME = 'LiteLLM Plugin';
-export const PLUGIN_VERSION = '0.1.0';
+export const PLUGIN_VERSION = '0.2.0';
 export const PLUGIN_VENDORS = ['LiteLLM'];
 // Advertise ONLY capabilities that are actually implemented. Phase 1
 // (spec §5): monitoring (POST /monitoring, task 4) + planning (POST /plan,

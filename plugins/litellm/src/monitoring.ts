@@ -25,8 +25,11 @@
  *
  * The collector constructs its own LiteLLMClient from its arguments (ruling
  * C) — no injected client, no shared pool (ruling D; LiteLLM has no
- * TtlCache-style state worth sharing). The five reads run in parallel via
- * Promise.allSettled over real HTTP.
+ * TtlCache-style state worth sharing). The seven reads run in parallel via
+ * Promise.allSettled over real HTTP. The core five feed the verdict gates;
+ * the two usage reads (spend/logs/v2 + daily activity) degrade
+ * INDEPENDENTLY — a key without spend-log permission must not sink the
+ * whole poll (the core reads already proved reachability + auth).
  *
  * apiBase sanitization: userinfo (`//user:***@`) is masked to `//***@` and
  * query strings carrying key/token params are stripped wholesale — proxy
@@ -105,7 +108,46 @@ export interface KeyRow {
   expiresAt: string | null;
 }
 
-/** The four metrics this plugin reports (task-4 brief, pinned verbatim). */
+/**
+ * llm.usage row shape — per-model-group token flow across the fetched sample
+ * of the recent window. `requests` counts SAMPLED rows only; the exact
+ * window request count rides on llm.requests24h (the payload's own `total`).
+ */
+export interface UsageRow {
+  modelGroup: string;
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  spendUsd: number;
+  lastUsedAt: string;
+}
+
+/**
+ * llm.recentRequests row shape — one slim spend-log row (the "litellm log"
+ * surface: status + truncated error snippet). Explicit allowlist — the raw
+ * payload's `api_key` hash and request metadata never ride along.
+ */
+export interface RecentRequestRow {
+  time: string;
+  model: string;
+  status: string;
+  totalTokens: number | null;
+  spendUsd: number | null;
+  durationMs: number | null;
+  keyAlias: string;
+  error: string;
+}
+
+/** Usage-collection tuning (module-internal; no per-device options yet). */
+const USAGE_WINDOW_HOURS = 24;
+const USAGE_PAGE_SIZE = 25;
+const KEY_LIST_SIZE = 100;
+const ERROR_TEXT_MAX = 200;
+
+/** The metrics this plugin reports: the four core metrics (task-4 brief,
+ *  pinned verbatim) + the usage surface — five `summary: true` chips (the
+ *  device overview's Metrics column) + the usage/recentRequests tables. */
 export const LITELLM_METRIC_DESCRIPTORS: MetricDescriptor[] = [
   {
     key: 'llm.proxyHealth',
@@ -113,6 +155,54 @@ export const LITELLM_METRIC_DESCRIPTORS: MetricDescriptor[] = [
     type: 'string',
     visualization: 'text',
     group: 'LiteLLM',
+  },
+  {
+    key: 'llm.requests24h',
+    label: 'Requests (24h)',
+    type: 'number',
+    visualization: 'gauge',
+    unit: 'req',
+    min: 0,
+    group: 'LiteLLM',
+    summary: true,
+  },
+  {
+    key: 'llm.tokensToday',
+    label: 'Tokens (today)',
+    type: 'number',
+    visualization: 'gauge',
+    unit: 'tok',
+    min: 0,
+    group: 'LiteLLM',
+    summary: true,
+  },
+  {
+    key: 'llm.errorsToday',
+    label: 'Errors (today)',
+    type: 'number',
+    visualization: 'gauge',
+    min: 0,
+    group: 'LiteLLM',
+    summary: true,
+  },
+  {
+    key: 'llm.spendToday',
+    label: 'Spend (today)',
+    type: 'number',
+    visualization: 'gauge',
+    unit: 'USD',
+    min: 0,
+    group: 'LiteLLM',
+    summary: true,
+  },
+  {
+    key: 'llm.activeKeys',
+    label: 'Active keys',
+    type: 'number',
+    visualization: 'gauge',
+    min: 0,
+    group: 'LiteLLM',
+    summary: true,
   },
   {
     key: 'llm.deployments',
@@ -136,6 +226,22 @@ export const LITELLM_METRIC_DESCRIPTORS: MetricDescriptor[] = [
     type: 'string',
     visualization: 'table',
     columns: ['keyAlias', 'status', 'spendUsd', 'modelCount', 'expiresAt'],
+    group: 'LiteLLM',
+  },
+  {
+    key: 'llm.usage',
+    label: 'Token usage by model (recent)',
+    type: 'string',
+    visualization: 'table',
+    columns: ['modelGroup', 'requests', 'promptTokens', 'completionTokens', 'totalTokens', 'spendUsd', 'lastUsedAt'],
+    group: 'LiteLLM',
+  },
+  {
+    key: 'llm.recentRequests',
+    label: 'Recent requests',
+    type: 'string',
+    visualization: 'table',
+    columns: ['time', 'model', 'status', 'totalTokens', 'spendUsd', 'durationMs', 'keyAlias', 'error'],
     group: 'LiteLLM',
   },
 ];
@@ -206,6 +312,54 @@ function firstNonEmptyString(...values: unknown[]): string {
   return '';
 }
 
+/** 'YYYY-MM-DD HH:MM:SS' UTC stamp — the format /spend/logs/v2 expects. */
+function utcStamp(d: Date): string {
+  return d.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/** 'YYYY-MM-DD' UTC day — the format the daily-activity endpoint expects. */
+function utcDay(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** Percent-encoded query string — spaces as %20 (the client's URLSearchParams
+ *  would emit '+', which not every server reads back as a space). */
+function buildQuery(params: Record<string, string | number | boolean>): string {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(params)) {
+    parts.push(`${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  }
+  return parts.length > 0 ? `?${parts.join('&')}` : '';
+}
+
+/**
+ * Derive a key's status. The LIVE UserAPIKeyAuth carries NO `status` field —
+ * `blocked` + `expires` decide; an explicit `status` string (brief/mock
+ * shape) is honoured when present. Order: blocked → expired → explicit →
+ * active.
+ */
+function deriveKeyStatus(row: Record<string, unknown>): string {
+  if (row.blocked === true) return 'blocked';
+  const expires = typeof row.expires === 'string' ? row.expires : '';
+  if (expires !== '') {
+    const t = Date.parse(expires);
+    if (!Number.isNaN(t) && t <= Date.now()) return 'expired';
+  }
+  const explicit = asString(row.status);
+  if (explicit !== '') return explicit;
+  return 'active';
+}
+
+/** Error snippet for a spend-log row ('' when the request succeeded).
+ *  metadata.error_information can be a string or an object — stringify and
+ *  truncate so a huge provider error cannot bloat the metrics store. */
+function errorText(row: Record<string, unknown>): string {
+  const info = asObject(row.metadata)?.error_information;
+  if (info === null || info === undefined || info === '') return '';
+  const text = typeof info === 'string' ? info : JSON.stringify(info);
+  return text.length > ERROR_TEXT_MAX ? `${text.slice(0, ERROR_TEXT_MAX)}…` : text;
+}
+
 /**
  * Task 4c — resolve a deployment row's `blocked` flag across BOTH payload
  * shapes: the brief/mock shape carries it at the row top level; the LIVE
@@ -253,15 +407,38 @@ export async function collectDeviceMetrics(
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
 
-    // Five parallel reads (ruling C) — allSettled so one failing endpoint
-    // never sinks the others.
-    const [readinessRes, modelInfoRes, modelGroupsRes, keyListRes, healthLatestRes] =
+    // Seven parallel reads (ruling C) — allSettled so one failing endpoint
+    // never sinks the others. The core five feed the verdict gates below;
+    // the two usage reads degrade independently (see the header note).
+    const now = new Date();
+    const spendLogsPath =
+      '/spend/logs/v2' +
+      buildQuery({
+        start_date: utcStamp(new Date(now.getTime() - USAGE_WINDOW_HOURS * 3_600_000)),
+        end_date: utcStamp(now),
+        page: 1,
+        page_size: USAGE_PAGE_SIZE,
+        sort_by: 'startTime',
+        sort_order: 'desc',
+        exclude_internal_health_checks: true,
+      });
+    const utcToday = utcDay(now);
+    const [readinessRes, modelInfoRes, modelGroupsRes, keyListRes, healthLatestRes, spendLogsRes, dailyActivityRes] =
       await Promise.allSettled([
         client.getJson<unknown>('/health/readiness'),
         client.getJson<unknown>('/model/info'),
         client.getJson<unknown>('/model_group/info'),
-        client.getJson<unknown>('/key/list'),
+        // return_full_object: the DEFAULT /key/list payload nests bare token
+        // STRINGS under `keys` (live-proxy confirmed) — only the flag yields
+        // the objects the allowlist below can map. Without it every row
+        // filters out and the keys table silently reports zero keys.
+        client.getJson<unknown>('/key/list', { return_full_object: true, size: KEY_LIST_SIZE }),
         client.getJson<unknown>('/health/latest'),
+        client.getJson<unknown>(spendLogsPath),
+        client.getJson<unknown>('/user/daily/activity/aggregated/keys', {
+          start_date: utcToday,
+          end_date: utcToday,
+        }),
       ]);
 
     const reads: Array<{ name: string; result: PromiseSettledResult<unknown> }> = [
@@ -449,6 +626,11 @@ export async function collectDeviceMetrics(
     }
 
     // --- key/list -> llm.keys (explicit allowlist) ---------------------------
+    // The request carries return_full_object=true: the default payload nests
+    // bare token STRINGS (see the reads block) — strings filter out of the
+    // allowlist silently, so without the flag this table reports zero keys
+    // even when keys exist.
+    let activeKeys: number | null = null;
     if (keyListRes.status === 'rejected') {
       warnings.push(`read 'key/list' failed: ${rejectionText(keyListRes)}`);
     } else {
@@ -459,21 +641,123 @@ export async function collectDeviceMetrics(
         rows = asObjectArray(keyListRes.value);
       } else {
         const obj = asObject(keyListRes.value);
-        if (obj && Array.isArray(obj.keys)) rows = asObjectArray(obj.keys);
+        if (obj && Array.isArray(obj.keys)) {
+          rows = asObjectArray(obj.keys);
+          if (rows.length === 0 && obj.keys.length > 0) {
+            // Non-object rows (token material) despite the flag — an older
+            // proxy ignoring return_full_object. Never surface the strings;
+            // say so loudly instead of silently reporting zero keys.
+            warnings.push("read 'key/list' returned non-object rows — proxy may ignore return_full_object");
+          }
+        }
       }
       if (rows === null) {
         warnings.push("read 'key/list' failed: unexpected payload shape");
       } else {
         // Explicit allowlist — the raw rows are NEVER spread: the live
         // UserAPIKeyAuth carries `token` and key-hash material that must not
-        // reach the metrics store.
+        // reach the metrics store. `status` is DERIVED (the live payload
+        // carries no status field — blocked/expires decide).
         metrics['llm.keys'] = rows.map((row): KeyRow => ({
-          keyAlias: asString(row.key_alias) || asString(row.key_name),
-          status: asString(row.status),
+          keyAlias: firstNonEmptyString(row.key_alias, row.key_name),
+          status: deriveKeyStatus(row),
           spendUsd: asNumberOrNull(row.spend),
           modelCount: Array.isArray(row.models) ? row.models.length : 0,
           expiresAt: typeof row.expires === 'string' ? row.expires : null,
         }));
+        activeKeys = rows.filter((row) => deriveKeyStatus(row) === 'active').length;
+      }
+    }
+    if (activeKeys !== null) {
+      metrics['llm.activeKeys'] = activeKeys;
+    }
+
+    // --- spend/logs/v2 -> llm.requests24h + llm.usage + llm.recentRequests ---
+    // The Logs page's own data source (paginated; start/end REQUIRED). Rows
+    // are heavy (~11 KB — mostly request metadata), so exactly ONE page of
+    // USAGE_PAGE_SIZE rows is fetched per poll; `total` is the EXACT window
+    // request count, the per-model table is a sample of the window. Every
+    // emitted field goes through the allowlist below — raw rows carry
+    // `api_key` (a key-hash string) and metadata that must never reach the
+    // metrics store.
+    if (spendLogsRes.status === 'rejected') {
+      warnings.push(`read 'spend/logs/v2' failed: ${rejectionText(spendLogsRes)}`);
+    } else {
+      const payload = asObject(spendLogsRes.value);
+      if (!payload || !Array.isArray(payload.data)) {
+        warnings.push("read 'spend/logs/v2' failed: unexpected payload shape");
+      } else {
+        const rows = asObjectArray(payload.data);
+        metrics['llm.requests24h'] = asNumberOrNull(payload.total) ?? rows.length;
+        const byGroup = new Map<string, UsageRow>();
+        const recent: RecentRequestRow[] = [];
+        for (const row of rows) {
+          const modelGroup = firstNonEmptyString(row.model_group, row.model);
+          const promptTokens = asNumberOrNull(row.prompt_tokens) ?? 0;
+          const completionTokens = asNumberOrNull(row.completion_tokens) ?? 0;
+          const totalTokens = asNumberOrNull(row.total_tokens) ?? 0;
+          const spendUsd = asNumberOrNull(row.spend) ?? 0;
+          const startTime = asString(row.startTime);
+          const agg = byGroup.get(modelGroup);
+          if (agg) {
+            agg.requests += 1;
+            agg.promptTokens += promptTokens;
+            agg.completionTokens += completionTokens;
+            agg.totalTokens += totalTokens;
+            agg.spendUsd += spendUsd;
+            if (startTime > agg.lastUsedAt) agg.lastUsedAt = startTime;
+          } else {
+            byGroup.set(modelGroup, {
+              modelGroup,
+              requests: 1,
+              promptTokens,
+              completionTokens,
+              totalTokens,
+              spendUsd,
+              lastUsedAt: startTime,
+            });
+          }
+          recent.push({
+            time: startTime,
+            model: firstNonEmptyString(row.model, row.model_group),
+            status: asString(row.status),
+            totalTokens: asNumberOrNull(row.total_tokens),
+            spendUsd: asNumberOrNull(row.spend),
+            durationMs: asNumberOrNull(row.request_duration_ms),
+            keyAlias: asString(asObject(row.metadata)?.user_api_key_alias),
+            error: errorText(row),
+          });
+        }
+        // Round spend dust away (0.1 + 0.2-style float tails).
+        for (const agg of byGroup.values()) agg.spendUsd = Math.round(agg.spendUsd * 1e6) / 1e6;
+        metrics['llm.usage'] = [...byGroup.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+        metrics['llm.recentRequests'] = recent;
+      }
+    }
+
+    // --- user/daily/activity -> llm.tokensToday + llm.errorsToday + llm.spendToday ---
+    // Server-side per-key totals for the UTC day (light payload — the proxy
+    // aggregates). Rows carry `api_key` (a 64-char key hash) — NEVER emitted;
+    // only the numeric metrics are read.
+    if (dailyActivityRes.status === 'rejected') {
+      warnings.push(`read 'daily activity' failed: ${rejectionText(dailyActivityRes)}`);
+    } else {
+      const payload = asObject(dailyActivityRes.value);
+      if (!payload || !Array.isArray(payload.api_keys)) {
+        warnings.push("read 'daily activity' failed: unexpected payload shape");
+      } else {
+        let tokens = 0;
+        let errors = 0;
+        let spend = 0;
+        for (const entry of asObjectArray(payload.api_keys)) {
+          const m = asObject(entry.metrics) ?? {};
+          tokens += asNumberOrNull(m.total_tokens) ?? 0;
+          errors += asNumberOrNull(m.failed_requests) ?? 0;
+          spend += asNumberOrNull(m.spend) ?? 0;
+        }
+        metrics['llm.tokensToday'] = tokens;
+        metrics['llm.errorsToday'] = errors;
+        metrics['llm.spendToday'] = Math.round(spend * 1e6) / 1e6;
       }
     }
 
