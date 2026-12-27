@@ -10,6 +10,7 @@ import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { PageTabs } from '../components/PageTabs';
 import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
 
@@ -577,20 +578,7 @@ export default function Dhcp() {
     for (const d of devicesQuery.data ?? []) for (const p of d.plugins ?? []) ids.add(p.pluginId);
     return [...ids];
   }, [dhcpQuery.data, devicesQuery.data]);
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'dhcp', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function actionsOf(pluginId: string): CatalogEntry[] | undefined {
-    return catalogsQuery.data?.[pluginId];
-  }
+  const { catalogsQuery, actionsOf } = usePluginActionCatalogs(catalogPluginIds, 'dhcp');
 
   // --- Action feedback + plan tracking ---------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);

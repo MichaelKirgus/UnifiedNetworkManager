@@ -10,6 +10,7 @@ import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, type Device } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import {
   bannerDangerCls,
   bannerInfoCls,
@@ -84,21 +85,7 @@ export default function Llm() {
     () => Array.from(new Set((devicesQuery.data ?? []).flatMap((d) => (d.plugins ?? []).map((p) => p.pluginId)))),
     [devicesQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'llm', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  const hasAction = (pluginId: string, actionId: string): boolean => {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  };
+  const { catalogsQuery, hasAction } = usePluginActionCatalogs(catalogPluginIds, 'llm');
 
   // A device is an LLM gateway when one of its assigned plugins advertises
   // llm.deployment.toggle OR llm.test_connection.

@@ -15,6 +15,7 @@ import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, isReauthError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
 import { SavedPlanBanner } from '../components/Notices';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
@@ -428,21 +429,7 @@ export default function Storage() {
     () => Array.from(new Set((storageQuery.data?.filesystems ?? []).map((r) => r.pluginId))),
     [storageQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'storage', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'storage');
 
   // --- Filesystem browser (capability 'filesystem') ---------------------------
   // The Browse button only renders when the row's plugin advertises the

@@ -14,6 +14,7 @@ import { useReauthAction } from '../hooks/useReauthAction';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, isReauthError, ShareRow, ShareSessionRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
 import { SavedPlanBanner } from '../components/Notices';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
@@ -332,21 +333,7 @@ export default function Shares() {
     () => Array.from(new Set((sharesQuery.data?.shares ?? []).map((r) => r.pluginId))),
     [sharesQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'shares', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'shares');
 
   // --- Plan tracking → auto-refresh -------------------------------------------
   const { runWithReauth, dialog: reauthDialog } = useReauthAction();

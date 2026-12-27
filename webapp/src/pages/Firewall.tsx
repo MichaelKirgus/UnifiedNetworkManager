@@ -17,6 +17,7 @@ import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { useReauthAction } from '../hooks/useReauthAction';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 import { orDash } from '../utils/format';
 
@@ -229,22 +230,7 @@ export default function Firewall() {
     () => Array.from(new Set((allDevicesQuery.data ?? []).flatMap((d) => (d.plugins ?? []).map((p) => p.pluginId)))),
     [allDevicesQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'firewall', assignedPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        assignedPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: assignedPluginIds.length > 0,
-  });
-
-  /** True when the plugin's advertised action catalog contains `actionId`. */
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { catalogsQuery, hasAction } = usePluginActionCatalogs(assignedPluginIds, 'firewall');
 
   /** True when the plugin advertises the `firewall.apply` action — i.e. a
    * staged-write vendor whose mutation must end with an apply step. */

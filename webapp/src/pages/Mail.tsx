@@ -14,6 +14,7 @@ import { PageTabs } from '../components/PageTabs';
 import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
 import { api, MailAliasRow, MailDomainRow, MailMailboxRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { btnIconCls, btnPrimaryCls, chipWarningCls, fieldCls } from '../components/styles';
 import { groupByDevice } from '../utils/grouping';
 import { orDash } from '../utils/format';
@@ -732,22 +733,7 @@ export default function Mail() {
     () => Array.from(new Set([...allDomains, ...allMailboxes, ...allAliases].map((r) => r.pluginId))),
     [allDomains, allMailboxes, allAliases],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'mail', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  /** True when the plugin's advertised action catalog contains `actionId`. */
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'mail');
 
   // --- Plan tracking → auto-refresh -------------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
