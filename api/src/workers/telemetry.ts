@@ -1728,7 +1728,7 @@ async function ingestInventory(
         fingerprint: string | null; trustedFingerprint: string | null; commonName: string; subject: string; issuer: string; selfSigned: boolean;
         notBefore: string; notAfter: string; keyAlgorithm: string; keySizeBits: number | null; curveName: string | null;
         signatureAlgorithm: string; sanNames: string; serialNumber: string; valid: boolean | null; invalidReason: string | null;
-        daysToExpiry: number | null; chainDaysToExpiry: number | null; chain: string; collectedAt: string;
+        daysToExpiry: number | null; chainDaysToExpiry: number | null; chain: string; meta: string | null; collectedAt: string;
       }[] = [];
       for (const raw of rawCertificates) {
         if (!raw || typeof raw !== 'object') continue;
@@ -1739,13 +1739,26 @@ async function ingestInventory(
         const cert = (r['cert'] ?? null) as Record<string, unknown> | null;
         const chainArr = Array.isArray(r['chain']) ? (r['chain'] as unknown[]) : [];
         const fingerprint = typeof r['fingerprint'] === 'string' && (r['fingerprint'] as string).trim() !== '' ? (r['fingerprint'] as string).trim() : null;
+        // Observe-only rows (app-managed certs, e.g. Nginx Proxy Manager): the
+        // fingerprint is stored for display + history, but trust is NEVER seeded —
+        // a renewal re-key is routine and UNM never connects to these certs.
+        const observeOnly = r['pinning'] === false;
+        let meta: string | null = null;
+        const metaRaw = r['meta'];
+        if (metaRaw && typeof metaRaw === 'object' && !Array.isArray(metaRaw)) {
+          const serialized = JSON.stringify(metaRaw);
+          if (serialized.length <= 8192) meta = serialized;
+        }
         // Trusted-fingerprint lifecycle: an EXISTING trust is never touched by
         // ingestion (a changed key stays a mismatch until the user accepts or
         // rolls it back); a FIRST observation seeds trust from the observed key
         // (TOFU — "if no certificate is known, save it and allow the connection").
+        // Observe-only rows are excluded entirely: they never hold trust.
         const prev = prevByName.get(name);
         let trustedFingerprint: string | null = null;
-        if (fingerprint) {
+        if (observeOnly) {
+          trustedFingerprint = null; // observe rows never hold trust
+        } else if (fingerprint) {
           trustedFingerprint = prev?.trustedFingerprint ?? fingerprint;
         } else if (prev?.trustedFingerprint) {
           // No key readable this poll (endpoint down) — keep the old trust.
@@ -1772,6 +1785,7 @@ async function ingestInventory(
           signatureAlgorithm: cert && typeof cert['signatureAlgorithm'] === 'string' ? (cert['signatureAlgorithm'] as string) : '',
           sanNames: Array.isArray(cert?.['sanNames']) ? JSON.stringify(cert['sanNames']) : '[]',
           serialNumber: cert && typeof cert['serialNumber'] === 'string' ? (cert['serialNumber'] as string) : '',
+          meta,
           valid: typeof r['valid'] === 'boolean' ? r['valid'] : null,
           invalidReason: typeof r['invalidReason'] === 'string' && (r['invalidReason'] as string).trim() !== '' ? (r['invalidReason'] as string).trim() : null,
           daysToExpiry: typeof r['daysToExpiry'] === 'number' && Number.isFinite(r['daysToExpiry']) ? Math.trunc(r['daysToExpiry'] as number) : null,
@@ -1803,6 +1817,7 @@ async function ingestInventory(
             signatureAlgorithm: sql`excluded."signatureAlgorithm"`,
             sanNames: sql`excluded."sanNames"`,
             serialNumber: sql`excluded."serialNumber"`,
+            meta: sql`excluded."meta"`,
             valid: sql`excluded.valid`,
             invalidReason: sql`excluded."invalidReason"`,
             daysToExpiry: sql`excluded."daysToExpiry"`,

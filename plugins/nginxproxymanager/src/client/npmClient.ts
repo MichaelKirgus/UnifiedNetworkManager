@@ -102,6 +102,32 @@ export interface NpmProxyHostCreate {
 
 export type NpmProxyHostUpdate = Partial<NpmProxyHostCreate>;
 
+/**
+ * NPM certificate `meta` — vendor metadata as returned by GET /api/nginx/certificates.
+ * SECURITY: NPM strips the private-key and DNS-provider-credential fields server-side;
+ * this type deliberately does not name them, and nothing here may ever reference them.
+ */
+export interface NpmCertificateMeta {
+  certificate?: string;                  // leaf PEM
+  intermediate_certificate?: string;     // optional PEM
+  key_type?: string;
+  dns_challenge?: string;
+  letsencrypt_certificate?: Record<string, unknown>;
+  propagation_seconds?: number;
+}
+
+export interface NpmCertificate {
+  id: number;
+  created_on?: string;
+  modified_on?: string;
+  owner_user_id?: number;
+  provider?: string;                     // 'letsencrypt' | 'custom'
+  nice_name?: string;
+  domain_names?: string[];
+  expires_on?: string;                   // ISO
+  meta?: NpmCertificateMeta;
+}
+
 export interface NpmClientOptions {
   /** Base URL of the NPM API (no trailing slash required — normalized). */
   baseUrl: string;
@@ -117,6 +143,12 @@ export interface NpmClient {
   /** Force a fresh token request (also used by the health check — Task 5). */
   authenticate(): Promise<string>;
   listProxyHosts(): Promise<NpmProxyHost[]>;
+  /**
+   * List all certificates (read-only; Bearer scope certificates.view).
+   * A 200 whose body is not an array throws NpmClientError — an odd shape must
+   * never masquerade as "0 certs" (that would wipe existing rows on ingest).
+   */
+  listCertificates(): Promise<NpmCertificate[]>;
   getProxyHost(hostId: number | string): Promise<NpmProxyHost>;
   createProxyHost(input: NpmProxyHostCreate): Promise<NpmProxyHost>;
   updateProxyHost(hostId: number | string, input: NpmProxyHostUpdate): Promise<NpmProxyHost>;
@@ -242,6 +274,15 @@ export function createNpmClient(options: NpmClientOptions): NpmClient {
       return fresh;
     },
     listProxyHosts: (): Promise<NpmProxyHost[]> => request<NpmProxyHost[]>('GET', '/api/nginx/proxy-hosts'),
+    listCertificates: async (): Promise<NpmCertificate[]> => {
+      const body = await request<unknown>('GET', '/api/nginx/certificates');
+      if (!Array.isArray(body)) {
+        // A 200 with an odd shape must NOT masquerade as "0 certs" — that would
+        // wipe existing certificate rows on ingest.
+        throw new NpmClientError('unexpected certificate list response shape');
+      }
+      return body as NpmCertificate[];
+    },
     getProxyHost: (hostId: number | string): Promise<NpmProxyHost> =>
       request<NpmProxyHost>('GET', hostPath(hostId)),
     createProxyHost: (input: NpmProxyHostCreate): Promise<NpmProxyHost> =>

@@ -39,6 +39,15 @@ Proxy-host mutations are plan-workflow writes gated by a permission the plugin d
 
 The canonical `system.swVersion` metric is NOT emitted: NPM's API exposes no version endpoint without an authenticated call, and the health probe already performs authentication. Auth failure → critical with a credential message; 2FA challenge → critical with the ruling-C4 guidance; every transport candidate dead → critical (no hang).
 
+## Certificates
+
+On **inventory-due polls only** (`collectInventory` hint from the API — never on 30 s metric polls), the plugin collects every certificate NPM manages — Let's Encrypt and custom uploads alike — via `GET /api/nginx/certificates` (read-only; the `certificates.view` scope is all it needs) and emits them as `metrics['certificates']` rows.
+
+- **Observe mode:** rows carry `pinning: false` — UNM records fingerprint history and runs expiry notifications, but never seeds or holds a trusted fingerprint (app-managed certs re-key on renewal and UNM never connects to them). No pinning alerts.
+- **Metadata:** each row carries the NPM `provider` (`letsencrypt`/`custom`) and `nice_name` in its `meta`, surfaced on the Certificates page behind a hidden Details column.
+- **Degraded rows:** a cert whose PEM is missing or unparseable still yields an expiry-only row from `expires_on` — the batch is never dropped.
+- **Best-effort:** a certificate-list failure skips collection (the `certificates` key is omitted — existing rows are never wiped); an empty list `[]` IS emitted (authoritative wipe).
+
 ## Endpoint options
 
 | Option | Default | Notes |
