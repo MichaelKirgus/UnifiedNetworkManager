@@ -401,6 +401,26 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
 // `logToApi` option via setEnabled().
 const logger = createPluginLogger(identity);
 
+/**
+ * Resolves the per-request context shared by every HTTP handler: reads the
+ * effective settings the API injects for THIS plugin's options (defaults ⊕
+ * user overrides), then gates structured API logging on the `logToApi`
+ * option. Returns the merged settings for the caller to derive host/port/
+ * credentials/backend from.
+ *
+ * Host/port/credential/backend resolution is intentionally NOT folded in: it
+ * diverges per endpoint (`targetOf` vs `hostFromAddress`+`sshPortOf`;
+ * `backendFor` vs `resolveSshCredentials`+`fsSftpPool`; distinct
+ * no-credential responses), so collapsing it would alter fallback order and
+ * error strings. Only the byte-identical readSettings+logger.setEnabled pair
+ * is shared across the six handlers.
+ */
+function resolveRequestContext(req: { headers?: Record<string, unknown> }): Record<string, unknown> {
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  return settings;
+}
+
 /** Reads the configured SSH port from effective settings (default 22). */
 function sshPortOf(settings: Record<string, unknown>): number {
   return resolveSshPort(settings.sshPort);
@@ -553,8 +573,7 @@ app.post('/monitoring', async (req, res) => {
   const selectedFirmware = typeof body.firmwareVersion === 'string' && body.firmwareVersion ? body.firmwareVersion : null;
 
   // Effective settings injected by the API (defaults ⊕ user overrides).
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   // Decrypted assignment fields: primary at top level + bound slots under
   // `slots` (the optional `root` slot when the user bound a second login).
@@ -705,8 +724,7 @@ app.post('/monitoring', async (req, res) => {
 const PROBE_KEYS = new Set(['systemStats', 'traffic', 'deviceTime', 'containerStates', 'containerStats']);
 
 app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!body.managementAddress) throw new Error('Missing managementAddress');
   const { host, port } = targetOf(body.managementAddress, settings);
@@ -792,8 +810,7 @@ process.on('SIGINT', () => {
 app.post(
   '/filesystem',
   filesystemHandler(async (body, req) => {
-    const settings = readSettings(req, PLUGIN_OPTIONS);
-    logger.setEnabled(settings.logToApi === true);
+    const settings = resolveRequestContext(req);
 
     const host = hostFromAddress(body.managementAddress);
     if (!host) throw new Error('Missing managementAddress');
@@ -897,8 +914,7 @@ app.post('/config', async (req, res) => {
         ? (body.payload as Record<string, unknown>)
         : {};
 
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!actionId) {
     res.status(400).json({ success: false, result: { error: 'Missing actionId (or legacy "action")' } });
@@ -976,8 +992,7 @@ app.post('/preflight', async (req, res) => {
     return;
   }
 
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   try {
     // Same credential assembly as /config — primary secret + bound slots.
@@ -1047,8 +1062,7 @@ app.post('/plan', async (req, res) => {
 // current configuration; read-only (writes flow through actions).
 // ---------------------------------------------------------------------------
 app.post('/state', stateHandler(async (body: StateRequestBody, req) => {
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!body.managementAddress) throw new Error('Missing managementAddress');
 
