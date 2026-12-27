@@ -12,9 +12,9 @@
  *    ceiling), fast failures retry once with a reduced budget;
  *  - the call never rejects — failures come back as { rows: [], error }.
  */
-import { collectDatasetInventory, buildDatasetQueryParams, DATASET_QUERY_PROPS } from './datasetQuery';
-import { TruenasRpcError } from './client/truenasClient';
-import type { TruenasClient } from './client/truenasClient';
+import { collectDatasetInventory, buildDatasetQueryParams, DATASET_QUERY_PROPS } from '../src/datasetQuery';
+import { TruenasRpcError } from '../src/client/truenasClient';
+import type { TruenasClient } from '../src/client/truenasClient';
 
 const ROWS = [
   { id: 'DATA01', type: 'FILESYSTEM', name: 'DATA01', pool: 'DATA01' },

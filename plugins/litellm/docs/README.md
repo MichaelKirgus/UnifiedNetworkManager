@@ -1,9 +1,9 @@
 # LiteLLM Plugin — Documentation
 
 UNM plugin for [LiteLLM](https://docs.litellm.ai/): monitors a proxy's health,
-model deployments, virtual keys and model groups, and offers plan-executed
-write actions (block/unblock a deployment, run a proxy-originated connection
-test).
+model deployments, virtual keys, model groups, token usage and recent request
+logs, and offers plan-executed write actions (block/unblock a deployment, run
+a proxy-originated connection test).
 
 The plugin talks to the LiteLLM proxy over its **management API** only — never
 to the proxy's upstream backends directly (fleet security rule). One UNM device
@@ -71,9 +71,37 @@ phase-2 work), `quickActions` (the LLM page provides per-row buttons),
 - **`llm.deployments`** — one row per model deployment (model info merged with
   per-deployment health), including the blocked flag.
 - **`llm.keys`** — one row per virtual key: alias, model count, blocked state,
-  expiry, spend.
+  expiry, spend. Status is DERIVED (`blocked`/`expires` decide — the live API
+  carries no `status` field). The plugin requests `/key/list` with
+  `return_full_object=true`: the default payload nests bare token strings,
+  which are never emitted — a proxy ignoring the flag surfaces a loud warning
+  instead of silently reporting zero keys.
 - **`llm.modelGroups`** — one row per model group: providers, routing mode,
   rate limits.
+- **`llm.requests24h`**, **`llm.tokensToday`**, **`llm.errorsToday`**,
+  **`llm.spendToday`**, **`llm.activeKeys`** — headline gauges (marked
+  `summary: true`) rendered inline in the device overview's **Metrics**
+  column. Request count is the proxy's exact total for the 24 h window; the
+  today-totals come from the proxy's own per-key daily aggregation.
+- **`llm.usage`** — one row per model group: sampled requests, prompt /
+  completion / total tokens, spend and last-used time across the recent 24 h
+  window (`/spend/logs/v2`, one page of 25 rows per poll — a sample of the
+  window, not its full log). This answers "how many tokens flow through the
+  proxy, and to which backend group".
+- **`llm.recentRequests`** — the newest spend-log rows (the proxy's own Logs
+  data): time, model, status, tokens, spend, duration, key alias and a
+  truncated error snippet — the "litellm log" surface, so errors visible in
+  the proxy UI are visible in UNM too.
+
+**Privacy:** every emitted row field goes through an explicit allowlist —
+`api_key` hashes, token material and request metadata never reach the metrics
+store. Key hashes in the proxy's own responses are identifiers, not secrets,
+but they are still never emitted.
+
+**Degradation:** the usage reads are independent of the core health reads —
+a key without `/spend/logs/v2` permission (or a proxy too old for the v2
+endpoint) degrades to a `warning` verdict with the usage tables omitted, while
+health/deployments/keys keep reporting.
 
 ## Actions & risk levels
 
@@ -105,6 +133,11 @@ health field, never a 5xx:
   the derived URL matches how the proxy is exposed.
 - **Empty deployment rows** — the key's model access may be scoped; grant it
   access to all models.
+- **Empty token usage / recent requests** — the key may lack spend-log read
+  permission (`/spend/logs/v2` returns 403), or the proxy predates the v2
+  endpoint; the device verdict then carries a `warning` naming the failed
+  read. The tables are a 25-row sample of the last 24 h — a quiet proxy shows
+  zero rows legitimately.
 
 ## Development
 
