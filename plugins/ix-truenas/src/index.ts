@@ -91,6 +91,7 @@ import { collectServices } from './services';
 import { buildTruenasState } from './state';
 import { buildPlan, PlanningError } from './plan';
 import { collectShares, collectShareSessions, isMethodMissing, withSessionCounts } from './shares';
+import { buildDatasetQueryParams, collectDatasetInventory } from './datasetQuery';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-000000000009';
 export const PLUGIN_NAME = 'TrueNAS Plugin';
@@ -356,7 +357,17 @@ const identity = resolvePluginIdentity({
   // (rotation-aware stat+read inside the container namespace via docker exec
   // `sh -c`; inode reported for cursor bookkeeping). No app image is modified:
   // SSH/volume-side observation only.
-  version: '0.33.0',
+  // 0.34.0 — Dataset-inventory robustness (TrueNAS 26.2+/27.x): pool.dataset.query
+  // now requests an explicit property subset (query-options.extra.properties) and
+  // opts out of user properties, so the middleware fetches exactly what the
+  // Storage page consumes instead of the ~25-property default set (which on 27.x
+  // also drags in the per-row ZFS-tiering hook). A failed dataset query no longer
+  // wipes stored rows: the plugin reports metrics['storage.datasetInventoryError']
+  // + a healthReason, and the API keeps dataset/zvol rows (pools stay
+  // authoritative) until a poll succeeds. Timeouts surface without an in-poll
+  // retry (30 s ceiling); fast failures retry once with a 10 s budget. Logic +
+  // unit tests live in src/datasetQuery.ts.
+  version: '0.34.0',
   vendors: ['truenas'],
   capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions', 'workloadAccess'],
   // Workload-access descriptor: resolve + exec + logs + files served over the
@@ -608,6 +619,10 @@ const assertPinned = createPinningGuard();
 
 /** TEMP DEBUG (log-once): hosts+methods whose storage-extra outcome was already logged. */
 const storageDebugLogged = new Set<string>();
+// Last-seen dataset-inventory error per host — drives TRANSITION-only logging
+// to the API log store (see the collectInventory block): a persistently
+// failing pool.dataset.query logs once per distinct error, not once per poll.
+const datasetErrState = new Map<string, string>();
 
 function getClient(
   host: string,
@@ -2277,12 +2292,16 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     // all releases), disk.query (physical disks incl. USB/NVMe), boot.get_disks
     // (boot-pool members; 25.10+/26) with system.datastore as the legacy
     // fallback for older releases.
-    // pool.dataset.query reads EVERY dataset's full property set — on slow or
-    // degraded appliances it can exceed the default per-call timeout and time
-    // out, silently dropping ALL of that device's datasets from the Storage
-    // page (pools with no children). Give it a dedicated 20 s budget; the API
-    // worker's /monitoring timeout (30 s) covers it.
-    collectInventory ? client.call<Record<string, unknown>[]>('pool.dataset.query', [], creds, 20_000) : Promise.resolve(undefined),
+    // pool.dataset.query goes through collectDatasetInventory (src/datasetQuery.ts):
+    // an explicit property subset + user-props opt-out keeps the per-dataset fetch
+    // cheap on 26.2+/27.x (where the ~25-property default fetch also drags in the
+    // per-row ZFS-tiering hook), and failures come back as { rows: [], error }
+    // instead of a rejected slot. The error is surfaced as
+    // metrics['storage.datasetInventoryError'] in the collectInventory block
+    // below; the API keeps stored dataset rows alive while it is set (the
+    // delete-on-absent guard in workers/telemetry.ts). A timeout is NOT retried
+    // inside the poll (30 s ceiling); fast failures get one 10 s retry.
+    collectInventory ? collectDatasetInventory(client, creds) : Promise.resolve(undefined),
     collectInventory ? client.call<Record<string, unknown>[]>('disk.query', [], creds) : Promise.resolve(undefined),
     collectInventory ? client.call<Record<string, unknown>>('system.datastore', [], creds) : Promise.resolve(undefined),
     collectInventory ? client.call<string[]>('boot.get_disks', [], creds) : Promise.resolve(undefined),
@@ -2391,7 +2410,9 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   // failures never count toward health. Log each method's outcome ONCE so a
   // wrong/renamed RPC surfaces in container logs without spamming every poll.
   for (const [label, r] of [
-    ['pool.dataset.query', datasetsRes],
+    // pool.dataset.query is NOT in this loop — collectDatasetInventory never
+    // rejects; its failure channel is logged/surfaced in the collectInventory
+    // block (metrics signal + healthReason + transition logging).
     ['disk.query', disksRes],
     ['system.datastore', datastoreRes],
     ['boot.get_disks', bootDisksRes],
@@ -2407,7 +2428,7 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     if (!collectGpus && label === 'device.get_gpus') continue;
     // device.get_gpus is gated on collectInventory too (AND collectGpus) — skip it
     // here for the same reason as the other inventory RPCs.
-    if (!collectInventory && ['interface.query', 'system.dmidecode_info', 'staticroute.query', 'pool.dataset.query', 'disk.query', 'system.datastore', 'boot.get_disks', 'device.get_gpus'].includes(label)) continue;
+    if (!collectInventory && ['interface.query', 'system.dmidecode_info', 'staticroute.query', 'disk.query', 'system.datastore', 'boot.get_disks', 'device.get_gpus'].includes(label)) continue;
     if (storageDebugLogged.has(`${host}|${label}`)) continue;
     storageDebugLogged.add(`${host}|${label}`);
     if (r.status === 'rejected') {
@@ -2508,11 +2529,36 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       freeBytes: r.freeBytes ?? null,
       status: r.status.toLowerCase(),
     }));
-    if (datasetsRes.status === 'fulfilled' && Array.isArray(datasetsRes.value)) {
-      for (const d of datasetsRes.value as Record<string, unknown>[]) {
+    const dsResult = datasetsRes.status === 'fulfilled' ? datasetsRes.value : undefined;
+    if (dsResult && Array.isArray(dsResult.rows)) {
+      for (const d of dsResult.rows) {
         const row = parseDataset(d);
         if (row) fsRows.push(row);
       }
+    }
+    // Dataset-inventory failure channel (0.34.0): when pool.dataset.query
+    // failed, this payload carries pools + boot rows but NO dataset rows.
+    // Without a signal the API's delete-on-absent would read that absence as
+    // "datasets were removed" and wipe the whole tree (observed on TrueNAS
+    // 27.0.1: DATA01/* vanished while pools and boot environments survived).
+    // The signal is persisted in the snapshot metrics, logged on state
+    // transitions, and added to healthReasons — stored rows stay untouched
+    // until a poll succeeds (they still age out via the 24 h stale sweep if
+    // collection never recovers).
+    if (dsResult?.error) {
+      const dsErr = dsResult.error;
+      metrics['storage.datasetInventoryError'] = `pool.dataset.query failed — ${dsErr}`.slice(0, 300);
+      healthReasons.push({ severity: 'warning', message: `Dataset inventory incomplete — ${dsErr}`.slice(0, 160) });
+      if (!storageDebugLogged.has(`${host}|pool.dataset.query`)) {
+        storageDebugLogged.add(`${host}|pool.dataset.query`);
+        console.warn(`[storage-debug] pool.dataset.query failed: ${dsErr}`);
+      }
+      if (datasetErrState.get(host) !== dsErr) {
+        datasetErrState.set(host, dsErr);
+        logger.warn(`Dataset inventory incomplete — pool.dataset.query failed: ${dsErr}`, { deviceId, context: { host } });
+      }
+    } else {
+      datasetErrState.delete(host);
     }
     // Boot pool + boot environments — the OS pool is invisible to the generic
     // storage RPCs by design (pool.query excludes it; pool.dataset.query filters
@@ -2620,9 +2666,8 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
 
   if (collectInventory) {
     try {
-      const datasetRows = datasetsRes.status === 'fulfilled' && Array.isArray(datasetsRes.value)
-        ? (datasetsRes.value as Record<string, unknown>[])
-        : [];
+      const dsValue = datasetsRes.status === 'fulfilled' ? datasetsRes.value : undefined;
+      const datasetRows = dsValue && Array.isArray(dsValue.rows) ? dsValue.rows : [];
       // Stamp each SMB/NFS share with its live session count from the snapshot
       // above (SMB by share name, NFS by exported path) — best-effort enrichment.
       metrics['shares'] = withSessionCounts(await collectShares(client, creds, datasetRows), shareSessionRows);
@@ -3692,9 +3737,11 @@ async function resolveDatasetMountpoint(
   creds: TruenasCredentials,
   name: string
 ): Promise<string | null> {
-  // No server-side filter — reuse the exact call shape the monitoring poll already
-  // uses successfully (filter formats are version-sensitive), then match by name.
-  const rows = await client.call<Record<string, unknown>[]>('pool.dataset.query', [], creds, 20_000);
+  // Same restricted-property call shape as the monitoring poll (datasetQuery.ts)
+  // — no server-side filter (filter formats are version-sensitive), match by
+  // name. This resolver only reads mountpoint (+ identity name/type); the
+  // shared subset includes all three.
+  const rows = await client.call<Record<string, unknown>[]>('pool.dataset.query', buildDatasetQueryParams(), creds, 20_000);
   if (!Array.isArray(rows) || rows.length === 0) return null;
   const d = rows.find((r) => pickString(r, ['name']) === name) ?? null;
   if (!d) return null;
