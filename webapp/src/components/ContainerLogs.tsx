@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Loader2, RotateCw } from 'lucide-react';
 import { api, ContainerRow } from '../api/client';
+import { useAsyncData } from '../hooks/useAsyncData';
 import { bannerDangerCls, btnSecondaryCls, fieldCompactCls } from './styles';
 
 /** One container's log section as returned by `containers.logs.read`. Both the
@@ -21,30 +22,21 @@ export interface LogSection { id?: string; service?: string; state?: string; log
  */
 export function ContainerLogsView({ app }: { app: ContainerRow }) {
   const [tail, setTail] = useState(300);
-  const [refreshTick, setRefreshTick] = useState(0); // bump to re-fetch the same tail
-  const [sections, setSections] = useState<LogSection[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await api.executePluginAction(app.pluginId, { deviceId: app.deviceId, actionId: 'containers.logs.read', input: { name: app.name, tail } });
-        if (!cancelled) {
+  // Log fetch via the shared async-data hook (Task 21b): the manual
+  // `let cancelled = false` effect this replaces set loading/error at run
+  // start, normalized rejections with `err.message` (else String(err)), kept
+  // the previous sections on failure, and dropped superseded/unmounted runs —
+  // all preserved by useAsyncData. refreshTick became `refetch`.
+  const { data: sections, loading, error, refetch } = useAsyncData<LogSection[]>(
+    () =>
+      api
+        .executePluginAction(app.pluginId, { deviceId: app.deviceId, actionId: 'containers.logs.read', input: { name: app.name, tail } })
+        .then((res) => {
           const c = res.details.containers;
-          setSections(Array.isArray(c) ? (c as LogSection[]) : []);
-        }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [app.pluginId, app.deviceId, app.name, tail, refreshTick]);
+          return Array.isArray(c) ? (c as LogSection[]) : [];
+        }),
+    [app.pluginId, app.deviceId, app.name, tail],
+  );
 
   const totalLines = (sections ?? []).reduce((n, s) => n + (s.logs ? s.logs.split('\n').length : 0), 0);
 
@@ -60,7 +52,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
         >
           {[100, 300, 500, 1000].map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
-        <button type="button" onClick={() => setRefreshTick((t) => t + 1)} disabled={loading} className={btnSecondaryCls}>
+        <button type="button" onClick={refetch} disabled={loading} className={btnSecondaryCls}>
           {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCw className="h-3 w-3" />} Refresh
         </button>
         {!loading && !error && sections !== null && (
