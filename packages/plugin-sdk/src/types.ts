@@ -301,6 +301,13 @@ export interface StringOption extends PluginOptionBase {
   pattern?: string;
   minLength?: number;
   maxLength?: number;
+  /**
+   * Render as a multi-line textarea instead of a single-line input. Use for
+   * "one per line" values (e.g. log source lists): <input type="text"> cannot
+   * hold newlines — the HTML value-sanitization algorithm strips them — so
+   * without this hint multi-line values are impossible to enter in the UI.
+   */
+  multiline?: boolean;
 }
 
 export interface IntegerOption extends PluginOptionBase {

@@ -503,6 +503,7 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
     key: 'logSources',
     label: 'Log file sources (one per line)',
     type: 'string' as const,
+    multiline: true,
     default: '',
     description:
       'Plain log files on the appliance to tail rotation-aware and push into UNM\'s security-events pipeline — for logs that never reach stdout or the journal. One source per line: <absolute-path-or-glob> [label] [level]. Globs (* and recursive **) are expanded over SSH, so subdirs scale: /var/log/apps/**/*.log app-logs, /var/log/middlewared.log middleware error. Compressed archives (.gz/.xz/…) and binary files are skipped automatically — broad patterns like /var/log/*.log are safe; large files only ever contribute their newest lines or capped byte ranges per read. Empty = disabled.',
