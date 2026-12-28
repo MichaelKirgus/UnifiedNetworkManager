@@ -47,9 +47,10 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
-import {pool, poolTelemetry} from '../db';
+import { pool, poolTelemetry } from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
+import { enrichNotificationNames, formatIpLabel } from '../utils/notificationHostnames';
 import { findSuppression, getActiveSuppressions, resolveDeviceTags, type SuppressionRule } from '../securitySuppressions';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
@@ -581,6 +582,9 @@ async function notifyFinding(f: FindingInput): Promise<void> {
   try {
     const deviceName = f.deviceId ? await lookupDeviceName(f.deviceId) : null;
     const srcLabel = (f.context.srcHostname as string | undefined) ?? f.srcIp;
+    // Destination-side label: enriched hostnames ride in the finding context
+    // (applyHostnamesToContext ran before the upsert); bare IP when unnamed.
+    const dstLabel = f.dstIp ? formatIpLabel(f.dstIp, f.context.dstHostname as string | undefined) : '';
     let title = '';
     let message = f.detail;
     switch (f.kind) {
@@ -591,10 +595,10 @@ async function notifyFinding(f: FindingInput): Promise<void> {
         title = `Possible port scan from ${srcLabel} (${f.srcIp})`;
         break;
       case 'egress-baseline':
-        title = `Unusual egress volume from ${srcLabel} to ${f.dstIp}`;
+        title = `Unusual egress volume from ${srcLabel} to ${dstLabel}`;
         break;
       case 'beacon':
-        title = `Possible beaconing from ${srcLabel} to ${f.dstIp}`;
+        title = `Possible beaconing from ${srcLabel} to ${dstLabel}`;
         break;
     }
     await emitNotification({
@@ -626,7 +630,7 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
   const res = await poolTelemetry.query(
     `SELECT "srcIp", "dstIp", SUM("estBytes")::bigint AS est_bytes,
             MAX("dstCountryCode") AS country, MAX("srcHostname") AS hostname,
-            MAX("srcDeviceId") AS device_id
+            MAX("dstHostname") AS dst_hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2
        AND "dstClass" = 'internet' AND "srcClass" IN ('internal', 'unknown')
@@ -641,11 +645,17 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
     const estBytes = Number(r.est_bytes ?? 0);
     const country = r.country ? String(r.country) : null;
     const hostname = r.hostname ? String(r.hostname) : null;
+    const dstHostname = r.dst_hostname ? String(r.dst_hostname) : null;
     const deviceId = r.device_id ? String(r.device_id) : null;
 
     // A threshold of 0 means "notify for every new destination" (opt-in noise).
     const alertable = minAlertBytes <= 0 ? estBytes > 0 : estBytes >= minAlertBytes;
-    const detail = `First observed traffic from ${hostname ?? srcIp} to internet destination ${dstIp}` +
+    // Enrich both sides before building the message: documented hosts >
+    // inventory > rDNS. Unresolved sides keep the flow-seeded value or the
+    // bare IP; enrichment is best-effort and never throws.
+    const context: Record<string, unknown> = { estBytes, countryCode: country, srcHostname: hostname, dstHostname };
+    const { srcLabel, dstLabel } = await enrichNotificationNames(context, srcIp, dstIp);
+    const detail = `First observed traffic from ${srcLabel} to internet destination ${dstLabel}` +
       `${country ? ` (${country})` : ''} — ${humanBytes(estBytes)} in the triggering window.`;
     const isNew = await upsertFinding({
       kind: 'new-destination',
@@ -653,10 +663,10 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
       dstIp,
       severity: alertable ? 'warning' : 'info',
       detail,
-      context: { estBytes, countryCode: country, srcHostname: hostname },
+      context,
       deviceId,
     });
-    if (isNew && alertable) await notifyFinding({ kind: 'new-destination', srcIp, dstIp, severity: 'warning', detail, context: { estBytes, countryCode: country, srcHostname: hostname }, deviceId });
+    if (isNew && alertable) await notifyFinding({ kind: 'new-destination', srcIp, dstIp, severity: 'warning', detail, context, deviceId });
   }
 
   // Extend the persistent baseline with every destination in this window so
@@ -712,7 +722,11 @@ async function detectPortScans(fromIso: string, toIso: string): Promise<void> {
     const deviceId = r.device_id ? String(r.device_id) : null;
     // Three times the threshold is treated as an active scan, not a candidate.
     const severity: 'warning' | 'critical' = dsts >= minDsts * 3 ? 'critical' : 'warning';
-    const detail = `${hostname ?? srcIp} contacted ${dsts} distinct destinations within one 5-minute flow bucket` +
+    // Source-side enrichment only — the condition aggregates over many
+    // destinations, so there is no single dst side to name.
+    const context: Record<string, unknown> = { distinctDsts: dsts, internalDsts, estBytes, srcHostname: hostname };
+    const { srcLabel } = await enrichNotificationNames(context, srcIp, null);
+    const detail = `${srcLabel} contacted ${dsts} distinct destinations within one 5-minute flow bucket` +
       ` (${internalDsts} internal) — possible horizontal port scan.`;
     const input: FindingInput = {
       kind: 'port-scan',
@@ -720,7 +734,7 @@ async function detectPortScans(fromIso: string, toIso: string): Promise<void> {
       dstIp: null, // the condition aggregates over many destinations
       severity,
       detail,
-      context: { distinctDsts: dsts, internalDsts, estBytes, srcHostname: hostname },
+      context,
       deviceId,
     };
     const isNew = await upsertFinding(input);
@@ -744,7 +758,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
   const candRes = await poolTelemetry.query(
     `SELECT "srcIp", "dstIp", SUM("estBytes")::bigint AS total,
             MAX("dstCountryCode") AS country, MAX("srcHostname") AS hostname,
-            MAX("srcDeviceId") AS device_id
+            MAX("dstHostname") AS dst_hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2
        AND "dstClass" = 'internet' AND "srcClass" IN ('internal', 'unknown')
@@ -779,6 +793,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
     const total = Number(r.total ?? 0);
     const country = r.country ? String(r.country) : null;
     const hostname = r.hostname ? String(r.hostname) : null;
+    const dstHostname = r.dst_hostname ? String(r.dst_hostname) : null;
     const deviceId = r.device_id ? String(r.device_id) : null;
 
     // No history → first-time pair (detector 1's job); within the normal range
@@ -786,7 +801,11 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
     const verdict = egressVerdict(total, windowHours, baseByPair.get(`${srcIp}|${dstIp}`) ?? [], multiple);
     if (!verdict) continue;
     const { severity, ratio } = verdict;
-    const detail = `${hostname ?? srcIp} sent ${humanBytes(total)} to ${dstIp}${country ? ` (${country})` : ''} over the last ${windowHours} h — ` +
+    // Enrich both sides before building the message (best-effort; unresolved
+    // sides keep the flow-seeded value or the bare IP).
+    const context: Record<string, unknown> = { windowHours, estBytes: total, baselineMedianBytes: Math.round(verdict.baselineMedianBytes), ratio, countryCode: country, srcHostname: hostname, dstHostname };
+    const { srcLabel, dstLabel } = await enrichNotificationNames(context, srcIp, dstIp);
+    const detail = `${srcLabel} sent ${humanBytes(total)} to ${dstLabel}${country ? ` (${country})` : ''} over the last ${windowHours} h — ` +
       (ratio !== null ? `about ${ratio}× its usual per-hour rate (median ${humanBytes(verdict.baselineMedianBytes)}/h).` : 'the pair had no meaningful history in the baseline window.');
     const input: FindingInput = {
       kind: 'egress-baseline',
@@ -794,7 +813,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
       dstIp,
       severity,
       detail,
-      context: { windowHours, estBytes: total, baselineMedianBytes: Math.round(verdict.baselineMedianBytes), ratio, countryCode: country, srcHostname: hostname },
+      context,
       deviceId,
     };
     const isNew = await upsertFinding(input);
@@ -834,7 +853,8 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
 
   // Every (bucket, src → internet dst) triple in the processed range.
   const res = await poolTelemetry.query(
-    `SELECT bucket, "srcIp", "dstIp", MAX("srcHostname") AS hostname, MAX("srcDeviceId") AS device_id
+    `SELECT bucket, "srcIp", "dstIp", MAX("srcHostname") AS hostname,
+            MAX("dstHostname") AS dst_hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2
        AND "dstClass" = 'internet' AND "srcClass" IN ('internal', 'unknown')
@@ -842,7 +862,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
     [new Date(fromMs).toISOString(), new Date(toMs).toISOString()]
   );
 
-  const touched = new Map<string, { srcIp: string; dstIp: string; hostname: string | null; deviceId: string | null }>();
+  const touched = new Map<string, { srcIp: string; dstIp: string; hostname: string | null; dstHostname: string | null; deviceId: string | null }>();
   for (const r of res.rows) {
     const bucketMs = new Date(String(r.bucket)).getTime();
     if (!Number.isFinite(bucketMs)) continue;
@@ -858,6 +878,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
       srcIp,
       dstIp,
       hostname: r.hostname ? String(r.hostname) : null,
+      dstHostname: r.dst_hostname ? String(r.dst_hostname) : null,
       deviceId: r.device_id ? String(r.device_id) : null,
     });
   }
@@ -888,7 +909,11 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
     const avgBytes = avgByPair.get(key);
     if (avgBytes !== undefined && avgBytes > maxAvgBytes) continue; // sustained heavy transfer — not a beacon
 
-    const detail = `${meta.hostname ?? meta.srcIp} contacted ${meta.dstIp} in ${verdict.bucketCount} of the last ${windowHours} h with near-constant spacing` +
+    // Enrich both sides before building the message (best-effort; unresolved
+    // sides keep the flow-seeded value or the bare IP).
+    const context: Record<string, unknown> = { periodMinutes: verdict.periodMinutes, bucketCount: verdict.bucketCount, spanHours: verdict.spanHours, jitterCv: verdict.jitterCv, avgBytesPerBucket: Math.round(avgBytes ?? 0), srcHostname: meta.hostname, dstHostname: meta.dstHostname };
+    const { srcLabel, dstLabel } = await enrichNotificationNames(context, meta.srcIp, meta.dstIp);
+    const detail = `${srcLabel} contacted ${dstLabel} in ${verdict.bucketCount} of the last ${windowHours} h with near-constant spacing` +
       ` (≈ every ${verdict.periodMinutes} min, jitter ${(verdict.jitterCv * 100).toFixed(0)}%) — possible beaconing / C2 check-in.`;
     const input: FindingInput = {
       kind: 'beacon',
@@ -896,7 +921,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
       dstIp: meta.dstIp,
       severity: verdict.severity,
       detail,
-      context: { periodMinutes: verdict.periodMinutes, bucketCount: verdict.bucketCount, spanHours: verdict.spanHours, jitterCv: verdict.jitterCv, avgBytesPerBucket: Math.round(avgBytes ?? 0), srcHostname: meta.hostname },
+      context,
       deviceId: meta.deviceId,
     };
     const isNew = await upsertFinding(input);

@@ -210,6 +210,11 @@ const SQL = {
   upsertExisting: (sql: string) => sql.includes('SELECT id, severity'),
   upsertInsert: (sql: string) => sql.includes('INSERT INTO flow_security_findings'),
   deviceName: (sql: string) => sql.includes('SELECT name FROM devices'),
+  // Hostname-enrichment reads (shared notificationHostnames util): documented
+  // hosts first, then the live inventory. The rDNS stage issues no SQL of its
+  // own when rdnsEnabled is off (the settings mock below omits it).
+  notifDocumentedHosts: (sql: string) => sql.includes('documented_host_ips'),
+  notifHosts: (sql: string) => sql.includes('FROM hosts'),
 };
 
 interface PoolAnswer {
@@ -650,6 +655,10 @@ describe('beat — baseline gate and detection (exported for unit testing)', () 
       { match: SQL.prune },
       { match: SQL.backfillState, rows: [{ cursorBucket: new Date(cursorBefore).toISOString(), completedAt: new Date(cursorBefore).toISOString() }] },
       { match: SQL.newDstDetector, rows: [{ srcIp: '10.0.0.5', dstIp: '9.9.9.9', est_bytes: '5000', country: 'US', hostname: 'laptop', device_id: null }] },
+      // Hostname enrichment for the finding's IPs — nothing resolves here, so
+      // the notification falls back to seeded/bare labels (covered separately).
+      { match: SQL.notifDocumentedHosts, rows: [] },
+      { match: SQL.notifHosts, rows: [] },
       { match: SQL.distinctDst5m, rows: [{ dstIp: '9.9.9.9' }] }, // baseline-extend tier-2 read
       { match: SQL.upsertExisting, rows: [] }, // finding is new
       { match: SQL.upsertInsert },
@@ -711,6 +720,77 @@ describe('beat — baseline gate and detection (exported for unit testing)', () 
     expect(mockPool.connect).not.toHaveBeenCalled();
   });
 
+  // ── Hostname enrichment: documented_hosts > hosts > rDNS (rdns off here) ──
+
+  /** Shared beat scaffolding for the enrichment tests: one new-destination pair. */
+  async function runNewDstBeat(opts: { documented?: Array<Record<string, unknown>>; hosts?: Array<Record<string, unknown>> }) {
+    const cursorBefore = getFlowSecurityStats().cursorBucketMs;
+    jest.useFakeTimers();
+    jest.setSystemTime(cursorBefore + 25 * 60 * 1000); // newestProcessable = cursorBefore + 3 buckets
+    mockSettings.mockResolvedValue({ flowSecurityEnabled: true, flowSecuritySeenSetTimeoutMs: DEF_TIMEOUT_MS });
+    const { client } = makeBaselineClient({ seenRows: [] });
+    mockPool.connect.mockResolvedValue(client);
+    const calls = answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.autoResolve },
+      { match: SQL.prune },
+      { match: SQL.backfillState, rows: [{ cursorBucket: new Date(cursorBefore).toISOString(), completedAt: new Date(cursorBefore).toISOString() }] },
+      { match: SQL.newDstDetector, rows: [{ srcIp: '10.0.0.5', dstIp: '9.9.9.9', est_bytes: '5000', country: 'US', hostname: 'laptop', dst_hostname: null, device_id: null }] },
+      { match: SQL.notifDocumentedHosts, rows: opts.documented ?? [] },
+      { match: SQL.notifHosts, rows: opts.hosts ?? [] },
+      { match: SQL.distinctDst5m, rows: [{ dstIp: '9.9.9.9' }] },
+      { match: SQL.upsertExisting, rows: [] }, // finding is new
+      { match: SQL.upsertInsert },
+      { match: SQL.portScanDetector, rows: [] },
+      { match: SQL.beaconDetector, rows: [] },
+      { match: SQL.egressCandidates, rows: [] },
+      { match: SQL.egressBaselineJoin, rows: [] },
+      { match: SQL.extendSeen, rows: [{ dstIp: '9.9.9.9' }] },
+    ]);
+    await resetFlowSecurityBaseline();
+    await beat();
+    return calls;
+  }
+
+  it('embeds the documented-host name in the notification message and finding context', async () => {
+    const calls = await runNewDstBeat({
+      documented: [{ address: '9.9.9.9', dnsNames: '["printer-01.lab"]', friendlyName: null }],
+    });
+
+    expect(mockEmitNotification).toHaveBeenCalledTimes(1);
+    const emitted = mockEmitNotification.mock.calls[0][0];
+    // Subject side keeps its seeded name; the destination gains the curated one.
+    expect(emitted.title).toBe('New internet destination from laptop');
+    // The message text (the only thing the Notifications UI renders) carries the name.
+    expect(emitted.message).toContain('to internet destination 9.9.9.9 (printer-01.lab)');
+    // The finding context carries the resolved name + source tag…
+    expect(emitted.context).toMatchObject({ dstHostname: 'printer-01.lab', dstHostnameSource: 'documented-host' });
+    // …and so does the persisted finding row.
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(JSON.stringify(insert?.params)).toContain('printer-01.lab');
+    // Dedupe key is unchanged by enrichment.
+    expect(emitted.dedupeKey).toBe('flow-security:new-destination:10.0.0.5:9.9.9.9');
+  });
+
+  it('prefers the live-inventory hostname over the flow-seeded one', async () => {
+    await runNewDstBeat({ hosts: [{ ip: '10.0.0.5', hostname: 'finance-pc1' }] });
+
+    const emitted = mockEmitNotification.mock.calls[0][0];
+    expect(emitted.title).toBe('New internet destination from finance-pc1');
+    expect(emitted.context).toMatchObject({ srcHostname: 'finance-pc1', srcHostnameSource: 'hosts' });
+  });
+
+  it('falls back to bare IPs when nothing resolves — no undefined/null/empty-paren text', async () => {
+    await runNewDstBeat({}); // both enrichment lookups empty
+
+    const emitted = mockEmitNotification.mock.calls[0][0];
+    expect(emitted.message).toContain('9.9.9.9');
+    expect(emitted.message).not.toContain('(undefined)');
+    expect(emitted.message).not.toContain('(null)');
+    expect(emitted.message).not.toContain('()');
+    // The flow-seeded source name survives enrichment untouched.
+    expect(emitted.title).toBe('New internet destination from laptop');
+  });
   it('keeps learning suppressed destinations into the seen-set baseline (the gate never touches baseline writes)', async () => {
     const cursorBefore = getFlowSecurityStats().cursorBucketMs;
     jest.useFakeTimers();
@@ -732,6 +812,8 @@ describe('beat — baseline gate and detection (exported for unit testing)', () 
       { match: SQL.prune },
       { match: SQL.backfillState, rows: [{ cursorBucket: new Date(cursorBefore).toISOString(), completedAt: new Date(cursorBefore).toISOString() }] },
       { match: SQL.newDstDetector, rows: [{ srcIp: '10.0.0.5', dstIp: '9.9.9.9', est_bytes: '5000', country: 'US', hostname: 'laptop', device_id: null }] },
+      { match: SQL.notifDocumentedHosts, rows: [] },
+      { match: SQL.notifHosts, rows: [] },
       { match: SQL.distinctDst5m, rows: [{ dstIp: '9.9.9.9' }] }, // baseline-extend tier-2 read
       { match: SQL.upsertExisting, rows: [] }, // finding is new
       { match: SQL.upsertInsert },

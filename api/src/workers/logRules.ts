@@ -22,6 +22,7 @@ import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { upsertFinding } from './flowSecurity';
+import { enrichNotificationNames, formatIpLabel } from '../utils/notificationHostnames';
 import { BUILTIN_LOG_RULES } from '../logRules/builtin';
 import { AppLogNames, AppLogScanRow, buildAppLogFindingContext, mapAppLogRowToRuleRow } from '../logRules/appRows';
 import { CompiledLogRule, LogRuleParseError, LogRuleRow, parseSigmaRule, RuleSeverity } from '../logRules/sigma';
@@ -164,7 +165,6 @@ async function handleHit(
 
   const severity: RuleSeverity = cr.severityOverride ?? cr.rule.level;
   const dedupeKey = `log-rule:${cr.id}:${groupValue !== null && groupValue !== '' ? groupValue : deviceId ?? 'global'}`;
-  const detail = `${cr.rule.name}: ${row.message.slice(0, 240)}`;
   const context: Record<string, unknown> = {
     ruleId: cr.id,
     ruleName: cr.rule.name,
@@ -178,10 +178,29 @@ async function handleHit(
   // pluginId/level) — no key collisions with the base context above.
   if (appContext) Object.assign(context, appContext);
 
+  // Enrich the parsed sides when the line carried IPs (best-effort; null sides
+  // are skipped, never fabricated). The raw excerpt is never rewritten —
+  // resolved names are appended so the notification (title/message only in the
+  // UI) carries them.
+  const srcIp = row.srcIp ?? null;
+  const dstIp = row.dstIp ?? null;
+  let detail = `${cr.rule.name}: ${row.message.slice(0, 240)}`;
+  if (srcIp || dstIp) {
+    const { resolved } = await enrichNotificationNames(context, srcIp, dstIp);
+    const srcName = srcIp ? resolved.get(srcIp)?.hostname ?? null : null;
+    const dstName = dstIp ? resolved.get(dstIp)?.hostname ?? null : null;
+    if (srcName || dstName) {
+      const labels: string[] = [];
+      if (srcIp) labels.push(formatIpLabel(srcIp, srcName));
+      if (dstIp && dstIp !== srcIp) labels.push(formatIpLabel(dstIp, dstName));
+      detail += ` — ${labels.join(' → ')}`;
+    }
+  }
+
   const isNew = await upsertFinding({
     kind: 'log-rule',
-    srcIp: row.srcIp ?? null,
-    dstIp: row.dstIp ?? null,
+    srcIp,
+    dstIp,
     severity,
     detail,
     context,

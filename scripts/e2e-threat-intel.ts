@@ -43,6 +43,12 @@ const SEED_IOC = '198.51.100.77'; // only in the DISABLED source — must never 
 const FW_DEVICE = 'e2e-threat-device';
 const FLOW_SRC = '10.0.0.7';
 
+// Documented-host enrichment (hostname-in-notifications): FEED_IOC_HOST is also
+// registered as a documented host so the worker's emit-time enrichment resolves
+// a curated name for it — proving the documented_hosts lookup path end-to-end.
+const DOCUMENTED_HOST_ID = 'e2e-threat-documented-host';
+const DOCUMENTED_HOSTNAME = 'e2e-listed-host.test';
+
 const FEED_NAME = 'e2e-threat-feed';
 const SEED_NAME = 'e2e-threat-seed';
 
@@ -153,9 +159,30 @@ async function phaseA(serverPort: number): Promise<string> {
   return feedId;
 }
 
+// ── Documented-host seed (hostname-in-notifications enrichment) ──────────────
+/** Registers FEED_IOC_HOST as a documented host so the worker's emit-time
+ *  enrichment resolves a curated name for it (documented_hosts beats inventory
+ *  and rDNS). Idempotent; purged by purgeE2eRows. */
+async function seedDocumentedHost(): Promise<void> {
+  const now = new Date().toISOString();
+  await pool.query(
+    `INSERT INTO documented_hosts (id, "dnsNames", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $3)
+     ON CONFLICT (id) DO NOTHING`,
+    [DOCUMENTED_HOST_ID, JSON.stringify([DOCUMENTED_HOSTNAME]), now]
+  );
+  await pool.query(
+    `INSERT INTO documented_host_ips (id, "hostId", address, "createdAt")
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT ("hostId", address) DO NOTHING`,
+    [crypto.randomUUID(), DOCUMENTED_HOST_ID, FEED_IOC_HOST, now]
+  );
+}
+
 // ── B: firewall-event matching ───────────────────────────────────────────────
 async function phaseB(): Promise<void> {
   console.log('\n[B] Matching — crafted firewall_events vs the active IOC set');
+  await seedDocumentedHost();
 
   // Rows with tsMs <= the worker's firewall watermark are NEVER scanned (the
   // watermark starts at "now" on API boot and only advances). Our crafted
@@ -204,16 +231,19 @@ async function phaseB(): Promise<void> {
   });
   check('both firewall-event tuples raised ioc-hit findings', seen, 'worker beat is 60 s — both (src-side host hit + dst-side CIDR hit) expected');
 
-  const ctxOf = async (src: string, dst: string): Promise<{ iocHits?: Array<{ ip: string; sources: string[]; side: string }> } | null> => {
+  const ctxOf = async (src: string, dst: string): Promise<{ iocHits?: Array<{ ip: string; sources: string[]; side: string; hostname?: string }> } | null> => {
     const r = await pool.query(
       `SELECT context FROM flow_security_findings WHERE kind = 'ioc-hit' AND status = 'open' AND "srcIp" = $1::inet AND "dstIp" = $2::inet`,
       [src, dst]
     );
-    return r.rows[0] ? (JSON.parse(String(r.rows[0].context)) as { iocHits?: Array<{ ip: string; sources: string[]; side: string }> }) : null;
+    return r.rows[0] ? (JSON.parse(String(r.rows[0].context)) as { iocHits?: Array<{ ip: string; sources: string[]; side: string; hostname?: string }> }) : null;
   };
 
   const ev1Ctx = await ctxOf(FEED_IOC_HOST, '10.0.0.5');
   check('ev1 hit recorded on the SRC side with feed name', ev1Ctx?.iocHits?.some((h) => h.ip === FEED_IOC_HOST && h.side === 'src' && h.sources.includes(FEED_NAME)) ?? false, JSON.stringify(ev1Ctx?.iocHits ?? []).slice(0, 120));
+  // Hostname-in-notifications: the documented host registered above must surface
+  // on the listed IP at emit time (documented_hosts beats inventory and rDNS).
+  check('ev1 listed IP enriched with documented hostname', ev1Ctx?.iocHits?.some((h) => h.ip === FEED_IOC_HOST && h.hostname === DOCUMENTED_HOSTNAME) ?? false, JSON.stringify(ev1Ctx?.iocHits ?? []).slice(0, 120));
 
   const ev2Ctx = await ctxOf('10.0.0.9', CIDR_HIT_IP);
   check('ev2 CIDR hit recorded on the DST side', ev2Ctx?.iocHits?.some((h) => h.ip === CIDR_HIT_IP && h.side === 'dst' && h.sources.includes(FEED_NAME)) ?? false, JSON.stringify(ev2Ctx?.iocHits ?? []).slice(0, 120));
@@ -298,6 +328,9 @@ async function purgeE2eRows(): Promise<void> {
   );
   await pool.query(`DELETE FROM firewall_events WHERE "deviceId" = $1`, [FW_DEVICE]);
   await pool.query(`DELETE FROM flow_agg_5m WHERE "srcIp" = $1::inet AND "dstIp" = $2::inet`, [FLOW_SRC, FEED_IOC_HOST]);
+  // Documented-host seed (hostname-in-notifications enrichment) — remove last.
+  await pool.query(`DELETE FROM documented_host_ips WHERE "hostId" = $1`, [DOCUMENTED_HOST_ID]);
+  await pool.query(`DELETE FROM documented_hosts WHERE id = $1`, [DOCUMENTED_HOST_ID]);
 }
 
 async function phaseCleanup(): Promise<void> {

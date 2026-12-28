@@ -51,4 +51,23 @@ describe('logRules worker — app_log_micro scan phase (structural)', () => {
     expect(SRC).toContain('appContext');
     expect(SRC).toContain('Object.assign(context, appContext)');
   });
+
+  it('handleHit enriches the parsed sides with hostnames before upsertFinding', () => {
+    // Shared best-effort enrichment seam (documented > inventory > rDNS).
+    expect(SRC).toContain('enrichNotificationNames(context, srcIp, dstIp)');
+    // Enrichment must run BEFORE the finding is persisted so the row (and its
+    // detail/context) carries the resolved names.
+    const enrichIdx = SRC.indexOf('enrichNotificationNames(context, srcIp, dstIp)');
+    const upsertIdx = SRC.indexOf('await upsertFinding({', enrichIdx);
+    expect(enrichIdx).toBeGreaterThan(-1);
+    expect(upsertIdx).toBeGreaterThan(enrichIdx);
+  });
+
+  it('handleHit appends resolved names to the detail only when a side is named', () => {
+    // Null sides are skipped, never fabricated; the raw excerpt is not rewritten.
+    expect(SRC).toContain('const srcIp = row.srcIp ?? null;');
+    expect(SRC).toContain('const dstIp = row.dstIp ?? null;');
+    expect(SRC).toContain('if (srcName || dstName)');
+    expect(SRC).toContain('detail += ` — ${labels.join(\' → \')}`;');
+  });
 });
