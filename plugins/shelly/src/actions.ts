@@ -26,6 +26,7 @@
 import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT, type FileRepoClient } from '@unm/plugin-sdk';
 import { gen1Get, gen1Post, rpc, type ShellyAuth, type ShellyClientOptions } from './client';
 import type { DeviceProfile } from './detect';
+import type { Gen1Status } from './monitoring';
 import { fetchConfig, restoreConfig } from './configBackup';
 
 /** Executor context bound per device by the plugin's /config route. */
@@ -150,6 +151,35 @@ const rebootAction: ActionDescriptor<ShellyActionContext> = {
   },
 };
 
+/**
+ * Re-read a relay's live state so a set can be VERIFIED, not assumed. Returns
+ * the observed `on` value, or `undefined` when the state could not be read
+ * (device briefly unreachable, field absent) — callers must never read that as
+ * a mismatch. This mirrors the exact parsing src/monitoring.ts already uses for
+ * relay metrics, so verification reads state the same way the fleet poller does:
+ *   Gen1  : GET /status → `relays` (id-keyed) or `relay` (positional), `.ison`
+ *   Gen2+ : Switch.Get {id} → `{ on }` (stable across classic + modern namespaces)
+ */
+async function readRelayState(ctx: ShellyActionContext, relayId: number): Promise<boolean | undefined> {
+  if (ctx.profile.gen === 1) {
+    const r = await gen1Get<Gen1Status>(ctx.client, '/status', ctx.auth);
+    if (!r.ok || !r.data) return undefined;
+    const s = r.data;
+    const rec = Array.isArray(s.relays)
+      ? s.relays.find((x) => x && x.id === relayId)
+      : Array.isArray(s.relay)
+        ? s.relay[relayId]
+        : undefined;
+    return typeof rec?.ison === 'boolean' ? rec.ison : undefined;
+  }
+  const r = await rpc(ctx.client, [{ method: 'Switch.Get', params: { id: relayId } }], ctx.auth);
+  if (!r.ok) return undefined;
+  const res = r.results[0];
+  if (!res?.ok) return undefined;
+  const v = (res.result as Record<string, unknown> | undefined)?.on;
+  return typeof v === 'boolean' ? v : undefined;
+}
+
 /** Sets a relay's state — the wall-switch / inline-relay use case. */
 const setRelayAction: ActionDescriptor<ShellyActionContext> = {
   id: 'shelly.setRelay',
@@ -186,7 +216,24 @@ const setRelayAction: ActionDescriptor<ShellyActionContext> = {
         return { success: false, details: { error: `Switch.Set failed: ${res?.error?.message ?? 'unknown error'}` } };
       }
     }
-    return { success: true, applied: true, details: { note: `Relay ${relayId} set to ${on ? 'ON' : 'OFF'}.` } };
+    // Verification read-back: re-read the relay's live state and confirm it
+    // matches the requested target. A relay set the device silently drops (or
+    // reverts) must NOT report verified — that is the point of read-back.
+    const observed = await readRelayState(ctx, relayId);
+    if (observed === undefined) {
+      // Set dispatched but the state could not be re-read (device briefly
+      // unreachable, field absent). Report success WITHOUT claiming
+      // verification — the executor marks the step `unverified` rather than
+      // fabricating a result or reading an unreadable re-read as a mismatch.
+      return { success: true, applied: true, details: { note: `Relay ${relayId} set to ${on ? 'ON' : 'OFF'}; state not re-read (unverified).` } };
+    }
+    if (observed !== on) {
+      return {
+        success: false,
+        error: `Verification failed — relay ${relayId} reads ${observed ? 'ON' : 'OFF'} after set (expected ${on ? 'ON' : 'OFF'})`,
+      };
+    }
+    return { success: true, applied: true, verified: true, details: { note: `Relay ${relayId} set to ${on ? 'ON' : 'OFF'}.` } };
   },
 };
 

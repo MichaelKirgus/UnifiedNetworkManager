@@ -10,14 +10,24 @@ import { shellyActions, ShellyActionContext } from '../src/actions';
 import type { ShellyClientOptions } from '../src/client';
 import type { DeviceProfile } from '../src/detect';
 
+interface MockOpts {
+  /** When true, relay writes report success but do NOT change state (silent miss). */
+  silentMiss?: boolean;
+  /** Pre-seed relay states (e.g. relay 0 starts OFF) so a dropped set is observable. */
+  initialRelays?: Record<number, boolean>;
+}
+
 interface MockDevice {
   port: number;
   hits: Array<{ method: string; url: string; body?: Record<string, unknown> }>;
+  /** Live relay state the mock serves on re-read (Gen1 /status, Gen2+ Switch.Get). */
+  relayStates: Record<number, boolean>;
   close(): Promise<void>;
 }
 
-function startMockDevice(): Promise<MockDevice> {
-  const state: MockDevice = { port: 0, hits: [], close: async () => {} };
+function startMockDevice(opts: MockOpts = {}): Promise<MockDevice> {
+  const relayStates: Record<number, boolean> = { ...(opts.initialRelays ?? {}) };
+  const state: MockDevice = { port: 0, hits: [], relayStates, close: async () => {} };
   const server = http.createServer((req, res) => {
     let rawBody = '';
     req.on('data', (c) => (rawBody += c));
@@ -34,16 +44,42 @@ function startMockDevice(): Promise<MockDevice> {
       state.hits.push({ method: req.method ?? '', url: req.url ?? '', body });
 
       if (req.url === '/rpc' && req.method === 'POST') {
-        const batch = (body?.__batch ?? []) as Array<{ id: number; method: string }>;
+        const batch = (body?.__batch ?? []) as Array<{ id: number; method: string; params?: Record<string, unknown> }>;
+        // State-aware for the Switch component so setRelay's verification re-read
+        // (Switch.Get) sees what Switch.Set wrote; every other method keeps the
+        // bare `result: {}` the firmware/reboot tests rely on.
+        const results = batch.map((m) => {
+          if (m.method === 'Switch.Set') {
+            const id = Number(m.params?.id ?? 0);
+            const on = m.params?.on === true;
+            if (!opts.silentMiss) relayStates[id] = on;
+            return { jsonrpc: '2.0', id: m.id, result: { id, on } };
+          }
+          if (m.method === 'Switch.Get') {
+            const id = Number(m.params?.id ?? 0);
+            return { jsonrpc: '2.0', id: m.id, result: { id, on: relayStates[id] === true } };
+          }
+          return { jsonrpc: '2.0', id: m.id, result: {} };
+        });
         res.statusCode = 200;
-        res.end(JSON.stringify(batch.map((m) => ({ jsonrpc: '2.0', id: m.id, result: {} }))));
+        res.end(JSON.stringify(results));
       } else if (req.url === '/ota?update=true') {
         res.statusCode = 200;
         res.end(JSON.stringify({ ota: 'pending' }));
-      } else if (/^\/relay\/\d+\?turn=(on|off)$/.test(req.url ?? '')) {
-        // Gen1 relay set — answers with the (pretend) resulting state.
+      } else if (/^\/relay\/(\d+)\?turn=(on|off)$/.test(req.url ?? '')) {
+        // Gen1 relay set — records the state (unless simulating a silent miss)
+        // and answers with the resulting `ison`.
+        const m = (req.url ?? '').match(/^\/relay\/(\d+)\?turn=(on|off)$/)!;
+        const id = Number(m[1]);
+        const on = m[2] === 'on';
+        if (!opts.silentMiss) relayStates[id] = on;
         res.statusCode = 200;
-        res.end(JSON.stringify({ ison: true }));
+        res.end(JSON.stringify({ ison: relayStates[id] === true }));
+      } else if (req.url === '/status') {
+        // Gen1 status — relay state id-keyed, exactly what readRelayState re-reads.
+        const relays = Object.entries(relayStates).map(([k, v]) => ({ id: Number(k), ison: v === true }));
+        res.statusCode = 200;
+        res.end(JSON.stringify({ relays }));
       } else if (req.url === '/reboot') {
         res.statusCode = 200;
         res.end('{}');
@@ -263,32 +299,41 @@ describe('shelly.reboot — per generation', () => {
 });
 
 describe('shelly.setRelay — per generation', () => {
-  it('Gen1: POST /relay/{id}?turn=on|off (defaults to relay 0)', async () => {
+  it('Gen1: POST /relay/{id}?turn=on|off (defaults to relay 0), verified via /status re-read', async () => {
     const dev = await startMockDevice();
     try {
       const r = await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(dev.port, GEN1), { on: true });
-      expect(dev.hits).toEqual([{ method: 'POST', url: '/relay/0?turn=on' }]);
+      expect(dev.hits).toEqual([
+        { method: 'POST', url: '/relay/0?turn=on' },
+        { method: 'GET', url: '/status' },
+      ]);
       expect(r.success).toBe(true);
       expect(r.applied).toBe(true);
+      expect(r.verified).toBe(true);
       expect(String((r.details as Record<string, unknown>)?.note)).toMatch(/ON/i);
 
       await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(dev.port, GEN1), { on: false, relayId: 1 });
-      expect(dev.hits[1]).toEqual({ method: 'POST', url: '/relay/1?turn=off' });
+      expect(dev.hits[2]).toEqual({ method: 'POST', url: '/relay/1?turn=off' });
+      expect(dev.hits[3]).toEqual({ method: 'GET', url: '/status' });
     } finally {
       await dev.close();
     }
   });
 
-  it('Gen2 (classic AND modern): Switch.Set {id, on} — stable across namespaces', async () => {
+  it('Gen2 (classic AND modern): Switch.Set {id, on} — stable across namespaces, verified via Switch.Get', async () => {
     const dev = await startMockDevice();
     try {
       const r = await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(dev.port, GEN2_CLASSIC), { on: true });
       let batch = (dev.hits[0].body?.__batch ?? []) as Array<{ method: string; params?: Record<string, unknown> }>;
       expect(batch).toMatchObject([{ method: 'Switch.Set', params: { id: 0, on: true } }]);
       expect(r.success).toBe(true);
+      expect(r.verified).toBe(true);
+      // The verification re-read is a second /rpc call carrying Switch.Get.
+      const getBatch = (dev.hits[1].body?.__batch ?? []) as Array<{ method: string }>;
+      expect(getBatch).toMatchObject([{ method: 'Switch.Get' }]);
 
       await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(dev.port, GEN2_MODERN), { on: false });
-      batch = (dev.hits[1].body?.__batch ?? []) as Array<{ method: string; params?: Record<string, unknown> }>;
+      batch = (dev.hits[2].body?.__batch ?? []) as Array<{ method: string; params?: Record<string, unknown> }>;
       expect(batch).toMatchObject([{ method: 'Switch.Set', params: { id: 0, on: false } }]);
     } finally {
       await dev.close();
@@ -328,6 +373,67 @@ describe('shelly.setRelay — per generation', () => {
       const r = await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(port, GEN2_MODERN), { on: true });
       expect(r.success).toBe(false);
       expect(String((r.details as Record<string, unknown>)?.error)).toMatch(/Invalid params/);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+});
+
+describe('shelly.setRelay — verification read-back', () => {
+  it('HARD-FAILS on a silent miss (Gen1) — set answers OK but /status still shows the old state', async () => {
+    // Relay 0 starts OFF; the set to ON is silently dropped, so the re-read confirms OFF.
+    const dev = await startMockDevice({ silentMiss: true, initialRelays: { 0: false } });
+    try {
+      const r = await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(dev.port, GEN1), { on: true });
+      expect(r.success).toBe(false);
+      expect(r.verified).not.toBe(true);
+      expect(String(r.error)).toMatch(/Verification failed/);
+      expect(r.retryable).toBeUndefined(); // a verification miss must NOT be re-dispatched
+      expect(dev.hits.map((h) => h.url)).toEqual(['/relay/0?turn=on', '/status']);
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('HARD-FAILS on a silent miss (Gen2+) — Switch.Set answers OK but Switch.Get shows the old state', async () => {
+    const dev = await startMockDevice({ silentMiss: true, initialRelays: { 0: false } });
+    try {
+      const r = await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(dev.port, GEN2_MODERN), { on: true });
+      expect(r.success).toBe(false);
+      expect(r.verified).not.toBe(true);
+      expect(String(r.error)).toMatch(/Verification failed/);
+      expect(r.retryable).toBeUndefined();
+      const methods = dev.hits.flatMap((h) => ((h.body?.__batch ?? []) as Array<{ method: string }>).map((m) => m.method));
+      expect(methods).toEqual(['Switch.Set', 'Switch.Get']);
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('reports success WITHOUT verified when the re-read is unreadable (set dispatched, state not confirmable)', async () => {
+    // Switch.Set succeeds; the Switch.Get re-read errors → state unconfirmable.
+    const server = http.createServer((req, res) => {
+      let rawBody = '';
+      req.on('data', (c) => (rawBody += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(rawBody);
+        const items = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{ id: number; method: string }>;
+        const results = items.map((m) =>
+          m.method === 'Switch.Get'
+            ? { jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'read failed' } }
+            : { jsonrpc: '2.0', id: m.id, result: {} },
+        );
+        res.statusCode = 200;
+        res.end(JSON.stringify(results));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const r = await shellyActions.getAction('shelly.setRelay')!.execute(ctxFor(port, GEN2_MODERN), { on: true });
+      expect(r.success).toBe(true);
+      expect(r.applied).toBe(true);
+      expect(r.verified).toBeUndefined(); // not confirmable — the executor marks the step `unverified`
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
