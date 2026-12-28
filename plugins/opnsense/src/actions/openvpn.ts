@@ -1,5 +1,6 @@
 import * as ovpn from '../client/openvpn';
-import { ActionDescriptor } from './types';
+import { ActionContext, ActionDescriptor } from './types';
+import { confirmAbsent, confirmByMatch, rowsOf, sameUuidSet, snapshotUuids } from './verify';
 
 /**
  * OpenVPN actions. Certificate/key material (CA + cert + key PEMs) is
@@ -10,6 +11,20 @@ import { ActionDescriptor } from './types';
 
 function dataOf(res: { ok: boolean; status: number; data: unknown }): Record<string, unknown> | undefined {
   return res.ok && res.data !== null && typeof res.data === 'object' ? (res.data as Record<string, unknown>) : undefined;
+}
+
+// --- Post-write verification (config re-read) --------------------------------
+// Invariants match firewall.ts (PR #374). Instances are matched by NAME only —
+// the ca/cert/key bundle is secret material and is never compared or echoed.
+// Mutate misses hard-fail; apply (reconfigure) degrades softly to verified:false.
+
+function instanceSearch(ctx: ActionContext) {
+  return () => ovpn.searchInstances(ctx.client);
+}
+
+async function instanceUuids(ctx: ActionContext): Promise<string[] | null> {
+  const res = await ovpn.searchInstances(ctx.client);
+  return res.ok ? snapshotUuids(rowsOf(res)) : null;
 }
 
 export const openvpnActions: ActionDescriptor[] = [
@@ -52,7 +67,14 @@ export const openvpnActions: ActionDescriptor[] = [
         key: cred.key,
       };
       const res = await ovpn.addInstance(ctx.client, instance);
-      return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
+      const details = dataOf(res) ?? {};
+      if (!res.ok) return { success: false, applied: false, details };
+      const instName = String(instance.name);
+      const wait = await confirmByMatch(instanceSearch(ctx), (row) => String(row['name'] ?? '') === instName);
+      if (!wait.ok) {
+        return { success: false, applied: false, details, error: 'Verification failed — OpenVPN instance not confirmed after re-read' };
+      }
+      return { success: true, applied: false, details, verified: true };
     },
   },
   {
@@ -65,7 +87,13 @@ export const openvpnActions: ActionDescriptor[] = [
     inputSchema: { uuid: { type: 'string', required: true } },
     execute: async (ctx, input) => {
       const res = await ovpn.deleteInstance(ctx.client, String(input.uuid));
-      return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
+      const details = dataOf(res) ?? {};
+      if (!res.ok) return { success: false, applied: false, details };
+      const wait = await confirmAbsent(instanceSearch(ctx), String(input.uuid));
+      if (!wait.ok) {
+        return { success: false, applied: false, details, error: 'Verification failed — OpenVPN instance still present after delete' };
+      }
+      return { success: true, applied: false, details, verified: true };
     },
   },
   {
@@ -76,8 +104,18 @@ export const openvpnActions: ActionDescriptor[] = [
     deviceCount: 1,
     inputSchema: {},
     execute: async (ctx) => {
+      // Apply-class: SOFT verification — confirm the staged instance set survives.
+      const before = await instanceUuids(ctx);
       const res = await ovpn.reconfigureService(ctx.client);
-      return { success: res.ok, applied: res.ok, details: dataOf(res) ?? {} };
+      const details = dataOf(res) ?? {};
+      const after = await instanceUuids(ctx);
+      const verified = res.ok && before !== null && after !== null && sameUuidSet(before, after);
+      return {
+        success: res.ok,
+        applied: res.ok,
+        details: { ...details, verification: verified ? 'instance set survived reconfigure' : 'could not confirm instance set after reconfigure' },
+        verified,
+      };
     },
   },
 ];
