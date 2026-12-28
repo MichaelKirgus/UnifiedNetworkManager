@@ -1028,7 +1028,13 @@ const bootEnvActivateAction: ActionDescriptor<TruenasActionContext> = {
     }
 
     if (!reboot) {
-      return { success: true, applied: true, details: { bootEnvironment: id, note: `Boot environment ${id} is armed for the next reboot — the currently running OS stays active until then.` } };
+      // Re-read the BE list: the target must now be flagged activated (next-boot).
+      let verified: boolean | undefined;
+      try {
+        const after = await queryBootEnvs(ctx);
+        verified = after.rows.find((r) => r.id === id)?.activated === true;
+      } catch { verified = undefined; } // unreadable — don't claim verification
+      return { success: true, applied: true, verified, details: { bootEnvironment: id, note: `Boot environment ${id} is armed for the next reboot — the currently running OS stays active until then.` } };
     }
     try {
       const rb = await ctx.client.call<unknown>('system.reboot', [`UNM boot environment switch → ${id}`, {}], ctx.creds);
@@ -1062,7 +1068,13 @@ const bootEnvDestroyAction: ActionDescriptor<TruenasActionContext> = {
     const target = beq.rows.find((r) => r.id === id);
     if (!target) return { success: false, details: { error: `No boot environment named "${id}" on this appliance — nothing to delete.`, available: beq.rows.map((r) => r.id) } };
     await ctx.client.call<unknown>(`${beq.namespace}.destroy`, [{ id }], ctx.creds); // active/activated are refused by the appliance itself
-    return { success: true, applied: true, details: { bootEnvironment: id, note: `Boot environment ${id} deleted.` } };
+    // Re-read the BE list: the target must no longer be listed.
+    let verified: boolean | undefined;
+    try {
+      const after = await queryBootEnvs(ctx);
+      verified = !after.rows.some((r) => r.id === id);
+    } catch { verified = undefined; } // unreadable — don't claim verification
+    return { success: true, applied: true, verified, details: { bootEnvironment: id, note: `Boot environment ${id} deleted.` } };
   },
 };
 
@@ -1133,6 +1145,7 @@ const alertsDismissAction: ActionDescriptor<TruenasActionContext> = {
     }
 
     let dismissed = 0;
+    let confirmed = 0;
     let unconfirmed = 0;
     const notes: string[] = [];
     const missing: string[] = [];
@@ -1146,6 +1159,7 @@ const alertsDismissAction: ActionDescriptor<TruenasActionContext> = {
         try {
           // Transport-tolerant — a lost response is confirmed by re-reading alert.list (dismissed flag).
           const r = await dispatchWrite(ctx, 'alert.dismiss', [uuid], {
+            verifyOnSuccess: true,
             verify: async () => {
               try {
                 const rows = await ctx.client.call<Record<string, unknown>[]>('alert.list', [], ctx.creds);
@@ -1160,13 +1174,14 @@ const alertsDismissAction: ActionDescriptor<TruenasActionContext> = {
           if (r.note) notes.push(r.note);
           if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
           dismissed++;
+          if (r.verified === true) confirmed++;
         } catch (e) {
           if (!(e instanceof TruenasRpcError)) throw e; // non-RPC error — surface it
           // Method error = alert vanished or was dismissed in the meantime.
         }
       }
     }
-    return { success: unconfirmed === 0, details: { dismissed, missing, ...(notes.length > 0 ? { notes } : {}) } };
+    return { success: unconfirmed === 0, verified: confirmed === dismissed, details: { dismissed, confirmed, missing, ...(notes.length > 0 ? { notes } : {}) } };
   },
 };
 
@@ -1203,6 +1218,7 @@ const alertsUndismissAction: ActionDescriptor<TruenasActionContext> = {
     }
 
     let undismissed = 0;
+    let confirmed = 0;
     let unconfirmed = 0;
     const notes: string[] = [];
     const missing: string[] = [];
@@ -1216,6 +1232,7 @@ const alertsUndismissAction: ActionDescriptor<TruenasActionContext> = {
         try {
           // Transport-tolerant — a lost response is confirmed by re-reading alert.list (dismissed flag).
           const r = await dispatchWrite(ctx, 'alert.undismiss', [uuid], {
+            verifyOnSuccess: true,
             verify: async () => {
               try {
                 const rows = await ctx.client.call<Record<string, unknown>[]>('alert.list', [], ctx.creds);
@@ -1230,13 +1247,14 @@ const alertsUndismissAction: ActionDescriptor<TruenasActionContext> = {
           if (r.note) notes.push(r.note);
           if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
           undismissed++;
+          if (r.verified === true) confirmed++;
         } catch (e) {
           if (!(e instanceof TruenasRpcError)) throw e; // non-RPC error — surface it
           // Method error = alert vanished or was re-enabled in the meantime.
         }
       }
     }
-    return { success: unconfirmed === 0, details: { undismissed, missing, ...(notes.length > 0 ? { notes } : {}) } };
+    return { success: unconfirmed === 0, verified: confirmed === undismissed, details: { undismissed, confirmed, missing, ...(notes.length > 0 ? { notes } : {}) } };
   },
 };
 
@@ -4519,6 +4537,7 @@ const storageScrubAction: ActionDescriptor<TruenasActionContext> = {
     const byName = new Map(pools.map((p) => [p.name, p]));
 
     let started = 0;
+    let confirmed = 0;
     let unconfirmed = 0;
     const notes: Record<string, string> = {};
     const skipped: Record<string, string> = {};
@@ -4533,6 +4552,7 @@ const storageScrubAction: ActionDescriptor<TruenasActionContext> = {
       try {
         // Transport-tolerant — a lost response is confirmed by re-reading the pool's scrub state.
         const r = await dispatchWrite(ctx, 'pool.scrub', [n], {
+          verifyOnSuccess: true,
           verify: async () => {
             try {
               const rows = await ctx.client.call<Record<string, unknown>[]>('pool.query', [[['name', '=', n]]], ctx.creds);
@@ -4550,13 +4570,14 @@ const storageScrubAction: ActionDescriptor<TruenasActionContext> = {
         if (r.note) notes[n] = r.note;
         if (r.unconfirmed) unconfirmed++;
         started++;
+        if (r.verified === true) confirmed++;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (/already|in progress/i.test(msg)) skipped[n] = 'scrub already in progress'; // idempotent — a scrub is running
         else errors[n] = msg;
       }
     }
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, details: { started, skipped, missing, ...(unconfirmed > 0 ? { unconfirmed } : {}), ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified: confirmed === started, details: { started, confirmed, skipped, missing, ...(unconfirmed > 0 ? { unconfirmed } : {}), ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -4594,6 +4615,7 @@ const storageBootScrubAction: ActionDescriptor<TruenasActionContext> = {
     try {
       // Transport-tolerant — a lost response is confirmed by re-reading the scan state.
       const r = await dispatchWrite(ctx, 'boot.scrub', [], {
+        verifyOnSuccess: true,
         verify: async () => {
           try {
             const st = await ctx.client.call<Record<string, unknown>>('boot.get_state', [], ctx.creds);
@@ -4609,9 +4631,10 @@ const storageBootScrubAction: ActionDescriptor<TruenasActionContext> = {
       });
       const jobId = typeof r.value === 'number' ? r.value : undefined;
       if (alreadyScrubbing) {
-        return { success: true, applied: false, details: { note: 'Boot pool scrub already in progress — skipped.', ...(jobId !== undefined ? { jobId } : {}) } };
+        // The pre-check re-read confirmed a scrub is already running — desired state holds.
+        return { success: true, applied: false, verified: true, details: { note: 'Boot pool scrub already in progress — skipped.', ...(jobId !== undefined ? { jobId } : {}) } };
       }
-      return { success: !r.unconfirmed, applied: true, details: { started: 1, ...(jobId !== undefined ? { jobId } : {}), ...(r.note ? { note: r.note } : {}) } };
+      return { success: !r.unconfirmed, applied: true, verified: r.verified, details: { started: 1, ...(jobId !== undefined ? { jobId } : {}), ...(r.note ? { note: r.note } : {}) } };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (/already|in progress/i.test(msg)) return { success: true, applied: false, details: { note: 'Boot pool scrub already in progress — skipped.' } };
@@ -4755,8 +4778,38 @@ const storageQuotaSetAction: ActionDescriptor<TruenasActionContext> = {
     }
     try {
       // Transport-tolerant — setting an exact value is idempotent, so a lost response can be re-dispatched blindly.
-      const dr = await dispatchWrite(ctx, 'pool.dataset.update', [name, { quota }], { idempotentRetry: true });
-      return { success: true, applied: true, details: { name, quota, note: quota === null ? 'Quota cleared' : `Quota set to ${quota} bytes`, ...(dr.note ? { transportNote: dr.note } : {}) } };
+      const dr = await dispatchWrite(ctx, 'pool.dataset.update', [name, { quota }], {
+        idempotentRetry: true,
+        verifyOnSuccess: true,
+        verify: async () => {
+          try {
+            const rows = await ctx.client.call<Record<string, unknown>[]>('pool.dataset.query', [[['name', '=', name]]], ctx.creds);
+            const row = (rows ?? [])[0];
+            if (!row) return null; // dataset gone — can't confirm a quota on it
+            // Locate the quota value — flat `quota` or nested under `properties`.
+            const props = row['properties'] && typeof row['properties'] === 'object' && !Array.isArray(row['properties'])
+              ? (row['properties'] as Record<string, unknown>) : {};
+            let qv: unknown = row['quota'] !== undefined ? row['quota'] : props['quota'];
+            if (qv !== null && typeof qv === 'object') {
+              const o = qv as Record<string, unknown>;
+              qv = o['parsed'] ?? o['value'] ?? o['raw'];
+            }
+            if (quota === null) {
+              // Cleared: only confirm on a POSITIVE "no quota" signal (0 / 'none').
+              if (qv === 0) return true;
+              if (typeof qv === 'string' && qv.trim().toLowerCase() === 'none') return true;
+              return null; // absent/unknown — can't distinguish cleared from not-exposed
+            }
+            const gotN = typeof qv === 'number' ? qv
+              : (typeof qv === 'string' && /^\d+$/.test(qv.trim()) ? parseInt(qv.trim(), 10) : NaN);
+            if (Number.isNaN(gotN)) return null; // unreadable shape — don't claim
+            return gotN === quota;
+          } catch {
+            return null;
+          }
+        },
+      });
+      return { success: true, applied: true, verified: dr.verified, details: { name, quota, note: quota === null ? 'Quota cleared' : `Quota set to ${quota} bytes`, ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
       return { success: false, details: { error: e instanceof Error ? e.message : String(e), name } };
     }
@@ -4800,6 +4853,7 @@ const storageMountAction: ActionDescriptor<TruenasActionContext> = {
     const bootNames = names.filter(isBootPoolName);
     if (bootNames.length > 0) return { success: false, details: { error: `Refusing to mount "${bootNames.join(', ')}" — it is part of the OS boot pool and managed by TrueNAS itself.` } };
     let mounted = 0;
+    let confirmed = 0;
     let unconfirmed = 0;
     const notes: Record<string, string> = {};
     const skipped: Record<string, string> = {};
@@ -4807,16 +4861,17 @@ const storageMountAction: ActionDescriptor<TruenasActionContext> = {
     for (const n of names) {
       try {
         // Transport-tolerant — a lost response is confirmed by re-reading the mount state.
-        const r = await dispatchWrite(ctx, 'pool.dataset.mount', [n], { verify: () => datasetStateVerify(ctx, n, true) });
+        const r = await dispatchWrite(ctx, 'pool.dataset.mount', [n], { verifyOnSuccess: true, verify: () => datasetStateVerify(ctx, n, true) });
         if (r.note) notes[n] = r.note;
         if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
         mounted++;
+        if (r.verified === true) confirmed++;
       } catch (e) {
         if (/already|mounted/i.test(e instanceof Error ? e.message : String(e))) skipped[n] = 'already mounted';
         else errors[n] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, details: { mounted, skipped, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified: confirmed === mounted, details: { mounted, confirmed, skipped, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -4840,6 +4895,7 @@ const storageUnmountAction: ActionDescriptor<TruenasActionContext> = {
     if (bootNames.length > 0) return { success: false, details: { error: `Refusing to unmount "${bootNames.join(', ')}" — it is part of the OS boot pool and managed by TrueNAS itself.` } };
     const force = input['force'] === true;
     let unmounted = 0;
+    let confirmed = 0;
     let unconfirmed = 0;
     const notes: Record<string, string> = {};
     const skipped: Record<string, string> = {};
@@ -4847,16 +4903,17 @@ const storageUnmountAction: ActionDescriptor<TruenasActionContext> = {
     for (const n of names) {
       try {
         // Transport-tolerant — a lost response is confirmed by re-reading the mount state.
-        const r = await dispatchWrite(ctx, 'pool.dataset.unmount', [n, force ? { force: true } : {}], { verify: () => datasetStateVerify(ctx, n, false) });
+        const r = await dispatchWrite(ctx, 'pool.dataset.unmount', [n, force ? { force: true } : {}], { verifyOnSuccess: true, verify: () => datasetStateVerify(ctx, n, false) });
         if (r.note) notes[n] = r.note;
         if (r.unconfirmed) unconfirmed++; // response lost AND state unreadable — not proven applied
         unmounted++;
+        if (r.verified === true) confirmed++;
       } catch (e) {
         if (/not mounted|unmounted/i.test(e instanceof Error ? e.message : String(e))) skipped[n] = 'already unmounted';
         else errors[n] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, details: { unmounted, force, skipped, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0 && unconfirmed === 0, applied: true, verified: confirmed === unmounted, details: { unmounted, confirmed, force, skipped, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -4899,6 +4956,7 @@ const storageDeleteAction: ActionDescriptor<TruenasActionContext> = {
     const force = input['force'] === true;
 
     let deleted = 0;
+    let confirmed = 0;
     const notes: Record<string, string> = {};
     const errors: Record<string, string> = {};
     for (const n of names) {
@@ -4906,6 +4964,7 @@ const storageDeleteAction: ActionDescriptor<TruenasActionContext> = {
         // Transport-tolerant — a lost response is confirmed by re-reading (the dataset must be GONE).
         const r = await dispatchWrite(ctx, 'pool.dataset.delete', [n, recursive || force ? { recursive, force } : {}], {
           timeoutMs: 60_000,
+          verifyOnSuccess: true,
           verify: async () => {
             try {
               const rows = await ctx.client.call<Record<string, unknown>[]>('pool.dataset.query', [[['name', '=', n]]], ctx.creds);
@@ -4917,12 +4976,12 @@ const storageDeleteAction: ActionDescriptor<TruenasActionContext> = {
         });
         if (r.note) notes[n] = r.note;
         if (r.unconfirmed) errors[n] = 'Delete could not be confirmed (transport drop, state unreadable) — re-run the step'; // destructive: never assume applied
-        else deleted++;
+        else { deleted++; if (r.verified === true) confirmed++; }
       } catch (e) {
         errors[n] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0, applied: true, details: { deleted, recursive, force, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0, applied: true, verified: confirmed === deleted, details: { deleted, confirmed, recursive, force, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -5287,8 +5346,28 @@ const smbShareUpdateAction: ActionDescriptor<TruenasActionContext> = {
     if ('comment' in input) params['comment'] = inStr(input, 'comment') ?? '';
     try {
       // Transport-tolerant — a partial update re-sent with the same values is harmless.
-      const dr = await dispatchWrite(ctx, 'sharing.smb.update', [found.id, params], { idempotentRetry: true });
-      return { success: true, applied: true, details: { name, ...(dr.note ? { transportNote: dr.note } : {}) } };
+      const dr = await dispatchWrite(ctx, 'sharing.smb.update', [found.id, params], {
+        idempotentRetry: true,
+        verifyOnSuccess: true,
+        verify: async () => {
+          try {
+            const rows = await ctx.client.call<Record<string, unknown>[]>('sharing.smb.query', [], ctx.creds);
+            const row = (rows ?? []).find((r) => pickString(r, ['name']) === name);
+            if (!row) return null; // share gone after update — can't confirm
+            const wantPath = params['path'];
+            if (typeof wantPath === 'string' && pickString(row, ['path']) !== wantPath) return false; // path didn't take
+            if ('comment' in params) {
+              const want = String(params['comment'] ?? '');
+              const got = pickString(row, ['comment', 'comments']);
+              if (got !== undefined && String(got) !== want) return false; // comment didn't take
+            }
+            return true;
+          } catch {
+            return null;
+          }
+        },
+      });
+      return { success: true, applied: true, verified: dr.verified, details: { name, ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
       return { success: false, details: { error: e instanceof Error ? e.message : String(e), name } };
     }
@@ -5310,6 +5389,7 @@ const smbShareDeleteAction: ActionDescriptor<TruenasActionContext> = {
     const names = strArray(input, 'names');
     if (names.length === 0) return { success: false, details: { error: 'No share names provided' } };
     let deleted = 0;
+    let confirmed = 0;
     const notes: Record<string, string> = {};
     const missing: string[] = [];
     const errors: Record<string, string> = {};
@@ -5318,15 +5398,15 @@ const smbShareDeleteAction: ActionDescriptor<TruenasActionContext> = {
       if (!found) { missing.push(n); continue; } // already gone — idempotent skip
       try {
         // Transport-tolerant — a lost response is confirmed by re-querying (the share must be GONE).
-        const r = await dispatchWrite(ctx, 'sharing.smb.delete', [found.id], { verify: async () => { try { return findShareId(ctx, 'sharing.smb.query', n) === null; } catch { return null; } } });
+        const r = await dispatchWrite(ctx, 'sharing.smb.delete', [found.id], { verifyOnSuccess: true, verify: async () => { try { return (await findShareId(ctx, 'sharing.smb.query', n)) === null; } catch { return null; } } });
         if (r.note) notes[n] = r.note;
         if (r.unconfirmed) errors[n] = 'Delete could not be confirmed (transport drop, state unreadable) — re-run the step'; // destructive: never assume applied
-        else deleted++;
+        else { deleted++; if (r.verified === true) confirmed++; }
       } catch (e) {
         errors[n] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0, applied: true, details: { deleted, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0, applied: true, verified: confirmed === deleted, details: { deleted, confirmed, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -5386,8 +5466,26 @@ const nfsShareUpdateAction: ActionDescriptor<TruenasActionContext> = {
     if ('readOnly' in input) params['ro'] = inBool(input, 'readOnly') ?? false;
     try {
       // Transport-tolerant — a partial update re-sent with the same values is harmless.
-      const dr = await dispatchWrite(ctx, 'sharing.nfs.update', [found.id, params], { idempotentRetry: true });
-      return { success: true, applied: true, details: { path, ...(dr.note ? { transportNote: dr.note } : {}) } };
+      const dr = await dispatchWrite(ctx, 'sharing.nfs.update', [found.id, params], {
+        idempotentRetry: true,
+        verifyOnSuccess: true,
+        verify: async () => {
+          try {
+            const rows = await ctx.client.call<Record<string, unknown>[]>('sharing.nfs.query', [], ctx.creds);
+            const row = (rows ?? []).find((r) => pickString(r, ['path']) === path);
+            if (!row) return null; // export gone after update — can't confirm
+            if ('ro' in params) {
+              const want = params['ro'] === true;
+              const got = row['ro'];
+              if (typeof got === 'boolean' && got !== want) return false; // ro didn't take
+            }
+            return true;
+          } catch {
+            return null;
+          }
+        },
+      });
+      return { success: true, applied: true, verified: dr.verified, details: { path, ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
       return { success: false, details: { error: e instanceof Error ? e.message : String(e), path } };
     }
@@ -5409,6 +5507,7 @@ const nfsShareDeleteAction: ActionDescriptor<TruenasActionContext> = {
     const paths = strArray(input, 'paths');
     if (paths.length === 0) return { success: false, details: { error: 'No export paths provided' } };
     let deleted = 0;
+    let confirmed = 0;
     const notes: Record<string, string> = {};
     const missing: string[] = [];
     const errors: Record<string, string> = {};
@@ -5417,15 +5516,15 @@ const nfsShareDeleteAction: ActionDescriptor<TruenasActionContext> = {
       if (!found) { missing.push(p); continue; } // already gone — idempotent skip
       try {
         // Transport-tolerant — a lost response is confirmed by re-querying (the export must be GONE).
-        const r = await dispatchWrite(ctx, 'sharing.nfs.delete', [found.id], { verify: async () => { try { return findShareId(ctx, 'sharing.nfs.query', undefined, p) === null; } catch { return null; } } });
+        const r = await dispatchWrite(ctx, 'sharing.nfs.delete', [found.id], { verifyOnSuccess: true, verify: async () => { try { return (await findShareId(ctx, 'sharing.nfs.query', undefined, p)) === null; } catch { return null; } } });
         if (r.note) notes[p] = r.note;
         if (r.unconfirmed) errors[p] = 'Delete could not be confirmed (transport drop, state unreadable) — re-run the step'; // destructive: never assume applied
-        else deleted++;
+        else { deleted++; if (r.verified === true) confirmed++; }
       } catch (e) {
         errors[p] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0, applied: true, details: { deleted, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0, applied: true, verified: confirmed === deleted, details: { deleted, confirmed, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -5448,26 +5547,30 @@ const iscsiTargetCreateAction: ActionDescriptor<TruenasActionContext> = {
     if (!name) return { success: false, details: { error: '"name" is required' } };
     try {
       // Transport-tolerant — a lost response is confirmed by re-querying (the target must exist).
-      const dr = await dispatchWrite(ctx, 'iscsi.target.create', [{ name }], { verify: async () => { try { return findShareId(ctx, 'iscsi.target.query', name) !== null; } catch { return null; } } });
+      const dr = await dispatchWrite(ctx, 'iscsi.target.create', [{ name }], { verifyOnSuccess: true, verify: async () => { try { return (await findShareId(ctx, 'iscsi.target.query', name)) !== null; } catch { return null; } } });
       // Attach a LUN when a backing dataset was given. Modern TrueNAS keeps the
       // target↔extent association in its OWN table (iscsi.targetextent) — extents
       // are created standalone, then linked to the target by id.
       const path = inStr(input, 'path');
+      let structureVerified = dr.verified === true;
       if (path) {
         const target = await findShareId(ctx, 'iscsi.target.query', name);
-        if (!target) return { success: true, applied: true, details: { name, note: 'Target created but could not be re-resolved for LUN attach' } };
+        if (!target) return { success: true, applied: true, verified: false, details: { name, note: 'Target created but could not be re-resolved for LUN attach' } };
         try {
           // Reuse an existing extent on the same path (idempotent), else create one.
           let extent = await findShareId(ctx, 'iscsi.extent.query', undefined, path);
+          let extentVerified = extent !== null; // already present — counts as confirmed
           if (!extent) {
             const extentName = path.split('/').filter(Boolean).pop() || `lun-${target.id}`;
             // Transport-tolerant — a lost response is confirmed by re-querying (the extent must exist on the path).
-            await dispatchWrite(ctx, 'iscsi.extent.create', [{ name: extentName, type: 'FILE', path }], { verify: async () => { try { return findShareId(ctx, 'iscsi.extent.query', undefined, path) !== null; } catch { return null; } } });
+            const er = await dispatchWrite(ctx, 'iscsi.extent.create', [{ name: extentName, type: 'FILE', path }], { verifyOnSuccess: true, verify: async () => { try { return (await findShareId(ctx, 'iscsi.extent.query', undefined, path)) !== null; } catch { return null; } } });
+            extentVerified = er.verified === true;
             extent = await findShareId(ctx, 'iscsi.extent.query', undefined, path) ?? (await findShareId(ctx, 'iscsi.extent.query', extentName));
           }
-          if (!extent) return { success: true, applied: true, details: { name, note: `Target created but LUN could not be resolved for ${path}` } };
+          if (!extent) return { success: true, applied: true, verified: false, details: { name, note: `Target created but LUN could not be resolved for ${path}` } };
           // Transport-tolerant — a lost response is confirmed by re-querying the target↔extent link.
-          await dispatchWrite(ctx, 'iscsi.targetextent.create', [{ target: target.id, extent: extent.id }], {
+          const lr = await dispatchWrite(ctx, 'iscsi.targetextent.create', [{ target: target.id, extent: extent.id }], {
+            verifyOnSuccess: true,
             verify: async () => {
               try {
                 const rows = await ctx.client.call<Record<string, unknown>[]>('iscsi.targetextent.query', [], ctx.creds);
@@ -5477,13 +5580,14 @@ const iscsiTargetCreateAction: ActionDescriptor<TruenasActionContext> = {
               }
             },
           });
+          structureVerified = dr.verified === true && extentVerified && lr.verified === true;
         } catch (e) {
-          return { success: true, applied: true, details: { name, note: `Target created but LUN attach failed: ${e instanceof Error ? e.message : String(e)}` } };
+          return { success: true, applied: true, verified: false, details: { name, note: `Target created but LUN attach failed: ${e instanceof Error ? e.message : String(e)}` } };
         }
       }
-      return { success: true, applied: true, details: { name, ...(path ? { path } : {}), ...(dr.note ? { transportNote: dr.note } : {}) } };
+      return { success: true, applied: true, verified: structureVerified, details: { name, ...(path ? { path } : {}), ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
-      if (isAlreadyExists(e)) return { success: true, applied: false, details: { name, note: 'iSCSI target already exists' } };
+      if (isAlreadyExists(e)) return { success: true, applied: false, verified: true, details: { name, note: 'iSCSI target already exists' } };
       return { success: false, details: { error: e instanceof Error ? e.message : String(e), name } };
     }
   },
@@ -5504,6 +5608,7 @@ const iscsiTargetDeleteAction: ActionDescriptor<TruenasActionContext> = {
     const names = strArray(input, 'names');
     if (names.length === 0) return { success: false, details: { error: 'No target names provided' } };
     let deleted = 0;
+    let confirmed = 0;
     const notes: Record<string, string> = {};
     const missing: string[] = [];
     const errors: Record<string, string> = {};
@@ -5512,15 +5617,15 @@ const iscsiTargetDeleteAction: ActionDescriptor<TruenasActionContext> = {
       if (!found) { missing.push(n); continue; } // already gone — idempotent skip
       try {
         // Transport-tolerant — a lost response is confirmed by re-querying (the target must be GONE).
-        const r = await dispatchWrite(ctx, 'iscsi.target.delete', [found.id], { verify: async () => { try { return findShareId(ctx, 'iscsi.target.query', n) === null; } catch { return null; } } });
+        const r = await dispatchWrite(ctx, 'iscsi.target.delete', [found.id], { verifyOnSuccess: true, verify: async () => { try { return (await findShareId(ctx, 'iscsi.target.query', n)) === null; } catch { return null; } } });
         if (r.note) notes[n] = r.note;
         if (r.unconfirmed) errors[n] = 'Delete could not be confirmed (transport drop, state unreadable) — re-run the step'; // destructive: never assume applied
-        else deleted++;
+        else { deleted++; if (r.verified === true) confirmed++; }
       } catch (e) {
         errors[n] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0, applied: true, details: { deleted, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0, applied: true, verified: confirmed === deleted, details: { deleted, confirmed, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -5545,8 +5650,9 @@ const nvmeofSubsystemCreateAction: ActionDescriptor<TruenasActionContext> = {
       // The subsystem collection is `nvmet.subsys.*` (NOT "subsystem") — verified
       // against the live method catalog on 25.10 + 26 BETA appliances.
       // Transport-tolerant — a lost response is confirmed by re-querying (the subsystem must exist).
-      const dr = await dispatchWrite(ctx, 'nvmet.subsys.create', [{ name }], { verify: async () => { try { return findShareId(ctx, 'nvmet.subsys.query', name) !== null; } catch { return null; } } });
+      const dr = await dispatchWrite(ctx, 'nvmet.subsys.create', [{ name }], { verifyOnSuccess: true, verify: async () => { try { return (await findShareId(ctx, 'nvmet.subsys.query', name)) !== null; } catch { return null; } } });
       const path = inStr(input, 'path');
+      let structureVerified = dr.verified === true;
       if (path) {
         const found = await findShareId(ctx, 'nvmet.subsys.query', name);
         if (found) {
@@ -5554,7 +5660,8 @@ const nvmeofSubsystemCreateAction: ActionDescriptor<TruenasActionContext> = {
             // namespace.create requires subsys_id + device_type + device_path.
             // A dataset-backed namespace is a FILE-type namespace on its mountpoint.
             // Transport-tolerant — a lost response is confirmed by re-querying the namespace list.
-            await dispatchWrite(ctx, 'nvmet.namespace.create', [{ subsys_id: found.id, device_type: 'FILE', device_path: path }], {
+            const nr = await dispatchWrite(ctx, 'nvmet.namespace.create', [{ subsys_id: found.id, device_type: 'FILE', device_path: path }], {
+              verifyOnSuccess: true,
               verify: async () => {
                 try {
                   const rows = await ctx.client.call<Record<string, unknown>[]>('nvmet.namespace.query', [], ctx.creds);
@@ -5568,14 +5675,15 @@ const nvmeofSubsystemCreateAction: ActionDescriptor<TruenasActionContext> = {
                 }
               },
             });
+            structureVerified = dr.verified === true && nr.verified === true;
           } catch (e) {
-            return { success: true, applied: true, details: { name, note: `Subsystem created but namespace attach failed: ${e instanceof Error ? e.message : String(e)}` } };
+            return { success: true, applied: true, verified: false, details: { name, note: `Subsystem created but namespace attach failed: ${e instanceof Error ? e.message : String(e)}` } };
           }
         }
       }
-      return { success: true, applied: true, details: { name, ...(path ? { path } : {}), ...(dr.note ? { transportNote: dr.note } : {}) } };
+      return { success: true, applied: true, verified: structureVerified, details: { name, ...(path ? { path } : {}), ...(dr.note ? { transportNote: dr.note } : {}) } };
     } catch (e) {
-      if (isAlreadyExists(e)) return { success: true, applied: false, details: { name, note: 'NVMe-oF subsystem already exists' } };
+      if (isAlreadyExists(e)) return { success: true, applied: false, verified: true, details: { name, note: 'NVMe-oF subsystem already exists' } };
       return { success: false, details: { error: e instanceof Error ? e.message : String(e), name } };
     }
   },
@@ -5596,6 +5704,7 @@ const nvmeofSubsystemDeleteAction: ActionDescriptor<TruenasActionContext> = {
     const names = strArray(input, 'names');
     if (names.length === 0) return { success: false, details: { error: 'No subsystem NQNs provided' } };
     let deleted = 0;
+    let confirmed = 0;
     const notes: Record<string, string> = {};
     const missing: string[] = [];
     const errors: Record<string, string> = {};
@@ -5604,15 +5713,15 @@ const nvmeofSubsystemDeleteAction: ActionDescriptor<TruenasActionContext> = {
       if (!found) { missing.push(n); continue; } // already gone — idempotent skip
       try {
         // Transport-tolerant — a lost response is confirmed by re-querying (the subsystem must be GONE).
-        const r = await dispatchWrite(ctx, 'nvmet.subsys.delete', [found.id], { verify: async () => { try { return findShareId(ctx, 'nvmet.subsys.query', n) === null; } catch { return null; } } });
+        const r = await dispatchWrite(ctx, 'nvmet.subsys.delete', [found.id], { verifyOnSuccess: true, verify: async () => { try { return (await findShareId(ctx, 'nvmet.subsys.query', n)) === null; } catch { return null; } } });
         if (r.note) notes[n] = r.note;
         if (r.unconfirmed) errors[n] = 'Delete could not be confirmed (transport drop, state unreadable) — re-run the step'; // destructive: never assume applied
-        else deleted++;
+        else { deleted++; if (r.verified === true) confirmed++; }
       } catch (e) {
         errors[n] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0, applied: true, details: { deleted, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0, applied: true, verified: confirmed === deleted, details: { deleted, confirmed, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -5652,6 +5761,7 @@ const imagesDeleteAction: ActionDescriptor<TruenasActionContext> = {
     }
 
     let deleted = 0;
+    let confirmed = 0;
     const notes: Record<string, string> = {};
     const missing: string[] = [];
     const errors: Record<string, string> = {};
@@ -5667,6 +5777,7 @@ const imagesDeleteAction: ActionDescriptor<TruenasActionContext> = {
       try {
         // Transport-tolerant — a lost response is confirmed by re-querying (the image must be GONE).
         const r = await dispatchWrite(ctx, 'app.image.delete', [target, { force: false }], {
+          verifyOnSuccess: true,
           verify: async () => {
             try {
               const after = await ctx.client.call<Record<string, unknown>[]>('app.image.query', [], ctx.creds);
@@ -5678,12 +5789,12 @@ const imagesDeleteAction: ActionDescriptor<TruenasActionContext> = {
         });
         if (r.note) notes[ref] = r.note;
         if (r.unconfirmed) errors[ref] = 'Delete could not be confirmed (transport drop, state unreadable) — re-run the step'; // destructive: never assume applied
-        else deleted++;
+        else { deleted++; if (r.verified === true) confirmed++; }
       } catch (e) {
         errors[ref] = e instanceof Error ? e.message : String(e);
       }
     }
-    return { success: Object.keys(errors).length === 0, applied: true, details: { deleted, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
+    return { success: Object.keys(errors).length === 0, applied: true, verified: confirmed === deleted, details: { deleted, confirmed, missing, ...(Object.keys(notes).length ? { notes } : {}), ...(Object.keys(errors).length ? { errors } : {}) } };
   },
 };
 
@@ -6197,10 +6308,24 @@ const containersUpdateAction: ActionDescriptor<TruenasActionContext> = {
 
     try {
       const result = await ctx.client.call('app.update', [name, { custom_compose_config_string: composeString }], ctx.creds);
-      return { success: true, applied: true, details: describeAccepted(result) };
+      // The redeploy runs server-side (async). Re-read: confirm the app still exists
+      // after the update — a corrupted config would drop it from app.query. The
+      // redeploy's own completion can't be confirmed synchronously without blocking
+      // on its job, so this verifies app-survival, not the redeploy result.
+      let verified: boolean | undefined;
+      try {
+        const states = await readAppStates(ctx, [name]);
+        verified = states !== null && states[name] !== 'gone';
+      } catch { verified = undefined; }
+      return { success: true, applied: true, verified, details: describeAccepted(result) };
     } catch (e) {
       if (e instanceof TruenasRpcError && /timed out|closed|unresponsive/i.test(e.message)) {
-        return { success: true, applied: true, details: { note: 'Update accepted — connection dropped while the app redeployed.' } };
+        let verified: boolean | undefined;
+        try {
+          const states = await readAppStates(ctx, [name]);
+          verified = states !== null && states[name] !== 'gone';
+        } catch { verified = undefined; }
+        return { success: true, applied: true, verified, details: { note: 'Update accepted — connection dropped while the app redeployed.' } };
       }
       throw e;
     }
