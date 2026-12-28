@@ -5,7 +5,9 @@
  *  - BUILT-IN templates owned by the API (below) — generic update-automation
  *    recipes that work with any plugin whose device_updates rows carry an apply
  *    path (intent actions use resolveFromTrigger='update', so no per-plugin
- *    action ids are hardcoded). Plus ONE synthesized built-in: "Daily config
+ *    action ids are hardcoded), plus the daily UNM database backup recipe
+ *    (internal backup action — scheduled backups of UNM's own database).
+ *    Plus ONE synthesized built-in: "Daily config
  *    backup — all devices", assembled at list time from every registered
  *    plugin that advertises a `daily-config-backup` template, so a single rule
  *    covers the whole fleet (one intent action per backup-capable plugin, each
@@ -134,6 +136,30 @@ export const BUILTIN_TEMPLATES: AutomationTemplate[] = [
           resolveFromTrigger: 'update',
           requireNoReboot: true,
           devices: {},
+        },
+      ],
+    },
+  },
+  {
+    id: 'builtin-unm-db-backup-daily',
+    name: 'Daily backup of the UNM database',
+    description:
+      'Backs up the UNM database — identity, settings, devices and automations — daily at 02:30 to the API-local backup volume. 02:30 deliberately offsets the 03:00 device-config-backup template. Local storage only; add a file-repo destination or the secrets section in the rule builder when you need them.',
+    draft: {
+      name: 'Daily backup of the UNM database',
+      description: 'UNM database (identity, settings, devices, automations), daily at 02:30, API-local volume.',
+      enabled: true,
+      cooldownSec: 3600,
+      triggers: [
+        { id: 't-sched', type: 'schedule', schedule: { kind: 'dailyAt', time: '02:30' } },
+      ],
+      actions: [
+        {
+          id: 'a-backup',
+          type: 'internal',
+          kind: 'backup',
+          preset: 'config',
+          destination: 'local',
         },
       ],
     },

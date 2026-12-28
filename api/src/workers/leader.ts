@@ -49,7 +49,6 @@ export const LEADER_KEYS = {
   hostStateRetention: 9014,
   stackUpdates: 9015,
   replication: 9016,
-  autoBackup: 9017,
   cve: 9018,
   automationEvaluator: 9019,
   radiusMonitor: 9020,

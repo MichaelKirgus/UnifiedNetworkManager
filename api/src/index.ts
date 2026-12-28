@@ -94,7 +94,6 @@ import { startReverseDnsWorker } from './workers/reverseDns';
 import { startThreatIntelWorker } from './workers/threatIntel';
 import { startInactiveUsersWorker } from './workers/inactiveUsers';
 import { startReplicationSchedulerWorker } from './workers/replication';
-import { startAutoBackupWorker } from './workers/autoBackup';
 import { startAutomationEvaluatorWorker } from './workers/automations';
 import { startRadiusMonitorWorker } from './workers/radiusMonitor';
 import { LEADER_KEYS, runAsLeader } from './workers/leader';
@@ -509,8 +508,6 @@ async function main(): Promise<void> {
     void runAsLeader(LEADER_KEYS.stackUpdates, 'stackUpdates', () => startUpdateCheckWorker()).then((stop) => workerStops.push(stop));
     // Replication scheduler: runs due replication target syncs (leader-gated).
     void runAsLeader(LEADER_KEYS.replication, 'replication', () => startReplicationSchedulerWorker()).then((stop) => workerStops.push(stop));
-    // Auto-backup scheduler: creates scheduled backups per the autoBackup* settings.
-    void runAsLeader(LEADER_KEYS.autoBackup, 'autoBackup', () => startAutoBackupWorker()).then((stop) => workerStops.push(stop));
     // Notification maintenance: auto-resolve recovered device states + retention.
     void runAsLeader(LEADER_KEYS.notifications, 'notifications', () => startNotificationsWorker()).then((stop) => workerStops.push(stop));
     // Inactivity auto-disable (credential policy inactiveDisableAfterDays).

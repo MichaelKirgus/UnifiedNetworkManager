@@ -19,7 +19,7 @@ import type {
   ScheduleSpec,
   TriggerBlock,
 } from './types';
-import { DEVICE_STATUSES, FLOW_CLASSES, FLOW_DIRECTIONS, FLOW_SECURITY_FINDING_KINDS, LOG_LEVELS, METRIC_COMPARATORS, NOTIFICATION_SEVERITIES, BACKUP_PRESETS } from './types';
+import { DEVICE_STATUSES, FLOW_CLASSES, FLOW_DIRECTIONS, FLOW_SECURITY_FINDING_KINDS, LOG_LEVELS, METRIC_COMPARATORS, NOTIFICATION_SEVERITIES, BACKUP_PRESETS, BACKUP_SECTION_KEYS } from './types';
 
 // ── Draft validation ─────────────────────────────────────────────────────────
 
@@ -212,7 +212,16 @@ function validateAction(a: ActionBlock, where: string): string[] {
     case 'internal': {
       if (a.kind === 'backup') {
         if (a.preset !== undefined && !BACKUP_PRESETS.includes(a.preset)) e.push(`${where}: preset must be one of ${BACKUP_PRESETS.join(', ')}`);
-        if (a.sections !== undefined && (!Array.isArray(a.sections) || a.sections.length === 0)) e.push(`${where}: sections must be a non-empty array`);
+        if (a.sections !== undefined) {
+          if (!Array.isArray(a.sections) || a.sections.length === 0) e.push(`${where}: sections must be a non-empty array`);
+          else {
+            const unknown = a.sections.filter((s) => typeof s !== 'string' || !(BACKUP_SECTION_KEYS as readonly string[]).includes(s));
+            if (unknown.length > 0) e.push(`${where}: unknown backup section "${unknown[0]}"`);
+            else if (a.sections.includes('secrets') && !(typeof a.secretsPassphraseSecretId === 'string' && a.secretsPassphraseSecretId.trim())) e.push(`${where}: secrets section requires a passphrase (set one in the builder)`);
+          }
+        }
+        if (a.destination === 'repo' && !(typeof a.providerId === 'string' && a.providerId.trim())) e.push(`${where}: destination "repo" requires a providerId`);
+        if (a.nameTemplate !== undefined && (typeof a.nameTemplate !== 'string' || a.nameTemplate.length > 256)) e.push(`${where}: nameTemplate must be at most 256 characters`);
       } else if (a.kind === 'replicationSync') {
         if (!a.targetId || typeof a.targetId !== 'string') e.push(`${where}: targetId is required for replicationSync`);
       } else if (a.kind === 'retentionSweep') {

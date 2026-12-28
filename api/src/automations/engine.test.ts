@@ -172,6 +172,37 @@ describe('validateAutomationDraft', () => {
     expect(good).toEqual([]);
   });
 
+  it('enforces the full backup action contract at save time', () => {
+    const backupDraft = (over: Record<string, unknown>): AutomationDraft => ({
+      ...validDraft,
+      actions: [{ id: 'a1', type: 'internal', kind: 'backup', ...over } as never],
+    });
+
+    // Unknown section keys are rejected with the key named; known keys pass.
+    const unknownSection = validateAutomationDraft(backupDraft({ sections: ['nope'] }));
+    expect(unknownSection.some((e) => e.includes('unknown backup section "nope"'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ sections: ['identity', 'settings'] }))).toEqual([]);
+
+    // An explicit section list overrides the preset — no passphrase needed unless secrets is actually included.
+    expect(validateAutomationDraft(backupDraft({ preset: 'all', sections: ['identity'] }))).toEqual([]);
+
+    // The secrets section requires a passphrase secret.
+    const noPassphrase = validateAutomationDraft(backupDraft({ sections: ['secrets'] }));
+    expect(noPassphrase.some((e) => e.includes('secrets section requires a passphrase'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ sections: ['secrets'], secretsPassphraseSecretId: 'sec-1' }))).toEqual([]);
+
+    // A repo destination requires a providerId at save time (fire-time check stays as defense).
+    const noProvider = validateAutomationDraft(backupDraft({ destination: 'repo' }));
+    expect(noProvider.some((e) => e.includes('providerId'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ destination: 'repo', providerId: 'p-1' }))).toEqual([]);
+
+    // nameTemplate is capped at 256 chars (matches the backups.name column cap); absent/short passes.
+    const longName = validateAutomationDraft(backupDraft({ nameTemplate: 'x'.repeat(257) }));
+    expect(longName.some((e) => e.includes('nameTemplate must be at most 256 characters'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ nameTemplate: 'unm-{{firedAtIso}}' }))).toEqual([]);
+    expect(validateAutomationDraft(backupDraft({}))).toEqual([]);
+  });
+
   it('rejects duplicate trigger/action ids and bad cooldownSec', () => {
     const dup = validateAutomationDraft({
       ...validDraft,
