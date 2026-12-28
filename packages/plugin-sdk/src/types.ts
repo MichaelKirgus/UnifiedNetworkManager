@@ -425,11 +425,12 @@ export interface InputSchemaProperty {
   /** For type 'object': nested property schemas. */
   properties?: Record<string, InputSchemaProperty>;
   /**
-   * Webapp renders this property as a dynamic picker sourced from
-   * GET /files/providers; values are provider ids, '' / absent = system
-   * default. Currently only 'fileRepoProviders' is defined.
+   * Webapp renders this property as a dynamic picker sourced from a live
+   * endpoint: 'fileRepoProviders' → GET /files/providers (values are provider
+   * ids); 'retentionPolicies' → GET /files/retention-policies (values are
+   * policy ids). '' / absent = system default in both cases.
    */
-  dynamicOptions?: 'fileRepoProviders';
+  dynamicOptions?: 'fileRepoProviders' | 'retentionPolicies';
 }
 
 /** The action's input contract: a map of property name → schema. */
