@@ -28,7 +28,7 @@
  *    what OPNsense's own restore.sh does, minus the interactive prompt).
  */
 
-import { configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT } from '@unm/plugin-sdk';
+import { configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT, RETENTION_POLICY_INPUT } from '@unm/plugin-sdk';
 import type { FileRepoClient } from '@unm/plugin-sdk';
 import * as backup from '../client/backup';
 import { execViaSshSlot } from '../zfsSsh';
@@ -65,9 +65,13 @@ const configBackupDownload: ActionDescriptor = {
     // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
     // mutate/ share the reference). Absent/empty = today's default resolution.
     providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
   },
   async execute(ctx, input): Promise<ActionResult> {
     const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     let data: Buffer;
     let source: string;
 
@@ -121,15 +125,20 @@ const configBackupDownload: ActionDescriptor = {
 
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'xml' });
     try {
-      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId }, 120_000);
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (${source})` }).catch(() => undefined);
-      return { success: true, details: { sizeBytes: data.length, fileName, repoFileId: entry.id, repoProviderId: entry.providerId ?? null, source } };
+      return { success: true, details: { sizeBytes: data.length, fileName, repoFileId: entry.id, repoProviderId: entry.providerId ?? null, repoRetentionPolicyId: entry.retentionPolicyId ?? null, source } };
     } catch (e) {
       if (providerId) {
         // An EXPLICIT instance selection must never degrade to success-with-
         // warning — the user picked this provider on purpose; surface the
         // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
         return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
       }
       // No instance selected — the repo is a convenience: the failed store must
       // not fail the backup itself (today's behavior, byte-for-byte).
