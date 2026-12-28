@@ -428,11 +428,10 @@ function PlanPayloadRow({ plan, ctx }: { plan: Plan; ctx: ExpandChildContext }) 
 
   // One full-width cell spanning every column — the payload (intent inputs +
   // per-step payloads) is wide JSON that must not be squeezed into a single
-  // narrow table column. colSpan covers all visible data columns PLUS the two
-  // leading cells DataTable always renders on expandable+selectable tables:
-  // the chevron column (+1, always present here since renderChild only runs for
-  // expandable rows) and the checkbox column (only when selectable).
-  const colSpan = ctx.columns.length + (ctx.selectable ? 1 : 0) + 1;
+  // narrow table column. colSpan covers all visible data columns PLUS the
+  // checkbox column (only when selectable). The plan row's expand chevron lives
+  // in its first data cell (tree-style), not a dedicated leading column.
+  const colSpan = ctx.columns.length + (ctx.selectable ? 1 : 0);
 
   // Per-step progress — one segment per step, colored by its status. Shown at
   // the top of the expanded row so the plan's state is visible before scrolling

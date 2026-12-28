@@ -1,11 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ArrowDownToLine, ArrowUpFromLine, Camera, ChevronDown, ChevronRight, ChevronUp, Database, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, Camera, ChevronDown, ChevronUp, Database, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Layout } from '../components/Layout';
 import { DialogShell } from '../components/DialogShell';
 import { FileBrowserDialog } from '../components/FileBrowserDialog';
-import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
 import { TypeBadge } from '../components/TypeBadge';
@@ -749,17 +749,17 @@ export default function Storage() {
 
   // Cell content for one column of an expanded child row — mirrors the top-level
   // column renders so children line up with the header. The name cell shows only
-  // the BASENAME (the nesting conveys the parent chain; full path in tooltip) and
-  // indents by depth. Actions render identically to top-level rows, so nested
-  // datasets get the same per-row controls as pools.
-  function childCell(key: string, child: StorageFilesystemRow, depth: number): ReactNode {
+  // the BASENAME (the nesting conveys the parent chain; full path in tooltip);
+  // the depth indent comes from the TreeToggle leading this row's first cell.
+  // Actions render identically to top-level rows, so nested datasets get the
+  // same per-row controls as pools.
+  function childCell(key: string, child: StorageFilesystemRow): ReactNode {
     switch (key) {
       case 'name': {
         const basename = child.name.split('/').pop() ?? child.name;
         return (
           <span
             className="flex items-center gap-1"
-            style={{ paddingLeft: 18 + depth * 14 }}
             title={child.name}
           >
             <span className="truncate font-medium text-secondary">{basename}</span>
@@ -802,35 +802,36 @@ export default function Storage() {
     }
   }
 
-  /** One expanded child rendered as a FULL `<tr>` — a chevron cell plus one cell
-   * per visible column (ctx.columns), so it stays aligned with the header.
-   * Datasets are hierarchical: a child that itself has children gets its own
-   * chevron, and deeper levels indent in the name cell. */
+  /** One expanded child rendered as a FULL `<tr>` — one cell per visible column
+   * (ctx.columns), so it stays aligned with the header. Datasets are
+   * hierarchical: the tree node (chevron or spacer) leads the FIRST cell,
+   * indented one step per nesting level, so chevrons staircase beside their
+   * labels instead of sharing one column. */
   function DatasetChildRow({ child, ctx }: { child: StorageFilesystemRow; ctx: ExpandChildContext }) {
     return (
       <tr className="bg-accent-sky/40 dark:bg-muted/70">
-        <td className="px-1 py-2 align-middle">
-          {ctx.hasChildren ? (
-            <button
-              type="button"
-              onClick={ctx.onToggle}
-              aria-expanded={ctx.expanded}
-              title={ctx.expanded ? 'Collapse sub-datasets / zvols' : 'Expand sub-datasets / zvols'}
-              className="flex h-6 w-6 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
-            >
-              {ctx.expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-            </button>
-          ) : (
-            <span className="inline-block h-6 w-6" />
-          )}
-        </td>
-        {/* Empty selection cell — the table is selectable, so parent rows carry a
-         * checkbox column between chevron and data. Children are NOT selectable,
-         * but without this cell every child's content shifts one column left. */}
+        {/* Empty selection cell — the table is selectable, so parent rows carry
+         * a checkbox column before the data. Children are NOT selectable, but
+         * without this cell every child's content shifts one column left. */}
         {ctx.selectable && <td className="px-3 py-2" />}
-        {ctx.columns.map((col) => (
+        {ctx.columns.map((col, colIdx) => (
           <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-            {childCell(col.key, child, ctx.depth)}
+            {colIdx === 0 ? (
+              <span className="flex items-center gap-1.5">
+                <TreeToggle
+                  level={ctx.depth + 1}
+                  hasChildren={ctx.hasChildren}
+                  expanded={ctx.expanded}
+                  onToggle={ctx.onToggle}
+                  childCount={ctx.childCount}
+                  expandTitle="Expand sub-datasets / zvols"
+                  collapseTitle="Collapse sub-datasets / zvols"
+                />
+                <span className="min-w-0">{childCell(col.key, child)}</span>
+              </span>
+            ) : (
+              childCell(col.key, child)
+            )}
           </td>
         ))}
       </tr>

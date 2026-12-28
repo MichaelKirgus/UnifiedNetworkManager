@@ -22,12 +22,18 @@ export interface ExpandChildContext {
   expanded: boolean;
   /** Toggles the child's own expanded state — only meaningful when hasChildren. */
   onToggle?: () => void;
+  /** Number of THIS child's direct children — feeds the TreeToggle label. */
+  childCount: number;
   /** True when the table has a leading checkbox column (selectable). Child rows
-   * must render an EMPTY selection cell after their chevron to stay aligned with
-   * the header and parent rows — children themselves are not selectable. */
+   * must render a selection cell before their first data cell (empty for
+   * non-selectable children, a real checkbox where the page makes children
+   * selectable — e.g. Updates) to stay aligned with the header and parent rows. */
   selectable?: boolean;
   /** The currently visible columns (same order/widths as the header) so the
-   * page can render one aligned `<td>` per column for each child row. */
+   * page can render one aligned `<td>` per column for each child row. The FIRST
+   * cell must host the tree node — `<TreeToggle level={ctx.depth + 1} …>` beside
+   * the cell content — so chevrons staircase with depth instead of sharing one
+   * dedicated column. */
   columns: DataTableColumn<never>[];
 }
 
@@ -109,20 +115,23 @@ interface DataTableProps<T> {
    * data row (e.g. per-plugin self-metrics on the Plugins page). */
   renderRowDetail?: (row: T) => ReactNode;
   /** Optional expandable rows (e.g. ZFS datasets nested hierarchically under
-   * their pool on the Storage page). When set, a leading chevron column appears;
-   * rows whose `childrenOf` returns a non-empty array are toggleable and render
-   * each child via `renderChild`. Children can be nested recursively — a child
-   * that itself has children gets its own chevron. Expansion state is
-   * session-only (not persisted) and children are excluded from search/export
-   * like renderRowDetail. */
+   * their pool on the Storage page). Rows whose `childrenOf` returns a
+   * non-empty array are toggleable and render each child via `renderChild`.
+   * Children can be nested recursively — a child that itself has children gets
+   * its own chevron. The tree lives in the FIRST visible column: every row's
+   * first cell leads with a <TreeToggle> (chevron or spacer) indented one step
+   * per level, so chevrons staircase beside their own labels instead of sharing
+   * a dedicated leading column. Expansion state is session-only (not persisted)
+   * and children are excluded from search/export like renderRowDetail. */
   expandable?: {
     /** Child rows for one parent; empty array = not expandable. */
     childrenOf: (row: T) => T[];
-    /** Renders ONE child as a full `<tr>` under the expanded parent — a leading
-     * cell for its own chevron plus one cell per visible column (see
-     * `ctx.columns`) so it stays aligned with the header. The `ctx` carries
-     * nesting depth and, when the child itself has children, an `onToggle`
-     * so the page can draw a working chevron for recursive expansion. */
+    /** Renders ONE child as a full `<tr>` under the expanded parent — one cell
+     * per visible column (see `ctx.columns`) so it stays aligned with the
+     * header. The FIRST cell must host the tree node: `<TreeToggle
+     * level={ctx.depth + 1} …>` beside the cell content, so the chevron
+     * staircases with depth (see the fixture in
+     * datatable-expand-tree.component.test.tsx). */
     renderChild: (child: T, parent: T, ctx: ExpandChildContext) => ReactNode;
   };  /** Fill the parent's height (parent must have a definite height, e.g. the
    * WiFi table pane behind the splitter). Without it the card grows with its
@@ -191,10 +200,54 @@ const MIN_COL_WIDTH = 80;
 const MAX_COL_WIDTH = 640;
 const DEFAULT_COL_WIDTH = 160;
 const SELECT_COL_WIDTH = 40;
-const EXPAND_COL_WIDTH = 36;
+/** One indent step of the expandable tree, in px — applied per nesting level to
+ * the tree node inside the first visible column's cell. */
+const TREE_INDENT_PX = 16;
 
 function clampWidth(w: number): number {
   return Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, w));
+}
+
+/** The tree node of one row: a chevron button (when the row has children) or a
+ * same-width spacer (leaf rows keep sibling labels aligned), indented `level`
+ * steps from the cell's left edge.
+ *
+ * There is NO dedicated chevron column: DataTable renders this inside the FIRST
+ * visible column's cell for parent rows (level 0), and pages render it the same
+ * way in the first cell of their `renderChild` row (level `ctx.depth + 1`).
+ * Every chevron therefore sits directly beside its own label and the levels
+ * staircase like a file tree, instead of all chevrons sharing one column while
+ * the text drifts right. */
+export function TreeToggle({ level, hasChildren, expanded, onToggle, childCount, expandTitle, collapseTitle }: {
+  /** 0 = top-level row, 1 = direct child, 2 = grandchild, … */
+  level: number;
+  hasChildren: boolean;
+  expanded: boolean;
+  onToggle?: () => void;
+  /** Child count for the default aria-label/title. */
+  childCount?: number;
+  /** Page-specific tooltip wording (defaults: "Show N items" / "Collapse"). */
+  expandTitle?: string;
+  collapseTitle?: string;
+}) {
+  const n = childCount ?? 0;
+  const indent = { marginLeft: level * TREE_INDENT_PX };
+  if (!hasChildren) {
+    return <span aria-hidden="true" className="inline-block h-6 w-6 shrink-0 align-middle" style={indent} />;
+  }
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={expanded}
+      aria-label={expanded ? 'Collapse row' : `Expand row — ${n} item${n === 1 ? '' : 's'}`}
+      title={expanded ? (collapseTitle ?? 'Collapse') : (expandTitle ?? `Show ${n} item${n === 1 ? '' : 's'}`)}
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
+      style={indent}
+    >
+      {expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+    </button>
+  );
 }
 
 function isEmptyValue(v: unknown): boolean {
@@ -810,6 +863,7 @@ export function DataTable<T>({
         depth,
         hasChildren,
         expanded: childExpanded,
+        childCount: childKids.length,
         onToggle: hasChildren ? () => setExpandedKeys((prev) => {
           const next = new Set(prev);
           if (next.has(ckey)) next.delete(ckey); else next.add(ckey);
@@ -1112,8 +1166,8 @@ export function DataTable<T>({
         // inside it, so they stay visible while the body scrolls. Dimmed (not
         // hidden) while a server refetch is in flight.
         <div className={clsx('min-h-0 flex-1 overflow-auto transition-opacity duration-150', isFetching && 'opacity-60')}>
-        {/* Column drag & drop: sortable data-column headers; the expand/select
-            columns stay fixed. DndContext/SortableContext render no DOM nodes,
+        {/* Column drag & drop: sortable data-column headers; the select
+            column stays fixed. DndContext/SortableContext render no DOM nodes,
             so the table structure is unchanged. */}
         <DndContext sensors={columnSensors} collisionDetection={closestCenter} onDragEnd={handleColumnDragEnd}>
         <SortableContext items={visibleColumns.map((c) => c.key)} strategy={horizontalListSortingStrategy}>
@@ -1122,7 +1176,6 @@ export function DataTable<T>({
               the rest share the remaining space, so the table fits its container
               and no horizontal scrollbar appears unless the user resizes wider. */}
           <colgroup>
-            {expandable && <col key="__expand" style={{ width: EXPAND_COL_WIDTH }} />}
             {selectable && <col key="__select" style={{ width: SELECT_COL_WIDTH }} />}
             {visibleColumns.map((col) => {
               const w = explicitWidth(col.key);
@@ -1131,11 +1184,6 @@ export function DataTable<T>({
           </colgroup>
           <thead className="bg-background">
             <tr>
-                {expandable && (
-                  // sticky like the data-column headers — without it these two
-                  // cells scroll away vertically while the rest of the header row stays pinned.
-                  <th scope="col" aria-label="Expand" className="sticky top-0 z-10 border-b border-r border-border bg-background px-1 py-2" />
-                )}
                 {selectable && (
                   <th scope="col" className="sticky top-0 z-10 border-b border-r border-border bg-background px-3 py-2">
                     <input
@@ -1189,7 +1237,6 @@ export function DataTable<T>({
                   {/* top-[37px] = header row height (py-2 + 20px line-height +
                       1px border) — keeps the filter inputs pinned directly
                       under the header with no gap or overlap. */}
-                  {expandable && <td className="sticky top-[37px] z-10 border-b border-r border-border bg-card" />}
                   {selectable && <td className="sticky top-[37px] z-10 border-b border-r border-border bg-card" />}
                   {visibleColumns.map((col) => (
                     <td key={col.key} className="sticky top-[37px] z-10 border-b border-r border-border bg-card px-2 py-1 last:border-r-0">
@@ -1254,28 +1301,6 @@ export function DataTable<T>({
                     onClick={onRowClick ? () => onRowClick(row) : undefined}
                     onMouseEnter={() => onRowHover?.(row)}
                   >
-                    {expandable && (
-                      <td className="px-1 py-2">
-                        {children.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => setExpandedKeys((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(key)) next.delete(key); else next.add(key);
-                              return next;
-                            })}
-                            aria-expanded={expanded}
-                            aria-label={expanded ? 'Collapse row' : `Expand row — ${children.length} item${children.length === 1 ? '' : 's'}`}
-                            title={expanded ? 'Collapse' : `Show ${children.length} item${children.length === 1 ? '' : 's'}`}
-                            className="flex h-6 w-6 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
-                          >
-                            {expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                          </button>
-                        ) : (
-                          <span className="inline-block h-6 w-6" />
-                        )}
-                      </td>
-                    )}
                     {selectable && (
                       <td className="px-3 py-2">
                         <input
@@ -1287,11 +1312,37 @@ export function DataTable<T>({
                         />
                       </td>
                     )}
-                    {visibleColumns.map((col) => (
-                      <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-                        {col.render ? col.render(row) : String((row as Record<string, unknown>)[col.key] ?? '')}
-                      </td>
-                    ))}
+                    {visibleColumns.map((col, colIdx) => {
+                      const content = col.render ? col.render(row) : String((row as Record<string, unknown>)[col.key] ?? '');
+                      // Tree-style expansion: the FIRST visible column's cell
+                      // leads with the row's tree node (chevron or spacer), so
+                      // it staircases with depth — no dedicated chevron column.
+                      if (expandable && colIdx === 0) {
+                        return (
+                          <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
+                            <span className="flex items-center gap-1.5">
+                              <TreeToggle
+                                level={0}
+                                hasChildren={children.length > 0}
+                                expanded={expanded}
+                                onToggle={() => setExpandedKeys((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(key)) next.delete(key); else next.add(key);
+                                  return next;
+                                })}
+                                childCount={children.length}
+                              />
+                              <span className="min-w-0">{content}</span>
+                            </span>
+                          </td>
+                        );
+                      }
+                      return (
+                        <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
+                          {content}
+                        </td>
+                      );
+                    })}
                   </tr>
                   {/* Expanded children — each is a full <tr> built from the same
                       visible columns (see renderChildRows), so it stays aligned
@@ -1301,7 +1352,7 @@ export function DataTable<T>({
                   {/* Full-width detail row directly under the data row. */}
                   {detail !== null && detail !== undefined && (
                     <tr className="bg-background/70">
-                      <td colSpan={visibleColumns.length + (selectable ? 1 : 0) + (expandable ? 1 : 0)} className="px-4 py-2 text-xs text-secondary">
+                      <td colSpan={visibleColumns.length + (selectable ? 1 : 0)} className="px-4 py-2 text-xs text-secondary">
                         {detail}
                       </td>
                     </tr>
