@@ -151,7 +151,15 @@ export const systemActions: ActionDescriptor[] = [
       const res = await backup.addSnapshot(ctx.client);
       const d = dataOf(res);
       const uuid = typeof d?.['uuid'] === 'string' ? (d['uuid'] as string) : undefined;
-      return { success: res.ok, applied: res.ok, details: { snapshotUuid: uuid ?? null } };
+      // Confirmation re-read: a created snapshot must be retrievable by uuid.
+      // SOFT — the create already returned the uuid synchronously; a transient
+      // read miss reports verified:false without failing the (successful) create.
+      let verified = false;
+      if (res.ok && uuid) {
+        const check = await backup.getSnapshot(ctx.client, uuid);
+        verified = check.ok;
+      }
+      return { success: res.ok, applied: res.ok, details: { snapshotUuid: uuid ?? null }, verified };
     },
   },
   {
