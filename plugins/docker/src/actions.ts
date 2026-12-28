@@ -535,7 +535,8 @@ const containersDeployComposeAction: ActionDescriptor<DockerActionContext> = {
       if (r.code !== 0) {
         return { success: false, details: { error: `docker compose up failed (exit ${r.code}): ${(r.stderr || r.stdout).slice(-800)}` } };
       }
-      return { success: true, applied: true, details: { name, note: 'Compose stack deployed — containers appear in the next inventory poll.' } };
+      const verified = await verifyComposeDeployed(ctx.opts, name);
+      return { success: true, applied: true, verified, details: { name, note: 'Compose stack deployed — containers appear in the next inventory poll.' } };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (/timed out/i.test(msg)) {
@@ -685,9 +686,14 @@ const containersRunImageAction: ActionDescriptor<DockerActionContext> = {
       return { success: false, details: { error: `Container start failed (${name}): ${started.error || `HTTP ${started.status}`}`, containerId: created.data.Id } };
     }
 
+    // Read-back: confirm the container is actually running on the image we
+    // asked for. Soft — a timeout reports "unverified" rather than failing the
+    // step (create+start already succeeded; see retryOnDispatchFailure above).
+    const verified = await verifyImage(ctx.opts, name, image, true);
     return {
       success: true,
       applied: true,
+      verified,
       details: { name, image, containerId: created.data.Id, note: 'Container running — it appears in the next inventory poll.' },
     };
   },
@@ -1125,6 +1131,26 @@ async function verifyImage(opts: DockerClientOptions, name: string, ref: string,
     },
     (ok) => ok === true,
     { timeoutMs: 60_000, intervalMs: 2_000 },
+  );
+  return wait.ok;
+}
+
+/** After `docker compose up -d` returns, waits until at least one container
+ *  carries this project's compose-project label — confirms the deploy actually
+ *  produced the stack. The Engine API is independent of the (now-closed) SSH
+ *  session, so this is a genuine device re-read. A transient list failure keeps
+ *  polling (never read as "absent"); a timeout returns false and the caller
+ *  reports "unverified" (soft, matching docker's other actions). Exported for
+ *  the unit tests. */
+export async function verifyComposeDeployed(opts: DockerClientOptions, projectName: string): Promise<boolean> {
+  const wait = await pollUntil(
+    async () => {
+      const all = await listContainers(opts);
+      if (!all.ok || !Array.isArray(all.data)) return null; // transient — keep polling
+      return (all.data as RawContainer[]).some((c) => c.Labels?.[COMPOSE_PROJECT_LABEL] === projectName);
+    },
+    (ok) => ok === true,
+    { timeoutMs: 15_000, intervalMs: 1_500 },
   );
   return wait.ok;
 }
