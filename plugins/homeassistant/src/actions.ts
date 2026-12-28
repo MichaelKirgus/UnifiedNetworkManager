@@ -407,12 +407,30 @@ const serviceDescriptor: ActionDescriptor<HaActionContext> = {
     const entityId = typeof input.entityId === 'string' ? input.entityId.trim() : '';
     if (entityId) data.entity_id = entityId;
     try {
-      await ctx.client.callService(domain, service, data);
-      return {
-        success: true,
-        applied: true,
-        details: { service: raw, domain, entityId: entityId || null },
+      const changed = await ctx.client.callService(domain, service, data);
+      // HA answers the service call with the states it changed — those ARE the
+      // post-call state, so verify from them rather than a fresh GET (which
+      // would race the snapshot TTL cache, as in the turn/install actions). With
+      // an explicit entityId target, confirm that entity is among the changed
+      // states; without one, any non-empty change set is the observable effect.
+      // An empty change set (a service with no state effect, or one applied
+      // asynchronously) leaves verified false — an unverified success with a
+      // note, never a fabricated confirmation.
+      const verified = entityId
+        ? changed.some((s) => s.entity_id === entityId)
+        : changed.length > 0;
+      const details: Record<string, unknown> = {
+        service: raw,
+        domain,
+        entityId: entityId || null,
+        changedStates: changed.length,
       };
+      if (!verified) {
+        details.note = entityId
+          ? 'ha.entity.service: dispatched, but the target entity is not among the states the call changed — it may apply asynchronously.'
+          : 'ha.entity.service: dispatched; the call returned no changed states, so the effect is unconfirmed.';
+      }
+      return { success: true, applied: true, verified, details };
     } catch (err) {
       return { success: false, details: { error: errMessage(err) } };
     }
