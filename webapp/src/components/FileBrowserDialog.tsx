@@ -19,7 +19,13 @@ import { DialogShell } from './DialogShell';
 import { formatBytes } from './formatMetric';
 import { ResizableDialog } from './ResizableDialog';
 import { useTimeFormat } from '../utils/time';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { withRetry } from '../utils/retry';
 import { btnIconCls, btnPrimaryCls, btnSecondaryCls } from './styles';
+
+/** Client-side upload ceiling (raw bytes). The broker JSON body cap is 12 MB and
+ *  base64 adds ~33%, so 8 MB raw keeps an encoded upload comfortably under it. */
+export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 /**
  * A generic, root-scoped file manager dialog driven by the API's filesystem broker
@@ -97,6 +103,7 @@ interface FileCredentialPrompt {
 
 export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBrowserProps) {
   const { formatDateTime } = useTimeFormat();
+  const online = useOnlineStatus();
   const [dir, setDir] = useState<string>(initialPath ?? '');
   const [entries, setEntries] = useState<FilesystemEntry[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -121,7 +128,9 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
   const runOp = useCallback(
     async (op: Parameters<typeof api.filesystem>[1], params: Record<string, unknown> = {}) => {
       try {
-        return await api.filesystem(deviceId, op, { ...params, context, ...(pluginId ? { pluginId } : {}), ...(secretId ? { secretId } : {}) });
+        // One transient retry (network blip / 5xx); 4xx and the 409 credential
+        // flow rethrow immediately and are handled by the catch below.
+        return await withRetry(() => api.filesystem(deviceId, op, { ...params, context, ...(pluginId ? { pluginId } : {}), ...(secretId ? { secretId } : {}) }));
       } catch (err) {
         if (err instanceof ApiError && err.code === 'credential_selection_required') {
           setCredPrompt({ candidates: err.candidates ?? [] });
@@ -151,6 +160,24 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // Re-list when the tab/window regains focus — throttled to one attempt per
+  // 5 s so a burst of focus/visibilitychange events costs a single broker call.
+  const lastFocusRefresh = useRef(0);
+  useEffect(() => {
+    const handler = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastFocusRefresh.current < 5000) return;
+      lastFocusRefresh.current = Date.now();
+      void refresh();
+    };
+    document.addEventListener('visibilitychange', handler);
+    window.addEventListener('focus', handler);
+    return () => {
+      document.removeEventListener('visibilitychange', handler);
+      window.removeEventListener('focus', handler);
+    };
   }, [refresh]);
 
   /** Navigates into a subdirectory (or back up one level). */
@@ -205,6 +232,11 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
     const file = e.target.files?.[0];
     e.target.value = ''; // allow re-selecting the same file later
     if (!file) return;
+    // Fail early on oversized uploads instead of hanging on a doomed encode.
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setError(`File is too large — ${formatBytes(file.size)} exceeds the ${formatBytes(MAX_UPLOAD_BYTES)} upload limit.`);
+      return;
+    }
     setError(null);
     setBusy(true);
     try {
@@ -255,7 +287,7 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
           <button
             type="button"
             onClick={() => navigate(parentOf(dir))}
-            disabled={!canGoUp || busy}
+            disabled={!canGoUp || busy || !online}
             title={canGoUp ? 'Go up one level' : 'Already at the root'}
             className={btnSecondaryCls}
           >
@@ -265,17 +297,24 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
             {dir ? `/${dir}` : '/ (root)'}
           </span>
           <div className="flex items-center gap-1">
-            <button type="button" onClick={() => void refresh()} disabled={loading} title="Refresh listing" className={btnIconCls}>
+            <button type="button" onClick={() => void refresh()} disabled={loading || !online} title="Refresh listing" className={btnIconCls}>
               {loading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
             </button>
-            <button type="button" onClick={() => void createFolder()} disabled={busy} title="Create a new folder here" className={btnSecondaryCls}>
+            <button type="button" onClick={() => void createFolder()} disabled={busy || !online} title="Create a new folder here" className={btnSecondaryCls}>
               <FolderPlus size={13} /> New folder
             </button>
-            <button type="button" onClick={() => void uploadFile()} disabled={busy} title="Upload a file here" className={btnSecondaryCls}>
+            <button type="button" onClick={() => void uploadFile()} disabled={busy || !online} title="Upload a file here" className={btnSecondaryCls}>
               {busy ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} Upload
             </button>
           </div>
         </div>
+
+        {/* Offline banner — mutations are disabled until the connection is back. */}
+        {!online && (
+          <div className="mx-4 mt-3 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-white">
+            Offline — showing last known state. Changes are disabled until the connection is back.
+          </div>
+        )}
 
         {/* Hidden upload input */}
         <input ref={uploadRef} type="file" className="hidden" onChange={(e) => void onUploadChange(e)} />
@@ -311,8 +350,9 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
                         type="button"
                         onClick={() => (entry.isDirectory ? navigate(joinPath(dir, entry.name)) : void openFile(entry))}
                         onDoubleClick={() => entry.isDirectory && navigate(joinPath(dir, entry.name))}
+                        disabled={!online}
                         title={entry.isDirectory ? `Open ${entry.name}` : `View / edit ${entry.name}`}
-                        className="flex items-center gap-2 text-left font-medium text-foreground hover:underline"
+                        className="flex items-center gap-2 text-left font-medium text-foreground hover:underline disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         {entry.isDirectory ? <Folder size={15} className="shrink-0 text-accent-sky-fg" /> : <FileText size={15} className="shrink-0 text-muted-foreground" />}
                         <span className="truncate">{entry.name}</span>
@@ -325,14 +365,14 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
                     <td className="px-3 py-2">
                       <div className="flex items-center justify-end gap-0.5">
                         {!entry.isDirectory && (
-                          <button type="button" onClick={() => void openFile(entry)} title={`View / edit ${entry.name}`} className={btnIconCls}>
+                          <button type="button" onClick={() => void openFile(entry)} disabled={!online} title={`View / edit ${entry.name}`} className={btnIconCls}>
                             <Eye size={14} />
                           </button>
                         )}
-                        <button type="button" onClick={() => void renameEntry(entry)} title={`Rename ${entry.name}`} className={btnIconCls}>
+                        <button type="button" onClick={() => void renameEntry(entry)} disabled={!online} title={`Rename ${entry.name}`} className={btnIconCls}>
                           <Pencil size={13} />
                         </button>
-                        <button type="button" onClick={() => void deleteEntry(entry)} title={`Delete ${entry.name}`} className="rounded-md p-1.5 text-danger-fg hover:bg-muted">
+                        <button type="button" onClick={() => void deleteEntry(entry)} disabled={!online} title={`Delete ${entry.name}`} className="rounded-md p-1.5 text-danger-fg hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40">
                           <Trash2 size={13} />
                         </button>
                       </div>

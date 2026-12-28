@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Terminal as TerminalIcon, X } from 'lucide-react';
-import { ConsoleStatusPill, useConsoleSession, type CredentialPrompt } from '../components/ConsoleDialog';
+import { ConsoleStatusPill, ConsoleReconnectBanner, useConsoleSession, type CredentialPrompt } from '../components/ConsoleDialog';
 import { CredentialPicker } from '../components/CredentialPicker';
 import { btnIconCls } from '../components/styles';
 
@@ -31,7 +31,7 @@ export default function ConsolePage() {
   const [chosenSecretId, setChosenSecretId] = useState<string | undefined>(params.get('secret') ?? undefined);
   const [credentialPrompt, setCredentialPrompt] = useState<CredentialPrompt | null>(null);
 
-  const { hostRef, status, error, exitCode } = useConsoleSession(deviceId ?? '', pluginId, contextKey, chosenSecretId, (prompt) =>
+  const { hostRef, status, error, exitCode, reconnectNow } = useConsoleSession(deviceId ?? '', pluginId, contextKey, chosenSecretId, (prompt) =>
     setCredentialPrompt(prompt)
   );
 
@@ -60,6 +60,9 @@ export default function ConsolePage() {
           </button>
         </div>
       </header>
+
+      {/* Reconnecting strip — the session auto-retries; this nudges it. */}
+      {status === 'reconnecting' && <ConsoleReconnectBanner onReconnect={reconnectNow} />}
 
       {/* Error banner */}
       {error && (
