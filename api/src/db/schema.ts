@@ -2613,7 +2613,9 @@ export const containers = pgTable(
     // apps observed already-running (true uptime unknown — UI shows "≥ X").
     startedAt: text('startedAt'),
     // Plugin-specific details (JSON object): networks[] {name, driver?, subnets?},
-    // ips[], ports[], containerCount, containers[] per-service detail, volumeMounts[].
+    // ips[], ports[] (published host ports), exposedPorts[] (container-side
+    // image-EXPOSE ports — health/metrics `{port}` fallback when ports[] is
+    // empty), containerCount, containers[] per-service detail, volumeMounts[].
     extra: text('extra').notNull().default('{}'),
     collectedAt: text('collectedAt').notNull(),
   },

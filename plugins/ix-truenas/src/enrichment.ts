@@ -53,6 +53,51 @@ export interface ServiceNetDetail {
   networks: string[];
   /** Volume mounts declared for this service (compose `volumes`), host→container. */
   volumes: ContainerVolume[];
+  /** Container-side listen ports declared in compose (`ports`/`expose`,
+   *  container-side segment; short + long syntax). [] when undeclared. */
+  exposedPorts: number[];
+}
+
+/** Container-side listen ports declared for ONE compose service: the
+ *  container-side segment of `ports` entries ("8080:80" → 80; short-syntax
+ *  strings/numbers, long-syntax objects via `target`) plus `expose` entries.
+ *  Ranges and junk are skipped, never guessed. Sorted, deduped. */
+export function exposedPortsFromComposeService(svc: Record<string, unknown>): number[] {
+  const out = new Set<number>();
+  const addEntry = (v: unknown): void => {
+    if (v && typeof v === 'object') {
+      addEntry((v as Record<string, unknown>)['target']); // long syntax
+      return;
+    }
+    if (typeof v === 'number') {
+      if (Number.isInteger(v) && v > 0 && v <= 65535) out.add(v);
+      return;
+    }
+    if (typeof v !== 'string') return;
+    const last = v.split(':').pop() ?? '';
+    const port = last.split('/')[0];
+    if (!port || port.includes('-')) return;
+    const n = Number(port);
+    if (Number.isInteger(n) && n > 0 && n <= 65535) out.add(n);
+  };
+  const ports = svc['ports'];
+  if (Array.isArray(ports)) for (const p of ports) addEntry(p);
+  const expose = svc['expose'];
+  if (Array.isArray(expose)) for (const e of expose) addEntry(e);
+  return [...out].sort((a, b) => a - b);
+}
+
+/** Union of per-source exposed-port lists (SSH inspect, compose declaration,
+ *  used_ports container sides): validity-checked, deduped, sorted. */
+export function unionExposedPorts(lists: (number[] | undefined)[]): number[] {
+  const out = new Set<number>();
+  for (const l of lists) {
+    if (!Array.isArray(l)) continue;
+    for (const n of l) {
+      if (Number.isInteger(n) && n > 0 && n <= 65535) out.add(n);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
 }
 
 /**
@@ -108,7 +153,7 @@ export function serviceNetDetails(cfg: Record<string, unknown> | undefined): Ser
         volumes.push({ source, ...(target ? { target } : {}), ...(mode ? { mode } : {}) });
       }
     }
-    out.push({ hostname, ips: Array.from(ips).sort(), networks: networks.sort(), volumes });
+    out.push({ hostname, ips: Array.from(ips).sort(), networks: networks.sort(), volumes, exposedPorts: exposedPortsFromComposeService(s) });
   }
   return out;
 }
@@ -136,6 +181,9 @@ export interface DockerContainerInfo {
   startedAt?: string;
   /** One entry per attached network with a real MAC. */
   nets: DockerContainerNet[];
+  /** Container-side listen ports from the image EXPOSE (`docker inspect`
+   *  Config.ExposedPorts), sorted + deduped; [] when the image declares none. */
+  exposedPorts: number[];
 }
 
 /** Caps the container list (defensive — a runaway box must not bloat the command). */
@@ -147,13 +195,15 @@ const MAX_CONTAINERS = 400;
  * parseDockerStats):
  *   <64-hex-id>|<name>|<state>|<startedAt>     one line per container
  *   NET|<network>|<mac>|<ip>                   one line per attached network
+ *   EXPOSE|<port>/<proto>                      one line per image-EXPOSE port
  *   STAT|<name>|<cpu%>|<memUsed/memLimit>|<netRx/netTx>|<blkRead/blkWrite>
  *                                              one line per container (docker stats)
  */
 function buildDockerInspectCommand(ids: string[]): string {
   const fmt =
     "{{.Id}}|{{.Name}}|{{.State.Status}}|{{.State.StartedAt}}" +
-    '{{range $n, $v := .NetworkSettings.Networks}}\nNET|{{$n}}|{{$v.MacAddress}}|{{$v.IPAddress}}{{end}}';
+    '{{range $n, $v := .NetworkSettings.Networks}}\nNET|{{$n}}|{{$v.MacAddress}}|{{$v.IPAddress}}{{end}}' +
+    '{{range $p, $c := .Config.ExposedPorts}}\nEXPOSE|{{$p}}{{end}}';
   // Known ids from app.query (exact set UNM tracks); fall back to `docker ps`
   // when the API gave none (e.g. custom apps without container_details).
   const list =
@@ -187,6 +237,14 @@ export function parseDockerInspect(stdout: string): DockerContainerInfo[] {
       if (net && MAC_RE.test(mac)) cur.nets.push({ network: net, mac, ip });
       continue;
     }
+    if (line.startsWith('EXPOSE|')) {
+      if (!cur) continue; // EXPOSE line before any container header — skip
+      const port = line.slice('EXPOSE|'.length).split('/')[0];
+      if (!port || port.includes('-')) continue; // ranges/junk skipped, never guessed
+      const n = Number(port);
+      if (Number.isInteger(n) && n > 0 && n <= 65535) cur.exposedPorts.push(n);
+      continue;
+    }
     const parts = line.split('|');
     // Container header: 64-hex id first. Anything else is noise — ignore.
     if (parts.length >= 3 && /^[0-9a-f]{64}$/.test(parts[0] ?? '')) {
@@ -196,11 +254,16 @@ export function parseDockerInspect(stdout: string): DockerContainerInfo[] {
         state: (parts[2] ?? '').toLowerCase(),
         startedAt: parts[3] && parts[3].trim() !== '' ? parts[3].trim() : undefined,
         nets: [],
+        exposedPorts: [],
       };
       out.push(cur);
     } else {
       cur = null; // malformed line — detach any dangling NET lines
     }
+  }
+  // Sort + dedupe each container's EXPOSE list (contract: sorted, deduped).
+  for (const info of out) {
+    info.exposedPorts = [...new Set(info.exposedPorts)].sort((a, b) => a - b);
   }
   return out;
 }

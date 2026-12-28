@@ -246,6 +246,7 @@ describe('serviceDetail', () => {
       mac: '02:42:ac:11:00:02',
       startedAt: null,
       volumes: [{ source: '/opt/compose/web/nginx.conf', target: '/etc/nginx/nginx.conf', mode: 'ro' }],
+      exposedPorts: [], // Engine API list shape carries no Config
     });
   });
   it('nulls out <none> images and lowercases the inspect State', () => {
@@ -373,5 +374,34 @@ describe('summarizeComposeProjects', () => {
   it('returns an empty summary for empty/junk input', () => {
     expect(summarizeComposeProjects([])).toEqual({ total: 0, running: 0, entries: [] });
     expect(summarizeComposeProjects([null as unknown as DockerContainerRaw])).toEqual({ total: 0, running: 0, entries: [] });
+  });
+});
+
+// --- exposedPorts (image EXPOSE) ---------------------------------------------------
+
+describe('exposedPorts extraction', () => {
+  const inspectRaw = (exposed: Record<string, unknown>) => ({
+    Names: ['/web'],
+    State: 'running',
+    Config: { ExposedPorts: exposed },
+  });
+
+  it('extracts container ports from Config.ExposedPorts keys', () => {
+    const rows = buildContainerRows([inspectRaw({ '80/tcp': {}, '443/tcp': {}, '53/udp': {} })]);
+    expect(rows[0].extra).toMatchObject({ exposedPorts: [53, 80, 443] });
+  });
+
+  it('serviceDetail carries per-container exposedPorts', () => {
+    expect(serviceDetail(inspectRaw({ '8080/tcp': {} })).exposedPorts).toEqual([8080]);
+  });
+
+  it('list data without Config yields empty exposedPorts', () => {
+    const rows = buildContainerRows([{ Names: ['/x'], State: 'running' }]);
+    expect(rows[0].extra).toMatchObject({ exposedPorts: [] });
+  });
+
+  it('skips range and malformed keys', () => {
+    const rows = buildContainerRows([inspectRaw({ '8000-8010/tcp': {}, 'abc': {}, '80/tcp': {} })]);
+    expect(rows[0].extra).toMatchObject({ exposedPorts: [80] });
   });
 });

@@ -6,6 +6,7 @@ import { serializeApplication, type ApplicationRow } from '../applications/rows'
 import { BUILTIN_PROFILES } from '../applications/presets';
 import type { AppProfile } from '../applications/catalog';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { parseContainerExtraRaw } from '../workers/appObservability';
 import {
   ApplicationBindingError,
   addBinding,
@@ -23,25 +24,60 @@ import { AssignmentError } from '../utils/credentialBinding';
 // full devices table for names is a deliberate v1 simplicity trade — a targeted
 // lookup can replace it once the inventory grows large.
 
-/** id→name maps for the devices and profiles referenced by applications. */
+/** Live-inventory target for one application (containers row join). */
+interface ContainerTarget {
+  ips: string[];
+  ports: string[];
+  exposedPorts: string[];
+  containerState: string | null;
+}
+
+/** id→name maps for the devices and profiles referenced by applications, plus
+ *  the live-inventory target lookup — containers rows keyed
+ *  `deviceId\u0000pluginId\u0000name` (same convention as the health/metrics
+ *  workers). Values come through parseContainerExtraRaw so malformed `extra`
+ *  degrades to empty lists instead of throwing. */
 async function nameMaps(): Promise<{
   deviceNames: Map<string, string>;
   profileNames: Map<string, string>;
+  containerTargets: Map<string, ContainerTarget>;
 }> {
-  const [deviceRows, profileRows] = await Promise.all([
+  const [deviceRows, profileRows, containerRows] = await Promise.all([
     db.query.devices.findMany(),
     db.query.appProfiles.findMany(),
+    db.query.containers.findMany(),
   ]);
+  const containerTargets = new Map<string, ContainerTarget>();
+  for (const c of containerRows) {
+    const raw = parseContainerExtraRaw(c.extra);
+    containerTargets.set(`${c.deviceId}\u0000${c.pluginId}\u0000${c.name}`, {
+      ips: raw.ips,
+      ports: raw.ports,
+      exposedPorts: raw.exposedPorts,
+      containerState: c.state ?? null,
+    });
+  }
   return {
     deviceNames: new Map(deviceRows.map((d) => [d.id, d.name] as const)),
     profileNames: new Map(profileRows.map((p) => [p.id, p.name] as const)),
+    containerTargets,
   };
 }
 
-function serializeWith(row: ApplicationRow, names: { deviceNames: Map<string, string>; profileNames: Map<string, string> }) {
+function serializeWith(row: ApplicationRow, names: Awaited<ReturnType<typeof nameMaps>>) {
+  const target =
+    row.sourceDeviceId && row.sourcePluginId && row.sourceLocator
+      ? names.containerTargets.get(
+          `${row.sourceDeviceId}\u0000${row.sourcePluginId}\u0000${row.sourceLocator}`,
+        )
+      : undefined;
   return serializeApplication(row, {
     deviceName: row.sourceDeviceId ? names.deviceNames.get(row.sourceDeviceId) ?? null : null,
     profileName: row.profileId ? names.profileNames.get(row.profileId) ?? null : null,
+    ips: target?.ips,
+    ports: target?.ports,
+    exposedPorts: target?.exposedPorts,
+    containerState: target?.containerState ?? null,
   });
 }
 

@@ -47,8 +47,8 @@ Branch: `feat/app-health-usability` (worktree `/opt/data/UnifiedNetworkManager-w
 - Add: `docs/superpowers/specs/2026-12-27-app-health-usability-design.md`
 - Add: `docs/superpowers/plans/2026-12-27-app-health-usability.md`
 
-- [ ] **Step 1:** Review both docs against the spec's Flagged decisions; adjust defaults if the user rules differently.
-- [ ] **Step 2 (on approval):** `git add docs/superpowers/specs/2026-12-27-app-health-usability-design.md docs/superpowers/plans/2026-12-27-app-health-usability.md && git commit -m "docs(apps): health-usability design spec + implementation plan"`
+- [x] **Step 1:** Review both docs against the spec's Flagged decisions; adjust defaults if the user rules differently.
+- [x] **Step 2 (on approval):** `git add docs/superpowers/specs/2026-12-27-app-health-usability-design.md docs/superpowers/plans/2026-12-27-app-health-usability.md && git commit -m "docs(apps): health-usability design spec + implementation plan"`
 
 ---
 
@@ -62,7 +62,7 @@ Branch: `feat/app-health-usability` (worktree `/opt/data/UnifiedNetworkManager-w
 - Consumes: nothing (first task; pure functions).
 - Produces: `ContainerExtraTarget { ips: string[]; ports: string[]; exposedPorts: string[] }`; `parseContainerExtraRaw(raw): ContainerExtraTarget` (all three lists, stringified, defensive); `parseContainerExtra(raw): HealthTarget` unchanged signature, now folds `ports = published.length ? published : exposedPorts`. `appMetricCollect.ts` inherits the fold via its existing import — verify, don't touch. Tasks 4/8 consume `parseContainerExtraRaw`.
 
-- [ ] **Step 1: Write the failing tests** — append to `appObservability.test.ts`:
+- [x] **Step 1: Write the failing tests** — append to `appObservability.test.ts`:
 
 ```ts
 describe('parseContainerExtra exposedPorts fold', () => {
@@ -95,8 +95,8 @@ describe('parseContainerExtra exposedPorts fold', () => {
 });
 ```
 
-- [ ] **Step 2: Run → RED.** `cd api && npx jest --maxWorkers=2 appObservability`
-- [ ] **Step 3: Implement.** Split the existing parse into `parseContainerExtraRaw` (add `exposedPorts` handling mirroring `ports`: numbers → `String(n)`, drop non-strings, sort order = inventory order preserved) and make `parseContainerExtra` the fold wrapper:
+- [x] **Step 2: Run → RED.** `cd api && npx jest --maxWorkers=2 appObservability`
+- [x] **Step 3: Implement.** Split the existing parse into `parseContainerExtraRaw` (add `exposedPorts` handling mirroring `ports`: numbers → `String(n)`, drop non-strings, sort order = inventory order preserved) and make `parseContainerExtra` the fold wrapper:
 
 ```ts
 export function parseContainerExtra(raw: string | null | undefined): HealthTarget {
@@ -107,8 +107,8 @@ export function parseContainerExtra(raw: string | null | undefined): HealthTarge
 
 Keep the fold comment explicit about the vantage caveat (published host port vs container IP is phase C's problem; the fold only fills the empty case).
 
-- [ ] **Step 4: Run → GREEN**, then full `npx jest --maxWorkers=2`. Existing parse tests must pass unchanged (no `exposedPorts` key → `[]` → fold = published = today's behavior).
-- [ ] **Step 5 (on approval):** `git add api/src/workers/appObservability.ts api/src/workers/appObservability.test.ts && git commit -m "feat(apps): fold exposedPorts into health/metric target resolution"`
+- [x] **Step 4: Run → GREEN**, then full `npx jest --maxWorkers=2`. Existing parse tests must pass unchanged (no `exposedPorts` key → `[]` → fold = published = today's behavior).
+- [x] **Step 5 (on approval):** `git add api/src/workers/appObservability.ts api/src/workers/appObservability.test.ts && git commit -m "feat(apps): fold exposedPorts into health/metric target resolution"`
 
 ---
 
@@ -122,7 +122,7 @@ Keep the fold comment explicit about the vantage caveat (published host port vs 
 - Consumes: nothing (independent of Task 1; `extra` keys are additive).
 - Produces: `exposedPortsOf(c: DockerContainerRaw): number[]` (exported, pure); `ContainerServiceDetail.exposedPorts: number[]`; `extra.exposedPorts: number[]` (app-level union, sorted, deduped, always present). generic-ssh rows start carrying real values (inspect payload already has `Config.ExposedPorts`); docker-plugin rows (Engine-API list, no `Config`) get `[]`. Task 8 consumes per-service `exposedPorts`.
 
-- [ ] **Step 1: Write the failing tests** — append to `containerRows.test.ts` (follow the existing raw-fixture pattern of the net-detail tests):
+- [x] **Step 1: Write the failing tests** — append to `containerRows.test.ts` (follow the existing raw-fixture pattern of the net-detail tests):
 
 ```ts
 describe('exposedPorts extraction', () => {
@@ -151,8 +151,8 @@ describe('exposedPorts extraction', () => {
 });
 ```
 
-- [ ] **Step 2: Run → RED** (SDK package test script).
-- [ ] **Step 3: Implement.** Type `Config?: { Labels?: Record<string, string>; ExposedPorts?: Record<string, unknown> }`. Add:
+- [x] **Step 2: Run → RED** (SDK package test script).
+- [x] **Step 3: Implement.** Type `Config?: { Labels?: Record<string, string>; ExposedPorts?: Record<string, unknown> }`. Add:
 
 ```ts
 /** Container-side listen ports from the image EXPOSE (`Config.ExposedPorts`
@@ -173,8 +173,8 @@ export function exposedPortsOf(c: DockerContainerRaw): number[] {
 
 Wire into `serviceDetail` (`exposedPorts: exposedPortsOf(c)`) and `buildContainerRows` (union across members → `extra.exposedPorts`, sorted/deduped, always present). Update the `extra` contract docblock.
 
-- [ ] **Step 4: Run → GREEN** + typecheck the SDK package.
-- [ ] **Step 5 (on approval):** `git add packages/plugin-sdk/src/containerRows.ts packages/plugin-sdk/src/containerRows.test.ts && git commit -m "feat(plugin-sdk): extract Config.ExposedPorts into container rows"`
+- [x] **Step 4: Run → GREEN** + typecheck the SDK package.
+- [x] **Step 5 (on approval):** `git add packages/plugin-sdk/src/containerRows.ts packages/plugin-sdk/src/containerRows.test.ts && git commit -m "feat(plugin-sdk): extract Config.ExposedPorts into container rows"`
 
 ---
 
@@ -190,35 +190,42 @@ Wire into `serviceDetail` (`exposedPorts: exposedPortsOf(c)`) and `buildContaine
 - Consumes: nothing from Tasks 1-2 (parallel-safe); produces the `extra.exposedPorts` data Tasks 1/4/8 fold/display/target on.
 - Produces: `DockerContainerInfo.exposedPorts: number[]`; `ServiceNetDetail.exposedPorts: number[]`; `exposedPortsFromComposeService(svc): number[]` (exported, pure); `unionExposedPorts(lists): number[]` (exported, pure); per-service `containers[].exposedPorts` when non-empty; app-level `extra.exposedPorts` always present.
 
-- [ ] **Step 1: Write the failing tests** — new `plugins/ix-truenas/test/enrichment.test.ts` (export the helpers under test from `enrichment.ts` if not already exported; `parseDockerInspect` is already consumed cross-module by `index.ts`):
+- [x] **Step 1: Write the failing tests** — new `plugins/ix-truenas/test/enrichment.test.ts` (export the helpers under test from `enrichment.ts` if not already exported; `parseDockerInspect` is already consumed cross-module by `index.ts`):
 
 ```ts
 import { parseDockerInspect, exposedPortsFromComposeService, unionExposedPorts } from '../src/enrichment';
 
+// parseDockerInspect keys off a 64-hex container id header — fixtures need one.
+const ID64 = 'a'.repeat(64);
+
 describe('parseDockerInspect EXPOSE lines', () => {
   it('collects exposed ports from EXPOSE| lines', () => {
     const out = parseDockerInspect(
-      'aaa|/web|running|2026-12-01T00:00:00Z\nEXPOSE|80/tcp\nEXPOSE|443/tcp\nEXPOSE|53/udp\n',
+      `${ID64}|/web|running|2026-12-01T00:00:00Z\nEXPOSE|80/tcp\nEXPOSE|443/tcp\nEXPOSE|53/udp\n`,
     );
     expect(out[0].exposedPorts).toEqual([53, 80, 443]);
   });
 
   it('ignores malformed and ranged EXPOSE payloads', () => {
-    const out = parseDockerInspect('aaa|/web|running|2026-12-01T00:00:00Z\nEXPOSE|junk\nEXPOSE|80-90/tcp\n');
+    const out = parseDockerInspect(`${ID64}|/web|running|2026-12-01T00:00:00Z\nEXPOSE|junk\nEXPOSE|80-90/tcp\n`);
     expect(out[0].exposedPorts).toEqual([]);
   });
 
   it('containers without EXPOSE lines get an empty list', () => {
-    const out = parseDockerInspect('aaa|/web|running|2026-12-01T00:00:00Z\n');
+    const out = parseDockerInspect(`${ID64}|/web|running|2026-12-01T00:00:00Z\n`);
     expect(out[0].exposedPorts).toEqual([]);
   });
 });
 
 describe('compose ports fallback', () => {
-  it('extracts container-side ports from ports + expose', () => {
+  it('extracts container-side ports from ports + expose (short syntax)', () => {
     expect(
       exposedPortsFromComposeService({ ports: ['8080:80', '9000/udp', 3000], expose: ['5000'] }),
     ).toEqual([80, 3000, 5000, 9000]);
+  });
+
+  it('reads long-syntax mappings via target', () => {
+    expect(exposedPortsFromComposeService({ ports: [{ target: 8080, published: 9090, protocol: 'tcp' }] })).toEqual([8080]);
   });
 
   it('skips range mappings and junk', () => {
@@ -233,8 +240,8 @@ describe('unionExposedPorts', () => {
 });
 ```
 
-- [ ] **Step 2: Run → RED** (`cd plugins/ix-truenas && npx jest` per its package script).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run → RED** (`cd plugins/ix-truenas && npx jest` per its package script).
+- [x] **Step 3: Implement.**
   - Inspect template: append `{{range $p, $c := .Config.ExposedPorts}}\nEXPOSE|{{$p}}{{end}}` to the `buildDockerInspectCommand` format string (same line style as the `NET|` range).
   - `parseDockerInspect`: handle `EXPOSE|` lines → `cur.exposedPorts` (parse `port/proto`, skip ranges/malformed, sort+dedupe at end of record).
   - `exposedPortsFromComposeService(svc)`: for each `ports` entry — take the segment after the last `:` when present (`"8080:80"` → 80; short `"9000"` → 9000; numbers as-is), strip `/proto`, skip entries containing `-` (ranges) or non-integer results; same for `expose` entries; sort+dedupe.
@@ -242,8 +249,8 @@ describe('unionExposedPorts', () => {
   - `unionExposedPorts(lists)`: flatten, drop non-finite/≤0, dedupe, sort.
   - `index.ts buildContainerRows`: per-service entry gains `exposedPorts` when non-empty (`unionExposedPorts([info?.exposedPorts, svc?.exposedPorts])`); app-level `extra.exposedPorts = unionExposedPorts([...perContainer, ...perService, ...usedPortsContainerSide])` — always present. Extend the `used_ports` parse to also capture the container side of `"host:container"` strings (`/^(\d+)(?::(\d+))?/`, group 2 feeds the union).
   - `api/src/db/schema.ts`: extend the `containers.extra` contract comment with `exposedPorts` (container-side EXPOSE ports; `[]` when the source cannot know; distinct from published `ports`).
-- [ ] **Step 4: Run → GREEN** + plugin typecheck.
-- [ ] **Step 5 (on approval):** `git add plugins/ix-truenas/src/enrichment.ts plugins/ix-truenas/src/index.ts plugins/ix-truenas/test/enrichment.test.ts api/src/db/schema.ts && git commit -m "feat(ix-truenas): source exposed ports from inspect EXPOSE and compose config"`
+- [x] **Step 4: Run → GREEN** + plugin typecheck.
+- [x] **Step 5 (on approval):** `git add plugins/ix-truenas/src/enrichment.ts plugins/ix-truenas/src/index.ts plugins/ix-truenas/test/enrichment.test.ts api/src/db/schema.ts && git commit -m "feat(ix-truenas): source exposed ports from inspect EXPOSE and compose config"`
 
 ---
 
@@ -259,7 +266,7 @@ describe('unionExposedPorts', () => {
 - Consumes: `parseContainerExtraRaw` (Task 1) for defensive extra parsing.
 - Produces: `SerializedApplication.ips/ports/exposedPorts: string[]` + `containerState: string | null`; `serializeApplication` opts gain `{ ips?, ports?, exposedPorts?, containerState? }` (defaulted — other callers keep compiling). Tasks 5 (webapp mirror) consumes the shape.
 
-- [ ] **Step 1: Write the failing tests** — extend the `applications read routes` describe in `routes/applications.test.ts` (follow the existing fixture/harness pattern):
+- [x] **Step 1: Write the failing tests** — extend the `applications read routes` describe in `routes/applications.test.ts` (follow the existing fixture/harness pattern):
 
 ```ts
 it('listApplications includes live inventory target fields', async () => {
@@ -279,14 +286,14 @@ it('apps without a matching container row degrade to empty arrays and null state
 it('getApplication carries the same target fields', async () => { /* detail route parity */ });
 ```
 
-- [ ] **Step 2: Run → RED.**
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run → RED.**
+- [x] **Step 3: Implement.**
   - `rows.ts`: add the four fields to `SerializedApplication`; opts gain the four values; output `ips: opts.ips ?? []` etc., `containerState: opts.containerState ?? null`. Doc-comment: raw (unfolded) arrays; the health engine folds `ports[0] ?? exposedPorts[0]` for `{port}`.
   - `routes/applications.ts`: extend `nameMaps()` with a third parallel query `db.query.containers.findMany()` → `containerTargets: Map<string, { ips: string[]; ports: string[]; exposedPorts: string[]; containerState: string | null }>` keyed `${c.deviceId}\u0000${c.pluginId}\u0000${c.name}` (same key convention as the workers), values via `parseContainerExtraRaw(c.extra)` + `c.state`. `serializeWith` looks up by `(row.sourceDeviceId, row.sourcePluginId, row.sourceLocator)` and passes the fields. Import `parseContainerExtraRaw` from `'../workers/appObservability'` (precedent: `appMetricCollect.ts` imports from the same module).
   - Check other `serializeApplication` callers (grep) — they keep defaults; only list/detail pass targets.
   - OpenAPI: `Application` schema gains `ips`/`ports`/`exposedPorts` (`{"type":"array","items":{"type":"string"}}`, added to `required`) and `containerState` (`{"type":"string","nullable":true}`, house style, not required).
-- [ ] **Step 4: Run → GREEN** + `npm run validate:openapi` + full api jest `--maxWorkers=2`.
-- [ ] **Step 5 (on approval):** `git add api/src/applications/rows.ts api/src/routes/applications.ts api/src/routes/applications.test.ts openapi/unified-network-manager.openapi.yaml && git commit -m "feat(apps): serialize container target fields on application endpoints"`
+- [x] **Step 4: Run → GREEN** + `npm run validate:openapi` + full api jest `--maxWorkers=2`.
+- [x] **Step 5 (on approval):** `git add api/src/applications/rows.ts api/src/routes/applications.ts api/src/routes/applications.test.ts openapi/unified-network-manager.openapi.yaml && git commit -m "feat(apps): serialize container target fields on application endpoints"`
 
 ---
 
