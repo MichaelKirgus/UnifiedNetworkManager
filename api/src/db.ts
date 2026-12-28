@@ -547,6 +547,11 @@ async function initDbSteps(): Promise<void> {
       value TEXT NOT NULL,
       "updatedAt" TEXT NOT NULL
     )`);
+  // Defensive one-shot: the retired hard-coded auto-backup worker's settings
+  // (autoBackup*) are gone — scheduled backups are now Actions & Schedules
+  // rules. Clean stale rows on installs that configured them before this
+  // release. DELETE is idempotent, so re-running on every boot is safe.
+  await pool.query(`DELETE FROM system_settings WHERE "key" LIKE 'autoBackup%'`);
 
   // Issued-leaf registry for UNM's own CA (see schema.ts caCertificates).
   // Operational mirror of step-ca's issuance state — written by the ACME

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import QRCode from 'react-qr-code';
-import { ArchiveRestore, ArrowRight, CalendarClock, CheckCircle2, KeyRound, Loader2, Server, ShieldCheck, Sparkles, Upload, Wand2 } from 'lucide-react';
+import { ArchiveRestore, ArrowRight, CheckCircle2, KeyRound, Loader2, Server, ShieldCheck, Sparkles, Upload, Wand2 } from 'lucide-react';
 import { WizardLayout } from '../components/Wizard';
 import { PasskeyManager } from '../components/PasskeyManager';
 import { TimePreferencesCard } from '../components/TimePreferencesCard';
@@ -28,7 +28,6 @@ const STEPS = [
   { label: 'Security' },
   { label: 'Instance & display' },
   { label: 'Restore data' },
-  { label: 'Auto backup' },
   { label: 'First device' },
   { label: 'Done' },
 ];
@@ -66,13 +65,6 @@ export default function OnboardingPage() {
   const [selectedSections, setSelectedSections] = useState<Set<string>>(new Set());
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreReport, setRestoreReport] = useState<SectionMergeReport[] | null>(null);
-
-  // Step 4 — optional scheduled auto-backup.
-  const [autoEnabled, setAutoEnabled] = useState(false);
-  const [autoInterval, setAutoInterval] = useState(1440);
-  const [autoPreset, setAutoPreset] = useState('config');
-  const [autoDestination, setAutoDestination] = useState<'local' | 'repo'>('local');
-  const [autoProviderId, setAutoProviderId] = useState('');
 
   // Non-admins should not be here — bounce to the app.
   useEffect(() => {
@@ -124,7 +116,6 @@ export default function OnboardingPage() {
 
   // Step 3 — restore data (optional).
   const backupsQuery = useQuery({ queryKey: ['backups'], queryFn: api.listBackups });
-  const providersQuery = useQuery({ queryKey: ['fileRepoProviders'], queryFn: api.repoFileProviders });
 
   const stageUpload = useMutation({
     mutationFn: (file: File) => api.uploadBackupForRestore(file),
@@ -158,23 +149,6 @@ export default function OnboardingPage() {
       if (pendingId) void api.discardPendingRestore(pendingId).catch(() => {});
     };
   }, [stagedUpload]);
-
-  // Step 4 — auto-backup settings (one key per updateSetting call, chained).
-  const saveAutoBackup = useMutation({
-    mutationFn: async () => {
-      await api.updateSetting('autoBackupEnabled', autoEnabled);
-      if (autoEnabled) {
-        await api.updateSetting('autoBackupIntervalMinutes', autoInterval);
-        await api.updateSetting('autoBackupPreset', autoPreset);
-        await api.updateSetting('autoBackupDestination', autoDestination);
-        await api.updateSetting('autoBackupProviderId', autoDestination === 'repo' ? autoProviderId : '');
-      }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['settings'] });
-      setStep(4);
-    },
-  });
 
   const completeOnboarding = useMutation({
     mutationFn: () => api.onboardingComplete(),
@@ -663,110 +637,6 @@ export default function OnboardingPage() {
       {step === 3 && (
         <div className="rounded-md border border-border bg-card p-4 shadow-sm">
           <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
-            <CalendarClock className="h-4 w-4 text-primary" /> Scheduled auto-backups
-          </h2>
-          <p className="mt-1 text-sm text-secondary">
-            Optionally let UNM create a backup automatically on an interval — stored on the local volume or in a file-repo
-            instance. You can change this any time from Settings.
-          </p>
-
-          <label className="mt-4 flex cursor-pointer items-center gap-2 text-sm font-medium text-secondary">
-            <input
-              type="checkbox"
-              checked={autoEnabled}
-              onChange={(e) => setAutoEnabled(e.target.checked)}
-              className="accent-[var(--color-primary)]"
-            />
-            Enable scheduled backups
-          </label>
-
-          {autoEnabled && (
-            <div className="mt-4 grid grid-cols-1 gap-6 sm:grid-cols-3">
-              {/* Interval */}
-              <div className="space-y-2">
-                <span className="block text-sm font-semibold text-secondary">Interval</span>
-                <select
-                  value={autoInterval}
-                  onChange={(e) => setAutoInterval(Number(e.target.value))}
-                  className={fieldCls}
-                >
-                  <option value={60}>Every hour</option>
-                  <option value={360}>Every 6 hours</option>
-                  <option value={720}>Every 12 hours</option>
-                  <option value={1440}>Daily</option>
-                  <option value={4320}>Weekly</option>
-                </select>
-              </div>
-
-              {/* Preset */}
-              <div className="space-y-1.5">
-                <span className="block text-sm font-semibold text-secondary">What to back up</span>
-                {([
-                  { value: 'config', label: 'Config', hint: 'Identity, settings & devices' },
-                  { value: 'planned', label: 'Planned', hint: 'Documented networks/hosts + plans' },
-                  { value: 'all', label: 'All', hint: 'Everything incl. live inventory' },
-                ] as const).map((opt) => (
-                  <label key={opt.value} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors ${autoPreset === opt.value ? 'border-primary bg-muted' : 'border-border hover:bg-muted/50'}`}>
-                    <input type="radio" name="auto-preset" checked={autoPreset === opt.value} onChange={() => setAutoPreset(opt.value)} className="accent-[var(--color-primary)]" />
-                    <span className="font-medium text-secondary">{opt.label}</span>
-                    <span className="text-xs text-faint">{opt.hint}</span>
-                  </label>
-                ))}
-              </div>
-
-              {/* Destination */}
-              <div className="space-y-2">
-                <span className="block text-sm font-semibold text-secondary">Destination</span>
-                {([
-                  { value: 'local', label: 'Local volume (unm-backups)' },
-                  { value: 'repo', label: 'File-repo instance' },
-                ] as const).map((opt) => (
-                  <label key={opt.value} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors ${autoDestination === opt.value ? 'border-primary bg-muted' : 'border-border hover:bg-muted/50'}`}>
-                    <input type="radio" name="auto-destination" checked={autoDestination === opt.value} onChange={() => setAutoDestination(opt.value)} className="accent-[var(--color-primary)]" />
-                    <span className="font-medium text-secondary">{opt.label}</span>
-                  </label>
-                ))}
-                {autoDestination === 'repo' && (
-                  (providersQuery.data?.providers ?? []).filter((p) => p.online).length > 0 ? (
-                    <select
-                      value={autoProviderId}
-                      onChange={(e) => setAutoProviderId(e.target.value)}
-                      className={fieldCls}
-                    >
-                      <option value="">Choose an instance…</option>
-                      {(providersQuery.data?.providers ?? []).filter((p) => p.online).map((p) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <p className="text-xs text-faint">No online file-repo instance is registered — pick the local volume or register one first.</p>
-                  )
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="mt-5 flex items-center gap-4">
-            <button
-              type="button"
-              disabled={saveAutoBackup.isPending || (autoEnabled && autoDestination === 'repo' && !autoProviderId)}
-              onClick={() => saveAutoBackup.mutate()}
-              className={btnPrimaryCls}
-            >
-              {saveAutoBackup.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Save &amp; continue
-            </button>
-            <button type="button" onClick={() => setStep(4)} className="text-sm text-secondary underline-offset-2 hover:underline">
-              Skip →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ---------------------------------------------------------- Step 5 */}
-      {step === 4 && (
-        <div className="rounded-md border border-border bg-card p-4 shadow-sm">
-          <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
             <Server className="h-4 w-4 text-primary" /> Register your first device
           </h2>
           <p className="mt-1 text-sm text-secondary">
@@ -782,19 +652,26 @@ export default function OnboardingPage() {
             >
               <Server className="h-4 w-4" /> Register a device now
             </button>
-            <button type="button" onClick={() => setStep(5)} className="text-sm text-secondary underline-offset-2 hover:underline">
+            <button type="button" onClick={() => setStep(4)} className="text-sm text-secondary underline-offset-2 hover:underline">
               Set up later →
             </button>
           </div>
         </div>
       )}
 
-      {/* ---------------------------------------------------------- Step 6 */}
-      {step === 5 && (
+      {/* ---------------------------------------------------------- Step 5 */}
+      {step === 4 && (
         <div className="space-y-5">
           <div className="rounded-md border border-success-border bg-success/10 p-4 text-sm text-success">
             <CheckCircle2 className="mb-1 h-5 w-5" /> You&apos;re all set. Your account is secured and your instance is ready to manage devices.
           </div>
+          <p className="text-sm text-secondary">
+            Scheduled backups: UNM no longer backs itself up on a built-in schedule — create one under{' '}
+            <button type="button" onClick={() => navigate('/automations')} className="underline underline-offset-2 hover:text-foreground">
+              Automations
+            </button>{' '}
+            (Actions &amp; Schedules) with an internal backup action to run automatic backups.
+          </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {[
               { label: 'Devices', desc: 'Register & monitor appliances', to: '/devices' },
