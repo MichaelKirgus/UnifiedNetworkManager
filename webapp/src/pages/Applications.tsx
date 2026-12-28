@@ -42,11 +42,43 @@ const columns: DataTableColumn<SerializedApplication>[] = [
     key: 'deviceName',
     render: (row) => <DeviceChip deviceName={row.deviceName} interfaces={[]} />,
   },
+  // Task 5 (A): the resolved probe endpoint — ips[0] + the first published
+  // port, falling back to the container-side EXPOSE port (macvlan apps
+  // publish nothing). Tooltip carries the full lists.
+  {
+    header: 'Endpoint',
+    key: 'endpoint',
+    render: (row) => {
+      if (row.ips.length === 0) return <span className="text-faint">—</span>;
+      const port = row.ports[0] ?? row.exposedPorts[0];
+      const tooltip = [
+        row.ips.join(', '),
+        `published: ${row.ports.length > 0 ? row.ports.join(', ') : '—'}`,
+        `exposed: ${row.exposedPorts.length > 0 ? row.exposedPorts.join(', ') : '—'}`,
+      ].join('\n');
+      return (
+        <span className="font-mono text-xs" title={tooltip}>
+          {port ? `${row.ips[0]}:${port}` : row.ips[0]}
+        </span>
+      );
+    },
+  },
   { header: 'Kind', key: 'sourceKind', render: (row) => row.sourceKind },
   {
     header: 'Status',
     key: 'status',
-    render: (row) => <span className="font-mono text-xs">{row.status}</span>,
+    render: (row) => (
+      <span
+        className="font-mono text-xs"
+        title={
+          row.healthReasons.length > 0
+            ? row.healthReasons.map((r) => r.message).join('\n')
+            : undefined
+        }
+      >
+        {row.status}
+      </span>
+    ),
   },
   {
     header: 'Last seen',

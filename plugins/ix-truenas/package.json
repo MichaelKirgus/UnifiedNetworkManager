@@ -23,15 +23,15 @@
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
+    "@types/jest": "^30.0.0",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
-    "ts-node": "^10.9.2",
-    "ts-node-dev": "^2.0.0",
-    "typescript": "^7.1.2",
-    "@types/jest": "^30.0.0",
     "@typescript/typescript6": "^6.0.2",
     "jest": "^30.5.2",
-    "ts-jest": "^29.4.14"
+    "ts-jest": "^29.4.15",
+    "ts-node": "^10.9.2",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "brace-expansion@1": "^1.1.21"

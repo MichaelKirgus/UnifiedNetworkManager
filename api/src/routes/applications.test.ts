@@ -7,6 +7,7 @@ jest.mock('uuid', () => ({ v4: () => '11111111-1111-4111-8111-111111111111' }));
 const mockAppQuery = { findMany: jest.fn(), findFirst: jest.fn() };
 const mockDeviceQuery = { findMany: jest.fn() };
 const mockProfileQuery = { findMany: jest.fn() };
+const mockContainerQuery = { findMany: jest.fn() };
 const mockPool = { query: jest.fn() };
 const mockPoolTelemetry = { query: jest.fn() };
 // Binding-route surfaces (per-app-bindings Task 2): the broker in
@@ -24,6 +25,7 @@ jest.mock('../db', () => ({
       applications: mockAppQuery,
       devices: mockDeviceQuery,
       appProfiles: mockProfileQuery,
+      containers: mockContainerQuery,
       plugins: mockPluginQuery,
       secrets: mockSecretQuery,
       applicationPlugins: mockAppPluginQuery,
@@ -103,6 +105,8 @@ function fakeReq(overrides: Record<string, unknown> = {}): any {
 describe('applications read routes', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Default: no live inventory rows (target fields degrade to empty/null).
+    mockContainerQuery.findMany.mockResolvedValue([]);
   });
 
   it('listApplications serializes rows with resolved device/profile names', async () => {
@@ -726,5 +730,68 @@ describe('application binding route permissions', () => {
     expect(resWrite.statusCode).toBe(403);
     expect(resWrite.body).toEqual({ error: 'Missing required permission: apps:write' });
     expect(nextWrite).not.toHaveBeenCalled();
+  });
+});
+
+// --- Task 4 (app-health-usability): live-inventory target fields on the
+// serialized application (containers join keyed deviceId/pluginId/name). ---
+describe('application target fields (inventory join)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockContainerQuery.findMany.mockResolvedValue([]);
+  });
+
+  const containerRow = {
+    deviceId: 'd1',
+    pluginId: 'ix-truenas',
+    name: 'nextcloud',
+    state: 'RUNNING',
+    extra: JSON.stringify({ ips: ['10.0.0.5'], ports: [], exposedPorts: [8080] }),
+  };
+
+  it('listApplications includes live inventory target fields', async () => {
+    mockAppQuery.findMany.mockResolvedValue([appRow]);
+    mockDeviceQuery.findMany.mockResolvedValue([{ id: 'd1', name: 'KIRGUSBANDE' }]);
+    mockProfileQuery.findMany.mockResolvedValue([]);
+    mockContainerQuery.findMany.mockResolvedValue([containerRow]);
+
+    const res = fakeRes();
+    await listApplications(fakeReq(), res);
+
+    expect(res.body[0]).toMatchObject({
+      ips: ['10.0.0.5'],
+      ports: [],
+      exposedPorts: ['8080'],
+      containerState: 'RUNNING',
+    });
+  });
+
+  it('apps without a matching container row degrade to empty arrays and null state', async () => {
+    mockAppQuery.findMany.mockResolvedValue([appRow]);
+    mockDeviceQuery.findMany.mockResolvedValue([]);
+    mockProfileQuery.findMany.mockResolvedValue([]);
+    // No containers row for (d1, ix-truenas, nextcloud) — default [].
+
+    const res = fakeRes();
+    await listApplications(fakeReq(), res);
+
+    expect(res.body[0]).toMatchObject({ ips: [], ports: [], exposedPorts: [], containerState: null });
+  });
+
+  it('getApplication carries the same target fields', async () => {
+    mockAppQuery.findFirst.mockResolvedValue(appRow);
+    mockDeviceQuery.findMany.mockResolvedValue([{ id: 'd1', name: 'KIRGUSBANDE' }]);
+    mockProfileQuery.findMany.mockResolvedValue([]);
+    mockContainerQuery.findMany.mockResolvedValue([containerRow]);
+
+    const res = fakeRes();
+    await getApplication(fakeReq({ id: 'a1' }), res);
+
+    expect(res.body).toMatchObject({
+      ips: ['10.0.0.5'],
+      ports: [],
+      exposedPorts: ['8080'],
+      containerState: 'RUNNING',
+    });
   });
 });

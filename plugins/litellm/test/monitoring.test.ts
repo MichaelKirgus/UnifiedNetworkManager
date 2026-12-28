@@ -10,13 +10,19 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { collectDeviceMetrics, LITELLM_METRIC_DESCRIPTORS } from '../src/monitoring';
-import type { CollectDeviceMetricsOptions, DeploymentRow, KeyRow } from '../src/monitoring';
+import type { CollectDeviceMetricsOptions, DeploymentRow, KeyRow, RecentRequestRow, UsageRow } from '../src/monitoring';
 
 interface MockHandle {
   port: number;
   url: string;
   requests: Array<{ method: string; url: string; headers: Record<string, unknown>; body: string }>;
   authFail: boolean;
+  /** Force /key/list to answer the strings default even with return_full_object. */
+  keyListStrings: boolean;
+  /** Force /spend/logs/v2 to 500 (degradation tests). */
+  spendLogsFail: boolean;
+  /** Force the daily-activity endpoint to 500 (degradation tests). */
+  dailyActivityFail: boolean;
   setHealth(modelId: string, healthy: boolean): void;
   reset(): void;
   stop(): Promise<void>;
@@ -55,18 +61,32 @@ describe('LiteLLM monitoring collector', () => {
   const collect = () =>
     collectDeviceMetrics({ baseUrl: mock.url, apiKey: TEST_KEY, settings: {} });
 
-  it('healthy proxy → health ok + all four metric keys present', async () => {
+  it('healthy proxy → health ok + all metric keys present', async () => {
     const result = await collect();
 
     expect(result.health).toBe('ok');
     expect(result.message).toBeUndefined();
 
-    // All five reads went out over real HTTP (ruling C: internal client,
+    // All seven reads went out over real HTTP (ruling C: internal client,
     // parallel reads — no injected client, no shared pool).
     const paths = mock.requests.map((r) => (r.url || '').split('?')[0]);
-    for (const p of ['/health/readiness', '/model/info', '/model_group/info', '/key/list', '/health/latest']) {
+    for (const p of [
+      '/health/readiness',
+      '/model/info',
+      '/model_group/info',
+      '/key/list',
+      '/health/latest',
+      '/spend/logs/v2',
+      '/user/daily/activity/aggregated/keys',
+    ]) {
       expect(paths).toContain(p);
     }
+
+    // Regression guard for the "No keys reported" bug: /key/list MUST be
+    // requested with return_full_object=true — the default payload nests
+    // bare token strings, which filter out of the allowlist silently.
+    const keyListReq = mock.requests.find((r) => (r.url || '').startsWith('/key/list'));
+    expect(keyListReq?.url).toContain('return_full_object=true');
 
     const metrics = result.metrics;
     expect(typeof metrics['llm.proxyHealth']).toBe('string');
@@ -76,6 +96,12 @@ describe('LiteLLM monitoring collector', () => {
     expect(deployments).toHaveLength(3);
     expect(Array.isArray(metrics['llm.modelGroups'])).toBe(true);
     expect(Array.isArray(metrics['llm.keys'])).toBe(true);
+    // Usage surface: exact window count + server-side daily totals.
+    expect(metrics['llm.requests24h']).toBe(42);
+    expect(metrics['llm.tokensToday']).toBe(1250);
+    expect(metrics['llm.errorsToday']).toBe(1);
+    expect(metrics['llm.spendToday']).toBe(0.25);
+    expect(metrics['llm.activeKeys']).toBe(1);
   });
 
   it('deployment rows carry the pinned columns', async () => {
@@ -245,8 +271,10 @@ describe('LiteLLM monitoring collector', () => {
   it('key rows never carry token or hash material', async () => {
     // Sanity first: the mock's /key/list payload DOES carry key material
     // (the real UserAPIKeyAuth does — openapi.json), so the assertions
-    // below prove the strip, not an absent fixture.
-    const raw = (await (await fetch(`${mock.url}/key/list`)).json()) as {
+    // below prove the strip, not an absent fixture. The flag is REQUIRED —
+    // without return_full_object=true the mock (like the live proxy) answers
+    // bare token strings.
+    const raw = (await (await fetch(`${mock.url}/key/list?return_full_object=true`)).json()) as {
       keys: Record<string, unknown>[];
     };
     expect(Object.values(raw.keys[0])).toContain(mockModule.FIXTURE_TOKEN);
@@ -285,6 +313,79 @@ describe('LiteLLM monitoring collector', () => {
     expect(serialized).not.toContain(mockModule.FIXTURE_TOKEN);
     expect(serialized).not.toContain(mockModule.FIXTURE_KEY_HASH);
     expect(serialized).not.toContain(mockModule.CREDENTIAL_FRAGMENT);
+  });
+
+  it('usage rows aggregate per model group; recent rows carry the pinned allowlist', async () => {
+    const result = await collect();
+    expect(result.health).toBe('ok');
+
+    // `total` is the EXACT window request count (the fixture says 42), NOT
+    // rows.length (3) — the per-model table is a sample of the window.
+    expect(result.metrics['llm.requests24h']).toBe(42);
+
+    const usage = result.metrics['llm.usage'] as UsageRow[];
+    expect(usage).toHaveLength(3);
+    // Sorted by totalTokens desc; the failure row's EMPTY model_group falls
+    // back to `model` (demo-model-2).
+    expect(usage.map((u) => u.modelGroup)).toEqual(['secret-model', 'demo-model', 'demo-model-2']);
+    expect(usage.find((u) => u.modelGroup === 'demo-model')).toMatchObject({
+      requests: 1,
+      promptTokens: 100,
+      completionTokens: 50,
+      totalTokens: 150,
+      spendUsd: 0.01,
+      lastUsedAt: '2026-12-27T12:00:00.000Z',
+    });
+
+    const recent = result.metrics['llm.recentRequests'] as RecentRequestRow[];
+    expect(recent).toHaveLength(3);
+    const PINNED = ['durationMs', 'error', 'keyAlias', 'model', 'spendUsd', 'status', 'time', 'totalTokens'];
+    for (const row of recent) {
+      expect(Object.keys(row).sort()).toEqual(PINNED);
+    }
+    const failed = recent.find((r) => r.status === 'failure');
+    expect(failed?.model).toBe('demo-model-2');
+    expect(failed?.error).toContain('fixture upstream failure');
+    expect(recent[0].keyAlias).toBe('demo-key');
+  });
+
+  it('spend/logs/v2 failure → warning, usage metrics omitted, core metrics intact', async () => {
+    mock.spendLogsFail = true;
+    const result = await collect();
+
+    expect(result.health).toBe('warning');
+    expect(result.message).toContain("read 'spend/logs/v2' failed");
+    expect(result.metrics['llm.usage']).toBeUndefined();
+    expect(result.metrics['llm.recentRequests']).toBeUndefined();
+    expect(result.metrics['llm.requests24h']).toBeUndefined();
+    // The usage reads degrade INDEPENDENTLY — a key without spend-log
+    // permission must not sink the poll (core surface survives).
+    expect(result.metrics['llm.deployments'] as DeploymentRow[]).toHaveLength(3);
+    expect(typeof result.metrics['llm.proxyHealth']).toBe('string');
+  });
+
+  it('daily activity failure → warning, today metrics omitted', async () => {
+    mock.dailyActivityFail = true;
+    const result = await collect();
+
+    expect(result.health).toBe('warning');
+    expect(result.message).toContain("read 'daily activity' failed");
+    expect(result.metrics['llm.tokensToday']).toBeUndefined();
+    expect(result.metrics['llm.errorsToday']).toBeUndefined();
+    expect(result.metrics['llm.spendToday']).toBeUndefined();
+    expect(result.metrics['llm.requests24h']).toBe(42);
+  });
+
+  it('key/list string rows despite the flag → loud warning, no token leak', async () => {
+    mock.keyListStrings = true;
+    const result = await collect();
+
+    expect(result.health).toBe('warning');
+    expect(result.message).toContain('return_full_object');
+    expect(result.metrics['llm.keys']).toEqual([]);
+    expect(result.metrics['llm.activeKeys']).toBe(0);
+    // The string rows ARE token material — they must never surface.
+    expect(JSON.stringify(result.metrics)).not.toContain(mockModule.FIXTURE_TOKEN);
   });
 
   it('auth failure → health critical', async () => {
@@ -328,7 +429,19 @@ describe('LiteLLM monitoring collector', () => {
 
     const emitted = Object.keys(result.metrics).sort();
     const described = LITELLM_METRIC_DESCRIPTORS.map((d) => d.key).sort();
-    expect(described).toEqual(['llm.deployments', 'llm.keys', 'llm.modelGroups', 'llm.proxyHealth']);
+    expect(described).toEqual([
+      'llm.activeKeys',
+      'llm.deployments',
+      'llm.errorsToday',
+      'llm.keys',
+      'llm.modelGroups',
+      'llm.proxyHealth',
+      'llm.recentRequests',
+      'llm.requests24h',
+      'llm.spendToday',
+      'llm.tokensToday',
+      'llm.usage',
+    ]);
     expect(emitted).toEqual(described);
 
     // system.swVersion is NOT emitted — the proxy has no version endpoint
@@ -350,9 +463,46 @@ describe('LiteLLM monitoring collector', () => {
     ]);
     expect(byKey.get('llm.modelGroups')?.columns).toEqual(['modelGroup', 'deploymentCount', 'healthyCount']);
     expect(byKey.get('llm.keys')?.columns).toEqual(['keyAlias', 'status', 'spendUsd', 'modelCount', 'expiresAt']);
+
+    // Usage surface: the five headline chips render in the device overview's
+    // Metrics column (summary: true); the two tables carry their pinned columns.
+    for (const k of ['llm.requests24h', 'llm.tokensToday', 'llm.errorsToday', 'llm.spendToday', 'llm.activeKeys']) {
+      expect(byKey.get(k)?.type).toBe('number');
+      expect(byKey.get(k)?.visualization).toBe('gauge');
+      expect(byKey.get(k)?.summary).toBe(true);
+    }
+    expect(byKey.get('llm.usage')?.columns).toEqual([
+      'modelGroup',
+      'requests',
+      'promptTokens',
+      'completionTokens',
+      'totalTokens',
+      'spendUsd',
+      'lastUsedAt',
+    ]);
+    expect(byKey.get('llm.recentRequests')?.columns).toEqual([
+      'time',
+      'model',
+      'status',
+      'totalTokens',
+      'spendUsd',
+      'durationMs',
+      'keyAlias',
+      'error',
+    ]);
     for (const d of LITELLM_METRIC_DESCRIPTORS) {
-      expect(d.type).toBe('string');
       expect(d.group).toBe('LiteLLM');
+    }
+    // The text/table metrics stay string-typed.
+    for (const k of [
+      'llm.proxyHealth',
+      'llm.deployments',
+      'llm.modelGroups',
+      'llm.keys',
+      'llm.usage',
+      'llm.recentRequests',
+    ]) {
+      expect(byKey.get(k)?.type).toBe('string');
     }
   });
 });
@@ -381,11 +531,13 @@ describe('LiteLLM monitoring collector', () => {
 const LIVE_CRED_API_BASE = ['http://user:', 'live', 'fx-secret-pw', '01@live-cred-backend.local/v1'].join('');
 const LIVE_CRED_FRAGMENT = '***' + 'fx-secret-pw' + '01';
 
-/** Sane defaults for the five collector reads; tests override what they need. */
+/** Sane defaults for the seven collector reads; tests override what they need. */
 const LIVE_SHAPE_DEFAULTS: Record<string, unknown> = {
   '/health/readiness': { status: 'healthy', db: 'connected' },
   '/model_group/info': {},
   '/key/list': { keys: [], total_count: 0 },
+  '/spend/logs/v2': { data: [], total: 0, page: 1, page_size: 25, total_pages: 0, total_is_capped: false },
+  '/user/daily/activity/aggregated/keys': { api_keys: [], total_api_keys: 0, offset: 0, limit: 50 },
 };
 
 async function startLiveShapeServer(
@@ -518,15 +670,24 @@ describe('LiteLLM monitoring collector — live proxy payload shapes (task 4c)',
 
       // dep-2 is blocked AND its live health entry is 'unhealthy' — but
       // blocked ≠ unhealthy (ruling A), so the verdict stays 'ok' and ALL
-      // FOUR metric keys render (task 9 saw only 3 — llm.deployments was
-      // missing because the {data:[...]} wrapper was rejected).
+      // metric keys render (task 9 saw only 3 — llm.deployments was
+      // missing because the {data:[...]} wrapper was rejected). The usage
+      // reads fall back to LIVE_SHAPE_DEFAULTS (valid empty payloads) —
+      // zeroed chips + empty tables, no warnings.
       expect(result.health).toBe('ok');
       expect(result.message).toBeUndefined();
       expect(Object.keys(result.metrics).sort()).toEqual([
+        'llm.activeKeys',
         'llm.deployments',
+        'llm.errorsToday',
         'llm.keys',
         'llm.modelGroups',
         'llm.proxyHealth',
+        'llm.recentRequests',
+        'llm.requests24h',
+        'llm.spendToday',
+        'llm.tokensToday',
+        'llm.usage',
       ]);
 
       const rows = result.metrics['llm.deployments'] as DeploymentRow[];

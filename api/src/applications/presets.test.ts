@@ -586,3 +586,27 @@ describe('generic-basename + anchoring guards (missing-app-profiles Task 4)', ()
     expect(matchProfile('hermes-agent-ui', BUILTIN_PROFILES)?.id).not.toBe('hermesagent');
   });
 });
+
+// Task 9 (D3): zabbix proxy/agent health profiles — tcp-only on the
+// documented ports (registry ExposedPorts verified 2026-12-28: proxy
+// 10051/tcp, agent2 10050/tcp + 31999 internal stats).
+describe('zabbix proxy/agent profiles', () => {
+  it('match production proxy/agent images by basename', () => {
+    expect(matchProfile('zabbix/zabbix-proxy-mysql:alpine-7.4.11', BUILTIN_PROFILES)?.id).toBe('zabbixproxy');
+    expect(matchProfile('zabbix/zabbix-agent2:alpine-7.4.1', BUILTIN_PROFILES)?.id).toBe('zabbixagent');
+    expect(matchProfile('zabbix/zabbix-agent:alpine-7.4.11', BUILTIN_PROFILES)?.id).toBe('zabbixagent');
+  });
+
+  it('never shadow the mysql DB backends or the server/web profiles', () => {
+    expect(matchProfile('mysql:9.3.0', BUILTIN_PROFILES)?.id).not.toBe('zabbixproxy');
+    expect(matchProfile('zabbix/zabbix-server-pgsql:7.4.11-alpine', BUILTIN_PROFILES)?.id).toBe('zabbixserver');
+    expect(matchProfile('zabbix/zabbix-web-nginx-pgsql:7.4.11-alpine', BUILTIN_PROFILES)?.id).toBe('zabbixweb');
+  });
+
+  it('ship tcp-only checks with literal documented ports', () => {
+    expect(BUILTIN_PROFILES.find((p) => p.id === 'zabbixproxy')?.healthChecks)
+      .toEqual([{ type: 'tcp', port: 10051 }]);
+    expect(BUILTIN_PROFILES.find((p) => p.id === 'zabbixagent')?.healthChecks)
+      .toEqual([{ type: 'tcp', port: 10050 }]);
+  });
+});

@@ -37,6 +37,7 @@ import {
   validateInput,
 } from '@unm/plugin-sdk';
 import { NPM_REGISTRY, type NpmActionContext } from './actions';
+import { mapNpmCertificates } from './certificates';
 import { buildPlan, PlanningError } from './plan';
 import {
   buildNpmClient,
@@ -235,11 +236,31 @@ async function handleMonitoring(
     const hosts = await withTransportFallback(candidates, (baseUrl) =>
       buildNpmClient(baseUrl, creds, timeoutMs).listProxyHosts(),
     );
+    const metrics: Record<string, unknown> = { 'npm.proxyHostCount': hosts.length };
+    // Certificates: inventory-gated (PEMs are KB/cert — never on 30 s metric
+    // polls; the API sends the collectInventory hint on inventory-due polls
+    // only). Best-effort: a certificate-list failure must NOT fail the poll
+    // and must NOT wipe existing rows — omit the key entirely. An empty
+    // array [] IS emitted (authoritative wipe semantics preserved).
+    if (body['collectInventory'] !== false) {
+      try {
+        const certs = await withTransportFallback(candidates, (baseUrl) =>
+          buildNpmClient(baseUrl, creds, timeoutMs).listCertificates(),
+        );
+        metrics['certificates'] = mapNpmCertificates(certs, { host: address });
+      } catch (certErr) {
+        // Error only — never log meta wholesale or PEM bodies.
+        logger.debug(`Certificate collection skipped (best-effort): ${errMsg(certErr)}`, {
+          deviceId,
+          context: { host: address },
+        });
+      }
+    }
     res.status(200).json({
       deviceId: deviceId ?? null,
       collectedAt: new Date().toISOString(),
       health: 'ok',
-      metrics: { 'npm.proxyHostCount': hosts.length },
+      metrics,
       metricDescriptors: METRIC_DESCRIPTORS,
     });
   } catch (err) {

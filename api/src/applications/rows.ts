@@ -92,6 +92,17 @@ export interface SerializedApplication {
   image: string | null;
   lastSeenAt: string | null;
   staleSince: string | null;
+  /** Live-inventory target (containers join, keyed deviceId/pluginId/name) —
+   *  RAW lists as stored: `ports` = published host ports, `exposedPorts` =
+   *  container-side image-EXPOSE ports. The health engine folds
+   *  `ports[0] ?? exposedPorts[0]` for `{port}` profiles; the UI shows the
+   *  same fallback. Empty when no container row matches the app's source. */
+  ips: string[];
+  ports: string[];
+  exposedPorts: string[];
+  /** Container state at collection time ('RUNNING' | 'STOPPED' | …); null
+   *  when no container row matches. */
+  containerState: string | null;
 }
 
 /**
@@ -120,7 +131,14 @@ function parseHealthReasons(raw: string | null | undefined): HealthReason[] {
 /** Map a row to the API/webapp shape, joining display names resolved by the caller. */
 export function serializeApplication(
   row: ApplicationRow,
-  opts: { deviceName?: string | null; profileName?: string | null } = {},
+  opts: {
+    deviceName?: string | null;
+    profileName?: string | null;
+    ips?: string[];
+    ports?: string[];
+    exposedPorts?: string[];
+    containerState?: string | null;
+  } = {},
 ): SerializedApplication {
   return {
     id: row.id,
@@ -134,5 +152,9 @@ export function serializeApplication(
     image: row.image,
     lastSeenAt: row.lastSeenAt,
     staleSince: row.staleSince,
+    ips: opts.ips ?? [],
+    ports: opts.ports ?? [],
+    exposedPorts: opts.exposedPorts ?? [],
+    containerState: opts.containerState ?? null,
   };
 }

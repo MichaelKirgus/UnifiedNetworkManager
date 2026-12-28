@@ -89,6 +89,13 @@ export interface CertificateRow {
   /** Days until the EARLIEST chain element expires — an issuer expiring before its
    *  leaf is a real break even though the leaf itself is still valid. Null when unknown. */
   chainDaysToExpiry: number | null;
+  /** false = observe-only: fingerprint + history are recorded, but the API never
+   *  seeds or holds trustedFingerprint (app-managed certs re-key on renewal and
+   *  UNM never connects to them). Absent or true = normal TOFU pinning. */
+  pinning?: boolean;
+  /** Vendor-supplied metadata for the Certificates page (e.g. NPM provider /
+   *  nice_name). Stored as JSON by ingest; null when absent. Never key material. */
+  meta?: Record<string, unknown>;
 }
 
 /** Options for probing one TLS endpoint. */

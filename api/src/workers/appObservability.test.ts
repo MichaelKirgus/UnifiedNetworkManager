@@ -26,6 +26,7 @@ import {
   computeApplicationHealth,
   healthWriteNeeded,
   parseContainerExtra,
+  parseContainerExtraRaw,
   type HealthAppInput,
   type HealthProfileInput,
   type HealthContainerInput,
@@ -45,6 +46,7 @@ const app = (over: Partial<HealthAppInput> = {}): HealthAppInput => ({
 const profile = (over: Partial<HealthProfileInput> = {}): HealthProfileInput => ({
   id: 'nextcloud',
   healthChecks: JSON.stringify([{ type: 'tcp', port: 8081 }]),
+  imageMatchers: '[]',
   ...over,
 });
 
@@ -52,6 +54,7 @@ const container = (over: Partial<HealthContainerInput> = {}): HealthContainerInp
   deviceId: 'd1',
   pluginId: 'ix-truenas',
   name: 'nextcloud',
+  state: 'RUNNING',
   extra: JSON.stringify({ ips: ['10.0.0.5'], ports: [8081] }),
   ...over,
 });
@@ -78,9 +81,41 @@ describe('parseContainerExtra', () => {
   });
 });
 
+describe('parseContainerExtra exposedPorts fold', () => {
+  it('falls back to exposedPorts when no published ports exist', () => {
+    const extra = JSON.stringify({ ips: ['10.0.0.5'], ports: [], exposedPorts: [5432, 8080] });
+    expect(parseContainerExtra(extra)).toEqual({ ips: ['10.0.0.5'], ports: ['5432', '8080'] });
+  });
+
+  it('published ports win over exposedPorts', () => {
+    const extra = JSON.stringify({ ips: ['10.0.0.5'], ports: [8080], exposedPorts: [80] });
+    expect(parseContainerExtra(extra).ports).toEqual(['8080']);
+  });
+
+  it('raw parse keeps the three lists separate', () => {
+    const extra = JSON.stringify({ ips: ['10.0.0.5'], ports: [], exposedPorts: [443] });
+    expect(parseContainerExtraRaw(extra)).toEqual({
+      ips: ['10.0.0.5'],
+      ports: [],
+      exposedPorts: ['443'],
+    });
+  });
+
+  it('exposedPorts entries follow ports parity: numbers stringified, strings kept, rest dropped', () => {
+    const extra = JSON.stringify({ ips: [], ports: [], exposedPorts: [80, 'x', null] });
+    expect(parseContainerExtraRaw(extra).exposedPorts).toEqual(['80', 'x']);
+  });
+
+  it('malformed or missing extra degrades to empty lists', () => {
+    expect(parseContainerExtraRaw('{oops')).toEqual({ ips: [], ports: [], exposedPorts: [] });
+    expect(parseContainerExtraRaw(undefined)).toEqual({ ips: [], ports: [], exposedPorts: [] });
+    expect(parseContainerExtraRaw(null)).toEqual({ ips: [], ports: [], exposedPorts: [] });
+  });
+});
+
 describe('selectHealthCandidates', () => {
   it('joins app → profile checks → container extra on (device, plugin, locator)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile()],
       containers: [container()],
@@ -94,7 +129,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips STALE applications', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app({ status: 'STALE' })],
       profiles: [profile()],
       containers: [container()],
@@ -103,7 +138,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications with no profile', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app({ profileId: null })],
       profiles: [profile()],
       containers: [container()],
@@ -112,7 +147,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications whose profile has no health checks', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile({ healthChecks: '[]' })],
       containers: [container()],
@@ -121,7 +156,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications with no matching container row (exact three-part join)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile()],
       containers: [
@@ -134,7 +169,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('keeps an application whose container extra lacks ips/ports (checks become unrunnable → UNKNOWN)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile()],
       containers: [container({ extra: '{}' })],
@@ -144,12 +179,136 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications with a null sourceDeviceId (host gone — STALE sweep owns them)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app({ sourceDeviceId: null })],
       profiles: [profile()],
       containers: [container()],
     });
     expect(candidates).toHaveLength(0);
+  });
+
+  // --- Task 6 (D1): only RUNNING containers are probed; every other state
+  // yields a skip delta that names the state (UNKNOWN, never a stale verdict).
+
+  it('stopped containers produce skip deltas naming the state', () => {
+    const sel = selectHealthCandidates({
+      apps: [app()],
+      profiles: [profile()],
+      containers: [container({ state: 'STOPPED' })],
+    });
+    expect(sel.candidates).toEqual([]);
+    expect(sel.skipped).toEqual([{
+      id: 'a1',
+      status: 'UNKNOWN',
+      reasons: [{ severity: 'warning', message: 'container state STOPPED — health checks skipped' }],
+    }]);
+  });
+
+  it.each(['RESTARTING', 'PAUSED', 'ERROR', 'UNKNOWN'])('state %s also skips with a named-state delta', (state) => {
+    const sel = selectHealthCandidates({
+      apps: [app()],
+      profiles: [profile()],
+      containers: [container({ state })],
+    });
+    expect(sel.candidates).toEqual([]);
+    expect(sel.skipped).toHaveLength(1);
+    expect(sel.skipped[0].reasons[0].message).toContain(`container state ${state}`);
+  });
+
+  it('STALE apps are still excluded entirely (no skip delta)', () => {
+    const sel = selectHealthCandidates({
+      apps: [app({ status: 'STALE' })],
+      profiles: [profile()],
+      containers: [container({ state: 'STOPPED' })],
+    });
+    expect(sel.candidates).toEqual([]);
+    expect(sel.skipped).toEqual([]);
+  });
+});
+
+// Task 8 (D2b): member-aware targeting — multi-member container rows carry
+// per-service ip/exposedPorts; the probe aims at the member whose image
+// matches the app's profile imageMatchers. Any miss keeps the app-level
+// target (fold: published ports, else container-side exposedPorts).
+describe('selectHealthCandidates member targeting', () => {
+  const MEMBER_EXTRA = JSON.stringify({
+    ips: ['10.35.2.1', '10.35.2.2'], ports: [], exposedPorts: [4000, 5432],
+    containers: [
+      { service: 'litellm', image: 'docker.litellm.ai/berriai/litellm:latest', ip: '10.35.2.1', exposedPorts: [4000] },
+      { service: 'postgres', image: 'postgres:16', ip: '10.35.2.2', exposedPorts: [5432] },
+    ],
+  });
+  const LITELLM_PROFILE = {
+    id: 'litellm',
+    healthChecks: JSON.stringify([{ type: 'http', url: 'http://{ip}:{port}/health/liveness', expectStatus: 200 }]),
+    imageMatchers: JSON.stringify(['^litellm$']),
+  };
+
+  it('targets the profile-matched member on multi-member rows', () => {
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [LITELLM_PROFILE],
+      containers: [container({ extra: MEMBER_EXTRA })],
+    });
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.35.2.1'], ports: ['4000'] });
+  });
+
+  it('falls back to the app-level target when no member matches the profile', () => {
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [{ ...LITELLM_PROFILE, imageMatchers: JSON.stringify(['^nothing$']) }],
+      containers: [container({ extra: MEMBER_EXTRA })],
+    });
+    expect(sel.candidates[0].target).toEqual({
+      ips: ['10.35.2.1', '10.35.2.2'],
+      ports: ['4000', '5432'],
+    });
+  });
+
+  it('falls back when the matched member has no ip', () => {
+    const noIpExtra = JSON.stringify({
+      ips: ['10.9.9.9'], ports: [], exposedPorts: [4000],
+      containers: [
+        { service: 'litellm', image: 'docker.litellm.ai/berriai/litellm:latest', exposedPorts: [4000] },
+        { service: 'other', image: 'other:1', ip: '10.9.9.8' },
+      ],
+    });
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [LITELLM_PROFILE],
+      containers: [container({ extra: noIpExtra })],
+    });
+    // litellm member matches but carries no ip; the other member doesn't match
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.9.9.9'], ports: ['4000'] });
+  });
+
+  it('single-member rows keep the app-level target', () => {
+    const singleExtra = JSON.stringify({
+      ips: ['10.0.0.5'], ports: [8081], exposedPorts: [],
+      containers: [{ service: 'nextcloud', image: 'nextcloud:28', ip: '10.0.0.5' }],
+    });
+    const sel = selectHealthCandidates({
+      apps: [app()],
+      profiles: [profile()],
+      containers: [container({ extra: singleExtra })],
+    });
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.0.0.5'], ports: ['8081'] });
+  });
+
+  it('falls back to app-level ports when the matched member exposes none', () => {
+    const extra = JSON.stringify({
+      ips: ['10.35.2.1', '10.35.2.2'], ports: ['9000'], exposedPorts: [4000],
+      containers: [
+        { service: 'litellm', image: 'docker.litellm.ai/berriai/litellm:latest', ip: '10.35.2.1', exposedPorts: [] },
+        { service: 'postgres', image: 'postgres:16', ip: '10.35.2.2', exposedPorts: [5432] },
+      ],
+    });
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [LITELLM_PROFILE],
+      containers: [container({ extra })],
+    });
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.35.2.1'], ports: ['9000'] });
   });
 });
 
@@ -264,6 +423,25 @@ describe('healthWriteNeeded', () => {
       healthWriteNeeded(
         { status: 'UNHEALTHY', healthReasons: '[{"message":"refused","severity":"critical"}]' },
         { status: 'UNHEALTHY', reasons: [{ severity: 'critical', message: 'refused' }] },
+      ),
+    ).toBe(false);
+  });
+
+  // Task 6 (D1): skip deltas ride the same write path — an app that flipped
+  // HEALTHY → stopped container gets exactly ONE UNKNOWN write; a second
+  // cycle with unchanged persisted state writes nothing.
+  it('skip deltas write once (HEALTHY → UNKNOWN) then nothing when unchanged', () => {
+    const skipDelta = {
+      status: 'UNKNOWN',
+      reasons: [{ severity: 'warning' as const, message: 'container state STOPPED — health checks skipped' }],
+    };
+    expect(
+      healthWriteNeeded({ status: 'HEALTHY', healthReasons: '[]' }, skipDelta),
+    ).toBe(true);
+    expect(
+      healthWriteNeeded(
+        { status: 'UNKNOWN', healthReasons: JSON.stringify(skipDelta.reasons) },
+        skipDelta,
       ),
     ).toBe(false);
   });

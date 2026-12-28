@@ -39,6 +39,7 @@ function makeFakeClient(initial: NpmProxyHost[] = []): NpmClient & {
       calls.push('list');
       return [...hosts.values()];
     },
+    listCertificates: async () => [],
     getProxyHost: async (id) => {
       calls.push(`get:${id}`);
       const h = hosts.get(Number(id));

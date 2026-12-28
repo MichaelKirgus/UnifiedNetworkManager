@@ -969,6 +969,8 @@ function mapCaLeafToCertRow(r: typeof schema.caCertificates.$inferSelect): Recor
     chain: [],
     collectedAt: r.createdAt,
     revoked: r.status === 'revoked',
+    // mTLS/CA rows carry no vendor metadata.
+    meta: null,
   };
 }
 
@@ -1061,6 +1063,8 @@ router.get('/certificates', requireAuth, requirePermission('certificates:read'),
     res.status(200).json([
       ...rows.map((r) => {
         const device = deviceViews.get(r.deviceId);
+        // meta is a JSON object column or NULL — narrow at the boundary.
+        const meta = r.meta ? safeParseJson<unknown>(r.meta) : null;
         return {
           ...r,
           sanNames: safeParseJson<string[]>(r.sanNames),
@@ -1073,6 +1077,7 @@ router.get('/certificates', requireAuth, requirePermission('certificates:read'),
           managementAddress: device?.managementAddress ?? null,
           siteName: device?.siteName ?? null,
           pluginName: pluginNames.get(r.pluginId) ?? null,
+          meta: meta && typeof meta === 'object' && !Array.isArray(meta) ? (meta as Record<string, unknown>) : null,
         };
       }),
       ...mtlsRows,

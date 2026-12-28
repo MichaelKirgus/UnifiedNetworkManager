@@ -6,6 +6,7 @@ import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { fetchWorkloadExec } from '../deviceWorkload';
+import { matchProfile, type AppProfile } from '../applications/catalog';
 import {
   evaluateHealthChecks,
   parseHealthChecks,
@@ -50,12 +51,17 @@ export interface HealthAppInput {
 export interface HealthProfileInput {
   id: string;
   healthChecks: string; // JSON column — parsed defensively by the selector
+  /** JSON column — image matchers for member targeting (D2b); parsed defensively. */
+  imageMatchers: string;
 }
 
 export interface HealthContainerInput {
   deviceId: string;
   pluginId: string;
   name: string;
+  /** Container state at collection time ('RUNNING' | 'STOPPED' | …). Only
+   *  RUNNING containers are probed; anything else yields a skip delta. */
+  state: string;
   extra: string; // JSON column — parsed defensively by the selector
 }
 
@@ -69,44 +75,129 @@ export interface HealthCandidate {
   target: HealthTarget;
 }
 
+/** The three raw lists parsed out of `containers.extra` (ports stringified). */
+export interface ContainerExtraTarget {
+  ips: string[];
+  ports: string[];
+  exposedPorts: string[];
+}
+
 /**
- * Defensive parse of `containers.extra` into a health target. Malformed JSON or
- * non-object payloads yield an EMPTY target (the app's checks then evaluate as
- * unrunnable → UNKNOWN); this never throws. Numeric ports (what the plugins
- * emit) are stringified; non-string ip/port entries are dropped.
+ * Defensive parse of `containers.extra` into its three target lists: container
+ * IPs, published host ports, and image-EXPOSE container-side ports
+ * (`exposedPorts`). Malformed JSON or non-object payloads yield EMPTY lists
+ * (the app's checks then evaluate as unrunnable → UNKNOWN); this never throws.
+ * Numeric ports (what the plugins emit) are stringified; non-string ip/port
+ * entries are dropped.
  */
-export function parseContainerExtra(raw: string): HealthTarget {
+export function parseContainerExtraRaw(raw: string | null | undefined): ContainerExtraTarget {
+  const empty: ContainerExtraTarget = { ips: [], ports: [], exposedPorts: [] };
+  if (raw == null) return empty;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { ips: [], ports: [] };
+    return empty;
   }
-  if (!parsed || typeof parsed !== 'object') return { ips: [], ports: [] };
+  if (!parsed || typeof parsed !== 'object') return empty;
   const e = parsed as Record<string, unknown>;
-  const ips = Array.isArray(e.ips) ? e.ips.filter((x): x is string => typeof x === 'string') : [];
-  const ports = Array.isArray(e.ports)
-    ? e.ports
-        .map((x) => (typeof x === 'number' && Number.isFinite(x) ? String(x) : typeof x === 'string' ? x : null))
-        .filter((x): x is string => x !== null)
-    : [];
-  return { ips, ports };
+  const portList = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v
+          .map((x) => (typeof x === 'number' && Number.isFinite(x) ? String(x) : typeof x === 'string' ? x : null))
+          .filter((x): x is string => x !== null)
+      : [];
+  return {
+    ips: Array.isArray(e.ips) ? e.ips.filter((x): x is string => typeof x === 'string') : [],
+    ports: portList(e.ports),
+    exposedPorts: portList(e.exposedPorts),
+  };
+}
+
+/**
+ * Health/metric target resolution: published ports win; when the workload
+ * publishes none (the common macvlan case) the image-EXPOSE ports are the
+ * only discoverable listen ports and feed `{port}`. Vantage caveat: for
+ * bridge + published workloads this still pairs a container IP with a
+ * host-published port — the reachable-endpoint model (managementAddress +
+ * portMappings) is a later phase; the fold only fills the empty case.
+ */
+export function parseContainerExtra(raw: string): HealthTarget {
+  const { ips, ports, exposedPorts } = parseContainerExtraRaw(raw);
+  return { ips, ports: ports.length > 0 ? ports : exposedPorts };
+}
+
+/** A member entry from a container row's extra (`containers[]`) — only the
+ *  fields member targeting reads, all defensively typed. */
+interface MemberContainerEntry {
+  image?: unknown;
+  ip?: unknown;
+  exposedPorts?: unknown;
+}
+
+/** Member entries from a container row's extra JSON, defensively. */
+function parseMemberContainers(extraRaw: string | null | undefined): MemberContainerEntry[] {
+  if (!extraRaw) return [];
+  try {
+    const parsed = JSON.parse(extraRaw);
+    if (typeof parsed !== 'object' || parsed === null) return [];
+    const containers = (parsed as { containers?: unknown }).containers;
+    if (!Array.isArray(containers)) return [];
+    return containers.filter(
+      (c): c is MemberContainerEntry => typeof c === 'object' && c !== null,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Defensive JSON-array parse for the imageMatchers column. */
+function parseImageMatchers(raw: string): string[] {
+  try {
+    const v = JSON.parse(raw);
+    if (!Array.isArray(v)) return [];
+    return v.filter((m): m is string => typeof m === 'string');
+  } catch {
+    return [];
+  }
+}
+
+/** Delta for an app whose container is not RUNNING: status forced to UNKNOWN
+ *  with a reason naming the state. Rides the same write-only-on-change path
+ *  as evaluated deltas (the status domain is unchanged). */
+export interface HealthSkipDelta {
+  id: string;
+  status: 'UNKNOWN';
+  reasons: HealthReason[];
+}
+
+/** Result of the pure selection: evaluable candidates + skip deltas for apps
+ *  whose container exists but is not RUNNING. */
+export interface HealthSelection {
+  candidates: HealthCandidate[];
+  skipped: HealthSkipDelta[];
 }
 
 /**
  * Pure selection: applications that (a) are not STALE, (b) have a profile with
  * at least one declared health check, (c) have a live container-inventory row
- * matching the v1 identity locator (device, plugin, name). STALE apps, apps
- * without a profile, profiles without checks, and apps without an inventory
- * match are skipped — their persisted status is left untouched.
+ * matching the v1 identity locator (device, plugin, name), and (d) whose
+ * container is RUNNING. STALE apps, apps without a profile, profiles without
+ * checks, and apps without an inventory match are skipped — their persisted
+ * status is left untouched. Non-RUNNING containers yield a skip delta naming
+ * the state (UNKNOWN) instead of a probe against a dead endpoint.
  */
 export function selectHealthCandidates(input: {
   apps: HealthAppInput[];
   profiles: HealthProfileInput[];
   containers: HealthContainerInput[];
-}): HealthCandidate[] {
+}): HealthSelection {
+  const profileById = new Map<string, HealthProfileInput>();
   const checksByProfile = new Map<string, AppHealthCheck[]>();
-  for (const p of input.profiles) checksByProfile.set(p.id, parseHealthChecks(p.healthChecks));
+  for (const p of input.profiles) {
+    profileById.set(p.id, p);
+    checksByProfile.set(p.id, parseHealthChecks(p.healthChecks));
+  }
 
   const containerByLocator = new Map<string, HealthContainerInput>();
   for (const c of input.containers) {
@@ -114,26 +205,73 @@ export function selectHealthCandidates(input: {
   }
 
   const candidates: HealthCandidate[] = [];
+  const skipped: HealthSkipDelta[] = [];
   for (const a of input.apps) {
     if (a.status === 'STALE') continue;
     if (a.sourceDeviceId === null) continue; // host gone — the STALE sweep owns these
     if (a.profileId === null) continue;
+    const p = profileById.get(a.profileId);
     const checks = checksByProfile.get(a.profileId);
-    if (!checks || checks.length === 0) continue;
+    if (!p || !checks || checks.length === 0) continue;
     const container = containerByLocator.get(
       `${a.sourceDeviceId}\u0000${a.sourcePluginId}\u0000${a.sourceLocator}`,
     );
     if (!container) continue; // no live inventory match — leave status untouched
+    if (container.state !== 'RUNNING') {
+      skipped.push({
+        id: a.id,
+        status: 'UNKNOWN',
+        reasons: [
+          { severity: 'warning', message: `container state ${container.state} — health checks skipped` },
+        ],
+      });
+      continue;
+    }
+    // Member targeting (D2b): multi-member rows carry per-service
+    // ip/exposedPorts — aim the probe at the member whose image matches the
+    // app's profile. Any miss keeps the app-level target.
+    let target = parseContainerExtra(container.extra);
+    const members = parseMemberContainers(container.extra);
+    if (members.length > 1) {
+      const matchers = parseImageMatchers(p.imageMatchers);
+      // matchProfile only reads imageMatchers — the shim carries the rest as
+      // inert placeholders so matching semantics live in exactly one place.
+      const shim: AppProfile = {
+        id: p.id,
+        name: p.id,
+        kind: 'container',
+        imageMatchers: matchers,
+        healthChecks: [],
+        logSources: [],
+        metrics: [],
+        credentialSchema: [],
+        builtin: true,
+      };
+      for (const m of members) {
+        if (typeof m.image !== 'string' || m.image === '') continue;
+        if (!matchProfile(m.image, [shim])) continue;
+        // matched member without an ip → keep looking (app-level fallback)
+        if (typeof m.ip !== 'string' || m.ip === '') continue;
+        const memberPorts = Array.isArray(m.exposedPorts)
+          ? m.exposedPorts
+              .filter((x): x is string | number => typeof x === 'string' || typeof x === 'number')
+              .map(String)
+              .filter((s) => s !== '')
+          : [];
+        target = { ips: [m.ip], ports: memberPorts.length > 0 ? memberPorts : target.ports };
+        break;
+      }
+    }
     candidates.push({
       id: a.id,
       sourceDeviceId: a.sourceDeviceId,
       sourcePluginId: a.sourcePluginId,
       sourceLocator: a.sourceLocator,
       checks,
-      target: parseContainerExtra(container.extra),
+      target,
     });
   }
-  return candidates;
+  return { candidates, skipped };
 }
 
 // --- Pure core: evaluation ---------------------------------------------------
@@ -224,12 +362,12 @@ async function runAppHealthCycle(): Promise<void> {
     healthReasons: a.healthReasons,
   }));
 
-  const candidates = selectHealthCandidates({
+  const { candidates, skipped } = selectHealthCandidates({
     apps,
     profiles: await db.query.appProfiles.findMany(),
     containers: await db.query.containers.findMany(),
   });
-  if (candidates.length === 0) return;
+  if (candidates.length === 0 && skipped.length === 0) return;
 
   // Bind the broker per app: exec runs through the assigned plugin's
   // POST /workload/exec, gated by the system setting.
@@ -242,7 +380,10 @@ async function runAppHealthCycle(): Promise<void> {
     },
   }));
 
-  const deltas = await computeApplicationHealth(withGates);
+  // Skip deltas (non-RUNNING containers) ride the same write-only-on-change
+  // path as evaluated ones — one UNKNOWN write on the flip, none after.
+  const evaluated = candidates.length > 0 ? await computeApplicationHealth(withGates) : [];
+  const deltas: ApplicationHealthDelta[] = [...evaluated, ...skipped];
 
   const persistedById = new Map(apps.map((a) => [a.id, a]));
   let writes = 0;

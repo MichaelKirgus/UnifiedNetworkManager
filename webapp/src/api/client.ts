@@ -1207,6 +1207,8 @@ export interface CertificateRow {
   signatureAlgorithm?: string;
   sanNames?: string[];
   serialNumber?: string;
+  /** Vendor metadata from the reporting plugin (e.g. NPM provider/nice_name); null when absent. */
+  meta?: Record<string, unknown> | null;
   /** Chain-validation verdict (null = unknown / not a cert). */
   valid?: boolean | null;
   invalidReason?: string | null;
@@ -3080,6 +3082,17 @@ export interface SerializedApplication {
   image: string | null;
   lastSeenAt: string | null;
   staleSince: string | null;
+  /** Live-inventory target (server-side containers join) — raw lists: `ports`
+   *  published host ports, `exposedPorts` container-side image-EXPOSE ports.
+   *  Endpoint display folds `ports[0] ?? exposedPorts[0]`. Empty when no
+   *  container row matches the app's source. Field-for-field parity with
+   *  api/src/applications/rows.ts SerializedApplication. */
+  ips: string[];
+  ports: string[];
+  exposedPorts: string[];
+  /** Container state at collection time ('RUNNING' | 'STOPPED' | …); null
+   *  when no container row matches. */
+  containerState: string | null;
 }
 
 // --- Collected app logs (Plan 3 — tier-2 log viewer) --------------------------

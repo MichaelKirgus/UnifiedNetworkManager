@@ -222,6 +222,73 @@ describe('NPM client — proxy-host operations (Plan 4c Task 2)', () => {
   });
 });
 
+describe('NPM client — certificate listing (Task 5)', () => {
+  let mock: MockNpm;
+  afterEach(async () => {
+    await mock?.close();
+  });
+
+  const tokenHandler = (route: RouteHandler): RouteHandler => (req) => {
+    if (req.url === '/api/tokens' && req.method === 'POST') {
+      return { status: 200, body: { token: 'jwt123', expires: 3600 } };
+    }
+    return route(req);
+  };
+
+  test('listCertificates GETs /api/nginx/certificates with Bearer auth and returns the array', async () => {
+    mock = await startMockNpm(
+      tokenHandler((req) => {
+        if (req.url === '/api/nginx/certificates' && req.method === 'GET') {
+          return { status: 200, body: [{ id: 1, provider: 'letsencrypt' }, { id: 2, provider: 'custom' }] };
+        }
+        return { status: 404, body: { error: 'not found' } };
+      }),
+    );
+    const client = createNpmClient({ baseUrl: mock.baseUrl, ...creds });
+    const certs = await client.listCertificates();
+    expect(certs).toHaveLength(2);
+    expect(certs[0].id).toBe(1);
+    const listReq = mock.requests.find((r) => r.method === 'GET' && r.url === '/api/nginx/certificates');
+    expect(listReq?.headers['authorization']).toBe('Bearer jwt123');
+  });
+
+  test('a 200 with a non-array body throws NpmClientError — never masquerades as 0 certs', async () => {
+    mock = await startMockNpm(
+      tokenHandler((req) => {
+        if (req.url === '/api/nginx/certificates' && req.method === 'GET') {
+          return { status: 200, body: { error: 'unexpected shape' } };
+        }
+        return { status: 404, body: { error: 'not found' } };
+      }),
+    );
+    const client = createNpmClient({ baseUrl: mock.baseUrl, ...creds });
+    await expect(client.listCertificates()).rejects.toThrow(NpmClientError);
+    await expect(client.listCertificates()).rejects.toThrow(/unexpected certificate list response shape/);
+  });
+
+  test('401 on listCertificates refreshes the token once and retries once (mirrors listProxyHosts)', async () => {
+    let firstGetDone = false;
+    mock = await startMockNpm((req) => {
+      if (req.url === '/api/tokens' && req.method === 'POST') {
+        return { status: 200, body: { token: `jwt-${mock.requests.filter((r) => r.url === '/api/tokens').length}`, expires: 3600 } };
+      }
+      if (req.url === '/api/nginx/certificates' && req.method === 'GET') {
+        if (!firstGetDone) {
+          firstGetDone = true;
+          return { status: 401, body: { error: 'token expired' } };
+        }
+        return { status: 200, body: [] };
+      }
+      return { status: 404, body: { error: 'not found' } };
+    });
+    const client = createNpmClient({ baseUrl: mock.baseUrl, ...creds });
+    const certs = await client.listCertificates();
+    expect(certs).toEqual([]);
+    expect(mock.requests.filter((r) => r.url === '/api/tokens')).toHaveLength(2);
+    expect(mock.requests.filter((r) => r.method === 'GET' && r.url === '/api/nginx/certificates')).toHaveLength(2);
+  });
+});
+
 describe('NPM client — resilience + normalization (Plan 4c Task 2)', () => {
   let mock: MockNpm;
   afterEach(async () => {
