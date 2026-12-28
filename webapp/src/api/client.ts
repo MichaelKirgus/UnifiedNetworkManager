@@ -4324,6 +4324,8 @@ export interface StringOption extends PluginOptionBase {
   pattern?: string;
   minLength?: number;
   maxLength?: number;
+  /** "One per line" values render as a textarea — a text input cannot hold newlines. */
+  multiline?: boolean;
 }
 
 export interface IntegerOption extends PluginOptionBase {

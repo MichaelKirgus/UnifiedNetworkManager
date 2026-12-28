@@ -119,6 +119,18 @@ function OptionControl({ opt, value, error, onChange }: {
       </select>
     );
   }
+  // Multiline hint: "one per line" values need a textarea — an <input type="text">
+  // cannot hold newlines (HTML value sanitization strips CR/LF), so without this
+  // multi-source values (e.g. logSources) are impossible to enter in the UI.
+  if (s.multiline) {
+    return (
+      <textarea id={id} rows={4}
+        value={(value as string | undefined) ?? ''}
+        placeholder={opt.default !== undefined ? `default: ${String(opt.default)}` : 'optional'}
+        onChange={(e) => onChange(e.target.value)}
+        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')} />
+    );
+  }
   return (
     <input id={id} type="text"
       value={(value as string | undefined) ?? ''}
