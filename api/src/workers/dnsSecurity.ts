@@ -50,6 +50,7 @@ import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { upsertFinding, type FindingInput } from './flowSecurity';
 import { resolveClientHostnames } from './threatIntel';
+import { enrichNotificationNames, formatClientLabel } from '../utils/notificationHostnames';
 
 const BEAT_MS = 60_000;
 /** Max rows scanned per beat (same order as the threat-intel passes). */
@@ -232,7 +233,9 @@ export function dgaVolumeDecision(
 /** Emits the one-shot notification for a freshly detected DNS finding. Best-effort. */
 async function notifyDnsSecurityFinding(f: FindingInput): Promise<void> {
   try {
-    const title = f.kind === 'dga' ? `DGA-like domain queried by ${f.srcIp}` : `Possible DNS tunneling from ${f.srcIp}`;
+    // Prefer the enriched hostname over the bare client IP when one resolved.
+    const clientLabel = (f.context.srcHostname as string | undefined) ?? f.srcIp;
+    const title = f.kind === 'dga' ? `DGA-like domain queried by ${clientLabel}` : `Possible DNS tunneling from ${clientLabel}`;
     await emitNotification({
       severity: f.severity,
       source: f.deviceId ? 'device' : 'system',
@@ -374,7 +377,17 @@ async function beat(): Promise<void> {
       if (!clientIp) continue; // no address to attribute — stays visible in the DNS view
       dgaReported.add(key);
       const f = dgaCandidateLabel(row.domain)!; // verdict was true → features exist
-      const detail = `${row.client} queried DGA-like domain ${row.domain}` +
+      // Enrich the client side before building the message (best-effort):
+      // documented > inventory > rDNS; unresolved keeps the bare client value.
+      const context: Record<string, unknown> = { domain: row.domain, label: f.label, labelLen: f.len, entropy: Math.round(f.entropy * 100) / 100, vowelRatio: Math.round(f.vowelRatio * 1_000) / 1_000, client: row.client };
+      const { resolved: names } = await enrichNotificationNames(context, clientIp, null);
+      const enrichedName = names.get(clientIp)?.hostname ?? null;
+      // Title name: the DNS client identifier when it is already a hostname,
+      // otherwise the enriched name for its IP (notify falls back to srcIp).
+      const clientIsHost = net.isIP(row.client) === 0;
+      const displayName = clientIsHost ? row.client : enrichedName;
+      if (displayName) context.srcHostname = displayName;
+      const detail = `${formatClientLabel(row.client, enrichedName)} queried DGA-like domain ${row.domain}` +
         ` (label "${f.label}": length ${f.len}, entropy ${f.entropy.toFixed(2)}, vowel ratio ${(f.vowelRatio * 100).toFixed(0)}%).`;
       const input: FindingInput = {
         kind: 'dga',
@@ -382,7 +395,7 @@ async function beat(): Promise<void> {
         dstIp: null,
         severity: 'warning',
         detail,
-        context: { domain: row.domain, label: f.label, labelLen: f.len, entropy: Math.round(f.entropy * 100) / 100, vowelRatio: Math.round(f.vowelRatio * 1_000) / 1_000, client: row.client },
+        context,
         deviceId: row.deviceId || null,
         dedupeKey: `flow-security:dga:${clientIp}:${row.domain}`,
       };
@@ -405,7 +418,14 @@ async function beat(): Promise<void> {
       const baseDomain = key.slice(pipeIdx + 1);
       const clientIp = net.isIP(client) !== 0 ? client : resolved.get(client.toLowerCase());
       if (!clientIp) continue; // no address to attribute — stays visible in the DNS view
-      const detail = `${client} issued ${verdict.queries} DNS queries to ${baseDomain} in the last ${tunnelWindowHours} h` +
+      // Enrich the client side before building the message (best-effort).
+      const context: Record<string, unknown> = { baseDomain, queries: verdict.queries, windowHours: tunnelWindowHours, avgLabelLen: verdict.avgLabelLen, client };
+      const { resolved: names } = await enrichNotificationNames(context, clientIp, null);
+      const enrichedName = names.get(clientIp)?.hostname ?? null;
+      const clientIsHost = net.isIP(client) === 0;
+      const displayName = clientIsHost ? client : enrichedName;
+      if (displayName) context.srcHostname = displayName;
+      const detail = `${formatClientLabel(client, enrichedName)} issued ${verdict.queries} DNS queries to ${baseDomain} in the last ${tunnelWindowHours} h` +
         ` with average subdomain label length ${verdict.avgLabelLen} chars — possible DNS tunneling / exfiltration.`;
       const input: FindingInput = {
         kind: 'dns-tunnel',
@@ -413,7 +433,7 @@ async function beat(): Promise<void> {
         dstIp: null,
         severity: 'warning',
         detail,
-        context: { baseDomain, queries: verdict.queries, windowHours: tunnelWindowHours, avgLabelLen: verdict.avgLabelLen, client },
+        context,
         deviceId: newestRow.deviceId || null,
         dedupeKey: `flow-security:dns-tunnel:${clientIp}:${baseDomain}`,
       };
