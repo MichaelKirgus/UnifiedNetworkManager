@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 /**
- * Page-level test for the WiFi page (Task 7) — the Scanner / Managed WLAN
- * tab bar, the managed SSID table rendered from the mocked wlan overview,
- * the wifi:write gate on the import button, and the "nothing imported yet"
- * empty state. App shell mocked away, same as Routes.test.tsx.
+ * Page-level test for the WiFi page — the SSIDs / Spectrum / Neighbors /
+ * Managed WLAN tab bar, the managed SSID table rendered from the mocked wlan
+ * overview, the wifi:write gate on the import button, and the "nothing
+ * imported yet" empty state. App shell mocked away, same as Routes.test.tsx.
  */
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Wifi from './Wifi';
@@ -75,6 +75,19 @@ const SCANNER_OVERVIEW: WifiOverview = {
       airtimeMaxPct: 12.5,
       devices: [],
     },
+    {
+      // Second SSID so legend hover-dimming is observable (only the NON-
+      // hovered swatch dims); present in the SSIDs table, absent from the
+      // band markers.
+      name: 'LabNet',
+      channels: [{ band: '5', channel: 36 }],
+      security: ['WPA2'],
+      vlanId: null,
+      clientCount: 1,
+      airtimeMeanPct: 0.8,
+      airtimeMaxPct: 2.1,
+      devices: [],
+    },
   ],
   bands: [
     {
@@ -86,7 +99,17 @@ const SCANNER_OVERVIEW: WifiOverview = {
       markers: [{ name: 'ScannerNet', channel: 1 }],
     },
   ],
-  neighbors: [],
+  neighbors: [
+    {
+      deviceId: 'dev-lc1',
+      deviceName: 'lc-core',
+      bssid: 'AA:BB:CC:DD:EE:01',
+      ssid: 'BakeryWifi',
+      band: '5',
+      channel: 44,
+      signalDbm: -62,
+    },
+  ],
 };
 
 const MANAGED_IMPORT: WlanImportRow = {
@@ -154,7 +177,7 @@ function renderPage() {
   );
 }
 
-describe('WiFi page — Managed WLAN tab', () => {
+describe('WiFi page — SSIDs / Spectrum / Neighbors / Managed WLAN tabs', () => {
   beforeAll(() => {
     if (!('ResizeObserver' in window)) {
       (window as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -197,14 +220,66 @@ describe('WiFi page — Managed WLAN tab', () => {
     await user.click(screen.getByRole('tab', { name: /Managed WLAN/ }));
   }
 
-  it('renders the scanner table on the default tab', async () => {
+  it('renders the SSID table on the default SSIDs tab', async () => {
     renderPage();
 
-    // The scanner table + neighbor list are the default view...
-    expect(await screen.findByPlaceholderText('Search SSIDs…')).toBeInTheDocument();
-    expect(screen.getByText('Neighbor networks')).toBeInTheDocument();
-    // ...and the managed tab's content is NOT rendered while Scanner is active.
+    // First await targets data-dependent content (house rule): the SSID row.
+    expect(await screen.findByText('ScannerNet')).toBeInTheDocument();
+    // The SSIDs tab owns the inventory table…
+    expect(screen.getByPlaceholderText('Search SSIDs…')).toBeInTheDocument();
+    // …while the neighbor list and the managed tab's content are NOT rendered.
+    expect(screen.queryByText('Neighbor networks')).toBeNull();
     expect(screen.queryByText('Radio profiles')).toBeNull();
+  });
+
+  it('renders the spectrum view on the Spectrum tab', async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Spectrum/ }));
+
+    // Band panel label rendered from the fixture 2.4 band…
+    expect(await screen.findByText('2.4 GHz')).toBeInTheDocument();
+    // …and the SSID legend entry (the SSIDs table is unmounted on this tab).
+    expect(screen.getByText('ScannerNet')).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('Search SSIDs…')).toBeNull();
+  });
+
+  it('renders the neighbor list on the Neighbors tab', async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Neighbors/ }));
+
+    // The fixture neighbor's SSID renders in the list…
+    expect(await screen.findByText('BakeryWifi')).toBeInTheDocument();
+    // …the empty state is not shown, and the tab badge carries the count.
+    expect(screen.queryByText(/No neighbor scan data yet/)).toBeNull();
+    expect(screen.getByRole('tab', { name: /Neighbors/ }).textContent).toContain('1');
+  });
+
+  it('clears spectrum hover dimming when switching tabs away and back', async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Spectrum/ }));
+    expect(await screen.findByText('2.4 GHz')).toBeInTheDocument();
+
+    // Hover a legend entry with fireEvent (not userEvent — this deliberately
+    // bypasses userEvent's pointer state so the later tab clicks do NOT
+    // synthesize a mouseleave off the legend; that reproduces the real stale
+    // path: the Spectrum tab unmounting mid-hover, e.g. a keyboard tab
+    // switch, where mouseleave never fires).
+    fireEvent.mouseOver(screen.getByText('LabNet'));
+    const scannerLegend = () => screen.getByText('ScannerNet');
+    // The non-hovered SSID's swatch dims…
+    expect(scannerLegend().querySelector('.opacity-30')).not.toBeNull();
+
+    // …switch away and back. hoveredSsid is page-level state that survives
+    // the unmount, so without a reset the legend re-renders still dimmed.
+    await user.click(screen.getByRole('tab', { name: /SSIDs/ }));
+    await user.click(screen.getByRole('tab', { name: /Spectrum/ }));
+
+    // Back on Spectrum with nothing hovered: no dimmed swatches.
+    expect(await screen.findByText('2.4 GHz')).toBeInTheDocument();
+    expect(scannerLegend().querySelector('.opacity-30')).toBeNull();
   });
 
   it('switching to Managed renders the SSID table from wlanOverview', async () => {
