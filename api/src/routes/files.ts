@@ -25,7 +25,7 @@ import {
   createRetentionPolicy,
   deleteRetentionPolicy,
   listRetentionPolicies,
-  resolveDefaultPolicyId,
+  resolveUploadPolicyId,
   setFileRetentionPolicy,
   sweepFileRepoRetention,
   updateRetentionPolicy,
@@ -79,6 +79,13 @@ function readTagsHeader(req: Request): string[] | undefined {
 /** Optional explicit file-repo provider id (multi-segment repos). Omitted = default. */
 function readProviderHeader(req: Request): string | null {
   const raw = req.headers['x-file-provider'];
+  const p = Array.isArray(raw) ? (raw[0] ?? '') : String(raw ?? '').trim();
+  return p.length > 0 ? p.slice(0, 128) : null;
+}
+
+/** Optional explicit retention policy id (x-file-retention-policy). Omitted = system default. */
+function readRetentionPolicyHeader(req: Request): string | null {
+  const raw = req.headers['x-file-retention-policy'];
   const p = Array.isArray(raw) ? (raw[0] ?? '') : String(raw ?? '').trim();
   return p.length > 0 ? p.slice(0, 128) : null;
 }
@@ -185,7 +192,11 @@ filesRouter.post('/files', requireAuth, requirePermission('files:write'), async 
 // ---------------------------------------------------------------------------
 
 // GET /files/retention-policies — all retention policies + assigned file counts.
-filesRouter.get('/files/retention-policies', requireAuth, requirePermission('files:read'), async (_req: Request, res: Response) => {
+// Also feeds the webapp's action-form/rule-builder retention pickers, which render
+// for users holding plugins:read but NOT files:read — so this route is requireAuth
+// only, mirroring the GET /files/providers relaxation above. The payload is template
+// metadata + aggregate file counts (no file names, sizes or paths).
+filesRouter.get('/files/retention-policies', requireAuth, async (_req: Request, res: Response) => {
   try {
     const policies = await listRetentionPolicies();
     res.status(200).json({ policies });
@@ -415,12 +426,19 @@ export async function pluginFileUploadHandler(req: Request, res: Response): Prom
     return;
   }
   try {
-    // Smart default retention — intent-created backups (and any other plugin
-    // upload) pick up the configured default policy when its matchers fit.
-    // Webapp uploads deliberately do NOT get this: manual files stay "no policy
-    // → kept forever" unless a policy is assigned explicitly.
+    // Retention policy resolution — an explicit x-file-retention-policy header
+    // BEATS the global default: the policy is assigned as-is (matchers
+    // bypassed; enabled or disabled) and an unknown id is a hard 400 (never a
+    // silent fallback). Absent = the configured default policy is assigned
+    // automatically when its matchers fit. Webapp uploads deliberately get
+    // NEITHER automatically: manual files stay "no policy → kept forever"
+    // unless a policy is assigned explicitly.
     const category = readCategoryHeader(req);
-    const retentionPolicyId = await resolveDefaultPolicyId(name, sanitizeCategory(category));
+    const retentionPolicyId = await resolveUploadPolicyId({
+      name,
+      category: sanitizeCategory(category),
+      explicitPolicyId: readRetentionPolicyHeader(req),
+    });
     const { entry, deduplicated } = await addRepoFile({
       data: req as unknown as Readable,
       name,
@@ -433,6 +451,7 @@ export async function pluginFileUploadHandler(req: Request, res: Response): Prom
     res.status(201).json(entry);
   } catch (err) {
     if (err instanceof FileRepoError) return void res.status(err.status).json({ error: err.message });
+    if (err instanceof RetentionError) return void res.status(err.status).json({ error: err.message });
     throw err;
   }
 }
