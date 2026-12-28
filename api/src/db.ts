@@ -2206,6 +2206,38 @@ async function initDbSteps(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_security_findings_dedupe_open
       ON flow_security_findings ("dedupeKey") WHERE status = 'open' AND "dedupeKey" IS NOT NULL`);
 
+  // ── Security-finding suppression rules (api/src/securitySuppressions.ts) ────
+  // Known-good declarations for intentional infrastructure (Tor relays, snowflake
+  // proxies, zabbix agents): findings matching an enabled rule are still stored
+  // and counted, but stamped with "suppressedBy" so the Security tab, the
+  // notification dispatch and the automation trigger stay quiet. Rules are
+  // operator-curated and small; the worker cache loads enabled rows once per TTL.
+  // Snake_case columns (new table family); the TS layer exposes camelCase.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS security_suppressions (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      device_id TEXT,
+      device_tag TEXT,
+      src_ip TEXT,
+      src_cidr TEXT,
+      dst_ip TEXT,
+      dst_cidr TEXT,
+      hostname TEXT,
+      kinds TEXT NOT NULL DEFAULT '[]',
+      include_ioc_hits BOOLEAN NOT NULL DEFAULT FALSE,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS security_suppressions_enabled_idx
+      ON security_suppressions (enabled)`);
+  // Stamp column on findings: NULL = visible; a rule id = suppressed by that
+  // rule. Additive — existing rows keep their current visibility.
+  await pool.query(`ALTER TABLE flow_security_findings ADD COLUMN IF NOT EXISTS "suppressedBy" TEXT`);
+
   // ── Flow-security seen-destination baseline (workers/flowSecurity.ts) ────
   // Persistent replacement for the old boot-time full-table DISTINCT scans over
   // flow_agg_5m/1h: one row per distinct destination IP the new-destination

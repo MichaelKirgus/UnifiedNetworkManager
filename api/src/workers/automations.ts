@@ -1005,7 +1005,8 @@ async function evaluateSecurityFindingTriggers(rules: Automation[], nowMs: numbe
         const params: unknown[] = [watermark];
         let sql = `SELECT id, kind, severity, "srcIp", "dstIp", detail, "deviceId", "firstSeenAt"
                      FROM flow_security_findings
-                    WHERE status = 'open' AND "firstSeenAt" > $1`; // ISO strings compare lexicographically
+                    WHERE status = 'open' AND "firstSeenAt" > $1
+                      AND "suppressedBy" IS NULL`; // ISO strings compare lexicographically; suppressed findings never fire automations (design 2026-12-28 §4 — no opt-in param in v1)
         if (t.kinds && t.kinds.length > 0) {
           params.push(t.kinds);
           sql += ` AND kind = ANY($${params.length})`;

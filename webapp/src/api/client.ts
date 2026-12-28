@@ -1906,6 +1906,8 @@ export interface FlowSecurityFinding {
   lastSeenAt: string;
   occurrences: number;
   status: 'open' | 'resolved';
+  /** Suppression rule id that hides this row (null = visible). Suppressed rows never notify and never fire automations. */
+  suppressedBy: string | null;
 }
 
 export interface FlowsSecurityResponse {
@@ -4860,6 +4862,61 @@ export interface AutomationUpdateTrigger {
 export const FLOW_SECURITY_FINDING_KINDS = ['new-destination', 'port-scan', 'egress-baseline', 'beacon', 'ioc-hit', 'dns-ioc-hit', 'dga', 'dns-tunnel', 'log-rule'] as const;
 export type FlowSecurityFindingKind = (typeof FLOW_SECURITY_FINDING_KINDS)[number];
 
+/** Human labels for the flow security finding kinds (Security tab + suppression dialog chips). */
+export const FLOW_SECURITY_FINDING_KIND_LABEL: Record<FlowSecurityFindingKind, string> = {
+  'new-destination': 'New destination',
+  'port-scan': 'Port scan',
+  'egress-baseline': 'Egress spike',
+  beacon: 'Beaconing',
+  'ioc-hit': 'Threat intel hit',
+  'dns-ioc-hit': 'DNS domain hit',
+  dga: 'DGA domain',
+  'dns-tunnel': 'DNS tunnel',
+  'log-rule': 'Log rule hit',
+};
+
+/** One security-finding suppression rule — declares known-good devices fine so their findings stop alerting. */
+export interface SecuritySuppression {
+  id: string;
+  name: string;
+  enabled: boolean;
+  deviceId: string | null;
+  deviceTag: string | null;
+  srcIp: string | null;
+  srcCidr: string | null;
+  dstIp: string | null;
+  dstCidr: string | null;
+  hostname: string | null;
+  kinds: FlowSecurityFindingKind[];
+  includeIocHits: boolean;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** POST/PUT body — at least one identity dimension is required (a kinds-only rule would silence the whole fleet). */
+export interface SecuritySuppressionInput {
+  name: string;
+  enabled?: boolean;
+  deviceId?: string | null;
+  deviceTag?: string | null;
+  srcIp?: string | null;
+  srcCidr?: string | null;
+  dstIp?: string | null;
+  dstCidr?: string | null;
+  hostname?: string | null;
+  kinds?: FlowSecurityFindingKind[];
+  includeIocHits?: boolean;
+  note?: string;
+}
+
+/** Listing row — rule + how many open findings it currently hides. */
+export interface SecuritySuppressionListing {
+  rule: SecuritySuppression;
+  suppressedCount: number;
+  lastSuppressedAt: string | null;
+}
+
 // ── Threat intelligence (GET /threat-intel) ────────────────────────────────
 
 /** One IOC feed source managed on the Security page. */
@@ -6492,13 +6549,24 @@ export const api = {
     })}`);
   },
   /** Security findings from the flow tiers (new destinations, port scans, egress baseline breaches). */
-  flowsSecurity: (params?: { limit?: number; kind?: FlowSecurityFindingKind; status?: 'open' | 'resolved' | 'all' }) => {
+  flowsSecurity: (params?: { limit?: number; kind?: FlowSecurityFindingKind; status?: 'open' | 'resolved' | 'all'; suppressed?: 'exclude' | 'include' | 'only' }) => {
     return apiFetch<FlowsSecurityResponse>(`/flows/security${buildQuery({
       limit: params?.limit || undefined,
       kind: params?.kind,
       status: params?.status,
+      suppressed: params?.suppressed,
     })}`);
   },
+  // Security-finding suppressions (Flows → Security) — rules that declare
+  // known-good devices fine. Mutations reload + reconcile server-side, so
+  // matching findings hide immediately; refetch both queries after calling.
+  flowsSecuritySuppressions: () => apiFetch<{ suppressions: SecuritySuppressionListing[] }>('/flows/security/suppressions'),
+  createFlowSecuritySuppression: (body: SecuritySuppressionInput) =>
+    apiFetch<{ suppression: SecuritySuppression }>('/flows/security/suppressions', { method: 'POST', body: JSON.stringify(body) }),
+  updateFlowSecuritySuppression: (id: string, body: SecuritySuppressionInput) =>
+    apiFetch<{ suppression: SecuritySuppression }>(`/flows/security/suppressions/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteFlowSecuritySuppression: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/flows/security/suppressions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   // Threat intelligence (Security page) — IOC feed sources + worker status.
   threatIntel: () => apiFetch<ThreatIntelResponse>('/threat-intel'),
   threatIntelSourceTemplates: () => apiFetch<{ templates: ThreatIntelSourceTemplate[] }>('/threat-intel/source-templates'),

@@ -108,6 +108,13 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // device-to-device pairs. Read-only; collector configuration is global
   // (env-driven) in v1.
   'flows:read': 'View the Flows page (traffic flows between devices and to the internet)',
+  // Security-finding suppressions (Flows → Security): rules that declare
+  // known-good devices (Tor relays, snowflake proxies, monitoring agents)
+  // fine so their findings stop alerting. Deliberately separate from
+  // system:write — suppression is security policy, grantable without
+  // global-settings write (design 2026-12-28 §3). Admin role picks it up
+  // automatically (ADMIN_PERMISSIONS = all catalog entries).
+  'flows:write': 'Create, edit and delete security-finding suppression rules (Flows → Security)',
   // Actions & Schedules — ITTT-style automation rules (triggers + actions).
   // Read gates viewing rules/runs; write gates creating/editing/deleting them
   // and test-running. Firing itself is worker-driven (no per-firing gate);

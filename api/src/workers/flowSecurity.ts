@@ -51,6 +51,7 @@ import { pool, poolTelemetry } from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
 import { enrichNotificationNames, formatIpLabel } from '../utils/notificationHostnames';
+import { findSuppression, getActiveSuppressions, resolveDeviceTags, type SuppressionRule } from '../securitySuppressions';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
@@ -496,35 +497,60 @@ export interface FindingInput {
  */
 export async function upsertFinding(f: FindingInput): Promise<boolean> {
   const nowIso = new Date().toISOString();
+  // Suppression gate (design 2026-12-28): a matching rule stamps the row and
+  // makes this return false, so the caller never notifies. Fail-open — a
+  // rules-load error leaves the finding visible. Device tags are resolved
+  // only when a rule actually uses them (that would otherwise be an extra
+  // query per finding).
+  let rules: SuppressionRule[] = [];
+  try {
+    rules = await getActiveSuppressions();
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[flow-security] suppression rule load failed — finding stays visible:', err);
+  }
+  let deviceTags: string[] | null = null;
+  if (f.deviceId !== null && rules.some((r) => r.deviceTag !== null)) {
+    try {
+      deviceTags = await resolveDeviceTags(f.deviceId);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[flow-security] device tag resolution failed — tag rules skipped:', err);
+    }
+  }
+  const stamp = findSuppression(f, rules, deviceTags)?.id ?? null;
   // Explicit dedupe key (log-rule findings): identity is the key itself, IP
   // columns are plain attributes and may be NULL.
   if (f.dedupeKey) {
     const existingK = await pool.query(
-      `SELECT id, severity FROM flow_security_findings WHERE "dedupeKey" = $1 AND status = 'open'`,
+      `SELECT id, severity, "suppressedBy" FROM flow_security_findings WHERE "dedupeKey" = $1 AND status = 'open'`,
       [f.dedupeKey]
     );
     if (existingK.rows.length > 0) {
       const row = existingK.rows[0];
       const currentRank = SEVERITY_RANK[(row.severity as 'info' | 'warning' | 'critical')] ?? 1;
       const newSeverity = SEVERITY_RANK[f.severity] > currentRank ? f.severity : row.severity;
+      const wasSuppressed = typeof row.suppressedBy === 'string' && row.suppressedBy !== '';
       await pool.query(
         `UPDATE flow_security_findings
-         SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, status = 'open', "resolvedAt" = NULL
-         WHERE id = $5`,
-        [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), row.id]
+         SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, "suppressedBy" = $5, status = 'open', "resolvedAt" = NULL
+         WHERE id = $6`,
+        [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), stamp, row.id]
       );
-      return false;
+      // A row that was hidden and is visible again is this condition's first
+      // notification-worthy occurrence — notify exactly once on the flip.
+      return stamp === null && wasSuppressed;
     }
     await pool.query(
-      `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status, "dedupeKey")
-       VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open', $10)`,
-      [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso, f.dedupeKey]
+      `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status, "dedupeKey", "suppressedBy")
+       VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open', $10, $11)`,
+      [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso, f.dedupeKey, stamp]
     );
-    return true;
+    return stamp === null;
   }
 
   const existing = await pool.query(
-    `SELECT id, severity FROM flow_security_findings
+    `SELECT id, severity, "suppressedBy" FROM flow_security_findings
      WHERE kind = $1 AND "srcIp" = $2::inet AND ("dstIp" IS NOT DISTINCT FROM $3::inet) AND status = 'open'`,
     [f.kind, f.srcIp, f.dstIp]
   );
@@ -533,20 +559,22 @@ export async function upsertFinding(f: FindingInput): Promise<boolean> {
     // Never downgrade the severity of a live finding.
     const currentRank = SEVERITY_RANK[(row.severity as 'info' | 'warning' | 'critical')] ?? 1;
     const newSeverity = SEVERITY_RANK[f.severity] > currentRank ? f.severity : row.severity;
+    const wasSuppressed = typeof row.suppressedBy === 'string' && row.suppressedBy !== '';
     await pool.query(
       `UPDATE flow_security_findings
-       SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, status = 'open', "resolvedAt" = NULL
-       WHERE id = $5`,
-      [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), row.id]
+       SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, "suppressedBy" = $5, status = 'open', "resolvedAt" = NULL
+       WHERE id = $6`,
+      [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), stamp, row.id]
     );
-    return false;
+    // Un-suppressed recurrence: visible again → notify once (see above).
+    return stamp === null && wasSuppressed;
   }
   await pool.query(
-    `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status)
-     VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open')`,
-    [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso]
+    `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status, "suppressedBy")
+     VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open', $10)`,
+    [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso, stamp]
   );
-  return true;
+  return stamp === null;
 }
 
 /** Emits the one-shot notification for a freshly detected finding. Best-effort. */
