@@ -4,6 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Globe2, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
+import { PageTabs } from '../components/PageTabs';
+import { ZonesPanel } from '../components/ZonesPanel';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { DialogShell } from '../components/DialogShell';
@@ -273,6 +275,9 @@ export default function Dns() {
   const [editing, setEditing] = useState<{ row: DnsRow; member: DnsRow['devices'][number] } | null>(null);
   // Global rename target (the whole row — applied on every supporting device).
   const [renaming, setRenaming] = useState<DnsRow | null>(null);
+  // DNS page tabs (decision 1): Entries (device static DNS, unchanged) and
+  // Zones (authoritative zone view fed by DNS-provider plugins).
+  const [tab, setTab] = useState<'entries' | 'zones'>('entries');
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the table catches up.
   const { trackPlan, isTracking } = usePlanTracking({ invalidateKey: ['dns'], onNotice: setNotice });
@@ -637,6 +642,17 @@ export default function Dns() {
         </div>
       )}
 
+      <PageTabs
+        tabs={[
+          { id: 'entries', label: 'Entries' },
+          { id: 'zones', label: 'Zones' },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
+      {tab === 'entries' ? (
+        <>
       {dnsQuery.data && (
         <DataTable
           columns={columns}
@@ -681,6 +697,10 @@ export default function Dns() {
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
       {dialog}
+        </>
+      ) : (
+        <ZonesPanel internalRows={dnsQuery.data ?? []} />
+      )}
     </Layout>
   );
 }

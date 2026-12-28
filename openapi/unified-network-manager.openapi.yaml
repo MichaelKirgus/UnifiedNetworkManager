@@ -7406,6 +7406,74 @@ paths:
         '401':
           description: Authentication required
 
+  /dns/zones:
+    get:
+      tags: [Inventory]
+      summary: List authoritative DNS zones across devices
+      description: >-
+        Cross-device view of the `device_dns_zones` inventory table — the
+        AUTHORITATIVE side of DNS (vendor zone APIs), fed by the telemetry
+        worker from the canonical `dnsZones` metric of any DNS-provider plugin
+        (netcup-dns is the first producer). Same lifecycle as `/dns` entries:
+        upsert per poll, delete-on-absent, stale sweep. Rows carry the SOA
+        serial (change token), TTL/refresh/retry/expire, the vendor DNSSEC
+        status, per-type record counts (from `device_dns_records`), recent
+        change events (from `device_dns_zone_events`, newest first, max 10)
+        and a `stale` flag. Response rows are loose objects — fields may grow.
+      parameters:
+        - in: query
+          name: deviceId
+          required: false
+          schema: { type: string }
+          description: Filter to one device
+        - in: query
+          name: siteId
+          required: false
+          schema: { type: string }
+          description: Filter to devices belonging to a site
+      responses:
+        '200':
+          description: DNS zone rows (SOA + DNSSEC + record counts + recent change events)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '401':
+          description: Authentication required
+
+  /dns/zones/{domain}/records:
+    get:
+      tags: [Inventory]
+      summary: List all records of one authoritative DNS zone
+      description: >-
+        Drill-down into `device_dns_records` for one zone (exact match after
+        the same normalization as ingest: lowercased, trailing dot stripped).
+        Rows are flat per device+plugin — two providers may legitimately
+        report the same zone. Response rows are loose objects.
+      parameters:
+        - in: path
+          name: domain
+          required: true
+          schema: { type: string }
+          description: Zone apex (e.g. kirgus-it.de)
+      responses:
+        '200':
+          description: Zone record rows (hostname, type, priority, destination, TTL, state)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '400':
+          description: Domain missing
+        '401':
+          description: Authentication required
+
   /dhcp:
     get:
       tags: [Inventory]

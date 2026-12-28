@@ -70,6 +70,7 @@ export const LEADER_KEYS = {
   appLogIngest: 9036,
   appLogCollect: 9037,
   appMetricCollect: 9038,
+  dnsZoneRetention: 9039,
 } as const;
 
 /**

@@ -4064,3 +4064,118 @@ export const wlanDriftEvents = pgTable(
     };
   }
 );
+
+// --- Authoritative DNS zones (DNS page Zones tab) ----------------------------
+// One row per zone a DNS-provider plugin reports, as emitted via the canonical
+// `dnsZones` metric. Same upsert-per-poll + delete-on-absent + 24h-sweep
+// lifecycle as device_dns_entries — but the rows come from the AUTHORITATIVE
+// side (vendor zone APIs, e.g. netcup legacy CCP), not from device resolver
+// tables. Vendor-agnostic: any plugin advertising DNS zones may emit the key.
+export const deviceDnsZones = pgTable(
+  'device_dns_zones',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Zone apex, lowercased + trailing dot stripped at ingest (grouping key).
+    domain: text('domain').notNull(),
+    // SOA serial as TEXT — some vendors use non-numeric serials; the value is
+    // an opaque change token (ingest diffs it to emit zone-change events).
+    serial: text('serial'),
+    ttl: integer('ttl'),
+    refresh: integer('refresh'),
+    retry: integer('retry'),
+    expire: integer('expire'),
+    // DNSSEC status as reported by the vendor (e.g. netcup 'signed'/'unsigned').
+    dnssec: text('dnssec'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkDnsZones: primaryKey({
+        name: 'device_dns_zones_pkey',
+        columns: [table.deviceId, table.pluginId, table.domain],
+      }),
+      idxDnsZonesDevice: index('idx_device_dns_zones_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDnsZonesCollectedAt: index('idx_device_dns_zones_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// One record of an authoritative DNS zone, as emitted via the canonical
+// `dnsRecords` metric. Identity is (domain, hostname, type, destination) —
+// priority/ttl/state are refreshed on conflict (two records sharing the full
+// identity key are a vendor duplicate; last-write-wins, same philosophy as
+// device_updates kind|name).
+export const deviceDnsRecords = pgTable(
+  'device_dns_records',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Zone apex the record belongs to (lowercased, trailing dot stripped).
+    domain: text('domain').notNull(),
+    // Record hostname as configured at the vendor — '@' apex records keep '@'
+    // (webapp renders it as the bare zone); lowercased at ingest.
+    hostname: text('hostname').notNull(),
+    // A, AAAA, CNAME, MX, TXT, SRV, CAA, … (vendor record type, uppercased).
+    type: text('type').notNull(),
+    // MX/SRV priority — NULL for types without one (A, AAAA, CNAME, TXT…).
+    priority: integer('priority'),
+    // Target value (address, canonical name, mail exchanger, TXT payload…).
+    destination: text('destination').notNull(),
+    // Per-record TTL override — NULL = inherit the zone TTL.
+    ttl: integer('ttl'),
+    // Vendor record state (e.g. netcup 'active'/'disabled'). NULL = no notion.
+    state: text('state'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkDnsRecords: primaryKey({
+        name: 'device_dns_records_pkey',
+        columns: [table.deviceId, table.pluginId, table.domain, table.hostname, table.type, table.destination],
+      }),
+      idxDnsRecordsDevice: index('idx_device_dns_records_device').on(table.deviceId),
+      idxDeviceDnsRecordsCollectedAt: index('idx_device_dns_records_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// Append-only DNS zone change history (Zones tab "recent changes" + retention
+// sweep). Events are emitted by the telemetry worker when the dnsZones ingest
+// diffs against the previous row set: a zone appearing, its serial moving, or
+// it disappearing. Retention: dnsZoneHistoryRetentionDays (Settings, DNS),
+// swept hourly by workers/dnsZoneRetention.ts.
+export const deviceDnsZoneEvents = pgTable(
+  'device_dns_zone_events',
+  {
+    // Surrogate id — batchedDelete (retention sweep) keys off `id`.
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    domain: text('domain').notNull(),
+    // ISO-8601 TEXT (house convention) — also the dedupe axis: one event per
+    // domain per poll at most (unique index below; the telemetry worker emits
+    // at most one event per domain per poll by construction).
+    detectedAt: text('detectedAt').notNull(),
+    // 'appeared' | 'serial-changed' | 'disappeared'.
+    kind: text('kind').notNull(),
+    // Serial after the change ('serial-changed'/'appeared'); NULL otherwise.
+    serial: text('serial'),
+    // Serial before the change ('serial-changed'); NULL for appeared/disappeared.
+    previousSerial: text('previousSerial'),
+  },
+  (table) => {
+    return {
+      // Dedupe axis (was the PK before the surrogate id existed).
+      uqDnsZoneEventsDedupe: uniqueIndex('uq_device_dns_zone_events_dedupe').on(
+        table.deviceId,
+        table.pluginId,
+        table.domain,
+        table.detectedAt,
+      ),
+      // Retention sweep time axis (DELETE WHERE detectedAt < cutoff).
+      idxDeviceDnsZoneEventsDetectedAt: index('idx_device_dns_zone_events_detected_at').on(table.detectedAt),
+    };
+  }
+);

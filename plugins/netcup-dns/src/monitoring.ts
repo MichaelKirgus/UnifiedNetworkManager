@@ -106,6 +106,73 @@ export function buildRecordRows(domain: string, records: RecordData[]): RecordRo
   }));
 }
 
+// --- Canonical rows for the core telemetry ingest (DNS page Zones tab) ----------
+// The core worker reads the canonical `dnsZones` / `dnsRecords` metric keys and
+// upserts them into device_dns_zones / device_dns_records. Domain normalization
+// (lowercase, trailing dot strip) happens in the ingest — the plugin passes the
+// vendor values through. The wire format renders SOA/record numerics as STRINGS
+// (and the dnssec flag as a boolean), so coerce here into the typed shapes the
+// ingest expects (numbers / null / 'signed'|'unsigned' text).
+
+export interface CanonicalZoneRow {
+  domain: string;
+  serial: string | null;
+  ttl: number | null;
+  refresh: number | null;
+  retry: number | null;
+  expire: number | null;
+  dnssec: string | null;
+}
+
+export interface CanonicalRecordRow {
+  domain: string;
+  hostname: string;
+  type: string;
+  priority: number | null;
+  destination: string;
+  /** netcup has no per-record TTL — always null (the zone TTL applies). */
+  ttl: number | null;
+  state: string | null;
+}
+
+function canonNum(v: string): number | null {
+  const t = String(v ?? '').trim();
+  if (t === '') return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
+function canonText(v: string): string | null {
+  const t = String(v ?? '').trim();
+  return t === '' ? null : t;
+}
+
+export function buildCanonicalDnsRows(zones: ZoneRow[], records: RecordRowOut[]): {
+  dnsZones: CanonicalZoneRow[];
+  dnsRecords: CanonicalRecordRow[];
+} {
+  return {
+    dnsZones: zones.map((z) => ({
+      domain: z.domain,
+      serial: canonText(z.serial),
+      ttl: canonNum(z.ttl),
+      refresh: canonNum(z.refresh),
+      retry: canonNum(z.retry),
+      expire: canonNum(z.expire),
+      dnssec: z.dnssec ? 'signed' : 'unsigned',
+    })),
+    dnsRecords: records.map((r) => ({
+      domain: r.domain,
+      hostname: r.hostname,
+      type: r.type,
+      priority: canonNum(r.priority),
+      destination: r.destination,
+      ttl: null, // netcup records carry no per-record TTL
+      state: canonText(r.state),
+    })),
+  };
+}
+
 /**
  * Error shape thrown by the client (NetcupDnsApiError) — structurally typed
  * here so monitoring.ts stays decoupled from the client module.

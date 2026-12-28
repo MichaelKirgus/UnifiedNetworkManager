@@ -177,6 +177,22 @@ export default {
             first.health === 'ok' && first.metrics?.['system.error'] === undefined && !zones.some((z) => z.domain === 'gone.example.org'),
             `health=${first.health} err=${JSON.stringify(first.metrics?.['system.error'] ?? '')}`);
 
+          // --- Canonical keys (core telemetry ingest → DNS page Zones tab). ---
+          // Same data as the vendor tables above, but in the TYPED shapes the
+          // ingest expects: numbers (not wire strings), dnssec text, priority
+          // numeric-or-null. Domain normalization is the ingest's job.
+          const czones = Array.isArray(first.metrics?.dnsZones) ? first.metrics.dnsZones : [];
+          const crecords = Array.isArray(first.metrics?.dnsRecords) ? first.metrics.dnsRecords : [];
+          rec.check('X', 'canonical dnsZones row carries typed SOA fields + dnssec text',
+            czones.length === 1 && czones[0].domain === 'example.org' && czones[0].serial === '2026122801'
+              && czones[0].ttl === 3600 && czones[0].refresh === 7200 && czones[0].retry === 3600 && czones[0].expire === 1209600
+              && czones[0].dnssec === 'unsigned',
+            JSON.stringify(czones));
+          rec.check('X', 'canonical dnsRecords rows carry typed priority/destination/state',
+            crecords.length === 2 && crecords[0].type === 'A' && crecords[0].priority === null && crecords[0].destination === '93.184.216.34'
+              && crecords[1].type === 'MX' && crecords[1].priority === 10 && crecords.every((r) => r.ttl === null),
+            JSON.stringify(crecords));
+
           // --- TTL cache: a second poll within the interval costs ZERO mock requests. ---
           const before = mock.requests.length;
           const second = await poll('kit-extra-device-1');

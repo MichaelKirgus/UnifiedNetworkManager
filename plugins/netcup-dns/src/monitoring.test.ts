@@ -7,12 +7,15 @@
 import {
   buildZoneRow,
   buildRecordRows,
+  buildCanonicalDnsRows,
   collectDnsSnapshot,
   healthVerdict,
   type CacheEntry,
   type DnsApiClient,
   type RecordData,
   type ZoneData,
+  type ZoneRow,
+  type RecordRowOut,
 } from './monitoring';
 
 // --- fakes -------------------------------------------------------------------
@@ -96,6 +99,48 @@ describe('buildRecordRows', () => {
       { domain: 'example.org', id: '2', hostname: 'mail.example.org', type: 'MX', priority: '10', destination: 'mail.example.org', state: 'active' },
     ]);
     expect((rows[0] as unknown as Record<string, unknown>)['deleterecord']).toBeUndefined();
+  });
+});
+
+describe('buildCanonicalDnsRows', () => {
+  // The canonical keys feed the core telemetry ingest (device_dns_zones /
+  // device_dns_records — the DNS page Zones tab). The ingest owns domain
+  // normalization (lowercase, trailing dot stripped); the plugin passes the
+  // vendor values through and coerces the wire-format STRINGS the core ingest
+  // cannot read (ttl/refresh/retry/expire/priority arrive as '3600', '' etc.).
+  it('coerces numeric strings and maps the dnssec boolean to text', () => {
+    const zones: ZoneRow[] = [
+      { domain: 'example.org', serial: '2026122801', ttl: '3600', refresh: '7200', retry: '3600', expire: '1209600', dnssec: true },
+    ];
+    const records: RecordRowOut[] = [
+      { domain: 'example.org', id: '1', hostname: 'www', type: 'A', priority: '', destination: '93.184.216.34', state: 'active' },
+      { domain: 'example.org', id: '2', hostname: '@', type: 'MX', priority: '10', destination: 'mail.example.org', state: '' },
+    ];
+    const out = buildCanonicalDnsRows(zones, records);
+    expect(out.dnsZones).toEqual([
+      { domain: 'example.org', serial: '2026122801', ttl: 3600, refresh: 7200, retry: 3600, expire: 1209600, dnssec: 'signed' },
+    ]);
+    expect(out.dnsRecords).toEqual([
+      { domain: 'example.org', hostname: 'www', type: 'A', priority: null, destination: '93.184.216.34', ttl: null, state: 'active' },
+      { domain: 'example.org', hostname: '@', type: 'MX', priority: 10, destination: 'mail.example.org', ttl: null, state: null },
+    ]);
+  });
+
+  it('non-numeric / empty values become null; dnssec false → unsigned', () => {
+    const zones: ZoneRow[] = [
+      { domain: 'x.de', serial: '', ttl: '', refresh: 'abc', retry: '0', expire: '60', dnssec: false },
+    ];
+    const out = buildCanonicalDnsRows(zones, []);
+    expect(out.dnsZones[0]).toEqual({
+      domain: 'x.de',
+      serial: null,
+      ttl: null,
+      refresh: null,
+      retry: 0,
+      expire: 60,
+      dnssec: 'unsigned',
+    });
+    expect(out.dnsRecords).toEqual([]);
   });
 });
 

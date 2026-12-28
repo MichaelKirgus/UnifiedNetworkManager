@@ -46,6 +46,7 @@ import { NETCUP_DNS_DEVICE_SUPPORT } from './deviceSupport';
 import {
   collectDnsSnapshot,
   healthVerdict,
+  buildCanonicalDnsRows,
   type CacheEntry,
   type SnapshotCache,
 } from './monitoring';
@@ -258,9 +259,15 @@ app.post('/monitoring', async (req, res) => {
 
     // Present-but-empty is authoritative: zones/records keys are ALWAYS emitted
     // (an account with no records must wipe stale rows, not keep them alive).
+    // The canonical `dnsZones`/`dnsRecords` keys feed the core telemetry ingest
+    // (device_dns_zones / device_dns_records — the DNS page Zones tab); the
+    // vendor display tables above stay for the device page (decision 5).
+    const canonical = buildCanonicalDnsRows(result.zones, result.records);
     const metrics: Record<string, unknown> = {
       'netcup.dns.zones': result.zones,
       'netcup.dns.records': result.records,
+      dnsZones: canonical.dnsZones,
+      dnsRecords: canonical.dnsRecords,
     };
     const health = healthVerdict({
       authFailed: false,

@@ -2025,6 +2025,63 @@ export interface DnsRow {
   devices: DnsDeviceMember[];
 }
 
+// --- DNS zones (authoritative side — DNS page Zones tab, GET /dns/zones) --------
+
+/** One zone change event (device_dns_zone_events — appeared / serial-changed / disappeared). */
+export interface DnsZoneEvent {
+  detectedAt: string;
+  kind: 'appeared' | 'serial-changed' | 'disappeared';
+  /** Serial AFTER the change ('serial-changed'/'appeared'); null otherwise. */
+  serial: string | null;
+  /** Serial BEFORE the change ('serial-changed'); null for appeared/disappeared. */
+  previousSerial: string | null;
+}
+
+/** One authoritative DNS zone (SOA summary + record counts + recent changes). */
+export interface DnsZoneRow {
+  deviceId: string;
+  pluginId: string;
+  domain: string;
+  /** SOA serial — opaque change token (vendors render it numeric or as text). */
+  serial: string | null;
+  ttl: number | null;
+  refresh: number | null;
+  retry: number | null;
+  expire: number | null;
+  /** Vendor DNSSEC status text ('signed'/'unsigned' for netcup; null = vendor reports none). */
+  dnssec: string | null;
+  /** ISO timestamp of the last telemetry ingest that saw this zone. */
+  lastSeenAt: string;
+  /** True when the last ingest is older than 24h (plugin stopped reporting). */
+  stale: boolean;
+  /** Record count per type, e.g. { A: 2, MX: 1 } — empty when no records. */
+  recordCounts: Record<string, number>;
+  /** Recent change events, newest first, max 10. */
+  recentEvents: DnsZoneEvent[];
+  deviceName: string | null;
+  managementAddress: string | null;
+  siteName: string | null;
+  pluginName: string | null;
+}
+
+/** One authoritative DNS zone record (drill-down, GET /dns/zones/:domain/records). */
+export interface DnsZoneRecordRow {
+  deviceId: string;
+  pluginId: string;
+  domain: string;
+  hostname: string;
+  type: string;
+  priority: number | null;
+  destination: string;
+  /** Per-record TTL — null on vendors without one (netcup: the zone TTL applies). */
+  ttl: number | null;
+  state: string | null;
+  collectedAt: string;
+  deviceName: string | null;
+  siteName: string | null;
+  pluginName: string | null;
+}
+
 // --- DHCP inventory (cross-device, see GET /dhcp) --------------------------------
 
 /** One configured DHCP server network/pool range on one device. */
@@ -6027,6 +6084,14 @@ export const api = {
   /** Static DNS entries across devices, grouped by lowercase name. */
   dns: (params?: { deviceId?: string; siteId?: string }) => {
     return apiFetch<DnsRow[]>(`/dns${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
+  },
+  /** Authoritative DNS zones across devices (DNS page Zones tab). */
+  dnsZones: (params?: { deviceId?: string; siteId?: string }) => {
+    return apiFetch<DnsZoneRow[]>(`/dns/zones${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
+  },
+  /** All records of one authoritative DNS zone (drill-down). */
+  dnsZoneRecords: (domain: string) => {
+    return apiFetch<DnsZoneRecordRow[]>(`/dns/zones/${encodeURIComponent(domain)}/records`);
   },
   /** Configured DHCP networks + static reservations across devices. */
   dhcp: (params?: { deviceId?: string; siteId?: string }) => {
