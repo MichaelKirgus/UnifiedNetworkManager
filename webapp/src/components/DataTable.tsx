@@ -1185,7 +1185,12 @@ export function DataTable<T>({
           <thead className="bg-background">
             <tr>
                 {selectable && (
-                  <th scope="col" className="sticky top-0 z-10 border-b border-r border-border bg-background px-3 py-2">
+                  // text-left is REQUIRED: browsers center <th> content by default
+                  // (Tailwind preflight does not reset text-align), which would
+                  // center this checkbox while the row checkboxes below stay
+                  // left-aligned — the offset grows whenever the select column
+                  // is stretched (table-fixed redistributes slack to widths).
+                  <th scope="col" className="sticky top-0 z-10 border-b border-r border-border bg-background px-3 py-2 text-left">
                     <input
                       ref={selectAllRef}
                       type="checkbox"
