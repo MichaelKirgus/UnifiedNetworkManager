@@ -77,8 +77,8 @@ function triggerSummary(t: AutomationTriggerBlock): string {
   }
 }
 
-/** Short human summary of an action block for the list's chip column. */
-function actionSummary(a: AutomationActionBlock): string {
+/** Short human summary of an action block for the list's chip column. Exported for the summary unit pin. */
+export function actionSummary(a: AutomationActionBlock): string {
   switch (a.type) {
     case 'intent': {
       const s = a.devices.scope;
@@ -92,7 +92,16 @@ function actionSummary(a: AutomationActionBlock): string {
     case 'notification':
       return `notify (${a.severity})`;
     case 'internal':
-      if (a.kind === 'backup') return `backup ${a.preset ?? 'config'}`;
+      if (a.kind === 'backup') {
+        // "backup config → repo (name), secrets" — destination, custom name
+        // template and the secrets section all surface in the chip.
+        const bits = [`backup ${a.preset ?? 'config'}`];
+        if (a.destination === 'repo') bits.push('→ repo');
+        if (a.nameTemplate) bits.push(`(${a.nameTemplate})`);
+        let out = bits.join(' ');
+        if (a.sections?.includes('secrets')) out += ', secrets';
+        return out;
+      }
       if (a.kind === 'retentionSweep') return 'file retention sweep';
       return `replication sync`;
   }

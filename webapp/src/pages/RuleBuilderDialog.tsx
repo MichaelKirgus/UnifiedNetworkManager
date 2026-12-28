@@ -177,6 +177,16 @@ function validateDraft(draft: AutomationDraft): string[] {
       }
       case 'internal': {
         if (a.kind === 'replicationSync' && !a.targetId) errors.push(`${where}: pick a replication target`);
+        if (a.kind === 'backup') {
+          // Mirrors the API's save-time validation (plan 2026-12-28, Task 1) so
+          // invalid backup configs are caught here with a visible reason.
+          if (a.destination === 'repo' && !a.providerId) errors.push(`${where}: pick a file-repo instance`);
+          const secs = a.sections ?? [];
+          if (secs.includes('secrets') && !a.secretsPassphraseSecretId && !(a.secretsPassphrase ?? '').trim()) {
+            errors.push(`${where}: secrets section needs a passphrase — set one in the builder`);
+          }
+          if (a.nameTemplate && a.nameTemplate.length > 256) errors.push(`${where}: name template must be at most 256 characters`);
+        }
         break;
       }
     }
@@ -894,6 +904,19 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
   // Shared react-query cache key with SchemaForm's FileRepoProviderSelect and
   // Files/Backups — one fetch for the same data, same offline/stale conventions.
   const providersQuery = useQuery({ queryKey: ['repoFileProviders'], queryFn: api.repoFileProviders, enabled: block.kind === 'backup' });
+  // Section metadata — shared cache key with the Backups page (one fetch).
+  const metaQuery = useQuery({ queryKey: ['backupMeta'], queryFn: api.backupMeta, enabled: block.kind === 'backup' });
+  const meta = metaQuery.data;
+  const effectiveSections = (b: typeof block): string[] => {
+    const explicit = b.sections ?? [];
+    if (explicit.length > 0) return explicit;
+    return meta?.presets[b.preset ?? 'config'] ?? [];
+  };
+  const toggleSection = (key: string) => {
+    const next = new Set(effectiveSections(block));
+    if (next.has(key)) next.delete(key); else next.add(key);
+    onChange({ ...block, sections: [...next] });
+  };
   const destination = block.destination ?? 'local';
   const providers = providersQuery.data?.providers ?? [];
   const currentProviderId = block.providerId ?? '';
@@ -914,8 +937,16 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
       {block.kind === 'backup' && (
         <>
           <div>
-            <span className={labelCls}>Preset</span>
-            <select className={fieldCls} value={block.preset ?? 'config'} onChange={(e) => onChange({ ...block, preset: e.target.value as typeof block.preset })}>
+            <label className={labelCls} htmlFor={`internal-preset-${block.id}`}>Preset</label>
+            <select
+              id={`internal-preset-${block.id}`}
+              className={fieldCls}
+              value={block.preset ?? 'config'}
+              // Choosing a preset loads its bundle into `sections` (non-empty
+              // sections are the engine's explicit override); checkbox toggles
+              // then edit the explicit set from there.
+              onChange={(e) => { const preset = e.target.value as typeof block.preset; onChange({ ...block, preset, sections: meta?.presets[preset ?? 'config'] }); }}
+            >
               {BACKUP_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
           </div>
@@ -964,10 +995,58 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
               </div>
             )
           )}
+          {meta && (
+            <div className="sm:col-span-2">
+              <span className={labelCls}>Sections</span>
+              <div className="mt-1 flex flex-wrap gap-2">
+                {meta.sections.map((s) => (
+                  <label
+                    key={s.key}
+                    className={`flex items-center gap-1.5 rounded-md border px-2 py-1 text-sm ${s.key === 'secrets' ? 'border-warning/60' : 'border-border'}`}
+                    title={s.key === 'secrets'
+                      ? 'Device credentials (passwords, API keys, SSH keys) — encrypted with a passphrase you choose; portable to other instances. Not part of any preset.'
+                      : `Tables: ${s.tables.join(', ')}`}
+                  >
+                    <input type="checkbox" checked={effectiveSections(block).includes(s.key)} onChange={() => toggleSection(s.key)} />
+                    <span>{s.key === 'secrets' ? 'secrets (credentials)' : s.key}</span>
+                    {s.key !== 'secrets' && <span className="text-xs text-faint">({s.tables.length})</span>}
+                  </label>
+                ))}
+              </div>
+              <p className={helpCls}>Explicit sections override the preset.</p>
+            </div>
+          )}
+          {effectiveSections(block).includes('secrets') && (
+            <div className="sm:col-span-2">
+              <label className={labelCls} htmlFor={`internal-passphrase-${block.id}`}>Secrets passphrase</label>
+              <input
+                id={`internal-passphrase-${block.id}`}
+                type="password"
+                autoComplete="new-password"
+                className={fieldCls}
+                value={block.secretsPassphrase ?? ''}
+                placeholder={block.secretsPassphraseSecretId ? 'Set — leave blank to keep' : 'Required'}
+                onChange={(e) => onChange({ ...block, secretsPassphrase: e.target.value || undefined })}
+              />
+              <p className={helpCls}>Encrypts the device-credentials envelope inside the archive — stored as a UNM secret, never in the rule. You need it to restore the secrets section.</p>
+            </div>
+          )}
+          <div className="sm:col-span-2">
+            <label className={labelCls} htmlFor={`internal-name-template-${block.id}`}>Archive name template (optional)</label>
+            <input
+              id={`internal-name-template-${block.id}`}
+              className={fieldCls}
+              maxLength={256}
+              value={block.nameTemplate ?? ''}
+              placeholder={`automation-backup-${block.preset ?? 'config'}-YYYY-MM-DD`}
+              onChange={(e) => onChange({ ...block, nameTemplate: e.target.value || undefined })}
+            />
+            <p className={helpCls}>Tokens: {'{{run.at}}, {{trigger.type}}, {{automation.name}}, {{device.name}}'} — empty uses the default name.</p>
+          </div>
           <p className="sm:col-span-2 text-xs text-faint">
             {destination === 'repo'
               ? 'Stored on the selected file-repo instance — the run fails if the instance is offline or no longer registered.'
-              : 'Stored on the local volume (same path as the auto-backup worker).'}
+              : 'Stored on the local volume (same path as manual backups).'}
           </p>
         </>
       )}
@@ -1109,9 +1188,9 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
     if (seeded?.actions?.length) return (seeded.actions as AutomationActionBlock[]).map((a) => ({ ...a, id: newId('a') }));
     return [newNotificationAction()];
   });
-  // Show live client-side validation errors only after the first submit attempt.
-  const [showErrors, setShowErrors] = useState(false);
-  const draftErrors = showErrors ? validateDraft(buildDraft()) : [];
+  // Client-side validation — always computed: problems disable Save and render
+  // with visible reasons (a disabled button with no explanation is a dead end).
+  const problems = validateDraft(buildDraft());
 
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: () => api.plugins() });
   const plugins: Plugin[] = useMemo(() => pluginsQuery.data ?? [], [pluginsQuery.data]);
@@ -1187,13 +1266,16 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
 
   const save = useMutation({
     mutationFn: () => (existing ? api.updateAutomation(existing.id, buildDraft()) : api.createAutomation(buildDraft())),
-    onSuccess: onSaved,
+    onSuccess: () => {
+      // Transient passphrase values never linger in editor state after a send.
+      setActions((prev) => prev.map((a) => (a.type === 'internal' && a.secretsPassphrase ? { ...a, secretsPassphrase: undefined } : a)));
+      onSaved();
+    },
   });
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const errors = validateDraft(buildDraft());
-    if (errors.length > 0) { setShowErrors(true); return; }
+    if (problems.length > 0) return; // Save is disabled in this state — belt and braces.
     save.mutate();
   }
 
@@ -1211,16 +1293,16 @@ export default function RuleBuilderDialog({ existing, initialDraft, onClose, onS
       footer={
         <div className="flex items-center justify-end gap-2">
           <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
-          <button type="submit" disabled={save.isPending} className={btnPrimaryCls}>
+          <button type="submit" disabled={save.isPending || problems.length > 0} className={btnPrimaryCls}>
             {save.isPending ? 'Saving…' : existing ? 'Save changes' : 'Create rule'}
           </button>
         </div>
       }
     >
       <div className="space-y-4">
-        {(draftErrors.length > 0 || save.error || apiDetails) && (
+        {(problems.length > 0 || save.error || apiDetails) && (
           <div className={`text-danger-fg ${bannerDangerCls}`}>
-            {apiDetails ? apiDetails.map((d, i) => <div key={i}>{d}</div>) : draftErrors.length > 0 ? draftErrors.map((d, i) => <div key={i}>{d}</div>) : <div>{(save.error as Error).message}</div>}
+            {apiDetails ? apiDetails.map((d, i) => <div key={i}>{d}</div>) : problems.length > 0 ? problems.map((d, i) => <div key={i}>{d}</div>) : <div>{(save.error as Error).message}</div>}
           </div>
         )}
 

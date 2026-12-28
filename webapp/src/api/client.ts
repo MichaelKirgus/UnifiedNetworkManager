@@ -5114,6 +5114,12 @@ export interface AutomationInternalAction {
   destination?: 'local' | 'repo';
   /** backup + destination 'repo': file-repo instance id — REQUIRED by the API for repo backups. */
   providerId?: string;
+  /** backup: optional custom archive-name template (engine tokens, e.g. {{run.at}}); empty uses automation-backup-<preset>-<date>. */
+  nameTemplate?: string;
+  /** backup + secrets section: passphrase secret bound at save time — the API never serves the passphrase itself. */
+  secretsPassphraseSecretId?: string;
+  /** TRANSIENT, write-only: sent once on save to provision/rotate the passphrase secret; the API strips it and never returns it. */
+  secretsPassphrase?: string;
   targetId?: string;
 }
 
