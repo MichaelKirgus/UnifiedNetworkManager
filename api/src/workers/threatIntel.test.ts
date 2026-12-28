@@ -10,7 +10,7 @@
 // needs it for row ids, which these tests never assert on.
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
 
-import { computeSourceHealth, matchDomain, matchIoc, normalizeDomain, normalizeDomainLine, parseAuthHeader, parseDomainList, parseIpList, parseIocValue, parseStix, threatIntelFileName, worstSeverity } from './threatIntel';
+import { computeSourceHealth, iocHitLabel, matchDomain, matchIoc, normalizeDomain, normalizeDomainLine, parseAuthHeader, parseDomainList, parseIpList, parseIocValue, parseStix, threatIntelFileName, worstSeverity } from './threatIntel';
 import type { IocCache } from './threatIntel';
 
 describe('threatIntelFileName', () => {
@@ -65,6 +65,22 @@ describe('worstSeverity', () => {
   it('defaults to warning for unknown sources and empty input', () => {
     expect(worstSeverity(['unknown-feed'], new Map())).toBe('warning');
     expect(worstSeverity([], new Map([['feed-a', 'critical']]))).toBe('warning');
+  });
+});
+
+describe('iocHitLabel', () => {
+  it('renders "ip (hostname)" when a hostname is known', () => {
+    expect(iocHitLabel({ ip: '198.51.100.66', hostname: 'c2.example.net' })).toBe('198.51.100.66 (c2.example.net)');
+  });
+
+  it('falls back to the bare IP when there is no hostname', () => {
+    expect(iocHitLabel({ ip: '198.51.100.66' })).toBe('198.51.100.66');
+    expect(iocHitLabel({ ip: '198.51.100.66', hostname: null })).toBe('198.51.100.66');
+    expect(iocHitLabel({ ip: '198.51.100.66', hostname: '   ' })).toBe('198.51.100.66');
+  });
+
+  it('passes a CIDR indicator through unchanged', () => {
+    expect(iocHitLabel({ ip: '10.0.0.0/24', hostname: null })).toBe('10.0.0.0/24');
   });
 });
 
