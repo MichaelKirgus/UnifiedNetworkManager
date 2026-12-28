@@ -15,7 +15,7 @@
  * with an Origin header + response-body verification.
  */
 
-import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, RETENTION_POLICY_INPUT, webFetchViaApi } from '@unm/plugin-sdk';
 import { WledClientOptions, getCfg, get, getInfo, postJson, postMultipart } from './client';
 
 /** Hard cap for a firmware image (WLED bins are ~1–2 MB; 20 MB is generous). */
@@ -254,9 +254,13 @@ const configBackupAction: ActionDescriptor<WledActionContext> = {
     // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
     // mutate/ share the reference). Absent/empty = today's default resolution.
     providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
   },
   async execute(ctx: WledActionContext, input: Record<string, unknown>): Promise<ActionResult> {
     const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     const res = await getCfg(ctx.client);
     if (!res.ok || !res.data || typeof res.data === 'string') {
       return { success: false, details: { error: `Config read failed (${res.error ?? 'no response'})` } };
@@ -269,10 +273,13 @@ const configBackupAction: ActionDescriptor<WledActionContext> = {
     const fileName = configBackupFileName({ host: ctx.client.address, ext: 'json' });
     let repoFileId: string | null = null;
     let repoProviderId: string | null = null;
+    let repoRetentionPolicyId: string | null = null;
     try {
-      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId }, 120_000);
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
       repoFileId = entry.id;
       repoProviderId = entry.providerId ?? null;
+      // The policy ACTUALLY assigned to the row (null = no policy → kept forever).
+      repoRetentionPolicyId = entry.retentionPolicyId ?? null;
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.client.address} (/json/cfg)` }).catch(() => undefined);
     } catch (e) {
       if (providerId) {
@@ -280,6 +287,11 @@ const configBackupAction: ActionDescriptor<WledActionContext> = {
         // warning — the user picked this provider on purpose; surface the
         // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
         return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
       }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
@@ -307,6 +319,8 @@ const configBackupAction: ActionDescriptor<WledActionContext> = {
         repoFileId,
         // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
         repoProviderId,
+        // The retention policy ACTUALLY assigned to the row (null = no policy → kept forever).
+        repoRetentionPolicyId,
         note: 'Full /json/cfg snapshot (WiFi passwords excluded — WLED keeps them in wsec.json).',
       },
     };
