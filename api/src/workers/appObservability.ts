@@ -6,6 +6,7 @@ import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { fetchWorkloadExec } from '../deviceWorkload';
+import { matchProfile, type AppProfile } from '../applications/catalog';
 import {
   evaluateHealthChecks,
   parseHealthChecks,
@@ -50,6 +51,8 @@ export interface HealthAppInput {
 export interface HealthProfileInput {
   id: string;
   healthChecks: string; // JSON column — parsed defensively by the selector
+  /** JSON column — image matchers for member targeting (D2b); parsed defensively. */
+  imageMatchers: string;
 }
 
 export interface HealthContainerInput {
@@ -124,6 +127,41 @@ export function parseContainerExtra(raw: string): HealthTarget {
   return { ips, ports: ports.length > 0 ? ports : exposedPorts };
 }
 
+/** A member entry from a container row's extra (`containers[]`) — only the
+ *  fields member targeting reads, all defensively typed. */
+interface MemberContainerEntry {
+  image?: unknown;
+  ip?: unknown;
+  exposedPorts?: unknown;
+}
+
+/** Member entries from a container row's extra JSON, defensively. */
+function parseMemberContainers(extraRaw: string | null | undefined): MemberContainerEntry[] {
+  if (!extraRaw) return [];
+  try {
+    const parsed = JSON.parse(extraRaw);
+    if (typeof parsed !== 'object' || parsed === null) return [];
+    const containers = (parsed as { containers?: unknown }).containers;
+    if (!Array.isArray(containers)) return [];
+    return containers.filter(
+      (c): c is MemberContainerEntry => typeof c === 'object' && c !== null,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Defensive JSON-array parse for the imageMatchers column. */
+function parseImageMatchers(raw: string): string[] {
+  try {
+    const v = JSON.parse(raw);
+    if (!Array.isArray(v)) return [];
+    return v.filter((m): m is string => typeof m === 'string');
+  } catch {
+    return [];
+  }
+}
+
 /** Delta for an app whose container is not RUNNING: status forced to UNKNOWN
  *  with a reason naming the state. Rides the same write-only-on-change path
  *  as evaluated deltas (the status domain is unchanged). */
@@ -154,8 +192,12 @@ export function selectHealthCandidates(input: {
   profiles: HealthProfileInput[];
   containers: HealthContainerInput[];
 }): HealthSelection {
+  const profileById = new Map<string, HealthProfileInput>();
   const checksByProfile = new Map<string, AppHealthCheck[]>();
-  for (const p of input.profiles) checksByProfile.set(p.id, parseHealthChecks(p.healthChecks));
+  for (const p of input.profiles) {
+    profileById.set(p.id, p);
+    checksByProfile.set(p.id, parseHealthChecks(p.healthChecks));
+  }
 
   const containerByLocator = new Map<string, HealthContainerInput>();
   for (const c of input.containers) {
@@ -168,8 +210,9 @@ export function selectHealthCandidates(input: {
     if (a.status === 'STALE') continue;
     if (a.sourceDeviceId === null) continue; // host gone — the STALE sweep owns these
     if (a.profileId === null) continue;
+    const p = profileById.get(a.profileId);
     const checks = checksByProfile.get(a.profileId);
-    if (!checks || checks.length === 0) continue;
+    if (!p || !checks || checks.length === 0) continue;
     const container = containerByLocator.get(
       `${a.sourceDeviceId}\u0000${a.sourcePluginId}\u0000${a.sourceLocator}`,
     );
@@ -184,13 +227,48 @@ export function selectHealthCandidates(input: {
       });
       continue;
     }
+    // Member targeting (D2b): multi-member rows carry per-service
+    // ip/exposedPorts — aim the probe at the member whose image matches the
+    // app's profile. Any miss keeps the app-level target.
+    let target = parseContainerExtra(container.extra);
+    const members = parseMemberContainers(container.extra);
+    if (members.length > 1) {
+      const matchers = parseImageMatchers(p.imageMatchers);
+      // matchProfile only reads imageMatchers — the shim carries the rest as
+      // inert placeholders so matching semantics live in exactly one place.
+      const shim: AppProfile = {
+        id: p.id,
+        name: p.id,
+        kind: 'container',
+        imageMatchers: matchers,
+        healthChecks: [],
+        logSources: [],
+        metrics: [],
+        credentialSchema: [],
+        builtin: true,
+      };
+      for (const m of members) {
+        if (typeof m.image !== 'string' || m.image === '') continue;
+        if (!matchProfile(m.image, [shim])) continue;
+        // matched member without an ip → keep looking (app-level fallback)
+        if (typeof m.ip !== 'string' || m.ip === '') continue;
+        const memberPorts = Array.isArray(m.exposedPorts)
+          ? m.exposedPorts
+              .filter((x): x is string | number => typeof x === 'string' || typeof x === 'number')
+              .map(String)
+              .filter((s) => s !== '')
+          : [];
+        target = { ips: [m.ip], ports: memberPorts.length > 0 ? memberPorts : target.ports };
+        break;
+      }
+    }
     candidates.push({
       id: a.id,
       sourceDeviceId: a.sourceDeviceId,
       sourcePluginId: a.sourcePluginId,
       sourceLocator: a.sourceLocator,
       checks,
-      target: parseContainerExtra(container.extra),
+      target,
     });
   }
   return { candidates, skipped };

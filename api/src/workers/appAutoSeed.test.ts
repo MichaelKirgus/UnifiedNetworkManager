@@ -8,7 +8,15 @@ jest.mock('../db', () => ({
   isTelemetrySplit: () => false,
 }));
 
-import { computeApplicationSync, type SeenWorkload, type ExistingApplication } from './appAutoSeed';
+import {
+  computeApplicationSync,
+  memberImageRefs,
+  resolveSeedTarget,
+  MULTI_SERVICE_SEED_MAX_MEMBERS,
+  type SeenWorkload,
+  type ExistingApplication,
+} from './appAutoSeed';
+import type { AppProfile } from '../applications/catalog';
 
 const seen: SeenWorkload[] = [
   { sourceKind: 'container', sourceDeviceId: 'd1', sourcePluginId: 'ix-truenas', sourceLocator: 'nextcloud', image: 'nextcloud:28', profileId: 'nextcloud' },
@@ -46,5 +54,52 @@ describe('computeApplicationSync', () => {
     const { upserts } = computeApplicationSync({ seen, existing, now: NOW });
     expect(upserts[0].staleSince).toBeNull();
     expect(upserts[0].status).toBe('UNKNOWN');
+  });
+});
+
+// Task 7 (D2a): multi-service containers report image:null but carry member
+// images in extra.containers[] — seed from the first matching member, capped.
+describe('memberImageRefs', () => {
+  it('reads member images in order, skipping blanks', () => {
+    const extra = JSON.stringify({ containers: [{ image: 'postgres:16' }, { image: '' }, { image: 'docker.litellm.ai/berriai/litellm:l' }] });
+    expect(memberImageRefs(extra)).toEqual(['postgres:16', 'docker.litellm.ai/berriai/litellm:l']);
+  });
+
+  it('tolerates malformed extra', () => {
+    expect(memberImageRefs('{oops')).toEqual([]);
+    expect(memberImageRefs(undefined)).toEqual([]);
+  });
+});
+
+const PROFILES: AppProfile[] = [
+  { id: 'litellm', name: 'LiteLLM', kind: 'container', imageMatchers: ['^litellm$'], healthChecks: [], logSources: [], metrics: [], credentialSchema: [], builtin: true },
+  { id: 'postgres', name: 'Postgres', kind: 'container', imageMatchers: ['^postgres$'], healthChecks: [], logSources: [], metrics: [], credentialSchema: [], builtin: true },
+];
+
+describe('resolveSeedTarget', () => {
+  it('seeds image-null rows from the first matching member', () => {
+    const extra = JSON.stringify({ containers: [{ image: 'docker.litellm.ai/berriai/litellm:latest' }, { image: 'postgres:16' }] });
+    expect(resolveSeedTarget({ image: null, extra }, PROFILES)).toEqual({
+      image: 'docker.litellm.ai/berriai/litellm:latest',
+      profile: PROFILES[0],
+    });
+  });
+
+  it('does not seed rows above the member cap', () => {
+    // 5 members, first matches a profile — the cap must still block seeding.
+    const members = Array.from({ length: MULTI_SERVICE_SEED_MAX_MEMBERS + 1 }, (_, i) => ({ image: `svc${i}:1` }));
+    members[0] = { image: 'postgres:16' };
+    expect(resolveSeedTarget({ image: null, extra: JSON.stringify({ containers: members }) }, PROFILES)).toBeNull();
+  });
+
+  it('rows with an image set keep the direct path (member fallback never runs)', () => {
+    const extra = JSON.stringify({ containers: [{ image: 'postgres:16' }] });
+    // image set AND matched → direct result, members ignored
+    expect(resolveSeedTarget({ image: 'litellm:1', extra }, PROFILES)).toEqual({
+      image: 'litellm:1',
+      profile: PROFILES[0],
+    });
+    // image set but unmatched → null even though a member would match
+    expect(resolveSeedTarget({ image: 'custom:1', extra }, PROFILES)).toBeNull();
   });
 });

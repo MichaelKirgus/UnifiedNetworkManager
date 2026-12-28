@@ -366,6 +366,20 @@ export const BUILTIN_PROFILES: AppProfile[] = [
   profile('zabbixweb', 'Zabbix Web', ['^zabbix-web-nginx-pgsql$', '^zabbix-web-nginx-mysql$', '^zabbix-web-apache-pgsql$'], [
     { type: 'http', url: 'http://{ip}:8080/', expectStatus: 200 },
   ]),
+  // Zabbix proxy: listens for server/agent connections on TCP 10051 by
+  // default (Zabbix proxy docs; registry config ExposedPorts 10051/tcp,
+  // verified 2026-12-28). No unauthenticated HTTP surface — TCP-only
+  // (same reasoning as zabbixserver). Live-verified 2026-12-27:
+  // 10.26.1.2:10051 open (zabbix04-proxy01, prod fleet).
+  profile('zabbixproxy', 'Zabbix Proxy',
+    ['^zabbix-proxy-mysql$', '^zabbix-proxy-pgsql$', '^zabbix-proxy-sqlite3$'],
+    [{ type: 'tcp', port: 10051 }]),
+  // Zabbix agent / agent2: default ListenPort 10050 (Zabbix agent docs;
+  // registry config ExposedPorts 10050/tcp + 31999/tcp internal stats —
+  // 10050 is the health target). Live-verified 2026-12-27:
+  // 10.26.1.3:10050 + 10.26.1.18:10050 open (prod).
+  profile('zabbixagent', 'Zabbix Agent', ['^zabbix-agent2$', '^zabbix-agent$'],
+    [{ type: 'tcp', port: 10050 }]),
   // Mastodon: GET /health is the documented health endpoint — OAuth: Public,
   // 200 {"status":"UP"} when the web process is healthy; any other status
   // means unhealthy (docs.joinmastodon.org/methods/health, verified 2026-12-23).

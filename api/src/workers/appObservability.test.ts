@@ -46,6 +46,7 @@ const app = (over: Partial<HealthAppInput> = {}): HealthAppInput => ({
 const profile = (over: Partial<HealthProfileInput> = {}): HealthProfileInput => ({
   id: 'nextcloud',
   healthChecks: JSON.stringify([{ type: 'tcp', port: 8081 }]),
+  imageMatchers: '[]',
   ...over,
 });
 
@@ -222,6 +223,92 @@ describe('selectHealthCandidates', () => {
     });
     expect(sel.candidates).toEqual([]);
     expect(sel.skipped).toEqual([]);
+  });
+});
+
+// Task 8 (D2b): member-aware targeting — multi-member container rows carry
+// per-service ip/exposedPorts; the probe aims at the member whose image
+// matches the app's profile imageMatchers. Any miss keeps the app-level
+// target (fold: published ports, else container-side exposedPorts).
+describe('selectHealthCandidates member targeting', () => {
+  const MEMBER_EXTRA = JSON.stringify({
+    ips: ['10.35.2.1', '10.35.2.2'], ports: [], exposedPorts: [4000, 5432],
+    containers: [
+      { service: 'litellm', image: 'docker.litellm.ai/berriai/litellm:latest', ip: '10.35.2.1', exposedPorts: [4000] },
+      { service: 'postgres', image: 'postgres:16', ip: '10.35.2.2', exposedPorts: [5432] },
+    ],
+  });
+  const LITELLM_PROFILE = {
+    id: 'litellm',
+    healthChecks: JSON.stringify([{ type: 'http', url: 'http://{ip}:{port}/health/liveness', expectStatus: 200 }]),
+    imageMatchers: JSON.stringify(['^litellm$']),
+  };
+
+  it('targets the profile-matched member on multi-member rows', () => {
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [LITELLM_PROFILE],
+      containers: [container({ extra: MEMBER_EXTRA })],
+    });
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.35.2.1'], ports: ['4000'] });
+  });
+
+  it('falls back to the app-level target when no member matches the profile', () => {
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [{ ...LITELLM_PROFILE, imageMatchers: JSON.stringify(['^nothing$']) }],
+      containers: [container({ extra: MEMBER_EXTRA })],
+    });
+    expect(sel.candidates[0].target).toEqual({
+      ips: ['10.35.2.1', '10.35.2.2'],
+      ports: ['4000', '5432'],
+    });
+  });
+
+  it('falls back when the matched member has no ip', () => {
+    const noIpExtra = JSON.stringify({
+      ips: ['10.9.9.9'], ports: [], exposedPorts: [4000],
+      containers: [
+        { service: 'litellm', image: 'docker.litellm.ai/berriai/litellm:latest', exposedPorts: [4000] },
+        { service: 'other', image: 'other:1', ip: '10.9.9.8' },
+      ],
+    });
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [LITELLM_PROFILE],
+      containers: [container({ extra: noIpExtra })],
+    });
+    // litellm member matches but carries no ip; the other member doesn't match
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.9.9.9'], ports: ['4000'] });
+  });
+
+  it('single-member rows keep the app-level target', () => {
+    const singleExtra = JSON.stringify({
+      ips: ['10.0.0.5'], ports: [8081], exposedPorts: [],
+      containers: [{ service: 'nextcloud', image: 'nextcloud:28', ip: '10.0.0.5' }],
+    });
+    const sel = selectHealthCandidates({
+      apps: [app()],
+      profiles: [profile()],
+      containers: [container({ extra: singleExtra })],
+    });
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.0.0.5'], ports: ['8081'] });
+  });
+
+  it('falls back to app-level ports when the matched member exposes none', () => {
+    const extra = JSON.stringify({
+      ips: ['10.35.2.1', '10.35.2.2'], ports: ['9000'], exposedPorts: [4000],
+      containers: [
+        { service: 'litellm', image: 'docker.litellm.ai/berriai/litellm:latest', ip: '10.35.2.1', exposedPorts: [] },
+        { service: 'postgres', image: 'postgres:16', ip: '10.35.2.2', exposedPorts: [5432] },
+      ],
+    });
+    const sel = selectHealthCandidates({
+      apps: [app({ profileId: 'litellm' })],
+      profiles: [LITELLM_PROFILE],
+      containers: [container({ extra })],
+    });
+    expect(sel.candidates[0].target).toEqual({ ips: ['10.35.2.1'], ports: ['9000'] });
   });
 });
 

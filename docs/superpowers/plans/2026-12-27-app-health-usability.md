@@ -375,7 +375,7 @@ Plus a worker-level test: skip deltas flow through `healthWriteNeeded` (an app f
 - Consumes: `matchProfile` (catalog), member images already in `extra.containers[]` (ix-truenas :1695-1709 / SDK `serviceDetail`).
 - Produces: `memberImageRefs(extraRaw): string[]` (exported, pure); `MULTI_SERVICE_SEED_MAX_MEMBERS = 4` (exported const). `SeenWorkload.image` may now be a member ref for image-null rows.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```ts
 it('memberImageRefs reads member images in order, skipping blanks', () => {
@@ -402,8 +402,8 @@ it('does not seed rows above the member cap', async () => {
 it('rows with an image set keep the direct path (member fallback never runs)', async () => { /* unchanged */ });
 ```
 
-- [ ] **Step 2: Run → RED.**
-- [ ] **Step 3: Implement.** In the seed loop, replace `if (!c.image) continue;` with the member fallback (spec §5 D2a):
+- [x] **Step 2: Run → RED.**
+- [x] **Step 3: Implement.** In the seed loop, replace `if (!c.image) continue;` with the member fallback (spec §5 D2a):
 
 ```ts
 let image = c.image;
@@ -421,8 +421,8 @@ if (!profile) continue;
 ```
 
 `memberImageRefs`: defensive JSON parse → `containers[]` → `image` strings (non-empty, in order). Comment the cap rationale: large stacks (37-service platform stacks) seeded under one member's profile are noise; they need per-service applications (follow-up).
-- [ ] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
-- [ ] **Step 5 (on approval):** `git add api/src/workers/appAutoSeed.ts api/src/workers/appAutoSeed.test.ts && git commit -m "feat(apps): seed multi-service workloads from member images"`
+- [x] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
+- [x] **Step 5 (on approval):** `git add api/src/workers/appAutoSeed.ts api/src/workers/appAutoSeed.test.ts && git commit -m "feat(apps): seed multi-service workloads from member images"`
 
 ---
 
@@ -436,7 +436,7 @@ if (!profile) continue;
 - Consumes: Task 6's `HealthSelection`; `matchProfile` from `applications/catalog`; per-service `exposedPorts` (Tasks 2-3) when present.
 - Produces: `HealthProfileInput.imageMatchers: string`; candidate `target` overridden to the matched member on multi-member rows.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
 
 ```ts
 it('targets the profile-matched member on multi-member rows', () => {
@@ -465,10 +465,10 @@ it('single-member rows keep the app-level target', () => { /* containers.length 
 it('member exposedPorts win over the app-level fold when present', () => { /* member.exposedPorts: [] → app-level ports */ });
 ```
 
-- [ ] **Step 2: Run → RED.**
-- [ ] **Step 3: Implement.** Add `imageMatchers: string` to `HealthProfileInput` (the selector's `appProfiles.findMany` already returns the column; parse defensively `JSON.parse → string[]`, `[]` on malformed). In `selectHealthCandidates`, for RUNNING candidates whose container row parses to `containers.length > 1`: find the first member with a string `image` that `matchProfile(member.image, [profile])` matches **and** a string `ip` → `target = { ips: [member.ip], ports: member.exposedPorts?.length ? member.exposedPorts.map(String) : appTarget.ports }`. Any miss → app-level target (unchanged). Import `matchProfile` from `'../applications/catalog'`.
-- [ ] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
-- [ ] **Step 5 (on approval):** `git add api/src/workers/appObservability.ts api/src/workers/appObservability.test.ts && git commit -m "feat(apps): member-aware health targeting on multi-service rows"`
+- [x] **Step 2: Run → RED.**
+- [x] **Step 3: Implement.** Add `imageMatchers: string` to `HealthProfileInput` (the selector's `appProfiles.findMany` already returns the column; parse defensively `JSON.parse → string[]`, `[]` on malformed). In `selectHealthCandidates`, for RUNNING candidates whose container row parses to `containers.length > 1`: find the first member with a string `image` that `matchProfile(member.image, [profile])` matches **and** a string `ip` → `target = { ips: [member.ip], ports: member.exposedPorts?.length ? member.exposedPorts.map(String) : appTarget.ports }`. Any miss → app-level target (unchanged). Import `matchProfile` from `'../applications/catalog'`.
+- [x] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
+- [x] **Step 5 (on approval):** `git add api/src/workers/appObservability.ts api/src/workers/appObservability.test.ts && git commit -m "feat(apps): member-aware health targeting on multi-service rows"`
 
 ---
 
@@ -483,8 +483,8 @@ it('member exposedPorts win over the app-level fold when present', () => { /* me
 - Consumes: nothing (pure catalog additions). New ids propagate to installs via `missingBuiltinProfiles` (insert-if-absent).
 - Produces: `zabbixproxy` (tcp 10051), `zabbixagent` (tcp 10050).
 
-- [ ] **Step 0: Verify endpoints first** (profile recipe, verified-or-downgrade): fetch the Docker Hub image configs for `zabbix/zabbix-proxy-mysql:alpine-7.4.11` and `zabbix/zabbix-agent2:alpine-7.4.11` (layer-2: `Config.ExposedPorts`), and cite the Zabbix docs defaults (layer-4: proxy listens on 10051, agent `ListenPort` 10050). Live-probe evidence already recorded in the spec (10.26.1.2:10051, 10.26.1.3:10050, 10.26.1.18:10050 OPEN, 2026-12-27). If registry config contradicts the docs, downgrade per the ledger rule and record it.
-- [ ] **Step 1: Write the failing tests** — new describe in `presets.test.ts`:
+- [x] **Step 0: Verify endpoints first** (profile recipe, verified-or-downgrade): fetch the Docker Hub image configs for `zabbix/zabbix-proxy-mysql:alpine-7.4.11` and `zabbix/zabbix-agent2:alpine-7.4.11` (layer-2: `Config.ExposedPorts`), and cite the Zabbix docs defaults (layer-4: proxy listens on 10051, agent `ListenPort` 10050). Live-probe evidence already recorded in the spec (10.26.1.2:10051, 10.26.1.3:10050, 10.26.1.18:10050 OPEN, 2026-12-27). If registry config contradicts the docs, downgrade per the ledger rule and record it.
+- [x] **Step 1: Write the failing tests** — new describe in `presets.test.ts`:
 
 ```ts
 describe('zabbix proxy/agent profiles', () => {
@@ -511,8 +511,8 @@ describe('zabbix proxy/agent profiles', () => {
 
 (The builtin invariant test — every profile ≥1 check — already covers the rest.)
 
-- [ ] **Step 2: Run → RED.**
-- [ ] **Step 3: Implement.** Add the two profiles with verification comments (source + date per house style):
+- [x] **Step 2: Run → RED.**
+- [x] **Step 3: Implement.** Add the two profiles with verification comments (source + date per house style):
 
 ```ts
   // Zabbix proxy: listens for server/agent connections on TCP 10051 by
@@ -529,8 +529,8 @@ describe('zabbix proxy/agent profiles', () => {
 ```
 
 Add the two `APPS-METRICS.md` table rows (health-only; ports + verification note; "metrics graduate later" per the zabbixserver precedent).
-- [ ] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
-- [ ] **Step 5 (on approval):** `git add api/src/applications/presets.ts api/src/applications/presets.test.ts docs/APPS-METRICS.md && git commit -m "feat(apps): zabbix proxy/agent health profiles"`
+- [x] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
+- [x] **Step 5 (on approval):** `git add api/src/applications/presets.ts api/src/applications/presets.test.ts docs/APPS-METRICS.md && git commit -m "feat(apps): zabbix proxy/agent health profiles"`
 
 ---
 

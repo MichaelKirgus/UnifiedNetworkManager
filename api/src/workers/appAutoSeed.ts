@@ -133,6 +133,58 @@ function parseProfileRow(row: typeof schema.appProfiles.$inferSelect): AppProfil
   };
 }
 
+/** Multi-service rows above this member count are NOT seeded from members:
+ *  large stacks (37-service platform stacks) seeded under one member's
+ *  profile are noise — they need per-service applications (follow-up). */
+export const MULTI_SERVICE_SEED_MAX_MEMBERS = 4;
+
+/** Member image refs from a container row's extra JSON (`containers[].image`),
+ *  in order, skipping blanks. Defensive: malformed/absent extra → []. */
+export function memberImageRefs(extraRaw: string | null | undefined): string[] {
+  if (!extraRaw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extraRaw);
+  } catch {
+    return [];
+  }
+  if (typeof parsed !== 'object' || parsed === null) return [];
+  const containers = (parsed as { containers?: unknown }).containers;
+  if (!Array.isArray(containers)) return [];
+  const refs: string[] = [];
+  for (const c of containers) {
+    if (typeof c !== 'object' || c === null) continue;
+    const image = (c as { image?: unknown }).image;
+    if (typeof image === 'string' && image !== '') refs.push(image);
+  }
+  return refs;
+}
+
+/**
+ * Resolve the (image, profile) pair a container row seeds under. Direct path:
+ * rows with an image that matches the catalog. Member fallback (D2a):
+ * image-NULL rows on multi-service containers seed from the FIRST matching
+ * member image in extra.containers[], capped at MULTI_SERVICE_SEED_MAX_MEMBERS
+ * (large stacks need per-service applications, not one member's profile).
+ * Rows with an image set keep the direct path only. Null when nothing matches.
+ */
+export function resolveSeedTarget(
+  c: { image: string | null; extra: string | null | undefined },
+  profiles: AppProfile[],
+): { image: string; profile: AppProfile } | null {
+  if (c.image) {
+    const profile = matchProfile(c.image, profiles);
+    return profile ? { image: c.image, profile } : null;
+  }
+  const members = memberImageRefs(c.extra);
+  if (members.length === 0 || members.length > MULTI_SERVICE_SEED_MAX_MEMBERS) return null;
+  for (const ref of members) {
+    const profile = matchProfile(ref, profiles);
+    if (profile) return { image: ref, profile }; // first matched member wins
+  }
+  return null;
+}
+
 /**
  * One seed cycle: ensure builtin profiles exist, then reconcile the
  * `applications` table against the current container inventory. Containers are
@@ -167,18 +219,18 @@ async function syncApplications(): Promise<void> {
   const profiles: AppProfile[] = (await db.query.appProfiles.findMany()).map(parseProfileRow);
 
   // 3. Build SeenWorkload[] from the container inventory (matched only).
+  //    Image-null multi-service rows seed via the member fallback (D2a).
   const seen: SeenWorkload[] = [];
   for (const c of await db.query.containers.findMany()) {
-    if (!c.image) continue;
-    const profile = matchProfile(c.image, profiles);
-    if (!profile) continue; // v1 seeds only catalog-matched workloads
+    const resolved = resolveSeedTarget(c, profiles);
+    if (!resolved) continue; // v1 seeds only catalog-matched workloads
     seen.push({
       sourceKind: 'container',
       sourceDeviceId: c.deviceId,
       sourcePluginId: c.pluginId,
       sourceLocator: c.name,
-      image: c.image,
-      profileId: profile.id,
+      image: resolved.image,
+      profileId: resolved.profile.id,
     });
   }
 
