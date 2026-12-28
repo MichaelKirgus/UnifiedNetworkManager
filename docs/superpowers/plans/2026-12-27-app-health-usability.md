@@ -536,10 +536,10 @@ Add the two `APPS-METRICS.md` table rows (health-only; ports + verification note
 
 ### Task 10: Full battery + prod verification checklist
 
-- [ ] **Step 1:** `cd api && npx jest --maxWorkers=2` (full suite).
-- [ ] **Step 2:** SDK + ix-truenas package test scripts; `cd webapp && npx vitest run --maxWorkers=1` (full suite).
-- [ ] **Step 3:** `npm run validate:openapi`; typecheck each touched package.
-- [ ] **Step 4:** Review the diff against the spec's Flagged decisions; confirm no stray files staged (explicit paths only; `git status` clean of extras).
+- [x] **Step 1:** `cd api && npx jest --maxWorkers=2` (full suite).
+- [x] **Step 2:** SDK + ix-truenas package test scripts; `cd webapp && npx vitest run --maxWorkers=1` (full suite).
+- [x] **Step 3:** `npm run validate:openapi`; typecheck each touched package.
+- [x] **Step 4:** Review the diff against the spec's Flagged decisions; confirm no stray files staged (explicit paths only; `git status` clean of extras).
 - [ ] **Step 5 (post-deploy, separate authorization):** prod verification checklist —
   - `{port}` apps flip `UNKNOWN → HEALTHY` where the service is actually up (easyreservation ×18 first);
   - stopped workloads (tor relays, zabbix04-proxy09) show `UNKNOWN` + "container state STOPPED — health checks skipped";
