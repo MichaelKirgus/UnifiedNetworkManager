@@ -47,14 +47,22 @@ function normalizeVmState(s: string): string {
 // Uptime cell
 // ---------------------------------------------------------------------------
 
-function UptimeCell({ row }: { row: VmRow }) {
+/** Uptime cell — "running since". Effective RUNNING + a stamp → duration,
+ * otherwise "—". `liveStartedAt` (a fresh probe boot instant derived from the
+ * VM's real QEMU process uptime) wins over the inventory stamp so a restart
+ * shows up in seconds instead of waiting for the next enrichment cycle;
+ * `effectiveState` is the live-over-inventory state used for the gate. */
+function UptimeCell({ row, liveStartedAt, effectiveState }: { row: VmRow; liveStartedAt?: string | null; effectiveState?: string | null }) {
   const { formatDateTime } = useTimeFormat();
-  if (row.state !== 'RUNNING' || !row.startedAt) return <span className="text-faint">—</span>;
-  const since = new Date(row.startedAt).getTime();
+  const state = effectiveState ?? row.state;
+  if (state !== 'RUNNING') return <span className="text-faint">—</span>;
+  const stamp = liveStartedAt ?? row.startedAt;
+  if (!stamp) return <span className="text-faint">—</span>;
+  const since = new Date(stamp).getTime();
   if (Number.isNaN(since)) return <span className="text-faint">—</span>;
   const secs = Math.max(0, (Date.now() - since) / 1000);
   return (
-    <span className="font-mono text-xs text-secondary" title={`Running since ${formatDateTime(row.startedAt)}`}>
+    <span className="font-mono text-xs text-secondary" title={`Running since ${formatDateTime(stamp)}`}>
       {formatDuration(secs)}
     </span>
   );
@@ -1466,16 +1474,30 @@ export default function Vms() {
   // stats: guest name → live CPU stat }. A failed poll keeps serving the last
   // good snapshot (react-query retains data).
   const liveVmStatesByDevice = useMemo(() => {
-    const m = new Map<string, { at: number; states: Record<string, string>; stats: Record<string, { cpuPct?: number; vcpus?: number }> }>();
+    const m = new Map<string, { at: number; states: Record<string, string>; startedAts: Record<string, string>; stats: Record<string, { cpuPct?: number; vcpus?: number }> }>();
     probeTargets.forEach((t, i) => {
       const res = probeResults[i];
       if (!res?.data) return;
       const rawStates = res.data.probe.metrics['vmStates'];
       if (!rawStates || typeof rawStates !== 'object') return;
+      const at = Date.parse(res.data.probe.collectedAt) || Date.now();
       const states: Record<string, string> = {};
+      // Live uptime (seconds) from the batched `ps etimes` probe — derive the
+      // boot instant from the probe's collectedAt so the Uptime column renders
+      // it exactly like an inventory stamp (a restart shows up in ~3 s instead
+      // of after the 15-minute enrichment wave). Older plugins serve no
+      // uptimeSeconds — the map simply stays empty and the inventory stamp
+      // keeps being used.
+      const startedAts: Record<string, string> = {};
       for (const [name, entry] of Object.entries(rawStates as Record<string, unknown>)) {
-        const s = typeof entry === 'string' ? entry : (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).status === 'string') ? String((entry as Record<string, unknown>).status) : '';
+        const o = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : undefined;
+        const s = typeof entry === 'string' ? entry : o && typeof o['status'] === 'string' ? String(o['status']) : '';
         if (s) states[name] = normalizeVmState(s);
+        const up = o?.['uptimeSeconds'];
+        if (typeof up === 'number' && Number.isFinite(up) && up >= 0) {
+          const bootMs = at - up * 1000;
+          if (Number.isFinite(bootMs)) startedAts[name] = new Date(bootMs).toISOString();
+        }
       }
       // vmStats is optional — older plugins don't serve it; the CPU% column
       // simply stays "—" until a fresh plugin version is deployed.
@@ -1491,7 +1513,7 @@ export default function Vms() {
           };
         }
       }
-      m.set(`${t.deviceId}|${t.pluginId}`, { at: Date.parse(res.data.probe.collectedAt) || Date.now(), states, stats });
+      m.set(`${t.deviceId}|${t.pluginId}`, { at, states, startedAts, stats });
     });
     return m;
   }, [probeTargets, probeResults]);
@@ -1501,6 +1523,14 @@ export default function Vms() {
     const e = liveVmStatesByDevice.get(`${deviceId}|${pluginId}`);
     if (!e || Date.now() - e.at > 30_000) return null;
     return e.states[name] ?? null;
+  }
+
+  /** Fresh (≤30 s) live boot instant for one VM — null when the probe has no
+   * recent data or the plugin serves no live uptime (older versions). */
+  function freshLiveStartedAt(deviceId: string, pluginId: string, name: string): string | null {
+    const e = liveVmStatesByDevice.get(`${deviceId}|${pluginId}`);
+    if (!e || Date.now() - e.at > 30_000) return null;
+    return e.startedAts[name] ?? null;
   }
 
   /** Fresh (≤30 s) live CPU stat for one VM — null when the probe has no recent data. */
@@ -1807,9 +1837,28 @@ export default function Vms() {
       header: 'Uptime',
       key: 'startedAt',
       width: 120,
-      exportValue: (node) => node.row?.startedAt ?? '',
-      sortAccessor: (node) => (node.row?.startedAt ? new Date(node.row.startedAt).getTime() : null),
-      render: (node) => (node.row ? <UptimeCell row={node.row} /> : null),
+      // Effective stamp = the fresh live probe boot instant (real QEMU uptime
+      // from the fast transition probe) when available, else the inventory
+      // value — so a restart shows up in seconds.
+      exportValue: (node) => {
+        const r = node.row;
+        if (!r) return '';
+        return freshLiveStartedAt(r.deviceId, r.pluginId, r.name) ?? r.startedAt ?? '';
+      },
+      sortAccessor: (node) => {
+        const r = node.row;
+        if (!r) return null;
+        const eff = freshLiveStartedAt(r.deviceId, r.pluginId, r.name) ?? r.startedAt;
+        return eff ? new Date(eff).getTime() : null;
+      },
+      render: (node) =>
+        node.row ? (
+          <UptimeCell
+            row={node.row}
+            liveStartedAt={freshLiveStartedAt(node.row.deviceId, node.row.pluginId, node.row.name)}
+            effectiveState={effectiveState(node.row)}
+          />
+        ) : null,
     },
     {
       header: 'Devices',

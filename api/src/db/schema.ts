@@ -2783,8 +2783,10 @@ export const vms = pgTable(
     memoryMiB: doublePrecision('memoryMiB'),
     // Guest architecture / machine type when reported (e.g. "x86_64", "q35").
     archType: text('archType'),
-    // UNM-observed start of the current RUNNING period (ISO-8601) — tracked by
-    // the telemetry worker from state transitions, same contract as containers.
+    // Start of the current RUNNING period (ISO-8601): derived from the
+    // vendor-reported `uptimeSeconds` when the plugin sends a plausible one
+    // (e.g. netcup SCP — the VM's real boot instant), otherwise UNM-observed
+    // via state transitions, same contract as containers.
     startedAt: text('startedAt'),
     // Plugin-specific details (JSON object): nics[] {mac, type?, nicAttach?},
     // disks[], description, uuid, autostart, ...

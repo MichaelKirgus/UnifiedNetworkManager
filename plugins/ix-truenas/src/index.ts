@@ -66,8 +66,10 @@ import {
   collectProbeStats,
   collectProbeVmStates,
   collectProbeVmStats,
+  collectVmUptimeViaSsh,
   ensureEnrichment,
   ensureVmEnrichment,
+  extractRunningVmPids,
   getEnrichment,
   getVmEnrichment,
   monitoringInFlight,
@@ -368,7 +370,14 @@ const identity = resolvePluginIdentity({
   // authoritative) until a poll succeeds. Timeouts surface without an in-poll
   // retry (30 s ceiling); fast failures retry once with a 10 s budget. Logic +
   // unit tests live in src/datasetQuery.ts.
-  version: '0.34.0',
+  // 0.34.1 — VM uptime fast path: probe key `vmStates` entries now carry
+  // `uptimeSeconds` — the REAL per-VM uptime from ONE batched `ps -o pid=,etimes=`
+  // over the RUNNING QEMU pids of the same vm.query (the TrueNAS API exposes no
+  // VM uptime; the process start time IS the boot time — same trick as
+  // containerStates' startedAt). The VMs page derives the boot instant from it,
+  // so a restart flips the Uptime column in ~3 s instead of waiting for the
+  // 15-minute enrichment wave. Absent without an ssh slot / when nothing runs.
+  version: '0.34.1',
   vendors: ['truenas'],
   capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions', 'workloadAccess'],
   // Workload-access descriptor: resolve + exec + logs + files served over the
@@ -2039,6 +2048,11 @@ interface VmRow {
   vcpus?: number | null;
   memoryMiB?: number | null;
   archType?: string | null;
+  /** Live uptime in seconds from ONE batched `ps etimes` over the QEMU pids
+   * (SSH enrichment wave; null without an SSH slot or for non-RUNNING VMs).
+   * The telemetry worker derives the VMs-page startedAt boot instant from it —
+   * the TrueNAS public API exposes no VM uptime of its own. */
+  uptimeSeconds?: number | null;
   extra?: Record<string, unknown>;
 }
 
@@ -2126,7 +2140,7 @@ function formatVmDevice(dev: { dtype: string; attrs: Record<string, unknown> }, 
 /** Maps raw vm.query entries to UNM VM rows. EVERY attached device (NICs with
  * their MACs, disks, displays, CD-ROMs, PCIe passthrough…) rides in `extra.devices`
  * — the webapp renders each as a child row under the collapsed parent. */
-function buildVmRows(vms: Record<string, unknown>[]): VmRow[] {
+function buildVmRows(vms: Record<string, unknown>[], uptimeByVmName?: Map<string, number>): VmRow[] {
   const rows: VmRow[] = [];
   for (const v of vms) {
     if (!v || typeof v !== 'object') continue;
@@ -2163,6 +2177,10 @@ function buildVmRows(vms: Record<string, unknown>[]): VmRow[] {
       vcpus: vcpus ?? null,
       memoryMiB: pickNumber(v, ['memory']), // TrueNAS reports MiB
       archType: pickString(v, ['arch_type']) ?? pickString(v, ['machine_type']) ?? null,
+      // Real VM uptime from the SSH enrichment wave (`ps etimes` over the QEMU
+      // pid — the TrueNAS API has no VM uptime field). null without a slot or
+      // when the wave has no data for this VM yet.
+      uptimeSeconds: state === 'RUNNING' ? uptimeByVmName?.get(name) ?? null : null,
       extra: {
         devices,
         ...(cores !== undefined ? { cores } : {}),
@@ -3040,8 +3058,8 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   } else if (collectInventory && vmsRes.status === 'fulfilled' && Array.isArray(vmsRes.value)) {
     const rawVms = vmsRes.value as Record<string, unknown>[];
 
-    // Schedule the background SSH enrichment for live guest IPs — /monitoring
-    // never blocks on it; reads whatever cached state exists right now.
+    // Schedule the background SSH enrichment for live guest IPs and uptimes —
+    // /monitoring never blocks on it; reads whatever cached state exists now.
     ensureVmEnrichment({
       host,
       sshCreds: resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true }),
@@ -3049,8 +3067,9 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       log: (level, message) => (level === 'warn' ? logger.warn(message, { deviceId }) : logger.info(message, { deviceId })),
     });
 
-    const vmIps = getVmEnrichment(host)?.ipsByMac ?? new Map<string, string>();
-    metrics['vms'] = buildVmRows(rawVms);
+    const vmEnrich = getVmEnrichment(host);
+    const vmIps = vmEnrich?.ipsByMac ?? new Map<string, string>();
+    metrics['vms'] = buildVmRows(rawVms, vmEnrich?.uptimeByVmName);
 
     // Host inventory (source 'vm'): one row per VM NIC with a REAL MAC. TrueNAS
     // assigns every VM NIC a real 00:a0:98:* MAC at creation time — no SSH
@@ -3594,7 +3613,12 @@ app.post('/state', stateHandler(async (body: StateRequestBody, req) => {
 //   - 'vmStates': the live state of ALL VM guests from one cheap `virsh list`
 //     over SSH — real libvirt states ('running', 'shut off', …), so the VMs
 //     page can watch specific guests through a start/stop transition. Same
-//     `names` selection + empty-map semantics as containerStates.
+//     `names` selection + empty-map semantics as containerStates. Object
+//     entries also carry `uptimeSeconds` — the REAL VM uptime from one batched
+//     `ps -o pid=,etimes=` over the RUNNING QEMU pids of the same vm.query
+//     (the API exposes no VM uptime; same trick as containerStates' startedAt)
+//     — so a restart flips the Uptime column in ~3 s instead of waiting for
+//     the 15-minute enrichment wave. Absent when SSH/ps has no data.
 //   - 'vmStats': per-VM LIVE CPU utilization from ONE `virsh domstats` over SSH
 //     — libvirt exposes no ready-made percent, only cumulative cpu.time (ns)
 //     plus vcpu.current, so the plugin derives Δcpu.time / (Δwall × vcpus)
@@ -3638,7 +3662,10 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
   // live: `virsh list` shows uuids), so BOTH vm probe keys need a uuid→name map
   // to make the webapp's per-VM lookups match. One cheap vm.query when either
   // key is wanted; on failure the collectors fall back to raw domain names.
+  // The SAME call's RUNNING status.pids feed the live-uptime fast path (one
+  // batched `ps etimes` — no extra API call).
   let uuidToName: Map<string, string> | undefined;
+  let pidToName: Map<number, string> | undefined;
   if (wanted.has('vmStates') || wanted.has('vmStats')) {
     try {
       const apiKeyUsername = typeof settings.apiKeyUsername === 'string' ? (settings.apiKeyUsername as string).trim() : '';
@@ -3653,13 +3680,14 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
           const n = pickString(v, ['name']);
           if (u && n) uuidToName.set(u.toLowerCase(), n);
         }
+        pidToName = extractRunningVmPids(rawVms ?? []);
       }
     } catch (e) {
       logFn('warn', `vm.query for probe name mapping failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
-  const [stats, states, startedAt, vmStates, vmStats, deviceTime] = await Promise.all([
+  const [stats, states, startedAt, vmStates, vmStats, vmUptime, deviceTime] = await Promise.all([
     wanted.has('containerStats') ? collectProbeStats(host, sshCreds, logFn) : Promise.resolve(null),
     wanted.has('containerStates') ? collectProbeStates(host, sshCreds, logFn, nameSel) : Promise.resolve(null),
     // Real start times — ONLY for the selected names (the webapp's fast
@@ -3671,6 +3699,13 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
     // vmStats needs NO names selection — the CPU percent is only meaningful
     // for everything at once (one domstats pass covers all domains anyway).
     wanted.has('vmStats') ? collectProbeVmStats(host, sshCreds, logFn, uuidToName) : Promise.resolve(null),
+    // Live VM uptime fast path — ONE batched `ps etimes` over the RUNNING pids
+    // from the SAME vm.query above (no extra API call). Rides on 'vmStates';
+    // null simply means the entries carry no uptimeSeconds (webapp falls back
+    // to the inventory stamp).
+    wanted.has('vmStates') && pidToName && pidToName.size > 0
+      ? collectVmUptimeViaSsh(host, sshCreds, pidToName, logFn)
+      : Promise.resolve(null),
     // 'deviceTime' — the appliance's CURRENT local wall clock via one cheap SSH
     // `date -Iseconds` (ISO-8601 WITH a UTC offset → an absolute instant without
     // needing the IANA zone). Powers live drift analysis on the Time page.
@@ -3706,7 +3741,14 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
     // Same semantics as containerStates — null → 502, empty map is valid.
     if (!vmStates) throw new Error('SSH virsh list probe returned no data');
     const flat: Record<string, ProbeVmState> = {};
-    for (const [name, s] of vmStates) flat[name] = s;
+    for (const [name, s] of vmStates) {
+      const st: ProbeVmState = { ...s };
+      // Live uptime from the batched ps pass (real QEMU process etimes) —
+      // absent when the ps pass failed or nothing is running.
+      const u = vmUptime?.get(name);
+      if (u !== undefined) st.uptimeSeconds = u;
+      flat[name] = st;
+    }
     metrics['vmStates'] = flat;
   }
   if (wanted.has('vmStats')) {

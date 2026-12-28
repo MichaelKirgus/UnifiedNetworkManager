@@ -199,6 +199,48 @@ interface PollOptions {
   forceUpdateCheck?: boolean;
 }
 
+/**
+ * Derives the `startedAt` stamp for a vms row (ISO-8601, or null outside
+ * RUNNING).
+ *
+ * Vendor-reported uptime wins when plausible (netcup SCP sends
+ * `uptimeSeconds` per poll): the boot instant is derived from the poll's
+ * collection time, so the VMs page shows the VM's REAL uptime instead of
+ * time-since-UNM-first-observed-it. Implausible values — non-finite,
+ * negative, or beyond the 30-year sanity cap (unit-confusion guard; Date
+ * math overflowing the ±8.64e15 ms range would make toISOString() throw) —
+ * fall through to the UNM-observed contract, same as containers: keep the
+ * previous stamp while continuously RUNNING, stamp on a fresh transition /
+ * first observation, clear when the VM leaves RUNNING.
+ */
+export function deriveVmStartedAt(args: {
+  state: string;
+  /** Raw vendor-reported uptime in seconds (validated here; `unknown` on the wire). */
+  vendorUptimeSeconds: unknown;
+  /** ISO-8601 collection timestamp of the poll this row came from. */
+  collectedAt: string;
+  /** Previous row for the same VM name (this device+plugin), if any. */
+  prev: { state: string; startedAt: string | null } | undefined;
+}): string | null {
+  const { state, vendorUptimeSeconds, collectedAt, prev } = args;
+  if (state !== 'RUNNING') return null;
+  // Vendor-reported uptime wins when plausible. The 30-year cap is a
+  // unit-confusion guard: a milliseconds value sent as seconds (or any
+  // overflow that would make toISOString() throw) falls through to the
+  // UNM-observed contract instead of poisoning the stamp.
+  const MAX_UPTIME_SEC = 30 * 365.25 * 24 * 3600;
+  if (
+    typeof vendorUptimeSeconds === 'number' &&
+    Number.isFinite(vendorUptimeSeconds) &&
+    vendorUptimeSeconds >= 0 &&
+    vendorUptimeSeconds <= MAX_UPTIME_SEC
+  ) {
+    const bootMs = Date.parse(collectedAt) - vendorUptimeSeconds * 1000;
+    if (Number.isFinite(bootMs)) return new Date(bootMs).toISOString();
+  }
+  return prev && prev.state === 'RUNNING' && prev.startedAt ? prev.startedAt : collectedAt;
+}
+
 export async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Promise<PollOutcome> {
   try {
     // The secrets provider plugin owns the crypto; the broker fetches the
@@ -2698,9 +2740,14 @@ async function ingestInventory(
     }
 
     // --- VMs -----------------------------------------------------------------
-    // Generic key — any plugin may emit it (TrueNAS SCALE today; a future
-    // Proxmox or other hypervisor plugin can ingest the same table):
-    //   vms[] { name, state?, vcpus?, memoryMiB?, archType?, extra? }
+    // Generic key — any plugin may emit it (TrueNAS SCALE + netcup SCP today;
+    // a future Proxmox or other hypervisor plugin can ingest the same table):
+    //   vms[] { name, state?, vcpus?, memoryMiB?, archType?, uptimeSeconds?, extra? }
+    // `uptimeSeconds` (optional) = vendor-reported uptime of a RUNNING VM in
+    // seconds — when plausible, the vms.startedAt stamp is derived from it
+    // (the real boot instant) instead of UNM's first observation
+    // (deriveVmStartedAt). Plugins that don't send it keep the UNM-observed
+    // transition contract.
     // Same CONFIG-object lifecycle as containers: upsert-per-poll +
     // delete-on-absent (a deleted VM must vanish from the page), present-but-
     // empty = authoritative wipe. `extra` is a plugin-specific JSON object
@@ -2728,14 +2775,12 @@ async function ingestInventory(
         const name = typeof r['name'] === 'string' ? (r['name'] as string).trim() : '';
         if (!name) continue; // name is part of the conflict key
         const state = typeof r['state'] === 'string' && (r['state'] as string).trim() !== '' ? (r['state'] as string).trim().toUpperCase() : 'UNKNOWN';
-        // RUNNING-period tracking — same contract as containers: stamp on a
-        // fresh transition / first observation, keep while continuously
-        // RUNNING, clear when it leaves RUNNING.
+        // RUNNING-period tracking: vendor-reported uptime wins when present
+        // (deriveVmStartedAt); otherwise the same contract as containers —
+        // stamp on a fresh transition / first observation, keep while
+        // continuously RUNNING, clear when it leaves RUNNING.
         const prev = prevVmByName.get(name);
-        let startedAt: string | null = null;
-        if (state === 'RUNNING') {
-          startedAt = prev && prev.state === 'RUNNING' && prev.startedAt ? prev.startedAt : collectedAt;
-        }
+        const startedAt = deriveVmStartedAt({ state, vendorUptimeSeconds: r['uptimeSeconds'], collectedAt, prev });
         values.push({
           deviceId,
           pluginId,

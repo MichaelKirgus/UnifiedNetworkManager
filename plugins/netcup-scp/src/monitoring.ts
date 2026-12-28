@@ -164,12 +164,18 @@ function networkRowsForServer(serverName: string, ifaces: ScpInterface[]): Netwo
 }
 
 /** Generic UNM VM row (ingested by the API's telemetry worker into the vms table). */
-interface VmRow {
+export interface VmRow {
   name: string;
   state?: string;
   vcpus?: number | null;
   memoryMiB?: number | null;
   archType?: string | null;
+  /**
+   * Vendor-reported uptime in seconds (SCP live info). The telemetry worker
+   * derives the VMs-page `startedAt` boot instant from it when plausible;
+   * without it the stamp falls back to UNM-observed RUNNING transitions.
+   */
+  uptimeSeconds?: number | null;
   extra?: Record<string, unknown>;
 }
 
@@ -189,7 +195,7 @@ export function normalizeVmState(state: string | undefined): string {
 
 /** One generic vms[] row per SCP server — feeds UNM's VMs page. NIC MACs ride in
  * extra.devices (child rows) and vmHosts (Hosts page), same contract as TrueNAS. */
-function buildVmRows(servers: ScpServerMinimal[], byId: Map<number, ScpServer>): VmRow[] {
+export function buildVmRows(servers: ScpServerMinimal[], byId: Map<number, ScpServer>): VmRow[] {
   const rows: VmRow[] = [];
   for (const s of servers) {
     const full = byId.get(s.id);
@@ -210,6 +216,10 @@ function buildVmRows(servers: ScpServerMinimal[], byId: Map<number, ScpServer>):
       vcpus: typeof live?.cpuCount === 'number' ? live.cpuCount : null,
       memoryMiB: typeof live?.currentServerMemoryInMiB === 'number' ? live.currentServerMemoryInMiB : null,
       archType: live?.machineType ?? null,
+      // First-class vendor uptime — the telemetry worker turns this into the
+      // vms.startedAt boot instant (real SCP uptime, not time-since-first-
+      // observed). extra.uptimeSeconds stays for backward compat.
+      uptimeSeconds: typeof live?.uptimeInSeconds === 'number' ? live.uptimeInSeconds : null,
       extra: {
         devices,
         ...(full?.nickname || s.nickname ? { description: full?.nickname || s.nickname } : {}),
