@@ -2320,6 +2320,29 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'New vulnerability matches at or above this CVSS rank raise a notification (critical → critical, high/medium → warning). The first recompute after enabling establishes the baseline silently — only findings that APPEAR later alert. Set to "medium" for more noise, "critical" for less.',
   },
+  {
+    key: 'dnsZoneHistoryRetentionDays',
+    label: 'DNS zone change history retention',
+    type: 'integer',
+    category: 'DNS',
+    unit: 'd',
+    min: 1,
+    max: 365,
+    default: 30,
+    envVar: 'DNS_ZONE_HISTORY_RETENTION_DAYS',
+    help:
+      'How long DNS zone change events (zone appeared / serial changed / zone disappeared, collected from DNS-provider plugins) are kept on the DNS page Zones tab. Older events are swept hourly. Record and zone CURRENT state is always kept — only the change history expires.',
+  },
+  {
+    key: 'dnsCorrelationEnabled',
+    label: 'Split-horizon correlation',
+    type: 'boolean',
+    category: 'DNS',
+    default: true,
+    envVar: 'DNS_CORRELATION_ENABLED',
+    help:
+      'Show the internal-vs-public correlation table on the DNS page Zones tab: internal resolver entries (device static DNS) matched against public zone records by full name. Mismatches are INFORMATIONAL — with split-horizon DNS local clients intentionally resolve services to DMZ addresses instead of the public zone IPs. Disable to hide the table.',
+  },
 ];
 
 const BY_KEY: Record<string, SettingDescriptor> = Object.fromEntries(

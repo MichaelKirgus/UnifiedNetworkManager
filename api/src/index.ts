@@ -63,6 +63,7 @@ import { startTelemetryWorker } from './workers/telemetry';
 import { startTelemetryRetentionWorker } from './workers/telemetryRetention';
 import { startFirewallEventRetentionWorker } from './workers/firewallEventRetention';
 import { startDnsQueryRetentionWorker } from './workers/dnsQueryRetention';
+import { startDnsZoneRetentionWorker } from './workers/dnsZoneRetention';
 import { startSecurityEventRetentionWorker } from './workers/securityEventRetention';
 import { startSyslogSilenceWorker } from './workers/syslogSilence';
 import { startFlowSilenceWorker } from './workers/flowSilence';
@@ -497,6 +498,8 @@ async function main(): Promise<void> {
     void runAsLeader(LEADER_KEYS.flowSilence, 'flowSilence', () => startFlowSilenceWorker()).then((stop) => workerStops.push(stop));
     // DNS query-event retention (append-only log pushed via /plugin/dns-queries).
     void runAsLeader(LEADER_KEYS.dnsQueryRetention, 'dnsQueryRetention', () => startDnsQueryRetentionWorker()).then((stop) => workerStops.push(stop));
+    // DNS zone change-event retention (device_dns_zone_events from the dnsZones ingest).
+    void runAsLeader(LEADER_KEYS.dnsZoneRetention, 'dnsZoneRetention', () => startDnsZoneRetentionWorker()).then((stop) => workerStops.push(stop));
     // Per-host state snapshot retention (append-only log pushed via /plugin/host-states).
     void runAsLeader(LEADER_KEYS.hostStateRetention, 'hostStateRetention', () => startHostStateRetentionWorker()).then((stop) => workerStops.push(stop));
     // File-repo retention: policy-driven sweep of repo files (no-policy files are kept forever).

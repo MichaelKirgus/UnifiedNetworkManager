@@ -714,6 +714,192 @@ router.get('/dns', requireAuth, requirePermission('dns:read'), async (_req, res:
   }
 });
 
+// --- DNS zones (authoritative side — DNS page Zones tab) ----------------------
+// deviceDnsZones/deviceDnsRecords/deviceDnsZoneEvents are fed by the telemetry
+// worker's dnsZones/dnsRecords ingest (any DNS-provider plugin may emit the
+// canonical keys; netcup-dns is the first producer). Read surface only —
+// write actions (zone/record edits at the vendor) are a follow-up.
+
+const DNS_ZONE_STALE_MS = 24 * 60 * 60 * 1000; // same axis as the inventory stale sweep
+
+/** One zone row as returned by GET /dns/zones (pure assembly — testable). */
+export interface DnsZoneRow {
+  deviceId: string;
+  pluginId: string;
+  domain: string;
+  serial: string | null;
+  ttl: number | null;
+  refresh: number | null;
+  retry: number | null;
+  expire: number | null;
+  dnssec: string | null;
+  lastSeenAt: string;
+  stale: boolean;
+  /** Record count per type, e.g. { A: 2, AAAA: 1, MX: 1 } — empty when none. */
+  recordCounts: Record<string, number>;
+  /** Recent zone change events, newest first, max 10. */
+  recentEvents: { detectedAt: string; kind: string; serial: string | null; previousSerial: string | null }[];
+}
+
+/**
+ * Assemble zone rows from the three zone tables (pure — no db). Records are
+ * counted per type into recordCounts; events are grouped per zone and capped
+ * at 10 newest-first. `stale` marks zones whose last ingest is older than 24 h
+ * (the plugin stopped reporting — e.g. credentials gone).
+ */
+export function buildDnsZoneRows(
+  zones: typeof schema.deviceDnsZones.$inferSelect[],
+  records: typeof schema.deviceDnsRecords.$inferSelect[],
+  events: typeof schema.deviceDnsZoneEvents.$inferSelect[],
+  nowMs: number = Date.now()
+): DnsZoneRow[] {
+  const recCountByKey = new Map<string, Record<string, number>>();
+  for (const r of records) {
+    const key = `${r.deviceId}|${r.pluginId}|${r.domain}`;
+    let counts = recCountByKey.get(key);
+    if (!counts) {
+      counts = {};
+      recCountByKey.set(key, counts);
+    }
+    counts[r.type] = (counts[r.type] ?? 0) + 1;
+  }
+  const eventsByKey = new Map<string, DnsZoneRow['recentEvents']>();
+  // events arrive newest-first (route orders by detectedAt desc) — push order
+  // preserves that; the cap keeps the 10 newest per zone.
+  for (const e of events) {
+    const key = `${e.deviceId}|${e.pluginId}|${e.domain}`;
+    let list = eventsByKey.get(key);
+    if (!list) {
+      list = [];
+      eventsByKey.set(key, list);
+    }
+    if (list.length < 10) {
+      list.push({ detectedAt: e.detectedAt, kind: e.kind, serial: e.serial, previousSerial: e.previousSerial });
+    }
+  }
+  return zones
+    .map((z) => {
+      const key = `${z.deviceId}|${z.pluginId}|${z.domain}`;
+      return {
+        deviceId: z.deviceId,
+        pluginId: z.pluginId,
+        domain: z.domain,
+        serial: z.serial,
+        ttl: z.ttl,
+        refresh: z.refresh,
+        retry: z.retry,
+        expire: z.expire,
+        dnssec: z.dnssec,
+        lastSeenAt: z.collectedAt,
+        stale: nowMs - Date.parse(z.collectedAt) > DNS_ZONE_STALE_MS,
+        recordCounts: recCountByKey.get(key) ?? {},
+        recentEvents: eventsByKey.get(key) ?? [],
+      };
+    })
+    .sort((a, b) => a.domain.localeCompare(b.domain));
+}
+
+// GET /dns/zones - Authoritative DNS zones across devices (Zones tab).
+// Query params: deviceId (exact), siteId (filter by device's site) — same
+// scoping semantics as GET /dns. Rows carry record counts + recent change
+// events + device/plugin enrichment.
+export async function listDnsZones(_req: Request, res: Response): Promise<void> {
+  try {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsZones });
+    if (scope.empty) {
+      res.status(200).json([]);
+      return;
+    }
+    // Records + events live in sibling tables — the scope filter is per-table
+    // (its WHERE references that table's deviceId column), so rebuild it.
+    const [recordsScope, eventsScope] = await Promise.all([
+      buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsRecords }),
+      buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsZoneEvents }),
+    ]);
+    const [zones, records, events] = await Promise.all([
+      db.query.deviceDnsZones.findMany({
+        ...(scope.where ? { where: scope.where } : {}),
+        orderBy: [asc(schema.deviceDnsZones.domain)],
+      }),
+      db.query.deviceDnsRecords.findMany({
+        ...(recordsScope.where ? { where: recordsScope.where } : {}),
+      }),
+      db.query.deviceDnsZoneEvents.findMany({
+        ...(eventsScope.where ? { where: eventsScope.where } : {}),
+        orderBy: [desc(schema.deviceDnsZoneEvents.detectedAt)],
+      }),
+    ]);
+
+    const rows = buildDnsZoneRows(zones, records, events);
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        return {
+          ...r,
+          deviceName: device?.name ?? null,
+          managementAddress: device?.managementAddress ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+}
+router.get('/dns/zones', requireAuth, requirePermission('dns:read'), listDnsZones);
+
+// GET /dns/zones/:domain/records - All records of one zone (drill-down).
+// Domain matching is exact after the same normalization as ingest (lowercased,
+// trailing dot stripped). Rows are flat per device+plugin (no cross-device
+// merge — two providers may legitimately report the same zone).
+export async function listDnsZoneRecords(req: Request, res: Response): Promise<void> {
+  try {
+    const domain = String(req.params.domain ?? '').trim().toLowerCase().replace(/\.$/, '');
+    if (!domain) {
+      res.status(400).json({ error: 'domain is required' });
+      return;
+    }
+    const scope = await buildDeviceScopeFilter(req, { deviceTable: schema.deviceDnsRecords });
+    if (scope.empty) {
+      res.status(200).json([]);
+      return;
+    }
+    const rows = await db.query.deviceDnsRecords.findMany({
+      where: and(scope.where, eq(schema.deviceDnsRecords.domain, domain)),
+      orderBy: [asc(schema.deviceDnsRecords.hostname), asc(schema.deviceDnsRecords.type)],
+    });
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        return {
+          ...r,
+          deviceName: device?.name ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+}
+router.get('/dns/zones/:domain/records', requireAuth, requirePermission('dns:read'), listDnsZoneRecords);
+
 // GET /dhcp - Configured DHCP networks + static reservations across devices.
 // Query params: deviceId (exact), siteId (filter by device's site).
 // Returns { networks, reservations } — flat per-device rows (no cross-device merge;
