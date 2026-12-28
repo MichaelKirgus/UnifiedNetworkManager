@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { api, InputSchema, InputSchemaProperty } from '../api/client';
+import { api, InputSchema, InputSchemaProperty, RetentionPolicy } from '../api/client';
 
 /**
  * Renders a plugin action's `inputSchema` (the JSON-Schema subset declared in
@@ -125,9 +125,11 @@ function Field({ name, prop, value, error, onValue }: FieldProps) {
       </label>
       {prop.description && <p className="mb-1 text-xs text-faint">{prop.description}</p>}
 
-      {/* dynamicOptions marker → live-fed picker (file-repo instances) */}
+      {/* dynamicOptions marker → live-fed picker (file-repo instances / retention policies) */}
       {prop.dynamicOptions === 'fileRepoProviders' ? (
         <FileRepoProviderSelect id={id} value={value} onValue={onValue} prop={prop} />
+      ) : prop.dynamicOptions === 'retentionPolicies' ? (
+        <RetentionPolicySelect id={id} value={value} onValue={onValue} prop={prop} />
       ) : prop.enum && prop.enum.length > 0 ? (
         <select id={id} value={value === undefined || value === null ? '' : String(value)}
           onChange={(e) => onValue(e.target.value === '' ? undefined : coerce(prop, e.target.value))}
@@ -221,6 +223,66 @@ function FileRepoProviderSelect({ id, value, onValue, prop }: { id: string; valu
         </option>
       ))}
       {stale && <option value={stale}>{stale} (not registered)</option>}
+    </select>
+  );
+}
+
+/** Hint shown when no retention policies exist (or the list can't be fetched): uploads fall back to the system default. */
+const RETENTION_EMPTY_HINT = 'No retention policies defined — the system default is used.';
+
+/** Compact enforcement-dimension summary for a policy option label (local — Files.tsx/Settings.tsx keep their own phrasings). */
+function policySummary(p: RetentionPolicy): string {
+  const parts: string[] = [];
+  if (p.maxAgeDays) parts.push(`${p.maxAgeDays}d max age`);
+  if (p.keepLatestPerDevice) parts.push(`keep ${p.keepLatestPerDevice} per device`);
+  return parts.join(' · ');
+}
+
+/**
+ * Dynamic picker for `dynamicOptions: 'retentionPolicies'` schema properties:
+ * lists the retention policy templates from GET /files/retention-policies
+ * (shared react-query cache key `['retentionPolicies']` with Files.tsx/
+ * Settings.tsx). A DISABLED policy still renders SELECTABLE with a
+ * `(disabled)` marker — the API accepts it (explicit beats default) and
+ * enforcement simply won't run until it's re-enabled; an unlisted saved id
+ * renders as a stale extra option (the run then fails loudly at fire time
+ * via the API 400 instead of the select silently blanking); `''` (system
+ * default) normalizes to `undefined` at the onChange boundary so
+ * validateSchema stays untouched.
+ */
+function RetentionPolicySelect({ id, value, onValue, prop }: { id: string; value: unknown; onValue: (v: unknown) => void; prop: InputSchemaProperty }) {
+  const { data, isLoading, isError } = useQuery({ queryKey: ['retentionPolicies'], queryFn: api.listRetentionPolicies });
+  const policies = data?.policies ?? [];
+  const current = value === undefined || value === null ? '' : String(value);
+
+  if (isLoading) {
+    return (
+      <select id={id} disabled className={selectCls}>
+        <option>Loading…</option>
+      </select>
+    );
+  }
+  if (isError || policies.length === 0) {
+    return <p className="text-xs text-faint">{RETENTION_EMPTY_HINT}</p>;
+  }
+
+  const listed = new Set(policies.map((p) => p.id));
+  const stale = current !== '' && !listed.has(current) ? current : null;
+
+  return (
+    <select id={id} value={current}
+      onChange={(e) => onValue(e.target.value === '' ? undefined : e.target.value)}
+      className={selectCls}>
+      <option value="">System default</option>
+      {policies.map((p) => {
+        const summary = policySummary(p);
+        return (
+          <option key={p.id} value={p.id}>
+            {p.name}{!p.enabled ? ' (disabled)' : ''}{summary ? ` — ${summary}` : ''}
+          </option>
+        );
+      })}
+      {stale && <option value={stale}>{stale} (not found)</option>}
     </select>
   );
 }
