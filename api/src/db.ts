@@ -2798,7 +2798,7 @@ export async function resolveActionRequiredPermission(pluginId: string, actionId
  * Picker-ready catalog of plugin-declared permissions with synthesized
  * descriptions (declaring plugin + action ids) for GET /permissions.
  */
-export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; description: string }>> {
+export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; description: string; pluginName: string; actions: string[] }>> {
   const rows = await db.query.plugins.findMany({ columns: { id: true, name: true, actionDescriptors: true } });
   const byId = new Map<string, { pluginName: string; actions: string[] }>();
   for (const row of rows) {
@@ -2823,6 +2823,8 @@ export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; 
   return [...byId.entries()].map(([id, acc]) => ({
     id,
     description: `Plugin action permission — declared by ${acc.pluginName} (${acc.actions.join(', ')})`,
+    pluginName: acc.pluginName,
+    actions: acc.actions,
   }));
 }
 
