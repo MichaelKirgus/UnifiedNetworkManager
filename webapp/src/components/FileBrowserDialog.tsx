@@ -86,7 +86,10 @@ export interface FileBrowserDialogProps extends FileBrowserProps {
 }
 
 /** Core file-manager body — toolbar + listing + editor overlay. Shared by the
- * in-app dialog and the full-window /file-browser page so both stay in lockstep. */
+ * in-app dialog and the full-window /file-browser page so both stay in lockstep.
+ * Fills its host (h-full flex column — both hosts give it a definite height)
+ * and lets the listing take the REMAINING height, so resizing the window grows
+ * the listing with it instead of leaving dead space under a vh-capped list. */
 /** The credential-selection prompt state (409 from the filesystem broker). */
 interface FileCredentialPrompt {
   candidates: SessionCredentialCandidate[];
@@ -246,9 +249,9 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
   });
 
   return (
-    <>
+    <div className="flex h-full flex-col">
       {/* Toolbar */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
           <button
             type="button"
             onClick={() => navigate(parentOf(dir))}
@@ -279,11 +282,11 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
 
         {/* Error banner */}
         {error && (
-          <div className="mx-4 mt-3 rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+          <div className="mx-4 mt-3 shrink-0 rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
         )}
 
         {/* File listing */}
-        <div className="max-h-[50vh] overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto">
           {loading && entries === null ? (
             <div className="flex items-center justify-center gap-2 px-4 py-10 text-sm text-muted-foreground">
               <Loader2 size={16} className="animate-spin" /> Loading…
@@ -384,7 +387,7 @@ export function FileBrowser({ deviceId, pluginId, context, initialPath }: FileBr
             onClose={() => setCredPrompt(null)}
           />
         )}
-    </>
+    </div>
   );
 }
 
