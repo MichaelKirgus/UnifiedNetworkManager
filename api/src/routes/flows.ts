@@ -8,6 +8,16 @@ import { lookupGeoIp } from '../utils/geoIp';
 import { getFlowIngestStats } from '../workers/flows';
 import { getDnsSecurityStats } from '../workers/dnsSecurity';
 import { getFlowSecurityStats, resetFlowSecurityBaseline, FLOW_SECURITY_KINDS } from '../workers/flowSecurity';
+import {
+  createSuppression,
+  deleteSuppression,
+  listSuppressions,
+  reloadSuppressions,
+  reconcileSuppressions,
+  updateSuppression,
+  validateSuppressionInput,
+  type SuppressionRuleInput,
+} from '../securitySuppressions';
 import { getEffectiveValues, getEffectiveSettingValue, invalidateSystemSettingsCache } from '../systemSettings';
 import { getRepoFile, openRepoFile } from '../fileRepo';
 import { readMapBasemapStatus } from '../workers/mapBasemap';
@@ -1235,6 +1245,9 @@ router.get('/flows/security', requireAuth, requirePermission('flows:read'), asyn
   const limit = parseLimit(q.limit, 50, 200);
   const kind = typeof q.kind === 'string' && (FLOW_SECURITY_KINDS as readonly string[]).includes(q.kind) ? q.kind : null;
   const status = q.status === 'resolved' || q.status === 'all' ? String(q.status) : 'open';
+  // Suppression visibility (design 2026-12-28): default excludes rows hidden
+  // by a rule; `include` shows everything; `only` shows just the suppressed.
+  const suppressed = q.suppressed === 'include' || q.suppressed === 'only' ? String(q.suppressed) : 'exclude';
 
   try {
     const params: unknown[] = [];
@@ -1247,10 +1260,12 @@ router.get('/flows/security', requireAuth, requirePermission('flows:read'), asyn
       params.push(status);
       clauses.push(`status = $${params.length}`);
     }
+    if (suppressed === 'exclude') clauses.push('"suppressedBy" IS NULL');
+    else if (suppressed === 'only') clauses.push('"suppressedBy" IS NOT NULL');
     const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
     const resRows = await pool.query(
       `SELECT id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId",
-              "firstSeenAt", "lastSeenAt", occurrences, status
+              "firstSeenAt", "lastSeenAt", occurrences, status, "suppressedBy"
        FROM flow_security_findings${where}
        ORDER BY "lastSeenAt" DESC LIMIT $${params.length + 1}`,
       [...params, limit]
@@ -1276,6 +1291,7 @@ router.get('/flows/security', requireAuth, requirePermission('flows:read'), asyn
         lastSeenAt: String(r.lastSeenAt),
         occurrences: Number(r.occurrences ?? 1),
         status: String(r.status),
+        suppressedBy: typeof r.suppressedBy === 'string' ? r.suppressedBy : null,
       })),
       worker: {
         enabled: (await getEffectiveSettingValue('flowSecurityEnabled')) === true,
@@ -1313,6 +1329,77 @@ router.post('/flows/security/baseline/reset', requireAuth, requirePermission('sy
     res.status(200).json(result);
   } catch (error) {
     console.error('Error resetting flow security baseline:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ── Security-finding suppressions (design 2026-12-28) ─────────────────────
+// Rules declare known-good devices (Tor relays, snowflake proxies, zabbix
+// agents…) fine so their findings stop alerting. Every mutation reloads the
+// worker rule cache and THEN reconciles all open findings in the same
+// request — that is what makes the "Suppress…" bridge hide its originating
+// row immediately (reconcile reads the cache, so reload comes first).
+
+router.get('/flows/security/suppressions', requireAuth, requirePermission('flows:read'), async (_req: Request, res: Response) => {
+  try {
+    const suppressions = await listSuppressions();
+    res.status(200).json({ suppressions });
+  } catch (error) {
+    console.error('Error listing security suppressions:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.post('/flows/security/suppressions', requireAuth, requirePermission('flows:write'), async (req: Request, res: Response) => {
+  const validation = validateSuppressionInput(req.body as SuppressionRuleInput);
+  if (!validation.ok) {
+    res.status(400).json({ error: validation.error });
+    return;
+  }
+  try {
+    const suppression = await createSuppression(validation.rule);
+    await reloadSuppressions();
+    await reconcileSuppressions();
+    res.status(201).json({ suppression });
+  } catch (error) {
+    console.error('Error creating security suppression:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.put('/flows/security/suppressions/:id', requireAuth, requirePermission('flows:write'), async (req: Request, res: Response) => {
+  const validation = validateSuppressionInput(req.body as SuppressionRuleInput);
+  if (!validation.ok) {
+    res.status(400).json({ error: validation.error });
+    return;
+  }
+  try {
+    const suppression = await updateSuppression(String(req.params.id), validation.rule);
+    if (!suppression) {
+      res.status(404).json({ error: 'suppression not found' });
+      return;
+    }
+    await reloadSuppressions();
+    await reconcileSuppressions();
+    res.status(200).json({ suppression });
+  } catch (error) {
+    console.error('Error updating security suppression:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.delete('/flows/security/suppressions/:id', requireAuth, requirePermission('flows:write'), async (req: Request, res: Response) => {
+  try {
+    const deleted = await deleteSuppression(String(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: 'suppression not found' });
+      return;
+    }
+    await reloadSuppressions();
+    await reconcileSuppressions();
+    res.status(200).json({ deleted: true });
+  } catch (error) {
+    console.error('Error deleting security suppression:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

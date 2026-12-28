@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower, History } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower, History, Eye, EyeOff } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -10,8 +10,9 @@ import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../co
 import { formatBytes, formatNumber } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
-import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
-import { chipNeutralCls } from '../components/styles';
+import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowCollectorSource, FLOW_SECURITY_FINDING_KIND_LABEL, type SecuritySuppressionInput } from '../api/client';
+import { btnGhostCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
+import { SecuritySuppressionsDialog, suppressionPrefillFromFinding } from '../components/SecuritySuppressionsDialog';
 import { orDash } from '../utils/format';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
@@ -77,18 +78,8 @@ function fmtRelative(tsMs: number, formatTime: (v: number) => string, formatDate
   return formatDate(tsMs);
 }
 
-/** Human labels for the flow security finding kinds. */
-const FINDING_KIND_LABEL: Record<FlowSecurityFindingKind, string> = {
-  'new-destination': 'New destination',
-  'port-scan': 'Port scan',
-  'egress-baseline': 'Egress spike',
-  beacon: 'Beaconing',
-  'ioc-hit': 'Threat intel hit',
-  'dns-ioc-hit': 'DNS domain hit',
-  dga: 'DGA domain',
-  'dns-tunnel': 'DNS tunnel',
-  'log-rule': 'Log rule hit',
-};
+/** Human labels for the flow security finding kinds (single source: client.ts, shared with the suppressions dialog). */
+const FINDING_KIND_LABEL = FLOW_SECURITY_FINDING_KIND_LABEL;
 
 /** Severity pill — same palette as the Notifications page. */
 function SeverityPill({ severity }: { severity: FlowSecurityFinding['severity'] }) {
@@ -196,6 +187,7 @@ export default function Flows() {
   // Every flow query shares the site filter (null = no filter).
   const siteParam = () => (siteId || undefined);
   const { formatDateTime, formatTime, formatDate } = useTimeFormat();
+  const queryClient = useQueryClient();
 
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: () => api.sites(), enabled: can('sites:read') });
 
@@ -248,11 +240,22 @@ export default function Flows() {
   });
   // Security findings — new internet destinations, port scans and egress
   // baseline breaches written by the flowSecurity worker (not time-ranged).
+  // `showSuppressed` flips the visibility param: rows stamped "suppressedBy"
+  // by a rule are excluded by default (design 2026-12-28).
+  const [showSuppressed, setShowSuppressed] = useState(false);
   const securityQuery = useQuery({
-    queryKey: ['flows', 'security'],
-    queryFn: () => api.flowsSecurity({ limit: 100 }),
+    queryKey: ['flows', 'security', showSuppressed ? 'include' : 'exclude'],
+    queryFn: () => api.flowsSecurity({ limit: 100, suppressed: showSuppressed ? 'include' : 'exclude' }),
     refetchInterval: 60_000,
   });
+  // Suppression rules — toolbar badge count + "suppressed" pill resolution.
+  // The dialog reads the same queryKey, so both stay in sync.
+  const suppressionsQuery = useQuery({
+    queryKey: ['security-suppressions'],
+    queryFn: () => api.flowsSecuritySuppressions(),
+    refetchInterval: 60_000,
+  });
+  const [suppDialog, setSuppDialog] = useState<{ open: boolean; prefill?: SecuritySuppressionInput }>({ open: false });
   // IP history — abuse-notice triage: every flow row for one IP across the
   // aggregate tiers. Inputs are committed by the Search button (not per
   // keystroke) and the query only runs once an IP is committed. No polling —
@@ -576,13 +579,25 @@ export default function Flows() {
   const securityWorker = securityQuery.data?.worker;
   const securityDns = securityQuery.data?.dnsHeuristics;
 
+  // Resolve a suppression rule's note for the "suppressed" pill tooltip.
+  const suppressedRules = suppressionsQuery.data?.suppressions ?? [];
+  const suppressedRuleNote = (ruleId: string) =>
+    suppressedRules.find((s) => s.rule.id === ruleId)?.rule.note ?? '';
+
   const findingColumns: DataTableColumn<FlowSecurityFinding>[] = [
     {
       header: 'Kind',
       key: 'kind',
-      width: 130,
+      width: 175,
       exportValue: (row) => FINDING_KIND_LABEL[row.kind] ?? row.kind,
-      render: (row) => <span className="text-xs font-medium">{FINDING_KIND_LABEL[row.kind] ?? row.kind}</span>,
+      render: (row) => (
+        <span className="flex items-center gap-1.5 text-xs font-medium">
+          {FINDING_KIND_LABEL[row.kind] ?? row.kind}
+          {row.suppressedBy && (
+            <span className={chipNeutralCls} title={suppressedRuleNote(row.suppressedBy)}>suppressed</span>
+          )}
+        </span>
+      ),
     },
     {
       header: 'Severity',
@@ -635,6 +650,22 @@ export default function Flows() {
       width: 50,
       sortAccessor: (row) => row.occurrences,
       render: (row) => <span className="font-mono text-xs">{formatNumber(row.occurrences)}</span>,
+    },
+    {
+      header: '',
+      key: 'actions',
+      width: 96,
+      sortable: false,
+      render: (row) =>
+        can('flows:write') ? (
+          <button
+            type="button"
+            className={`${btnGhostCls} px-2 py-1 text-xs`}
+            onClick={() => setSuppDialog({ open: true, prefill: suppressionPrefillFromFinding(row) })}
+          >
+            Suppress…
+          </button>
+        ) : null,
     },
   ];
 
@@ -1108,6 +1139,24 @@ export default function Flows() {
         <p className="flex items-center gap-2 text-xs font-medium text-secondary">
           <ShieldAlert size={13} /> Security findings
         </p>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={`${btnSecondaryCls} px-2 py-1 text-xs`}
+            onClick={() => setSuppDialog({ open: true })}
+          >
+            Suppressions{suppressionsQuery.data ? ` (${suppressionsQuery.data.suppressions.length})` : ''}
+          </button>
+          <button
+            type="button"
+            aria-pressed={showSuppressed}
+            className={`${btnGhostCls} flex items-center gap-1 px-2 py-1 text-xs`}
+            onClick={() => setShowSuppressed((v) => !v)}
+          >
+            {showSuppressed ? <EyeOff size={12} /> : <Eye size={12} />}
+            Show suppressed
+          </button>
+        </div>
         {securityQuery.isLoading && <p className="mt-1 text-sm text-muted-foreground">Loading…</p>}
         {!securityQuery.isLoading && securityQuery.data && (
           <>
@@ -1133,6 +1182,7 @@ export default function Flows() {
               columns={findingColumns}
               rows={securityQuery.data.findings}
               rowKey={(row) => row.id}
+              rowClassName={(row) => (row.suppressedBy ? 'opacity-60' : undefined)}
               storageKey="flows-security"
               searchPlaceholder="Search findings…"
               emptyMessage="No open security findings — new internet destinations, port scans and egress baseline breaches will appear here."
@@ -1140,6 +1190,19 @@ export default function Flows() {
           </>
         )}
       </div>
+
+      {suppDialog.open && (
+        <SecuritySuppressionsDialog
+          open
+          prefill={suppDialog.prefill}
+          canWrite={can('flows:write')}
+          onClose={() => setSuppDialog({ open: false })}
+          onChanged={() => {
+            queryClient.invalidateQueries({ queryKey: ['security-suppressions'] });
+            queryClient.invalidateQueries({ queryKey: ['flows', 'security'] });
+          }}
+        />
+      )}
       </>)}
 
       {/* Collector health — live plugin stats + API ingest queue. */}

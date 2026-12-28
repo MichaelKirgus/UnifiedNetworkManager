@@ -6650,6 +6650,14 @@ paths:
           name: status
           required: false
           schema: { type: string, enum: [open, resolved, all], default: open }
+        - in: query
+          name: suppressed
+          required: false
+          schema: { type: string, enum: [exclude, include, only], default: exclude }
+          description: >-
+            Suppression visibility. 'exclude' (default) hides rows stamped by a
+            suppression rule, 'include' shows everything, 'only' shows just the
+            suppressed rows.
       responses:
         '200':
           description: Findings (newest lastSeenAt first) + worker status
@@ -6718,6 +6726,141 @@ paths:
           description: Authentication required
         '503':
           description: Baseline reload failed (see API logs)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+
+  /flows/security/suppressions:
+    get:
+      tags: [Flows]
+      summary: List security-finding suppression rules
+      description: >-
+        Rules that declare known-good devices (Tor relays, snowflake proxies,
+        monitoring agents) fine so their findings stop alerting. Each listing
+        carries the per-rule count of findings stamped by the rule within the
+        findings retention window (includes resolved rows not yet aged out).
+        Gated on `flows:read`.
+      responses:
+        '200':
+          description: All rules (enabled and disabled) with stamp counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppressions:
+                    type: array
+                    items: { $ref: '#/components/schemas/SecuritySuppressionListing' }
+        '401':
+          description: Authentication required
+    post:
+      tags: [Flows]
+      summary: Create a security-finding suppression rule
+      description: >-
+        Validate → insert → reload the worker rule cache → reconcile all open
+        findings in the same request, so matching rows (including the one the
+        dialog was opened from) hide immediately. At least one identity
+        dimension is required — a kinds-only rule would silence the whole
+        fleet and is rejected. Gated on `flows:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecuritySuppressionInput' }
+      responses:
+        '201':
+          description: Rule created; open findings reconciled in the same request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppression: { $ref: '#/components/schemas/SecuritySuppression' }
+        '400':
+          description: Validation failed (offending value named)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '401':
+          description: Authentication required
+
+  /flows/security/suppressions/{id}:
+    put:
+      tags: [Flows]
+      summary: Update a security-finding suppression rule (full object)
+      description: >-
+        Whole-object update — the UI sends the complete rule (dimensions,
+        kinds, includeIocHits, enabled, name, note). Same validation as
+        creation. Reloads the worker cache and reconciles all open findings in
+        the same request. Gated on `flows:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecuritySuppressionInput' }
+      responses:
+        '200':
+          description: Rule updated; open findings reconciled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppression: { $ref: '#/components/schemas/SecuritySuppression' }
+        '400':
+          description: Validation failed (offending value named)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '401':
+          description: Authentication required
+        '404':
+          description: Rule not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+    delete:
+      tags: [Flows]
+      summary: Delete a security-finding suppression rule
+      description: >-
+        Deletes the rule, reloads the worker cache and reconciles all open
+        findings — rows that no longer match an enabled rule lose their stamp
+        (this subsumes a dedicated bulk-clear UPDATE). Gated on `flows:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Rule deleted; open findings reconciled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+        '401':
+          description: Authentication required
+        '404':
+          description: Rule not found
           content:
             application/json:
               schema:
@@ -15104,6 +15247,66 @@ components:
         lastSeenAt: { type: string, format: date-time }
         occurrences: { type: integer }
         status: { type: string, enum: [open, resolved] }
+        suppressedBy:
+          type: [string, 'null']
+          description: >-
+            Suppression rule id that hides this row (null = visible). Suppressed rows are still stored and counted —
+            they never notify and never fire automation triggers.
+    # Security-finding suppression rule (GET/POST /flows/security/suppressions,
+    # PUT/DELETE /flows/security/suppressions/{id}). Rules declare known-good
+    # devices fine; the flow-security worker's upsert gate stamps matching
+    # findings instead of notifying. First match in created_at order wins;
+    # IOC kinds ('ioc-hit', 'dns-ioc-hit') are exempt unless includeIocHits.
+    SecuritySuppression:
+      type: object
+      required: [id, name, enabled, kinds, includeIocHits, note, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, description: 'Display name (1-200 chars)' }
+        enabled: { type: boolean }
+        deviceId: { type: [string, 'null'], description: 'Match findings whose collector device id equals this' }
+        deviceTag: { type: [string, 'null'], description: 'Match findings whose device carries this tag' }
+        srcIp: { type: [string, 'null'], description: 'Exact source IP match' }
+        srcCidr: { type: [string, 'null'], description: 'Source CIDR match (v4+v6)' }
+        dstIp: { type: [string, 'null'], description: 'Exact destination IP match (never matches port-scan rows — they have no single destination)' }
+        dstCidr: { type: [string, 'null'], description: 'Destination CIDR match (v4+v6)' }
+        hostname: { type: [string, 'null'], description: 'Case-insensitive hostname match (context.hostname ?? context.srcHostname ?? context.client)' }
+        kinds:
+          type: array
+          items: { type: string, enum: [new-destination, port-scan, egress-baseline, beacon, ioc-hit, dns-ioc-hit, dga, dns-tunnel, log-rule] }
+          description: 'Detector kinds this rule suppresses; empty = all kinds'
+        includeIocHits: { type: boolean, description: 'Also suppress IOC-hit kinds (off by default — IOC hits stay visible)' }
+        note: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    SecuritySuppressionInput:
+      type: object
+      description: 'At least one identity dimension required — a kinds-only rule would silence the whole fleet (400).'
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        enabled: { type: boolean, default: true }
+        deviceId: { type: [string, 'null'] }
+        deviceTag: { type: [string, 'null'] }
+        srcIp: { type: [string, 'null'] }
+        srcCidr: { type: [string, 'null'] }
+        dstIp: { type: [string, 'null'] }
+        dstCidr: { type: [string, 'null'] }
+        hostname: { type: [string, 'null'] }
+        kinds:
+          type: array
+          items: { type: string, enum: [new-destination, port-scan, egress-baseline, beacon, ioc-hit, dns-ioc-hit, dga, dns-tunnel, log-rule] }
+        includeIocHits: { type: boolean, default: false }
+        note: { type: string, maxLength: 2000 }
+
+    SecuritySuppressionListing:
+      type: object
+      required: [rule, suppressedCount, lastSuppressedAt]
+      properties:
+        rule: { $ref: '#/components/schemas/SecuritySuppression' }
+        suppressedCount: { type: integer, description: 'Findings stamped by this rule within the findings retention window (includes resolved rows not yet aged out by the retention sweep)' }
+        lastSuppressedAt: { type: [string, 'null'], format: date-time, description: 'Newest lastSeenAt among the stamped rows (null = none)' }
 
     FlowTalker:
       type: object
