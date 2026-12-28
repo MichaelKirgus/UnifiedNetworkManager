@@ -17,6 +17,9 @@ import { db } from '../db';
 import * as schema from '../db/schema';
 import { nextScheduleRun, parseJsonField, pendingWindowState, previewSchedule, validateAutomationDraft } from '../automations/engine';
 import { listAutomationTemplates } from '../automations/templates';
+import { collectPassphraseSecretIds, deleteOrphanedPassphraseSecret, provisionPassphraseSecrets } from '../automations/passphraseSecrets';
+import { resolveUserEffectivePermissions } from '../auth/livePermissions';
+import { deleteSecret } from '../secretsProvider';
 import type { ActionBlock, Automation, AutomationDraft, AutomationRun, LogTrigger, ScheduleSpec, TriggerBlock } from '../automations/types';
 import { dryRunRule, fireRule, invalidateRulesCache, manualTriggerRule, scanLogMatches, seedPendingUpdateWindows } from '../workers/automations';
 
@@ -188,10 +191,39 @@ router.get('/automations/preview-schedule', requireAuth, requirePermission('auto
 });
 
 // POST /automations — create a rule. Body = AutomationDraft (validated).
+
+/** True when any action block is an internal backup action (D2 gate input). */
+function hasBackupAction(actions: unknown): boolean {
+  if (!Array.isArray(actions)) return false;
+  return actions.some((a) => {
+    const block = a as { type?: string; kind?: string } | null;
+    return block?.type === 'internal' && block?.kind === 'backup';
+  });
+}
+
 router.post('/automations', requireAuth, requirePermission('automations:write'), async (req: Request, res: Response) => {
-  const draft = (req.body ?? {}) as AutomationDraft;
+  const body = (req.body ?? {}) as AutomationDraft;
+
+  // D2 parity: saving a rule whose actions include a backup requires
+  // instance:backup — the same permission the manual backup form enforces.
+  // Checked before anything is provisioned.
+  if (hasBackupAction(body.actions)) {
+    const perms = await resolveUserEffectivePermissions(req.user?.sub ?? '');
+    if (!perms.includes('instance:backup')) {
+      res.status(403).json({ error: 'Saving a rule with a backup action requires the instance:backup permission' });
+      return;
+    }
+  }
+
+  // Provision passphrase secrets BEFORE validation: the validator requires
+  // secretsPassphraseSecretId when the secrets section is selected, and the
+  // transient plaintext from the request must never be persisted.
+  const { draft, createdIds } = await provisionPassphraseSecrets(body, req.user?.sub ?? '');
   const errors = validateAutomationDraft(draft);
   if (errors.length > 0) {
+    // Roll back newly created secrets so a 400 leaves no orphans (in-place
+    // updates keep their id — the pre-existing secret is still referenced).
+    for (const secretId of createdIds) await deleteSecret(secretId).catch(() => undefined);
     res.status(400).json({ error: 'Invalid automation', details: errors });
     return;
   }
@@ -230,7 +262,7 @@ router.patch('/automations/:id', requireAuth, requirePermission('automations:wri
 
   const body = (req.body ?? {}) as Partial<AutomationDraft>;
   // Merge over the current values so partial updates work.
-  const draft: AutomationDraft = {
+  const merged: AutomationDraft = {
     name: typeof body.name === 'string' ? body.name : existing.name,
     description: body.description !== undefined ? body.description : existing.description,
     enabled: body.enabled !== undefined ? body.enabled : !!existing.enabled,
@@ -239,8 +271,24 @@ router.patch('/automations/:id', requireAuth, requirePermission('automations:wri
     cooldownSec: body.cooldownSec !== undefined ? body.cooldownSec : existing.cooldownSec,
   };
 
+  // D2 parity (same gate as POST) — applies to the MERGED draft: editing any
+  // part of a backup rule requires instance:backup even if actions aren't sent.
+  if (hasBackupAction(merged.actions)) {
+    const perms = await resolveUserEffectivePermissions(req.user?.sub ?? '');
+    if (!perms.includes('instance:backup')) {
+      res.status(403).json({ error: 'Saving a rule with a backup action requires the instance:backup permission' });
+      return;
+    }
+  }
+
+  // Provision before validation; persist only the sanitized draft. previousIds
+  // is collected from the stored row so secrets orphaned by this edit can be
+  // reclaimed after the update lands.
+  const previousIds = collectPassphraseSecretIds({ actions: parseJsonField<ActionBlock[]>(existing.actions, []) });
+  const { draft, createdIds, provisionedIds } = await provisionPassphraseSecrets(merged, req.user?.sub ?? '');
   const errors = validateAutomationDraft(draft);
   if (errors.length > 0) {
+    for (const secretId of createdIds) await deleteSecret(secretId).catch(() => undefined);
     res.status(400).json({ error: 'Invalid automation', details: errors });
     return;
   }
@@ -258,6 +306,13 @@ router.patch('/automations/:id', requireAuth, requirePermission('automations:wri
     .where(eq(schema.automations.id, existing.id));
   invalidateRulesCache(); // edited rule visible to the evaluator immediately
 
+  // Reclaim passphrase secrets orphaned by this edit (secrets section dropped,
+  // action removed, or binding replaced). The reference scan protects any id
+  // another rule still references.
+  for (const secretId of previousIds) {
+    if (!provisionedIds.includes(secretId)) await deleteOrphanedPassphraseSecret(secretId);
+  }
+
   // Re-enabling (or editing) an enabled rule with deferred update triggers → make
   // sure currently-available rows have a window. Idempotent — open windows keep
   // their original anchor; only missing ones are seeded.
@@ -270,10 +325,16 @@ router.patch('/automations/:id', requireAuth, requirePermission('automations:wri
 // DELETE /automations/:id — remove the rule (its run history is kept for audit).
 router.delete('/automations/:id', requireAuth, requirePermission('automations:write'), async (req: Request, res: Response) => {
   const id = String(req.params.id ?? '');
-  const rows = await db.select({ id: schema.automations.id }).from(schema.automations).where(eq(schema.automations.id, id));
+  const rows = await db.select({ id: schema.automations.id, actions: schema.automations.actions }).from(schema.automations).where(eq(schema.automations.id, id));
   if (rows.length === 0) { res.status(404).json({ error: 'Automation not found' }); return; }
   await db.delete(schema.automations).where(eq(schema.automations.id, id));
   invalidateRulesCache(); // gone from the evaluator immediately
+  // Reclaim passphrase secrets the rule owned — the reference scan protects ids
+  // another rule still references (shared-passphrase edge).
+  const parsed = parseJsonField<ActionBlock[]>(rows[0].actions, []);
+  for (const secretId of collectPassphraseSecretIds({ actions: parsed })) {
+    await deleteOrphanedPassphraseSecret(secretId);
+  }
   res.status(200).json({ deleted: true });
 });
 
