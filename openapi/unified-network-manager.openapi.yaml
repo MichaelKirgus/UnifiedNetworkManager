@@ -11442,8 +11442,8 @@ paths:
       description: >-
         The registered plugin instances advertising `capability` (fileRepo or
         webFetch) with their online state — feeds the comboboxes of settings
-        flagged `pluginCapability` in GET /settings (autoBackupProviderId,
-        fileRepoDefaultProviderId, updateFeedWebFetchProviderId). An empty
+        flagged `pluginCapability` in GET /settings (fileRepoDefaultProviderId,
+        updateFeedWebFetchProviderId). An empty
         setting value keeps its auto-resolve meaning. Requires permission
         `system:read`.
       parameters:
@@ -19989,9 +19989,11 @@ components:
         type: { type: string, enum: [internal] }
         kind: { type: string, enum: [backup, replicationSync, retentionSweep], description: "retentionSweep runs the file-repo retention sweep on demand (no additional fields)" }
         preset: { type: string, enum: [config, planned, all], description: "backup only (default config)" }
-        sections: { type: array, items: { type: string }, description: "backup only — explicit section list overrides preset" }
+        sections: { type: array, items: { type: string }, description: "backup only — explicit section list overrides the preset bundle; keys validated against SECTION_KEYS; a 'secrets' section requires a passphrase binding (secretsPassphraseSecretId)" }
         destination: { type: string, enum: [local, repo], default: local, description: "backup only — 'local' (default) stores on the API-local volume; 'repo' stores on the selected file-repo instance (providerId required)" }
-        providerId: { type: string, maxLength: 128, description: "backup only, destination=repo — REQUIRED; registered file-repo plugin instance (strict binding, no fallback; a missing/blank id fails the run at fire time with an actionable error, predicted by dry-run)" }
+        providerId: { type: string, maxLength: 128, description: "backup only, destination=repo — REQUIRED at save time (the save route rejects a repo destination without a providerId with 400) and at fire time (registered file-repo plugin instance; strict binding, no fallback; a missing/blank id fails the run with an actionable error, predicted by dry-run)" }
+        nameTemplate: { type: string, maxLength: 256, nullable: true, description: "backup only — optional archive-name template rendered with the engine tokens {{run.at}}, {{trigger.type}}, {{automation.name}}, {{device.name}}; trimmed, max 256 chars; empty/absent → automation-backup-<preset>-YYYY-MM-DD" }
+        secretsPassphraseSecretId: { type: string, nullable: true, description: "backup only — id of the provisioned UNM secret (type automation_backup_passphrase) holding the secrets-section passphrase; the route provisions/updates it from the transient write-only secretsPassphrase input on save and stores only this id; the plaintext is never part of the rule JSON and never served" }
         targetId: { type: string, description: "replicationSync only — replication_targets.id" }
 
     AutomationDraft:
