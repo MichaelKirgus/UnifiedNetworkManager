@@ -12,7 +12,7 @@
  *    primitive winbox's "Import" uses), and the temp file is removed again.
  */
 
-import { configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT } from '@unm/plugin-sdk';
+import { configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT, RETENTION_POLICY_INPUT } from '@unm/plugin-sdk';
 import type { FileRepoClient } from '@unm/plugin-sdk';
 import type { ActionContext, ActionDescriptor } from './types';
 import { MAX_CONFIG_BYTES, NO_SSH_CREDENTIALS_ERROR, sftpSession, sshCreds, sshClient } from './sshTransport';
@@ -47,9 +47,13 @@ export const configBackupDownloadAction: ActionDescriptor = {
     // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
     // mutate/ share the reference). Absent/empty = today's default resolution.
     providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
   },
   execute: async (ctx, input) => {
     const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     const creds = sshCreds(ctx);
     if (!creds) return { success: false, error: NO_SSH_CREDENTIALS_ERROR };
 
@@ -75,7 +79,7 @@ export const configBackupDownloadAction: ActionDescriptor = {
 
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'cfg' });
     try {
-      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId }, 120_000);
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (SSH /export)` }).catch(() => undefined);
       return {
         success: true,
@@ -85,6 +89,8 @@ export const configBackupDownloadAction: ActionDescriptor = {
           repoFileId: entry.id,
           // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
           repoProviderId: entry.providerId ?? null,
+          // The retention policy ACTUALLY assigned to the row (null = no policy → kept forever).
+          repoRetentionPolicyId: entry.retentionPolicyId ?? null,
         },
       };
     } catch (e) {
@@ -93,6 +99,11 @@ export const configBackupDownloadAction: ActionDescriptor = {
         // warning — the user picked this provider on purpose; surface the
         // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
         return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
       }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
