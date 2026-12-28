@@ -247,6 +247,53 @@ function buildVmHostRows(servers: ScpServerMinimal[], byId: Map<number, ScpServe
   return out;
 }
 
+/**
+ * One updates[] row per RUNNING server netcup flags as running the outdated
+ * QEMU stack (latestQemu=false) — the "vendor wants a power cycle" signal
+ * (cf. the CVE-2026-137688 advisory). The apply path is the HARD power cycle
+ * (server.reboot / POWERCYCLE): a guest-internal reboot does NOT replace the
+ * host QEMU process, only a full stop+start does. Stopped servers are
+ * deliberately NOT flagged — they run no old process and a fresh start loads
+ * the current stack, so flagging them would make automations boot servers
+ * the user left off. Present-but-empty is authoritative: once netcup clears
+ * the flag the row disappears (an updateAvailable trigger's 'resolved' side).
+ */
+export interface QemuUpdateRow {
+  available: true;
+  kind: 'hypervisor';
+  name: string;
+  rebootRequired: true;
+  applyActionId: 'server.reboot';
+  applyInput: { serverId: number; stateOption: 'POWERCYCLE' };
+  releaseNotes: string;
+  extra: { state: string };
+}
+
+export function buildUpdateRows(servers: ScpServerMinimal[], byId: Map<number, ScpServer>): QemuUpdateRow[] {
+  const rows: QemuUpdateRow[] = [];
+  for (const s of servers) {
+    const full = byId.get(s.id);
+    const live = full?.serverLiveInfo;
+    // Only RUNNING servers can run the outdated QEMU process.
+    if (!live || normalizeVmState(live.state) !== 'RUNNING') continue;
+    // Strict false: true / null / absent means nothing to do.
+    if (live.latestQemu !== false) continue;
+    rows.push({
+      available: true,
+      kind: 'hypervisor',
+      name: s.name || s.nickname || `server-${s.id}`,
+      rebootRequired: true,
+      applyActionId: 'server.reboot',
+      applyInput: { serverId: s.id, stateOption: 'POWERCYCLE' },
+      releaseNotes:
+        'netcup: this VPS runs the outdated QEMU stack (latestQemu=false). ' +
+        'A full power cycle (stop + start) applies the vendor update — a guest-internal reboot does not.',
+      extra: { state: normalizeVmState(live.state) },
+    });
+  }
+  return rows.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // --- Main collection -----------------------------------------------------------------
 
 export async function collectScpMonitoring(client: ScpClient, opts: ScpMonitoringOptions): Promise<ScpMonitoringResult> {
@@ -306,6 +353,14 @@ export async function collectScpMonitoring(client: ScpClient, opts: ScpMonitorin
   // authoritative: an account with zero servers must clear stale rows.
   metrics['vms'] = buildVmRows(servers, byId);
   metrics['vmHosts'] = buildVmHostRows(servers, byId);
+
+  // updates[] — servers netcup flags as running the outdated QEMU stack
+  // (latestQemu=false): the "vendor wants a power cycle" signal (cf. the
+  // CVE-2026-137688 advisory). NO metric descriptor by house contract — the
+  // API ingests the raw key into device_updates (cf. shelly/wled). Present-
+  // but-empty is authoritative: once netcup clears the flag the rows
+  // disappear and updateAvailable automations see the 'resolved' transition.
+  metrics['updates'] = buildUpdateRows(servers, byId);
 
   // 4. Recent tasks (account-wide — shows what SCP is doing right now).
   try {
