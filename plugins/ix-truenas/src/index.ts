@@ -82,6 +82,7 @@ import {
   type ProbeVmState,
   type ProbeVmStat,
   type ServiceNetDetail,
+  unionExposedPorts,
   buildVirshPreamble,
 } from './enrichment';
 import { ensureBom, getBomRows } from './bom';
@@ -1601,9 +1602,11 @@ interface ContainerRow {
    *  over its own transition tracking when present. */
   startedAt?: string | null;
   /** Structured details — stored in the API's `extra` JSON column:
-   *  networks[] {name, driver?, subnets?}, ips[], ports[], containerCount,
-   *  containers[] (per-service detail incl. mac/ip/startedAt when SSH-bound,
-   *  volumes[] from compose config), app-level volumeMounts[], customApp?. */
+   *  networks[] {name, driver?, subnets?}, ips[], ports[] (published),
+   *  exposedPorts[] (container-side image EXPOSE; health `{port}` fallback),
+   *  containerCount, containers[] (per-service detail incl. mac/ip/startedAt
+   *  when SSH-bound, volumes[] from compose config, exposedPorts[] when
+   *  known), app-level volumeMounts[], customApp?. */
   extra?: Record<string, unknown>;
 }
 
@@ -1680,10 +1683,13 @@ function buildContainerRows(
     // available (real MAC + live IP beat the compose static config).
     const containers: {
       service?: string; image?: string | null; state?: string; mac?: string; ip?: string;
-      startedAt?: string; volumes?: ContainerVolume[];
+      startedAt?: string; volumes?: ContainerVolume[]; exposedPorts?: number[];
       cpuPct?: number; memUsedBytes?: number; memLimitBytes?: number;
       netRxRate?: number; netTxRate?: number; blkReadRate?: number; blkWriteRate?: number;
     }[] = [];
+    /** Per-source EXPOSE lists (SSH inspect, compose declaration) — fed to the
+     *  app-level union below together with the used_ports container sides. */
+    const exposedSources: (number[] | undefined)[] = [];
     for (const d of details) {
       const cid = pickString(d, ['id']);
       const svcName = pickString(d, ['service_name']) ?? '';
@@ -1697,6 +1703,11 @@ function buildContainerRows(
       }
       // Compose detail for this service (hostname + static IPs + declared volumes).
       const svc = svcDetails.find((s) => s.hostname === svcName || s.hostname === name);
+      // Container-side EXPOSE ports: SSH inspect observation ∪ compose
+      // declaration (both describe the image's listen ports). Feeds the
+      // per-service entry AND the app-level union below.
+      const entryExposed = unionExposedPorts([info?.exposedPorts, svc?.exposedPorts]);
+      exposedSources.push(info?.exposedPorts, svc?.exposedPorts);
       let mac: string | undefined;
       let ip: string | undefined;
       if (info && info.nets.length > 0) {
@@ -1715,6 +1726,7 @@ function buildContainerRows(
         ...(ip ? { ip } : {}),
         ...(info?.startedAt && info.state === 'running' ? { startedAt: info.startedAt } : {}),
         ...(svc && svc.volumes.length > 0 ? { volumes: svc.volumes } : {}),
+        ...(entryExposed.length > 0 ? { exposedPorts: entryExposed } : {}),
         // Live CPU/RAM + average I/O rates (absent until the first SSH cycle).
         ...(stat?.cpuPct !== undefined ? { cpuPct: stat.cpuPct } : {}),
         ...(stat?.memUsedBytes !== undefined ? { memUsedBytes: stat.memUsedBytes } : {}),
@@ -1756,14 +1768,19 @@ function buildContainerRows(
       return meta ? { name: n, driver: meta.driver, subnets: meta.subnets.length > 0 ? meta.subnets : undefined } : { name: n };
     });
 
-    // Published host ports (app-level used_ports; entries are numbers or "host:container" strings).
+    // Published host ports (app-level used_ports; entries are numbers or
+    // "host:container" strings — the container side feeds the EXPOSE union).
     const ports: number[] = [];
+    const usedPortsExposed: number[] = [];
     if (Array.isArray(aw['used_ports'])) {
       for (const p of aw['used_ports']) {
         if (typeof p === 'number') ports.push(p);
         else if (typeof p === 'string') {
-          const m = p.match(/^(\d+)(?::)/);
-          if (m) ports.push(Number(m[1]));
+          const m = p.match(/^(\d+):(\d+)/);
+          if (m) {
+            ports.push(Number(m[1]));
+            usedPortsExposed.push(Number(m[2]));
+          }
         }
       }
     }
@@ -1791,6 +1808,10 @@ function buildContainerRows(
         networks,
         ips: Array.from(ips).sort(),
         ports: ports.sort((x, y) => x - y),
+        // Container-side image-EXPOSE ports — the health/metrics `{port}`
+        // fallback when `ports` (published) is empty. Union of SSH inspect
+        // observations, compose declarations, and used_ports container sides.
+        exposedPorts: unionExposedPorts([...exposedSources, usedPortsExposed]),
         containerCount: details.length,
         ...(containers.length > 0 ? { containers } : {}),
         ...(appStats ? { stats: appStats } : {}),

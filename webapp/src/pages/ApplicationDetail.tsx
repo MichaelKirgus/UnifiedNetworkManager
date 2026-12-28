@@ -280,6 +280,50 @@ export default function ApplicationDetail() {
             )}
           </div>
 
+          {/* Task 5 (A): what the health worker actually probes — folded the
+              same way the worker folds it (ips[0] + ports[0] ?? exposedPorts[0]). */}
+          <section className="mb-4" data-testid="app-target-section">
+            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">
+              Probe target
+            </h2>
+            {app.ips.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                No inventory match — the health worker probes this app once a
+                container row appears on its source device.
+              </p>
+            ) : (
+              <div className="space-y-1 text-sm">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {app.containerState && (
+                    <span className={chipNeutralCls}>{app.containerState}</span>
+                  )}
+                  <span className="font-mono text-xs text-secondary">
+                    {app.ips[0]}
+                    {app.ports[0] ?? app.exposedPorts[0]
+                      ? `:${app.ports[0] ?? app.exposedPorts[0]}`
+                      : ''}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  IPs: <span className="font-mono">{app.ips.join(', ')}</span>
+                  {' · '}published:{' '}
+                  <span className="font-mono">
+                    {app.ports.length > 0 ? app.ports.join(', ') : '—'}
+                  </span>
+                  {' · '}exposed:{' '}
+                  <span className="font-mono">
+                    {app.exposedPorts.length > 0 ? app.exposedPorts.join(', ') : '—'}
+                  </span>
+                </p>
+                {app.ports.length === 0 && app.exposedPorts.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    no host publishing — probing the container port
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+
           <section className="mb-4">
             <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">
               Health

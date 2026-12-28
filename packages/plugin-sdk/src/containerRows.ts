@@ -81,8 +81,10 @@ export interface DockerContainerRaw {
   Ports?: DockerPort[];
   /** Engine API list: top-level labels. inspect: under Config.Labels. */
   Labels?: Record<string, string>;
-  /** Engine API (inspect): labels live under Config.Labels. */
-  Config?: { Labels?: Record<string, string> };
+  /** Engine API (inspect): labels live under Config.Labels; the image's
+   *  EXPOSE declarations under Config.ExposedPorts ("80/tcp" → {}). Absent on
+   *  Engine-API list payloads (no Config) — read defensively by exposedPortsOf. */
+  Config?: { Labels?: Record<string, string>; ExposedPorts?: Record<string, unknown> };
   /** Engine API (inspect): published ports as "80/tcp" → bindings. */
   HostConfig?: { PortBindings?: Record<string, Array<{ HostIp?: string; HostPort?: string }>> };
   NetworkSettings?: DockerNetworkSettings;
@@ -127,6 +129,9 @@ export interface ContainerServiceDetail {
   ip?: string | null;
   startedAt?: string | null;
   volumes?: ContainerVolume[];
+  /** Container-side listen ports from the image EXPOSE (sorted, deduped;
+   *  [] when the source data carries no Config). Always present. */
+  exposedPorts: number[];
 }
 
 /** One UNM "App" row → `metrics['containers']`. */
@@ -274,6 +279,21 @@ export function volumeMounts(c: DockerContainerRaw): ContainerVolume[] {
   return out;
 }
 
+/** Container-side listen ports from the image EXPOSE (`Config.ExposedPorts`
+ *  keys like "80/tcp"). Ranges and malformed keys are skipped, never guessed.
+ *  Absent on Engine-API list payloads (no Config) → []. Sorted, deduped. */
+export function exposedPortsOf(c: DockerContainerRaw): number[] {
+  const keys = Object.keys(c.Config?.ExposedPorts ?? {});
+  const out = new Set<number>();
+  for (const k of keys) {
+    const port = k.split('/')[0];
+    if (!port || port.includes('-')) continue;
+    const n = Number(port);
+    if (Number.isInteger(n) && n > 0 && n <= 65535) out.add(n);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
 /** Per-container detail row for the expandable tree. */
 export function serviceDetail(c: DockerContainerRaw, netDetail: ContainerNetDetailResolver = engineApiNetDetail): ContainerServiceDetail {
   const { ip, mac } = netDetail(c);
@@ -286,6 +306,7 @@ export function serviceDetail(c: DockerContainerRaw, netDetail: ContainerNetDeta
     mac: mac ?? null,
     startedAt: cleanStartedAt(startedAtOf(c)),
     volumes: volumeMounts(c),
+    exposedPorts: exposedPortsOf(c),
   };
 }
 
@@ -362,6 +383,7 @@ export function buildContainerRows(raw: DockerContainerRaw[], options: Container
     const networks = new Map<string, { name: string }>();
     const ips = new Set<string>();
     const ports = new Set<number>();
+    const exposedAll = new Set<number>();
     const portMappingsAll: PortMapping[] = [];
     const volumeMountsAll: ContainerVolume[] = [];
     for (const c of sorted) {
@@ -375,6 +397,7 @@ export function buildContainerRows(raw: DockerContainerRaw[], options: Container
           portMappingsAll.push({ hostPort: p.PublicPort, containerPort: p.PrivatePort, protocol: p.Type === 'udp' ? 'udp' : 'tcp' });
         }
       }
+      for (const p of exposedPortsOf(c)) exposedAll.add(p);
       volumeMountsAll.push(...volumeMounts(c));
     }
 
@@ -391,6 +414,10 @@ export function buildContainerRows(raw: DockerContainerRaw[], options: Container
         networks: [...networks.values()].sort((a, b) => a.name.localeCompare(b.name)),
         ips: [...ips].sort(),
         ports: [...ports].sort((a, b) => a - b),
+        // Container-side image-EXPOSE ports — the health/metrics `{port}`
+        // fallback when `ports` (published) is empty. Always present (may be
+        // [] when the source data carries no Config, e.g. Engine-API lists).
+        exposedPorts: [...exposedAll].sort((a, b) => a - b),
         portMappings: dedupePortMappings(portMappingsAll),
         containerCount: sorted.length,
         containers,

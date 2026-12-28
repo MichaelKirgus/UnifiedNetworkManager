@@ -20452,7 +20452,7 @@ components:
 
     Application:
       type: object
-      required: [id, name, sourceKind, status, healthReasons]
+      required: [id, name, sourceKind, status, healthReasons, ips, ports, exposedPorts]
       properties:
         id: { type: string }
         name: { type: string }
@@ -20468,6 +20468,10 @@ components:
         image: { type: string, nullable: true, description: "Normalized image ref (containers)" }
         lastSeenAt: { type: string, nullable: true, description: "ISO-8601 UTC of the last successful health pass" }
         staleSince: { type: string, nullable: true, description: "Set when the workload went STALE; cleared when it reappears" }
+        ips: { type: array, items: { type: string }, description: "Live inventory IPs (containers join); empty when no row matches" }
+        ports: { type: array, items: { type: string }, description: "Published host ports; health `{port}` first choice" }
+        exposedPorts: { type: array, items: { type: string }, description: "Container-side image-EXPOSE ports; `{port}` fallback when ports is empty" }
+        containerState: { type: string, nullable: true, description: "Container state at collection time; null when no row matches" }
     AppProfile:
       type: object
       required: [id, name, kind, imageMatchers, healthChecks, logSources, metrics, credentialSchema, builtin]
