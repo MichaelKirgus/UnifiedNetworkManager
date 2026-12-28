@@ -24,6 +24,8 @@ Rows written before this attribution existed are filled by `backfillInternalCoun
 
 All findings share `flow_security_findings`: one row per distinct condition while active (upserted on re-observation), auto-resolved 24 h after last observation, pruned by `flowSecurityFindingsRetentionDays`. A finding raises ONE notification when first detected and can drive automation rules via the `securityFinding` trigger.
 
+Notification and finding text identify hosts by name wherever possible: at emit time each IP is resolved via documented hosts → live inventory → reverse DNS (best-effort; unresolved IPs render bare). See [SECURITY.md](SECURITY.md#routing-security-alerts--notification-kinds) and the [design spec](superpowers/specs/2026-12-28-security-notification-hostnames-design.md).
+
 | Kind | Worker | Condition |
 |---|---|---|
 | `new-destination` | flowSecurity (9021) | Internal source → internet destination IP never seen before in either agg tier. Always recorded; notification gated by `flowSecurityNewDstAlertMinBytes` of volume in the triggering window. |

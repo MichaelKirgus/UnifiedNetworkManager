@@ -29,6 +29,8 @@ Security-alert notifications carry a `kind` stamped by the detector that fired; 
 
 Example routing: one rule with `kinds: ['ioc-hit','dns-ioc-hit','dga','dns-tunnel']` delivers threat-intel and DNS-security alerts to team A's channel; a second rule with `kinds: ['log-rule']` delivers log-rule hits to team B's. Personal channels and audience fan-out still deliver per-person on top of any rule. Notification templates can reference `{{notification.kind}}`. Design and rationale: [notification-kinds spec](superpowers/specs/2026-12-26-notification-kinds-design.md).
 
+All security notification families identify hosts by name wherever possible: at emit time each finding's IPs are resolved against **documented hosts** (curated names win), then the **live host inventory**, then **reverse DNS** (respects the rDNS setting; cache-first, bounded, best-effort — enrichment never blocks or breaks a notification). Resolved names appear in the notification message text and in the finding `detail`/`context` (`srcHostname`/`dstHostname`); unresolved IPs render bare. Design: [security-notification-hostnames spec](superpowers/specs/2026-12-28-security-notification-hostnames-design.md).
+
 ## Network exposure — keep it off the public internet
 
 > **UNM is a management appliance. The web UI must never, ever be made available on the public internet.**
