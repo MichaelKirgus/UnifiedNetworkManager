@@ -53,8 +53,9 @@ interface UploadCall {
   meta: { name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string };
 }
 
-/** Stub file-repo client: records uploads; optionally rejects them all. */
-function makeStubRepo(opts: { failUpload?: string } = {}): { stub: FileRepoClient; uploads: UploadCall[] } {
+/** Stub file-repo client: records uploads; optionally rejects them all, or reports
+ *  a DIFFERENT policy on the entry (simulating the global sha256 dedupe). */
+function makeStubRepo(opts: { failUpload?: string; entryRetentionPolicyId?: string } = {}): { stub: FileRepoClient; uploads: UploadCall[] } {
   const uploads: UploadCall[] = [];
   let nextId = 0;
   const stub = {
@@ -73,7 +74,10 @@ function makeStubRepo(opts: { failUpload?: string } = {}): { stub: FileRepoClien
         uploadedBy: null,
         createdAt: new Date().toISOString(),
         providerId: meta.providerId ?? null,
-        retentionPolicyId: meta.retentionPolicyId ?? null,
+        // entryRetentionPolicyId simulates the API's global sha256 dedupe:
+        // identical content already stored under a DIFFERENT policy — the
+        // returned entry reports the EXISTING row's policy, not the request.
+        retentionPolicyId: opts.entryRetentionPolicyId ?? (meta.retentionPolicyId ?? null),
       };
     },
     async list(): Promise<FileRepoEntry[]> { return []; },
@@ -219,6 +223,18 @@ describe('config.backup.download — retention policy selection (retentionPolicy
     expect(uploads).toHaveLength(1);
     expect(uploads[0].meta.retentionPolicyId).toBe('pol-1');
     expect((r.details as Record<string, unknown>).repoRetentionPolicyId).toBe('pol-1');
+  });
+
+  it('reports the EXISTING row policy when dedupe returns a different one (actual outcome, not the request)', async () => {
+    // The API's global sha256 dedupe: identical content already stored under
+    // another policy — no new row, the EXISTING row's policy wins. The action
+    // must surface what the repo REPORTED, never what was requested.
+    const { stub, uploads } = makeStubRepo({ entryRetentionPolicyId: 'pol-existing' });
+    (globalThis as Record<string, unknown>).__configBackupRepoStub = stub;
+    const r = await downloadAction.execute(ctxFor(), { retentionPolicyId: 'pol-1' });
+    expect(r.success).toBe(true);
+    expect(uploads[0].meta.retentionPolicyId).toBe('pol-1');
+    expect((r.details as Record<string, unknown>).repoRetentionPolicyId).toBe('pol-existing');
   });
 
   it('omits retentionPolicyId when the input is absent — default resolution untouched', async () => {
