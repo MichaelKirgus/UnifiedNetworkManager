@@ -10,7 +10,7 @@
  */
 
 import type { ScpServer, ScpServerMinimal } from './client/scpClient';
-import { buildVmRows } from './monitoring';
+import { buildVmRows, buildUpdateRows } from './monitoring';
 
 function makeServer(opts: {
   id?: number;
@@ -105,5 +105,62 @@ describe('buildVmRows — existing contract unchanged', () => {
 
   it('empty account → no rows (authoritative wipe)', () => {
     expect(build([])).toEqual([]);
+  });
+});
+
+/**
+ * buildUpdateRows — the QEMU power-cycle signal. netcup's latestQemu=false on
+ * a RUNNING server means "vendor wants a hard power cycle" (cf. the
+ * CVE-2026-137688 advisory); the row carries the server.reboot/POWERCYCLE
+ * apply path so an updateAvailable automation fans the fix out per server.
+ */
+describe('buildUpdateRows — QEMU power-cycle signal', () => {
+  function buildUpdates(servers: ScpServer[]) {
+    const minimal: ScpServerMinimal[] = servers.map(({ id, name, nickname }) => ({ id, name, nickname }));
+    const byId = new Map(servers.map((s) => [s.id, s]));
+    return buildUpdateRows(minimal, byId);
+  }
+
+  it('flags a RUNNING server with latestQemu=false with the hard power-cycle apply path', () => {
+    const rows = buildUpdates([makeServer({ id: 42, name: 'gwst01', live: { state: 'RUNNING', latestQemu: false } })]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      available: true,
+      kind: 'hypervisor',
+      name: 'gwst01',
+      rebootRequired: true,
+      applyActionId: 'server.reboot',
+      applyInput: { serverId: 42, stateOption: 'POWERCYCLE' },
+      extra: { state: 'RUNNING' },
+    });
+    expect(rows[0].releaseNotes).toContain('power cycle');
+  });
+
+  it('does not flag latestQemu=true, null or absent (nothing to do)', () => {
+    expect(buildUpdates([makeServer({ id: 1, live: { state: 'RUNNING', latestQemu: true } })])).toHaveLength(0);
+    expect(buildUpdates([makeServer({ id: 2, live: { state: 'RUNNING', latestQemu: null } })])).toHaveLength(0);
+    expect(buildUpdates([makeServer({ id: 3, live: { state: 'RUNNING' } })])).toHaveLength(0);
+  });
+
+  it('never flags non-RUNNING servers — an automation must not boot a stopped server', () => {
+    expect(buildUpdates([makeServer({ id: 1, live: { state: 'STOPPED', latestQemu: false } })])).toHaveLength(0);
+    expect(buildUpdates([makeServer({ id: 2, live: { state: 'CRASHED', latestQemu: false } })])).toHaveLength(0);
+    expect(buildUpdates([makeServer({ id: 3, live: null })])).toHaveLength(0);
+  });
+
+  it('falls back to the nickname, then to server-<id>, when the name is empty', () => {
+    const byNick = buildUpdates([makeServer({ id: 7, name: '', nickname: 'web01', live: { state: 'RUNNING', latestQemu: false } })]);
+    expect(byNick[0].name).toBe('web01');
+    const byId = buildUpdates([makeServer({ id: 8, name: '', nickname: null, live: { state: 'RUNNING', latestQemu: false } })]);
+    expect(byId[0].name).toBe('server-8');
+  });
+
+  it('rows sorted by name; empty account → empty array (authoritative wipe)', () => {
+    const rows = buildUpdates([
+      makeServer({ id: 2, name: 'zeta', live: { state: 'RUNNING', latestQemu: false } }),
+      makeServer({ id: 1, name: 'alpha', live: { state: 'RUNNING', latestQemu: false } }),
+    ]);
+    expect(rows.map((r) => r.name)).toEqual(['alpha', 'zeta']);
+    expect(buildUpdates([])).toEqual([]);
   });
 });
