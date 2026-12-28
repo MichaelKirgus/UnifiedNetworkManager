@@ -250,6 +250,7 @@ only the copies picked above do.
 | `createApiClient()` / `isNotFound(err)` | Axios bootstrap for plugins that call BACK into the API's internal `/plugin/*` routes (basic-auth, secrets-provider). Reads `UNM_API_URL` + `PLUGIN_API_KEY`. |
 | `createFileRepoClient()` → `{list,getMeta,get,getStream,upload,remove,recordUse}` | The ONE client for UNM's central file repository (`/plugin/files/*`). Use it to store files you download on a device's behalf (config backups, firmware) or fetch repo files to push onto a device via your native transport. Never touch the repo volume directly — the API brokers everything. |
 | `FILE_REPO_PROVIDER_INPUT` | The shared input-schema fragment for repo-WRITING actions: embed it as the action's `providerId` property (`providerId: { ...FILE_REPO_PROVIDER_INPUT }` — SPREAD the fragment, never mutate/share the reference). Its `dynamicOptions: 'fileRepoProviders'` marker makes the webapp render a live picker of registered file-repo instances (`GET /files/providers`) instead of a text box; `''`/absent = the system default. See §3a. |
+| `RETENTION_POLICY_INPUT` | The shared input-schema fragment for repo-WRITING actions that let the operator pin a retention policy (max age / keep-N) on the stored row: embed it as the action's `retentionPolicyId` property (`retentionPolicyId: { ...RETENTION_POLICY_INPUT }` — SPREAD the fragment, never mutate/share the reference). Its `dynamicOptions: 'retentionPolicies'` marker makes the webapp render a live picker of retention policies (`GET /files/retention-policies`) instead of a text box; `''`/absent = the system default policy resolution. See §3b. |
 | `configBackupFileName({device?, host?, ext?})` | The shared naming convention for config backups stored in the file repo: `<device>__config-backup-<YYYYMMDD-HHMMSS>.<ext>` (UTC). Use it so every vendor's backups follow one pattern on the Files page. Pair with `createFileRepoClient().upload(data, {name, category:'config-backup'})` and return `details.repoFileId`; restore actions should accept a `repoFileId` input (fetch via `get()`) in addition to legacy base64. |
 | `createPluginLogger(identity)` | Structured log shipping to the API (`POST /plugin/logs`). Fire-and-forget batching with drop-on-failure — see §9 Logging. Its queue depth is automatically exposed in `GET /metrics`. |
 | `createNotifier(identity)` | Notification-center pushes to the API (`POST /plugin/notifications`) — appliance-level events like vendor alerts. See §10 Notifications. |
@@ -332,19 +333,76 @@ credential-bearing config into results just to preserve the warning pattern.
 `repo_files.providerId` (`openRepoFile` in `api/src/fileRepo.ts`): rows with a
 `providerId` stream from that instance, `null` rows read from the legacy
 api-local volume. Restore/ISO/firmware-CONSUMPTION actions take a `repoFileId`
-and auto-route — never add a provider picker to a read-side action.
+and auto-route — never add a provider or retention picker to a read-side action.
 
 **The best-effort-cache exception (`firmware.update` pattern).** When the repo
 write is a CACHE beside a primary operation (lancom-lx's firmware fleet cache,
 `plugins/lancom-lx/src/actions.ts`), the cache store must never fail the
 primary operation. Report the cache outcome separately instead:
 `details.repoProviderId` = the instance actually hosting the cached row
-(null = the default path stored it on the api-local volume), and
-`details.repoStoreWarning` = a rejection notice (only set when an explicit
-`providerId` was given). Plans that auto-prepend a `config.backup.download`
-rollback step inherit the action's `providerId` into the rollback step's input
+(null = the default path stored it on the api-local volume),
+`details.repoRetentionPolicyId` = the policy ACTUALLY assigned to the cached
+row (null = no policy → kept forever), and `details.repoStoreWarning` = a
+rejection notice (only set when an explicit `providerId` OR `retentionPolicyId`
+was given — the provider notice fires first when both are set). Plans that
+auto-prepend a `config.backup.download` rollback step inherit the action's
+`providerId` AND `retentionPolicyId` into the rollback step's input
 (`plugins/lancom-lx/src/plan.ts`), so the rollback lands in the same instance
-the user picked — the builder adds no fallback.
+under the same policy the user picked — the builder adds no fallback.
+
+### 3b. Retention-policy selection (the `retentionPolicyId` contract)
+
+Repo-WRITING actions may also expose an optional `retentionPolicyId` input so
+the operator can pin a retention-policy template (max age / keep-latest-N) to
+the stored row — mirroring the `providerId` picker of §3a. The contract has
+four parts:
+
+**1. Declare the input.** `retentionPolicyId: { ...RETENTION_POLICY_INPUT }` —
+SPREAD the shared fragment. Its `dynamicOptions: 'retentionPolicies'` marker
+makes the webapp render a live picker of retention policies (ids + names from
+`GET /files/retention-policies` — relaxed to `requireAuth` to mirror
+`GET /files/providers`) instead of a plain text box. `''`/absent = the system
+default policy resolution. Read-side actions (restore / ISO / firmware
+consumption) never grow this input.
+
+**2. Pass it through.** Normalize it the house way (trim; blank → absent) and
+hand it to the repo client's upload meta:
+
+```ts
+const entry = await fileRepo().upload(data, { name, category: 'config-backup', providerId, retentionPolicyId });
+```
+
+The SDK sends `retentionPolicyId` as the `x-file-retention-policy` header ONLY
+when non-empty.
+
+**3. API-side semantics (locked).** `resolveUploadPolicyId`
+(`api/src/fileRepoRetention.ts`) resolves the header before the row is stored:
+
+- **Explicit, known policy id** → assigned AS-IS: policy matchers and the
+  category default are bypassed, and a disabled policy may still be assigned
+  (the operator asked for it by id).
+- **Explicit, unknown policy id** → hard **400**
+  (`Retention policy "<id>" not found`) — never a silent fallback to the
+  default policy. Validation lives in `resolveUploadPolicyId`; `addRepoFile`
+  itself does NOT validate, so future direct callers must resolve first.
+- **Absent/empty** → `resolveDefaultPolicyId` untouched (the
+  `fileRepoDefaultRetentionPolicyId` system setting).
+- The public `POST /files` (manual upload) deliberately has NO retention
+  header — manual uploads stay "no policy → kept forever".
+
+**4. Report the actual outcome.** The global sha256 dedupe applies to NEW
+content: a deduplicated row keeps the policy of the EXISTING row, so always
+report `details.repoRetentionPolicyId = entry.retentionPolicyId ?? null`
+(null = no policy → kept forever), exactly like `repoProviderId`.
+
+**Failure semantics.** On the config-backup actions an explicit policy
+selection must never degrade to success-with-warning either: AFTER the
+`providerId` branch (which fires first when both are set), return
+`{ success: false, error: 'Could not store the backup with retention policy "<id>": …' }`.
+With no selection the existing warning + `backupBase64` fallback is unchanged.
+The best-effort-cache exception above applies the same way — a rejecting cache
+upload with an explicit policy still flashes, with `repoStoreWarning` naming
+the policy.
 
 ---
 
