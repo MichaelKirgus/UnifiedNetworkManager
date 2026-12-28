@@ -35,6 +35,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -138,6 +139,122 @@ export async function generateSchemaDdl(bin: string): Promise<string> {
   }
 }
 
+// --- DDL render cache ---------------------------------------------------------
+//
+// generateSchemaDdl() spawns the drizzle-kit CLI (measured: ~1.8s in the api
+// image) and its output depends ONLY on what is baked into this image:
+// src/db/schema.ts plus the drizzle-kit version. Steady-state boots — the
+// schema changes only when the image changes — therefore re-render the same
+// DDL on every restart. So: cache the rendered DDL on the persistent volume,
+// keyed by a fingerprint of those two inputs, and memoize it in-process so the
+// core and tier-2 sync passes share ONE render per boot.
+//
+// Every failure mode degrades to "render live" (the pre-cache behaviour):
+// unreadable schema.ts or version, missing/corrupt cache file, unwritable
+// cache dir. The cache can never make sync worse than not having it.
+
+/** Default cache location: the persistent /data volume (survives restarts; image upgrades never touch it). */
+const DEFAULT_CACHE_DIR = '/data/schema-sync';
+
+/** Pure: sha256 over the schema source bytes and the renderer version. */
+export function computeFingerprint(schemaBytes: Buffer, drizzleKitVersion: string): string {
+  return createHash('sha256').update(schemaBytes).update('\u0000').update(drizzleKitVersion).digest('hex');
+}
+
+function drizzleKitVersion(): string | null {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), 'node_modules', 'drizzle-kit', 'package.json'), 'utf8'),
+    ) as { version?: string };
+    return pkg.version ?? null;
+  } catch {
+    return null; // renderer version unpinnable → never cache (a stale render must never be served)
+  }
+}
+
+/**
+ * Fingerprint of this image's schema render, or null when the cacheable inputs
+ * (src/db/schema.ts, the drizzle-kit version) cannot be read — callers then
+ * skip the cache entirely and render live.
+ */
+export function schemaFingerprint(): string | null {
+  const version = drizzleKitVersion();
+  if (!version) return null;
+  try {
+    return computeFingerprint(fs.readFileSync(path.join(process.cwd(), 'src', 'db', 'schema.ts')), version);
+  } catch {
+    return null;
+  }
+}
+
+function cacheDir(): string {
+  return process.env.UNM_SCHEMA_SYNC_CACHE_DIR || DEFAULT_CACHE_DIR;
+}
+
+function cacheFilePath(fingerprint: string): string {
+  return path.join(cacheDir(), `${fingerprint}.sql`);
+}
+
+function readCachedDdl(fingerprint: string): string | null {
+  try {
+    const ddl = fs.readFileSync(cacheFilePath(fingerprint), 'utf8');
+    // Sanity: a rendered schema always contains table DDL. A truncated or
+    // garbage file must not poison the sync — fall through to a live render.
+    return /CREATE TABLE/i.test(ddl) ? ddl : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedDdl(fingerprint: string, ddl: string): void {
+  try {
+    const file = cacheFilePath(fingerprint);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, ddl);
+    fs.renameSync(tmp, file); // atomic publish; a crashed write leaves only the tmp file
+  } catch (err) {
+    console.warn(`[api] schema sync: DDL cache write failed (${(err as Error).message}) — continuing without cache.`);
+  }
+}
+
+/** In-process memo: the core and tier-2 sync passes share ONE render per boot. */
+let ddlRenderMemo: Promise<string> | null = null;
+
+/**
+ * Resolves the current schema DDL: in-process memo → on-disk cache (keyed by
+ * the schema.ts fingerprint) → live drizzle-kit generate (result cached).
+ * Steady-state boots skip the CLI spawn entirely.
+ */
+export function resolveSchemaDdl(bin: string): Promise<string> {
+  if (!ddlRenderMemo) {
+    ddlRenderMemo = (async () => {
+      const fingerprint = schemaFingerprint();
+      if (fingerprint) {
+        const cached = readCachedDdl(fingerprint);
+        if (cached) {
+          console.log(`[api] schema sync: using cached DDL (schema.ts unchanged — ${fingerprint.slice(0, 8)}).`);
+          return cached;
+        }
+      }
+      const ddl = await generateSchemaDdl(bin);
+      if (fingerprint) {
+        writeCachedDdl(fingerprint, ddl);
+        console.log(`[api] schema sync: rendered fresh DDL, cached as ${fingerprint.slice(0, 8)}…`);
+      }
+      return ddl;
+    })();
+    // A failed render must not poison the memo — the next pass/boot retries live.
+    ddlRenderMemo.catch(() => { ddlRenderMemo = null; });
+  }
+  return ddlRenderMemo;
+}
+
+/** Test hook: clear the in-process memo between cases. */
+export function __resetDdlMemo(): void {
+  ddlRenderMemo = null;
+}
+
 /**
  * Splits drizzle-kit's generated migration SQL into table / index / foreign-key units.
  * Statement separator is the literal `--> statement-breakpoint` marker drizzle emits.
@@ -224,22 +341,50 @@ async function listLiveTables(pool: Pool): Promise<Set<string>> {
   return new Set(res.rows.map((r: { relname: string }) => r.relname));
 }
 
-/** Lists all index names in the public schema (one catalog query — avoids re-running every CREATE INDEX as a no-op). */
+/**
+ * Lists all index names in the public schema (one catalog query — avoids re-running every
+ * CREATE INDEX as a no-op). relkind 'i' = plain index, 'I' = index on a PARTITIONED table:
+ * both must count as present, or partitioned-table indexes (security_events & co.) are
+ * invisible to the pre-check — re-issued every boot and falsely counted as "ensured".
+ */
 async function listLiveIndexes(pool: Pool): Promise<Set<string>> {
   const res = await pool.query(
     `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relkind = 'i'`
+     WHERE n.nspname = 'public' AND c.relkind IN ('i', 'I')`
   );
   return new Set(res.rows.map((r: { relname: string }) => r.relname));
 }
 
-/** Lists column names of one table (empty set when the table does not exist). */
-async function listLiveColumns(pool: Pool, table: string): Promise<Set<string>> {
+/**
+ * Maps live public tables to their column sets in ONE catalog round trip.
+ * Reads pg_attribute directly: the information_schema.columns view costs
+ * 20-75ms PER QUERY (it re-plans a view join every time) and the sync used to
+ * run one per table — ~100 queries, several seconds, on every boot. Dropped
+ * columns (attisdropped) and system columns (attnum <= 0) are excluded, and
+ * partition children are never matched (relname carries the parent's name).
+ */
+async function listAllLiveColumns(pool: Pool, tables: readonly string[]): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  if (tables.length === 0) return out;
   const res = await pool.query(
-    `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
-    [table]
+    `SELECT c.relname AS table_name, a.attname AS column_name
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+      WHERE c.relnamespace = 'public'::regnamespace
+        AND a.attnum > 0
+        AND NOT a.attisdropped
+        AND c.relname = ANY($1)`,
+    [tables],
   );
-  return new Set(res.rows.map((r: { column_name: string }) => r.column_name));
+  for (const r of res.rows as Array<{ table_name: string; column_name: string }>) {
+    let set = out.get(r.table_name);
+    if (!set) {
+      set = new Set();
+      out.set(r.table_name, set);
+    }
+    set.add(r.column_name);
+  }
+  return out;
 }
 
 /** True when a constraint with this name already exists. */
@@ -254,7 +399,8 @@ async function constraintExists(pool: Pool, name: string): Promise<boolean> {
  * single broken object can never wedge API startup. Throws only when the DDL cannot be generated
  * at all or the database is unreachable (the caller treats both as non-fatal warnings).
  *
- * `ddl` may be passed in (tests); by default it is rendered from src/db/schema.ts via drizzle-kit.
+ * `ddl` may be passed in (tests); by default it is resolved from src/db/schema.ts
+ * via resolveSchemaDdl (memoized in-process, cached on disk across restarts).
  */
 export interface SyncOptions {
   /**
@@ -269,7 +415,7 @@ export async function applyAdditiveSchema(pool: Pool, ddl?: string, opts: SyncOp
   const allowed = (name: string) => opts.onlyTables === undefined || opts.onlyTables.has(name);
   const summary: SyncSummary = { createdTables: [], addedColumns: [], ensuredIndexes: 0, appliedForeignKeys: 0, errors: [] };
 
-  const schemaDdl = ddl ?? (await generateSchemaDdl(path.join(process.cwd(), 'node_modules', '.bin', 'drizzle-kit')));
+  const schemaDdl = ddl ?? (await resolveSchemaDdl(path.join(process.cwd(), 'node_modules', '.bin', 'drizzle-kit')));
   const schema = parseMigrationSql(schemaDdl);
   if (schema.tables.length === 0) throw new Error('generated DDL contains no tables — refusing to sync');
 
@@ -291,28 +437,47 @@ export async function applyAdditiveSchema(pool: Pool, ddl?: string, opts: SyncOp
   }
 
   // 2. Existing tables → add missing columns (idempotent, additive only).
-  for (const table of schema.tables) {
-    if (!allowed(table.name)) continue;
-    if (!liveTables.has(table.name)) continue;
-    let liveColumns: Set<string>;
+  // Introspection is BATCHED: one pg_attribute query fetches the columns of
+  // every live, allowed table (the old per-table information_schema.columns
+  // lookup cost 20-75ms per query — ~100 queries per boot on the real schema).
+  const introspectedTables = schema.tables
+    .filter((t) => allowed(t.name) && liveTables.has(t.name))
+    .map((t) => t.name);
+  const liveColumnsByTable = new Map<string, Set<string>>();
+  let columnIntrospectionFailed = false;
+  if (introspectedTables.length > 0) {
     try {
-      liveColumns = await listLiveColumns(pool, table.name);
+      for (const [name, cols] of await listAllLiveColumns(pool, introspectedTables)) {
+        liveColumnsByTable.set(name, cols);
+      }
     } catch (err) {
-      summary.errors.push(`column introspection for ${table.name} failed: ${(err as Error).message}`);
-      continue;
+      // One query covers every table, so a failure skips the whole step: an
+      // empty introspection would make every column look missing and fire
+      // ADD COLUMN IF NOT EXISTS across the entire schema.
+      const msg = `column introspection failed: ${(err as Error).message}`;
+      summary.errors.push(msg);
+      console.warn(`[api] schema sync: ${msg}`);
+      columnIntrospectionFailed = true;
     }
-    for (const columnDef of table.columns) {
-      const colName = /^"([^"]+)"/.exec(columnDef)?.[1];
-      if (!colName || liveColumns.has(colName)) continue;
-      const { sql, primaryKeyStripped } = buildAddColumn(table.name, columnDef);
-      try {
-        await withProgress(`adding missing column "${table.name}.${colName}"`, () => pool.query(sql));
-        summary.addedColumns.push({ table: table.name, column: colName });
-        if (primaryKeyStripped) console.log(`[api] schema sync: column "${table.name}.${colName}" was created without its PRIMARY KEY marker (existing table)`);
-      } catch (err) {
-        const msg = `ADD COLUMN ${table.name}.${colName} failed: ${(err as Error).message}`;
-        summary.errors.push(msg);
-        console.warn(`[api] schema sync: ${msg}`);
+  }
+  if (!columnIntrospectionFailed) {
+    for (const table of schema.tables) {
+      if (!allowed(table.name)) continue;
+      if (!liveTables.has(table.name)) continue;
+      const liveColumns = liveColumnsByTable.get(table.name) ?? new Set<string>();
+      for (const columnDef of table.columns) {
+        const colName = /^"([^"]+)"/.exec(columnDef)?.[1];
+        if (!colName || liveColumns.has(colName)) continue;
+        const { sql, primaryKeyStripped } = buildAddColumn(table.name, columnDef);
+        try {
+          await withProgress(`adding missing column "${table.name}.${colName}"`, () => pool.query(sql));
+          summary.addedColumns.push({ table: table.name, column: colName });
+          if (primaryKeyStripped) console.log(`[api] schema sync: column "${table.name}.${colName}" was created without its PRIMARY KEY marker (existing table)`);
+        } catch (err) {
+          const msg = `ADD COLUMN ${table.name}.${colName} failed: ${(err as Error).message}`;
+          summary.errors.push(msg);
+          console.warn(`[api] schema sync: ${msg}`);
+        }
       }
     }
   }
