@@ -69,28 +69,56 @@ export interface HealthCandidate {
   target: HealthTarget;
 }
 
+/** The three raw lists parsed out of `containers.extra` (ports stringified). */
+export interface ContainerExtraTarget {
+  ips: string[];
+  ports: string[];
+  exposedPorts: string[];
+}
+
 /**
- * Defensive parse of `containers.extra` into a health target. Malformed JSON or
- * non-object payloads yield an EMPTY target (the app's checks then evaluate as
- * unrunnable → UNKNOWN); this never throws. Numeric ports (what the plugins
- * emit) are stringified; non-string ip/port entries are dropped.
+ * Defensive parse of `containers.extra` into its three target lists: container
+ * IPs, published host ports, and image-EXPOSE container-side ports
+ * (`exposedPorts`). Malformed JSON or non-object payloads yield EMPTY lists
+ * (the app's checks then evaluate as unrunnable → UNKNOWN); this never throws.
+ * Numeric ports (what the plugins emit) are stringified; non-string ip/port
+ * entries are dropped.
  */
-export function parseContainerExtra(raw: string): HealthTarget {
+export function parseContainerExtraRaw(raw: string | null | undefined): ContainerExtraTarget {
+  const empty: ContainerExtraTarget = { ips: [], ports: [], exposedPorts: [] };
+  if (raw == null) return empty;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { ips: [], ports: [] };
+    return empty;
   }
-  if (!parsed || typeof parsed !== 'object') return { ips: [], ports: [] };
+  if (!parsed || typeof parsed !== 'object') return empty;
   const e = parsed as Record<string, unknown>;
-  const ips = Array.isArray(e.ips) ? e.ips.filter((x): x is string => typeof x === 'string') : [];
-  const ports = Array.isArray(e.ports)
-    ? e.ports
-        .map((x) => (typeof x === 'number' && Number.isFinite(x) ? String(x) : typeof x === 'string' ? x : null))
-        .filter((x): x is string => x !== null)
-    : [];
-  return { ips, ports };
+  const portList = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v
+          .map((x) => (typeof x === 'number' && Number.isFinite(x) ? String(x) : typeof x === 'string' ? x : null))
+          .filter((x): x is string => x !== null)
+      : [];
+  return {
+    ips: Array.isArray(e.ips) ? e.ips.filter((x): x is string => typeof x === 'string') : [],
+    ports: portList(e.ports),
+    exposedPorts: portList(e.exposedPorts),
+  };
+}
+
+/**
+ * Health/metric target resolution: published ports win; when the workload
+ * publishes none (the common macvlan case) the image-EXPOSE ports are the
+ * only discoverable listen ports and feed `{port}`. Vantage caveat: for
+ * bridge + published workloads this still pairs a container IP with a
+ * host-published port — the reachable-endpoint model (managementAddress +
+ * portMappings) is a later phase; the fold only fills the empty case.
+ */
+export function parseContainerExtra(raw: string): HealthTarget {
+  const { ips, ports, exposedPorts } = parseContainerExtraRaw(raw);
+  return { ips, ports: ports.length > 0 ? ports : exposedPorts };
 }
 
 /**

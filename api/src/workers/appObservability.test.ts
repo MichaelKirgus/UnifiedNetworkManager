@@ -26,6 +26,7 @@ import {
   computeApplicationHealth,
   healthWriteNeeded,
   parseContainerExtra,
+  parseContainerExtraRaw,
   type HealthAppInput,
   type HealthProfileInput,
   type HealthContainerInput,
@@ -75,6 +76,38 @@ describe('parseContainerExtra', () => {
       ips: ['10.0.0.5'],
       ports: ['8081'],
     });
+  });
+});
+
+describe('parseContainerExtra exposedPorts fold', () => {
+  it('falls back to exposedPorts when no published ports exist', () => {
+    const extra = JSON.stringify({ ips: ['10.0.0.5'], ports: [], exposedPorts: [5432, 8080] });
+    expect(parseContainerExtra(extra)).toEqual({ ips: ['10.0.0.5'], ports: ['5432', '8080'] });
+  });
+
+  it('published ports win over exposedPorts', () => {
+    const extra = JSON.stringify({ ips: ['10.0.0.5'], ports: [8080], exposedPorts: [80] });
+    expect(parseContainerExtra(extra).ports).toEqual(['8080']);
+  });
+
+  it('raw parse keeps the three lists separate', () => {
+    const extra = JSON.stringify({ ips: ['10.0.0.5'], ports: [], exposedPorts: [443] });
+    expect(parseContainerExtraRaw(extra)).toEqual({
+      ips: ['10.0.0.5'],
+      ports: [],
+      exposedPorts: ['443'],
+    });
+  });
+
+  it('exposedPorts entries follow ports parity: numbers stringified, strings kept, rest dropped', () => {
+    const extra = JSON.stringify({ ips: [], ports: [], exposedPorts: [80, 'x', null] });
+    expect(parseContainerExtraRaw(extra).exposedPorts).toEqual(['80', 'x']);
+  });
+
+  it('malformed or missing extra degrades to empty lists', () => {
+    expect(parseContainerExtraRaw('{oops')).toEqual({ ips: [], ports: [], exposedPorts: [] });
+    expect(parseContainerExtraRaw(undefined)).toEqual({ ips: [], ports: [], exposedPorts: [] });
+    expect(parseContainerExtraRaw(null)).toEqual({ ips: [], ports: [], exposedPorts: [] });
   });
 });
 

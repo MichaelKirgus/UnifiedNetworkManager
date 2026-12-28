@@ -83,9 +83,9 @@ describe('parseContainerExtra exposedPorts fold', () => {
     });
   });
 
-  it('drops non-numeric exposedPorts entries (defensive, same as ports)', () => {
+  it('exposedPorts entries follow ports parity: numbers stringified, strings kept, rest dropped', () => {
     const extra = JSON.stringify({ ips: [], ports: [], exposedPorts: [80, 'x', null] });
-    expect(parseContainerExtraRaw(extra).exposedPorts).toEqual(['80']);
+    expect(parseContainerExtraRaw(extra).exposedPorts).toEqual(['80', 'x']);
   });
 
   it('malformed or missing extra degrades to empty lists', () => {
