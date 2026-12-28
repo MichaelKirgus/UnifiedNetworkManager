@@ -12,6 +12,13 @@
  *    the default (null) exactly like the config-backup actions (Task 4).
  *  - providerId is inert when no cache upload happens (repoFileId source).
  *
+ * The same best-effort contract extends to the optional `retentionPolicyId`
+ * input (Task 4): explicit → cache-upload meta targets it, the assigned
+ * policy is reported as details.repoRetentionPolicyId, and a rejecting
+ * upload STILL flashes — details carry repoStoreWarning naming the policy
+ * (the provider warning fires first when both are set); absent/empty →
+ * default resolution, silent on rejection; inert for repoFileId sources.
+ *
  * The AP side is a stub LcosWebClient (version read → stage → upgrade →
  * reboot-poll); the file repo is a stub injected by mocking the SDK's
  * createFileRepoClient factory (the action builds it lazily on first use,
@@ -89,7 +96,7 @@ const FW_NEW = '7.20.0192';
 /** One captured cache-upload call. */
 interface UploadCall {
   data: Buffer;
-  meta: { name: string; category?: string; tags?: string[]; providerId?: string };
+  meta: { name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string };
 }
 
 /** Stub file-repo client: records cache uploads; optionally rejects them. */
@@ -97,7 +104,7 @@ function makeStubRepo(opts: { failUpload?: string } = {}): { stub: FileRepoClien
   const uploads: UploadCall[] = [];
   let nextId = 0;
   const stub = {
-    async upload(data: Buffer | Uint8Array, meta: { name: string; category?: string; tags?: string[]; providerId?: string }): Promise<FileRepoEntry> {
+    async upload(data: Buffer | Uint8Array, meta: { name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string }): Promise<FileRepoEntry> {
       uploads.push({ data: Buffer.from(data), meta });
       if (opts.failUpload) throw new Error(opts.failUpload);
       // The API reports the instance ACTUALLY hosting the bytes (dedupe may
@@ -114,6 +121,7 @@ function makeStubRepo(opts: { failUpload?: string } = {}): { stub: FileRepoClien
         uploadedBy: null,
         createdAt: new Date().toISOString(),
         providerId: meta.providerId ?? null,
+        retentionPolicyId: meta.retentionPolicyId ?? null,
       };
     },
     async list(): Promise<FileRepoEntry[]> { return []; }, // no repo hit → the URL source downloads
@@ -237,7 +245,7 @@ describe('firmware.update — file-repo instance selection (providerId) on the U
       async upload(): Promise<FileRepoEntry> { throw new Error('upload() must NOT run for a repoFileId source'); },
       async list(): Promise<FileRepoEntry[]> { return []; },
       async getMeta(id: string): Promise<FileRepoEntry | null> {
-        return { id, name: 'LC-LX-6500-7.20.0192.upx', category: 'firmware', tags: [], sizeBytes: FW_IMAGE.length, sha256: sha, uploadedBy: null, createdAt: new Date().toISOString(), providerId: 'p-elsewhere' };
+        return { id, name: 'LC-LX-6500-7.20.0192.upx', category: 'firmware', tags: [], sizeBytes: FW_IMAGE.length, sha256: sha, uploadedBy: null, createdAt: new Date().toISOString(), providerId: 'p-elsewhere', retentionPolicyId: null };
       },
       async get(): Promise<Buffer> { return FW_IMAGE; },
       async getStream(): Promise<never> { throw new Error('getStream() not used'); },
@@ -249,6 +257,128 @@ describe('firmware.update — file-repo instance selection (providerId) on the U
     expect(r.success).toBe(true);
     const d = r.details as Record<string, unknown>;
     expect(d.repoProviderId).toBeUndefined();
+    expect(d.repoStoreWarning).toBeUndefined();
+  });
+});
+
+describe('firmware.update — retention-policy selection (retentionPolicyId) on the URL fleet cache', () => {
+  beforeEach(() => {
+    const g = globalThis as Record<string, unknown>;
+    g.__lxRepoStub = null;
+    g.__lxFwUpgraded = false;
+    g.__lxFwOldVersion = FW_OLD_RAW;
+    g.__lxFwNewVersion = FW_NEW;
+    g.__lxStagedCalls = [];
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue({ status: 200, bytes: FW_IMAGE, contentType: 'application/octet-stream' });
+  });
+
+  it('declares the shared retentionPolicyId input on the action', () => {
+    expect(fwAction.inputSchema['retentionPolicyId']).toBeDefined();
+    expect((fwAction.inputSchema['retentionPolicyId'] as { dynamicOptions?: string }).dynamicOptions).toBe('retentionPolicies');
+  });
+
+  it('targets an explicit retentionPolicyId in the fleet-cache upload and reports the assigned policy', async () => {
+    const { stub, uploads } = makeStubRepo();
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { url: FW_URL, retentionPolicyId: 'pol-1' });
+    expect(r.success).toBe(true);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].meta.retentionPolicyId).toBe('pol-1');
+    const d = r.details as Record<string, unknown>;
+    expect(d.repoRetentionPolicyId).toBe('pol-1');
+    expect(d.repoStoreWarning).toBeUndefined();
+    expect(d.to).toBe(FW_NEW);
+  });
+
+  it('keeps the flash BEST-EFFORT when an explicit retentionPolicyId rejects the cache upload — details carry repoStoreWarning', async () => {
+    const { stub, uploads } = makeStubRepo({ failUpload: 'HTTP 400: Retention policy "pol-gone" not found' });
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { url: FW_URL, retentionPolicyId: 'pol-gone' });
+    // The best-effort exception: the flash NEVER fails because of the fleet
+    // cache — not even with an explicit policy selection.
+    expect(r.success).toBe(true);
+    expect(uploads).toHaveLength(1);
+    const d = r.details as Record<string, unknown>;
+    expect(d.repoStoreWarning).toBe('Could not cache the firmware with retention policy "pol-gone": HTTP 400: Retention policy "pol-gone" not found');
+    expect(d.repoRetentionPolicyId).toBeUndefined();
+    expect(d.to).toBe(FW_NEW); // the device flashed and rebooted anyway
+  });
+
+  it('absent retentionPolicyId → default resolution; the assigned policy is reported as null', async () => {
+    const { stub, uploads } = makeStubRepo();
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { url: FW_URL });
+    expect(r.success).toBe(true);
+    expect(uploads[0].meta.retentionPolicyId).toBeUndefined();
+    const d = r.details as Record<string, unknown>;
+    expect(d.repoStoreWarning).toBeUndefined();
+    expect(d.repoRetentionPolicyId).toBe(null); // no explicit policy → default row
+  });
+
+  it("absent retentionPolicyId + rejected cache upload → today's silent behavior (no warning key)", async () => {
+    const { stub } = makeStubRepo({ failUpload: 'repo is down' });
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { url: FW_URL });
+    expect(r.success).toBe(true);
+    const d = r.details as Record<string, unknown>;
+    expect(d.repoStoreWarning).toBeUndefined();
+    expect(d.repoRetentionPolicyId).toBeUndefined();
+    expect(d.to).toBe(FW_NEW);
+  });
+
+  it('trims an explicit retentionPolicyId', async () => {
+    const { stub, uploads } = makeStubRepo();
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { url: FW_URL, retentionPolicyId: '  pol-1  ' });
+    expect(r.success).toBe(true);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].meta.retentionPolicyId).toBe('pol-1');
+    const d = r.details as Record<string, unknown>;
+    expect(d.repoRetentionPolicyId).toBe('pol-1');
+  });
+
+  it('treats a blank retentionPolicyId as absent — default resolution on the fleet cache', async () => {
+    // One execute per test: after a successful flash the stub reports the
+    // device already on the target version and the action no-ops (cmp === 0),
+    // so a second execute in the same test would never reach the cache upload.
+    const { stub, uploads } = makeStubRepo();
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { url: FW_URL, retentionPolicyId: '   ' });
+    expect(r.success).toBe(true);
+    expect(uploads[0].meta.retentionPolicyId).toBeUndefined();
+    const d = r.details as Record<string, unknown>;
+    expect(d.repoRetentionPolicyId).toBe(null); // no explicit policy → default row
+  });
+
+  it('the PROVIDER warning fires first when both an instance and a policy are selected and the cache upload rejects', async () => {
+    const { stub } = makeStubRepo({ failUpload: 'HTTP 400: unknown file-repo provider' });
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { url: FW_URL, providerId: 'p-gone', retentionPolicyId: 'pol-1' });
+    expect(r.success).toBe(true);
+    const d = r.details as Record<string, unknown>;
+    // Error attribution: the instance warning wins (provider branch first).
+    expect(d.repoStoreWarning).toBe('Could not cache the firmware in file-repo instance "p-gone": HTTP 400: unknown file-repo provider');
+  });
+
+  it('repoFileId source: retentionPolicyId is inert — no cache upload happens, details unchanged', async () => {
+    const sha = createHash('sha256').update(FW_IMAGE).digest('hex');
+    const stub = {
+      async upload(): Promise<FileRepoEntry> { throw new Error('upload() must NOT run for a repoFileId source'); },
+      async list(): Promise<FileRepoEntry[]> { return []; },
+      async getMeta(id: string): Promise<FileRepoEntry | null> {
+        return { id, name: 'LC-LX-6500-7.20.0192.upx', category: 'firmware', tags: [], sizeBytes: FW_IMAGE.length, sha256: sha, uploadedBy: null, createdAt: new Date().toISOString(), providerId: 'p-elsewhere', retentionPolicyId: null };
+      },
+      async get(): Promise<Buffer> { return FW_IMAGE; },
+      async getStream(): Promise<never> { throw new Error('getStream() not used'); },
+      async remove(): Promise<void> { /* not used */ },
+      async recordUse(): Promise<{ ok: boolean }> { return { ok: true }; },
+    } as unknown as FileRepoClient;
+    (globalThis as Record<string, unknown>).__lxRepoStub = stub;
+    const r = await fwAction.execute(ctxFor(), { repoFileId: 'stub-fw-existing', retentionPolicyId: 'pol-1' });
+    expect(r.success).toBe(true);
+    const d = r.details as Record<string, unknown>;
+    expect(d.repoRetentionPolicyId).toBeUndefined();
     expect(d.repoStoreWarning).toBeUndefined();
   });
 });

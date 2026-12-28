@@ -10,6 +10,10 @@
  *  - absent/blank providerId → the rollback step input stays `{}` (today's
  *    shape, byte-for-byte).
  *
+ * The same inheritance extends to the optional `retentionPolicyId` input
+ * (Task 4): the rollback backup carries the SAME retention policy as the
+ * firmware action input (trimmed; blank → absent).
+ *
  * Every assertion targets the REAL finalizePlan output — buildPlan delegates
  * to the SDK's finalizePlan, so the step shapes below are the emitted ones
  * (skill rule: plan shapes come from real output, never an interleaved guess).
@@ -88,5 +92,49 @@ describe('buildPlan — the rollback backup inherits the file-repo instance sele
     });
     expect(plan.steps).toHaveLength(1);
     expect(plan.steps[0]).toEqual({ stepIndex: 0, deviceId: 'dev-1', actionId: 'config.read', input: {} });
+  });
+});
+
+describe('buildPlan — the rollback backup inherits the retention-policy selection', () => {
+  it('prepends a config.backup.download step whose input carries the selected retentionPolicyId alongside providerId', async () => {
+    const plan = await buildPlan(reqFor({ url: FW_URL, providerId: 'p-site-b', retentionPolicyId: 'pol-1' }));
+    expect(plan.steps[0].input).toEqual({ providerId: 'p-site-b', retentionPolicyId: 'pol-1' });
+  });
+
+  it('inherits a retentionPolicyId without any providerId', async () => {
+    const plan = await buildPlan(reqFor({ url: FW_URL, retentionPolicyId: 'pol-1' }));
+    expect(plan.steps[0].input).toEqual({ retentionPolicyId: 'pol-1' });
+    expect(plan.steps[1].input).toEqual({ url: FW_URL, retentionPolicyId: 'pol-1' });
+  });
+
+  it("keeps the rollback step input to the providerId-only shape when no policy is selected (today's shape)", async () => {
+    const plan = await buildPlan(reqFor({ url: FW_URL, providerId: 'p-site-b' }));
+    expect(plan.steps[0].input).toEqual({ providerId: 'p-site-b' });
+  });
+
+  it('treats a blank retentionPolicyId as absent', async () => {
+    const plan = await buildPlan(reqFor({ url: FW_URL, retentionPolicyId: '   ' }));
+    expect(plan.steps[0].input).toEqual({});
+  });
+
+  it('trims the inherited retentionPolicyId', async () => {
+    const plan = await buildPlan(reqFor({ url: FW_URL, retentionPolicyId: '  pol-1  ' }));
+    expect(plan.steps[0].input).toEqual({ retentionPolicyId: 'pol-1' });
+  });
+
+  it('inherits the policy for EVERY dirty device in a fan-out batch', async () => {
+    const plan = await buildPlan(reqFor({ url: FW_URL, retentionPolicyId: 'pol-1' }, 2));
+    expect(plan.steps.map((s) => `${s.deviceId}:${s.actionId}`)).toEqual([
+      'dev-1:config.backup.download',
+      'dev-2:config.backup.download',
+      'dev-1:firmware.update',
+      'dev-2:firmware.update',
+    ]);
+    // The two rollback steps inherit the policy; the two firmware steps keep
+    // the raw action input verbatim (url included).
+    expect(plan.steps[0].input).toEqual({ retentionPolicyId: 'pol-1' });
+    expect(plan.steps[1].input).toEqual({ retentionPolicyId: 'pol-1' });
+    expect(plan.steps[2].input).toEqual({ url: FW_URL, retentionPolicyId: 'pol-1' });
+    expect(plan.steps[3].input).toEqual({ url: FW_URL, retentionPolicyId: 'pol-1' });
   });
 });
