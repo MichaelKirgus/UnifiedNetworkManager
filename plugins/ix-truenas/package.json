@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "ts-node-dev --respawn src/index.ts",
     "build": "tsc",
+    "test": "jest --passWithNoTests",
     "start": "node dist/src/index.js"
   },
   "dependencies": {
@@ -26,7 +27,11 @@
     "@types/ws": "^8.18.2",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "@types/jest": "^30.0.0",
+    "@typescript/typescript6": "^6.0.2",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.14"
   },
   "overrides": {
     "brace-expansion@1": "^1.1.21"

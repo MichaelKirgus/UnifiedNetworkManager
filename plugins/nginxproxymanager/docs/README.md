@@ -29,7 +29,31 @@ The NPM login is the **device's bound primary secret** (`requiredSecretType: use
 
 ## API permission gate
 
-Proxy-host mutations are plan-workflow writes gated by a permission the plugin declares **in its own action catalog** (`requiredPermission: 'npm:write'` on the five write/dangerous actions). The API core is vendor-agnostic: the plans gate (authoring + execute) enforces whatever permission the persisted catalog declares — no vendor strings in API core (ruling C8). The `npm:write` id shows up in the role picker alongside core permissions and flows into the built-in admin role/user **immediately when the plugin (re)registers with new declarations** (discovery-time resync; the API-startup backfill remains the safety net — an already-signed session JWT picks the permission up at its next refresh/re-login). Reads ride the plugin catalog — no separate `npm:read` in v1.
+Proxy-host mutations are plan-workflow writes gated by permissions the plugin declares
+**in its own action catalog**. The API core is vendor-agnostic: the plans gate
+(authoring + execute) enforces whatever permission the persisted catalog declares — no
+vendor strings in API core (ruling C8). Declared permissions flow into the role picker
+alongside core permissions and into the built-in admin role/user **immediately when the
+plugin (re)registers with new declarations** (discovery-time resync; the API-startup
+backfill remains the safety net — an already-signed session JWT picks the permission up
+at its next refresh/re-login). Reads ride the plugin catalog — no separate `npm:read`
+in v1.
+
+**Fine-grained RBAC migration (Task 7, D11):** the registry now opts into the
+namespace contract (`createRegistry(..., { permissionPrefix: 'npm' })` — the SDK
+validator enforces it at module import). The four non-delete writes
+(`npm.proxyhost.enable/disable/create/update`) keep `requiredPermission: 'npm:write'`.
+The dangerous `npm.proxyhost.delete` **migrates from `npm:write` to its own
+per-action permission `npm:npm.proxyhost.delete`** — the SDK validator requires a
+dangerous action to declare exactly `${prefix}:${actionId}`, and the action id is
+`npm.proxyhost.delete`, hence the (deliberately un-renamed — persisted plans/grants
+reference it) `npm:npm.proxyhost.delete` id shape.
+
+**D11 re-grant note (fail-closed by design):** existing holders of `npm:write`
+**LOSE the delete capability** after this migration until `npm:npm.proxyhost.delete`
+is explicitly granted to their role. This is intentional: the dangerous action no
+longer hides behind the shared domain id. Operators must re-grant delete per role
+(the permission appears in the role picker as soon as the plugin re-registers).
 
 ## Monitoring / health
 

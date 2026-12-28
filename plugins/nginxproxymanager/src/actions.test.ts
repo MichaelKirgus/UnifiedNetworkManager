@@ -7,7 +7,7 @@
  * NpmClient (idempotent already-exists/not-found per the mailcow precedent,
  * verified re-reads, hostId string coercion).
  */
-import { validateInput } from '@unm/plugin-sdk';
+import { isDestructiveActionId, validateInput } from '@unm/plugin-sdk';
 import { NpmNotFoundError, type NpmClient, type NpmProxyHost } from './client/npmClient';
 import { NPM_REGISTRY, type NpmActionContext } from './actions';
 
@@ -276,15 +276,57 @@ describe('NPM action execute semantics (Plan 4c Task 3)', () => {
     expect(result.error).toMatch(/401/);
   });
 });
-// --- Catalog permission declarations (ruling C8) -----------------------------------
+// --- Catalog permission declarations (fine-grained RBAC, Task 7 shape tests) -------
 // Plugins declare which permission their mutating actions require IN THE CATALOG;
 // the API enforces whatever the catalog says — no vendor strings in API core.
+// Task 7 migration (D1/D11): the dangerous delete action no longer hides behind
+// the shared `npm:write` domain id — it declares exactly `npm:<actionId>`.
+// Existing `npm:write` holders LOSE the delete capability until re-granted
+// (fail-closed by design; see docs/README.md).
 
 describe('catalog requiredPermission declarations', () => {
-  test('every write/dangerous action declares npm:write', () => {
-    for (const action of NPM_REGISTRY.listActions()) {
-      if (action.riskLevel === 'read') continue;
-      expect(action.requiredPermission).toBe('npm:write');
+  const PREFIX = 'npm';
+
+  test('the dangerous delete action declares exactly npm:<actionId> (D11 migration)', () => {
+    const del = NPM_REGISTRY.getAction('npm.proxyhost.delete')!;
+    expect(del.riskLevel).toBe('dangerous');
+    expect(del.requiredPermission).toBe(`${PREFIX}:npm.proxyhost.delete`);
+  });
+
+  test('every dangerous action declares exactly npm:<actionId>, uniquely', () => {
+    const dangerous = NPM_REGISTRY.listActions().filter((a) => a.riskLevel === 'dangerous');
+    expect(dangerous.length).toBeGreaterThan(0);
+    const perms = dangerous.map((a) => a.requiredPermission);
+    for (const a of dangerous) {
+      expect(a.requiredPermission).toBe(`${PREFIX}:${a.id}`);
+    }
+    expect(new Set(perms).size).toBe(perms.length);
+  });
+
+  test('every destructive-id non-read action declares exactly npm:<actionId>', () => {
+    const destructive = NPM_REGISTRY.listActions().filter((a) => a.riskLevel !== 'read' && isDestructiveActionId(a.id));
+    expect(destructive.length).toBeGreaterThan(0);
+    for (const a of destructive) {
+      expect(a.requiredPermission).toBe(`${PREFIX}:${a.id}`);
+    }
+  });
+
+  test('no dangerous/destructive action shares the npm:write domain id (D1)', () => {
+    for (const a of NPM_REGISTRY.listActions()) {
+      if (a.riskLevel === 'read') continue;
+      if (a.riskLevel === 'dangerous' || isDestructiveActionId(a.id)) {
+        expect(a.requiredPermission).not.toBe(`${PREFIX}:write`);
+      }
+    }
+  });
+
+  test('every other write action declares npm:write', () => {
+    const others = NPM_REGISTRY.listActions().filter(
+      (a) => a.riskLevel !== 'read' && a.riskLevel !== 'dangerous' && !isDestructiveActionId(a.id),
+    );
+    expect(others.length).toBeGreaterThan(0);
+    for (const a of others) {
+      expect(a.requiredPermission).toBe(`${PREFIX}:write`);
     }
   });
 
@@ -295,8 +337,10 @@ describe('catalog requiredPermission declarations', () => {
   test('the /discover catalog carries requiredPermission through', () => {
     const catalog = NPM_REGISTRY.listCatalog();
     const create = catalog.find((c) => c.id === 'npm.proxyhost.create');
+    const del = catalog.find((c) => c.id === 'npm.proxyhost.delete');
     const list = catalog.find((c) => c.id === 'npm.proxyhost.list');
     expect(create?.requiredPermission).toBe('npm:write');
+    expect(del?.requiredPermission).toBe('npm:npm.proxyhost.delete');
     expect(list?.requiredPermission).toBeUndefined();
   });
 });
