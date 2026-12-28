@@ -143,17 +143,39 @@ describe('applyAdditiveSchema (index visibility + catalog pre-check)', () => {
     'CREATE INDEX "idx_new" ON "existing" ("id");',
   ].join('\n');
 
-  interface FakePoolOpts { tables?: string[]; indexes?: string[]; columns?: Record<string, string[]>; failIndex?: string }
+  interface FakePoolOpts {
+    tables?: string[];
+    /** Plain index names (relkind 'i') or {name, kind} to model partitioned ('I') indexes. */
+    indexes?: Array<string | { name: string; kind: 'i' | 'I' }>;
+    columns?: Record<string, string[]>;
+    failIndex?: string;
+  }
 
   function makeFakePool(opts: FakePoolOpts) {
     const executed: string[] = [];
     const pool = {
       query: jest.fn(async (sql: string, values?: unknown[]) => {
         if (/relkind IN \('r', 'p'\)/.test(sql)) return { rows: (opts.tables ?? []).map((relname) => ({ relname })) };
-        if (/relkind = 'i'/.test(sql)) return { rows: (opts.indexes ?? []).map((relname) => ({ relname })) };
-        if (/information_schema\.columns/.test(sql)) {
-          const table = String(values?.[0]);
-          return { rows: (opts.columns?.[table] ?? []).map((column_name) => ({ column_name })) };
+        if (/relkind IN \('i', 'I'\)/.test(sql) || /relkind = 'i'/.test(sql)) {
+          // Emulate the catalog filter: an `= 'i'` query cannot see partitioned
+          // indexes (relkind 'I'), an `IN ('i', 'I')` query sees both.
+          const seesPartitioned = /IN \('i', 'I'\)/.test(sql);
+          return {
+            rows: (opts.indexes ?? [])
+              .map((i) => (typeof i === 'string' ? { name: i, kind: 'i' as const } : i))
+              .filter((i) => i.kind === 'i' || (i.kind === 'I' && seesPartitioned))
+              .map((i) => ({ relname: i.name })),
+          };
+        }
+        if (/pg_attribute/.test(sql)) {
+          // Batched introspection: values[0] is the list of table names to fetch.
+          const wanted: string[] = Array.isArray(values?.[0]) ? (values[0] as string[]) : [];
+          const rows: Array<{ table_name: string; column_name: string }> = [];
+          for (const [table, cols] of Object.entries(opts.columns ?? {})) {
+            if (!wanted.includes(table)) continue;
+            for (const column_name of cols) rows.push({ table_name: table, column_name });
+          }
+          return { rows };
         }
         if (/FROM pg_constraint/.test(sql)) return { rows: [] }; // no FK constraints present
         executed.push(sql); // DDL statements (CREATE TABLE / CREATE INDEX / ALTER TABLE)
@@ -191,6 +213,32 @@ describe('applyAdditiveSchema (index visibility + catalog pre-check)', () => {
     expect(executed).toHaveLength(0);
     expect(summary.ensuredIndexes).toBe(0);
     expect(logSpy.mock.calls.map((c) => String(c[0]))).not.toContainEqual(expect.stringContaining('creating index'));
+  });
+
+  it('recognizes partitioned indexes (relkind I): no rebuild, no false "created" count', async () => {
+    // Partitioned-table indexes carry relkind 'I', not 'i'. A pre-check that
+    // only looks for 'i' misses them, re-issues CREATE INDEX IF NOT EXISTS
+    // every boot and counts them as "ensured" — the sync must see both kinds.
+    const { pool, executed } = makeFakePool({
+      tables: ['existing'],
+      indexes: [{ name: 'idx_existing', kind: 'i' }, { name: 'idx_new', kind: 'I' }],
+      columns: { existing: ['id'] },
+    });
+    const summary = await applyAdditiveSchema(pool as never, DDL);
+
+    expect(executed.filter((sql) => sql.startsWith('CREATE INDEX'))).toHaveLength(0);
+    expect(summary.ensuredIndexes).toBe(0);
+  });
+
+  it('introspects columns in ONE batched catalog query, not one per table', async () => {
+    const { pool } = makeFakePool({ tables: ['existing'], indexes: ['idx_existing', 'idx_new'], columns: { existing: ['id'] } });
+    await applyAdditiveSchema(pool as never, DDL);
+
+    const queries = pool.query.mock.calls.map((call) => call[0]);
+    expect(queries.filter((sql) => /pg_attribute/.test(sql))).toHaveLength(1);
+    // The per-table information_schema.columns pattern is gone (it cost 20-75ms
+    // PER QUERY — ~100 queries per boot on the real schema).
+    expect(queries.filter((sql) => /information_schema\.columns/.test(sql))).toHaveLength(0);
   });
 
   it('failed index build is collected in errors, not fatal', async () => {
