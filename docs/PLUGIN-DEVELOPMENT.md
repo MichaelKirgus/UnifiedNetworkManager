@@ -691,7 +691,7 @@ when:
    `<prefix>:<actionId>`.
 
 The throw happens at module import, so the plugin fails to start — and the
-standardized contract suite (§11a) catches violations in CI before deploy.
+standardized contract suite (§12a) catches violations in CI before deploy.
 There is no lint mode: a violation is a startup violation.
 
 #### What plugin removal purges
@@ -967,7 +967,7 @@ Samples are kept `LOG_RETENTION_DAYS` (default 7) and swept by the same retentio
 
 ---
 
-## 11. Verification checklist (per plugin)
+## 12. Verification checklist (per plugin)
 
 ```bash
 cd plugins/<your-plugin> && npx tsc --noEmit        # type-check
@@ -989,7 +989,7 @@ Then, from the repo root: `make build`, and for a live check
 `docker compose up -d --build <your-plugin> api` — confirm `/discover` returns
 the expected catalog and the API registers the plugin.
 
-### 11a. The standardized contract suite (CI gate)
+### 12a. The standardized contract suite (CI gate)
 
 Every plugin is covered by the **plugin test kit** (`packages/plugin-test-kit`)
 — a Docker-free harness that spawns your BUILT plugin standalone against

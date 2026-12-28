@@ -1,4 +1,4 @@
-/** Jest config for the nginxproxymanager plugin's pure-logic unit tests (ts-jest, node env). */
+/** Jest config for the ix-truenas plugin's pure-logic unit tests (ts-jest, node env). */
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
