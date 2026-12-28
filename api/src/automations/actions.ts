@@ -22,6 +22,7 @@ import { listFileRepoProviders } from '../fileRepoBroker';
 import { catalogDeviceCount, createPlanCore, PlanBuildError } from '../utils/createPlanCore';
 import { enqueuePlanExecution } from '../workers/planExecutor';
 import { PRESETS, buildArchive, gzipArchive, resolveBoundProvider, scopeForSections, storeLocalBackup, storeRepoBackup } from '../backup';
+import { readBackupPassphrase } from './passphraseSecrets';
 import { runTargetSync } from '../replication';
 import { deleteSecret } from '../secretsProvider';
 import { parseJsonField, renderTemplate, templateVarsFor } from './engine';
@@ -150,10 +151,23 @@ export async function executeAction(automationId: string, automationName: string
         if (action.kind === 'backup') {
           const preset = action.preset ?? 'config';
           const sections = action.sections?.length ? action.sections : [...(PRESETS[preset] ?? PRESETS['config'])];
-          const archive = await buildArchive(sections);
+          // Secrets envelope: the passphrase lives in a UNM secret (provisioned at rule save), never
+          // in the rule JSON. Selecting `secrets` without a passphrase secret is a hard failure —
+          // buildArchive would throw anyway; fail before building so nothing partial is stored.
+          let passphrase: string | undefined;
+          if (sections.includes('secrets')) {
+            if (!(typeof action.secretsPassphraseSecretId === 'string' && action.secretsPassphraseSecretId.trim())) {
+              return { ok: false, error: 'secrets section requires a passphrase secret', planIds: [] };
+            }
+            passphrase = await readBackupPassphrase(action);
+          }
+          const archive = await buildArchive(sections, passphrase ? { passphrase } : {});
           const { buffer, sha256, sizeBytes } = gzipArchive(archive);
           const id = randomUUID();
-          const name = `automation-backup-${preset}-${new Date().toISOString().slice(0, 10)}`;
+          // Name: rendered nameTemplate when set ({{…}} tokens, 256-char cap), else the dated default.
+          const defaultName = `automation-backup-${preset}-${new Date().toISOString().slice(0, 10)}`;
+          const nameTemplate = typeof action.nameTemplate === 'string' ? action.nameTemplate.trim() : '';
+          const name = (nameTemplate ? renderTemplate(nameTemplate, vars).trim().slice(0, 256) : '') || defaultName;
 
           if (action.destination === 'repo') {
             // Mirror POST /backups (routes/backups.ts): strict providerId binding —
@@ -430,6 +444,21 @@ export async function simulateAction(automationId: string, automationName: strin
 
     case 'internal': {
       if (action.kind === 'backup') {
+        const preset = action.preset ?? 'config';
+        const hasSections = Array.isArray(action.sections) && action.sections.length > 0;
+        const sections = hasSections ? (action.sections as string[]) : [...(PRESETS[preset] ?? PRESETS['config'])];
+        const label = hasSections ? sections.join(', ') : preset;
+        // Predict the fire-time secrets failure: `secrets` selected (explicitly or via preset
+        // expansion) without a passphrase secret → the executor refuses to build.
+        if (sections.includes('secrets') && !(typeof action.secretsPassphraseSecretId === 'string' && action.secretsPassphraseSecretId.trim())) {
+          return { id: action.id, type: 'internal', status: 'error', summary: 'secrets section requires a passphrase secret', detail: 'Set a passphrase for the secrets section in the rule builder — it is stored as a UNM secret — or drop the section.' };
+        }
+        const secretsMark = sections.includes('secrets') ? ' — secrets passphrase set' : '';
+        // Preview the archive name exactly the way the executor will store it.
+        const defaultName = `automation-backup-${preset}-${new Date().toISOString().slice(0, 10)}`;
+        const nameTemplate = typeof action.nameTemplate === 'string' ? action.nameTemplate.trim() : '';
+        const namePreview = nameTemplate ? renderTemplate(nameTemplate, vars).trim().slice(0, 256) || defaultName : null;
+        const nameDetail = namePreview ? { detail: `archive name: ${namePreview}` } : {};
         if (action.destination === 'repo') {
           const providerId = typeof action.providerId === 'string' ? action.providerId.trim() : '';
           // Predict the runtime failure exactly — a repo backup without an instance binding never runs.
@@ -440,9 +469,9 @@ export async function simulateAction(automationId: string, automationName: strin
             const providers = await listFileRepoProviders();
             providerName = providers.find((p) => p.id === providerId)?.name ?? providerId;
           } catch { /* broker unreachable — the raw id is still the truthful preview */ }
-          return { id: action.id, type: 'internal', status: 'would-run', summary: `backup (${action.preset ?? 'config'}) → repo (${providerName})` };
+          return { id: action.id, type: 'internal', status: 'would-run', summary: `backup (${label}) → repo (${providerName})${secretsMark}`, ...nameDetail };
         }
-        return { id: action.id, type: 'internal', status: 'would-run', summary: `local backup (${action.preset ?? 'config'})` };
+        return { id: action.id, type: 'internal', status: 'would-run', summary: `local backup (${label})${secretsMark}`, ...nameDetail };
       }
       if (action.kind === 'replicationSync') return { id: action.id, type: 'internal', status: 'would-run', summary: `replication sync → target ${action.targetId ?? '?'}` };
       return { id: action.id, type: 'internal', status: 'error', summary: 'unknown internal kind', detail: String(action.kind) };
