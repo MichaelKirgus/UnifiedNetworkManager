@@ -10,6 +10,7 @@ import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { PageTabs } from '../components/PageTabs';
 import { bannerDangerCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls } from '../components/styles';
+import { useTimeFormat } from '../utils/time';
 import { api, ApiError, SecurityCheckRow, CvePackageRow, CveVulnerabilityRow, ThreatIntelSource, ThreatIntelSourceInput, ThreatIntelSourceTemplate, LogRule, LogRuleFeed, FeedSyncResult, LogRuleImportResult, DnsQueryEvent } from '../api/client';
 import { orDash } from '../utils/format';
 
@@ -107,6 +108,7 @@ function RankBadge({ rank, score }: { rank: string; score?: number | null }) {
 }
 
 export default function Security() {
+  const { formatDateTime } = useTimeFormat();
   // The API polls plugins every 30s and upserts findings on inventory-due polls —
   // refresh at the same cadence so the view tracks live checks.
   const securityQuery = useQuery({
@@ -592,7 +594,7 @@ export default function Security() {
               </span>
             )}
             {!summary.lastError && summary.lastSuccessAt && (
-              <span className="text-xs text-faint" title={new Date(summary.lastSuccessAt).toLocaleString()}>
+              <span className="text-xs text-faint" title={formatDateTime(summary.lastSuccessAt)}>
                 advisories fetched {timeAgo(summary.lastSuccessAt)}
               </span>
             )}
@@ -840,6 +842,7 @@ function ThreatIntelSourceDialog({ source, preset, onClose }: { source: ThreatIn
 
 /** Threat-intel section: managed IOC feeds, per-source fetch state and recent hits. */
 function ThreatIntelSection() {
+  const { formatDateTime } = useTimeFormat();
   const queryClient = useQueryClient();
   const tiQuery = useQuery({
     queryKey: ['threatIntel'],
@@ -1207,7 +1210,7 @@ function ThreatIntelSection() {
                   )}
                 </span>
                 <span className="text-secondary break-words">{h.detail}</span>
-                <span className="ml-auto shrink-0 text-faint" title={new Date(h.lastSeenAt).toLocaleString()}>
+                <span className="ml-auto shrink-0 text-faint" title={formatDateTime(h.lastSeenAt)}>
                   {timeAgo(h.lastSeenAt)}
                 </span>
               </li>
@@ -1234,6 +1237,7 @@ function ThreatIntelSection() {
 
 /** Log rules section — Sigma detection over ingested log lines (built-in pack + user rules). */
 function LogRulesSection() {
+  const { formatDateTime } = useTimeFormat();
   const queryClient = useQueryClient();
   const lrQuery = useQuery({
     queryKey: ['logRules'],
@@ -1313,7 +1317,7 @@ function LogRulesSection() {
       sortAccessor: (row) => Date.parse(row.lastHitAt ?? '') || 0,
       render: (row) =>
         row.lastHitAt ? (
-          <span className="text-xs text-secondary" title={new Date(row.lastHitAt).toLocaleString()}>
+          <span className="text-xs text-secondary" title={formatDateTime(row.lastHitAt)}>
             {timeAgo(row.lastHitAt)}{row.occurrences > 1 ? ` · ×${row.occurrences}` : ''}
           </span>
         ) : (
@@ -1443,6 +1447,7 @@ function LogRulesSection() {
 
 /** Log rule feeds — named YAML-URL / GitHub-repo sources the leader worker syncs on an interval. */
 function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) => void }) {
+  const { formatDateTime } = useTimeFormat();
   const queryClient = useQueryClient();
   const feedsQuery = useQuery({
     queryKey: ['logRuleFeeds'],
@@ -1543,7 +1548,7 @@ function LogRuleFeedsSection({ onEditFeed }: { onEditFeed: (feed: LogRuleFeed) =
             {String(row.lastError).slice(0, 60)}{String(row.lastError).length > 60 ? '…' : ''}
           </span>
         ) : row.lastSyncAt ? (
-          <span className="text-xs text-secondary" title={new Date(row.lastSyncAt).toLocaleString()}>{timeAgo(row.lastSyncAt)}</span>
+          <span className="text-xs text-secondary" title={formatDateTime(row.lastSyncAt)}>{timeAgo(row.lastSyncAt)}</span>
         ) : (
           <span className="text-xs text-faint">never</span>
         ),
@@ -1909,6 +1914,7 @@ function DnsActionBadge({ action }: { action: string }) {
 /** DNS section — per-query resolver log from appliances (OPNsense unbound qstats)
  *  plus window aggregates: action counts and the top blocked domains. */
 function DnsSection() {
+  const { formatDateTime } = useTimeFormat();
   const [sinceHours, setSinceHours] = useState<24 | 168>(24);
   const [action, setAction] = useState<'all' | 'pass' | 'block' | 'drop'>('all');
 
@@ -1930,7 +1936,7 @@ function DnsSection() {
       sortAccessor: (row) => row.tsMs,
       exportValue: (row) => new Date(row.tsMs).toISOString(),
       render: (row) => (
-        <span className="text-xs text-secondary" title={new Date(row.tsMs).toLocaleString()}>
+        <span className="text-xs text-secondary" title={formatDateTime(row.tsMs)}>
           {timeAgo(new Date(row.tsMs).toISOString())}
         </span>
       ),

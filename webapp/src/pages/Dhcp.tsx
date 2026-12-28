@@ -13,6 +13,7 @@ import { usePlanTracking } from '../hooks/usePlanTracking';
 import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { PageTabs } from '../components/PageTabs';
 import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
+import { useTimeFormat } from '../utils/time';
 
 // ---------------------------------------------------------------------------
 // Validation patterns (mirror the plugins' action input schemas)
@@ -537,6 +538,7 @@ function AddNetworkDialog({
 // ---------------------------------------------------------------------------
 
 export default function Dhcp() {
+  const { formatDateTime, formatDate } = useTimeFormat();
   const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
@@ -946,8 +948,8 @@ export default function Dhcp() {
               <span className={clsx('rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide', row.status === 'bound' ? 'bg-success/20 text-success-fg' : 'bg-muted text-secondary')}>{row.status}</span>
             )}
             {live && (
-              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${new Date(live.expiry).toLocaleString()}` : 'Active DHCP lease'}>
-                leased{live.expiry ? ` · exp ${new Date(live.expiry).toLocaleDateString()}` : ''}
+              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${formatDateTime(live.expiry)}` : 'Active DHCP lease'}>
+                leased{live.expiry ? ` · exp ${formatDate(live.expiry)}` : ''}
               </span>
             )}
           </span>
@@ -1021,7 +1023,7 @@ export default function Dhcp() {
       key: 'expiry',
       width: 160,
       exportValue: (r) => r.host.expiry ?? '',
-      render: (r) => (r.host.expiry ? <span className="font-mono text-sm">{new Date(r.host.expiry).toLocaleString()}</span> : <span className="text-faint">—</span>),
+      render: (r) => (r.host.expiry ? <span className="font-mono text-sm">{formatDateTime(r.host.expiry)}</span> : <span className="text-faint">—</span>),
     },
     {
       header: 'Serving network',

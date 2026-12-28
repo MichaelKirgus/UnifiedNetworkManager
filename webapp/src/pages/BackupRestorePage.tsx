@@ -7,6 +7,7 @@ import { api, BackupEntry, BackupManifest, SectionMergeReport } from '../api/cli
 import { takePendingRestoreFile } from '../pendingRestoreFile';
 import { WizardLayout } from '../components/Wizard';
 import { bannerDangerCls, btnGhostCls, btnPrimaryCls, btnSecondaryCls, fieldCompactCls, labelCls } from '../components/styles';
+import { useTimeFormat } from '../utils/time';
 
 /**
  * BackupRestorePage — full-page restore wizard (3 steps on the shared shell):
@@ -44,6 +45,7 @@ const SECTION_LABELS: Record<string, string> = {
 };
 
 export default function BackupRestorePage() {
+  const { formatDateTime, formatDate } = useTimeFormat();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
@@ -226,7 +228,7 @@ export default function BackupRestorePage() {
                       <label key={b.id} className={btnSecondaryCls}>
                         <input type="radio" name="stored-backup" checked={storedEntry?.id === b.id} onChange={() => { setStoredEntry(b); setSourceType('stored'); }} />
                         <span className="font-medium">{b.name}</span>
-                        <span className="text-xs text-faint">{new Date(b.createdAt).toLocaleDateString()}</span>
+                        <span className="text-xs text-faint">{formatDate(b.createdAt)}</span>
                       </label>
                     ))}
                   </div>
@@ -298,7 +300,7 @@ export default function BackupRestorePage() {
           </div>
 
           {manifest && (
-            <p className="text-xs text-faint">Archive total: {totalRows.toLocaleString()} rows across {manifestSections.length} section(s), exported {new Date(manifest.exportedAt).toLocaleString()}.</p>
+            <p className="text-xs text-faint">Archive total: {totalRows.toLocaleString()} rows across {manifestSections.length} section(s), exported {formatDateTime(manifest.exportedAt)}.</p>
           )}
 
           {/* Passphrase unlock for the secrets envelope */}

@@ -9,6 +9,7 @@ import {
   WifiCertInviteView,
 } from '../api/client';
 import { can } from '../auth/permissions';
+import { useTimeFormat } from '../utils/time';
 import { ReauthDialog } from './ReauthDialog';
 import { btnIconCls, btnSecondaryCls, chipNeutralCls, fieldCompactCls, labelCls } from './styles';
 
@@ -82,6 +83,7 @@ function TokenPanel({ result, onClose }: { result: WifiCertInviteCreateResult; o
  * with require2FA and audits every reveal).
  */
 export function CaInvitesPanel() {
+  const { formatDateTime } = useTimeFormat();
   const queryClient = useQueryClient();
   const canRead = can('ca:read');
   const canManage = can('ca:manage');
@@ -379,11 +381,11 @@ export function CaInvitesPanel() {
                     )}
                     {row.redeemedAt && (
                       <div className="mt-0.5 text-xs text-faint">
-                        used {new Date(row.redeemedAt).toLocaleString()}
+                        used {formatDateTime(row.redeemedAt)}
                       </div>
                     )}
                   </td>
-                  <td className="px-2 py-1.5 text-xs">{new Date(row.expiresAt).toLocaleString()}</td>
+                  <td className="px-2 py-1.5 text-xs">{formatDateTime(row.expiresAt)}</td>
                   <td className="px-2 py-1.5 text-xs">
                     {row.otpEnabled ? `on (${row.otpSends} sends)` : '—'}
                   </td>
@@ -470,7 +472,7 @@ export function CaInvitesPanel() {
                 {entries.map((e) => (
                   <tr key={e.id} className="border-b last:border-0">
                     <td className="whitespace-nowrap px-2 py-1.5 text-xs">
-                      {new Date(e.tsMs).toLocaleString()}
+                      {formatDateTime(e.tsMs)}
                     </td>
                     <td className="px-2 py-1.5 font-mono text-xs">{e.actor}</td>
                     <td className="px-2 py-1.5">{e.action}</td>

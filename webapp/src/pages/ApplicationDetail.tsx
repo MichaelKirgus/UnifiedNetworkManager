@@ -23,6 +23,7 @@ import {
   labelCls,
 } from '../components/styles';
 import { can } from '../auth/permissions';
+import { useTimeFormat } from '../utils/time';
 
 // Detail view for one durable application identity (Plan 2 Task 9): health
 // status + reasons, last-seen/stale-since, profile and source. Read-only —
@@ -36,13 +37,6 @@ import { can } from '../auth/permissions';
 // Plan 3b Task 6 adds the Metrics section: collected metric samples from
 // GET /applications/:id/metrics, gated on appmetrics:read — newest window
 // only (limit 120 ≈ 2h at the 60s collection cadence), no pagination in v1.
-
-/** ISO timestamp → local string; tolerates null/invalid (fresh rows have none). */
-function fmtSeen(iso: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
-}
 
 const SEVERITY_DOT: Record<string, string> = {
   critical: 'bg-danger',
@@ -84,6 +78,7 @@ const METRICS_RANGE_MS = 2 * 60 * 60_000;
 
 export default function ApplicationDetail() {
   const { id = '' } = useParams();
+  const { formatDateTime, formatTime } = useTimeFormat();
   const query = useQuery({ queryKey: ['application', id], queryFn: () => api.application(id) });
   const app = query.data;
 
@@ -137,8 +132,8 @@ export default function ApplicationDetail() {
 
   const rows = logState.rows;
   const latestTs = useMemo(
-    () => (rows.length > 0 ? new Date(rows[0]!.tsMs).toLocaleTimeString() : null),
-    [rows],
+    () => (rows.length > 0 ? formatTime(rows[0]!.tsMs) : null),
+    [rows, formatTime],
   );
 
   // -- metrics viewer state (Plan 3b Task 6) -----------------------------------
@@ -386,7 +381,7 @@ export default function ApplicationDetail() {
                     {rows.map((row) => (
                       <li key={row.id} className="flex items-start gap-2 py-1 text-sm">
                         <span className="w-24 shrink-0 font-mono text-xs text-muted-foreground">
-                          {new Date(row.tsMs).toLocaleTimeString()}
+                          {formatTime(row.tsMs)}
                         </span>
                         <span
                           className={`w-12 shrink-0 text-xs uppercase ${LEVEL_CLASS[row.level] ?? 'text-muted-foreground'}`}
@@ -444,7 +439,7 @@ export default function ApplicationDetail() {
                   {metricRows.map((row) => (
                     <li key={row.collectedAt} className="flex flex-wrap items-start gap-2 py-1 text-sm">
                       <span className="w-24 shrink-0 font-mono text-xs text-muted-foreground">
-                        {new Date(row.collectedAt).toLocaleTimeString()}
+                        {formatTime(row.collectedAt)}
                       </span>
                       {Object.entries(row.metrics).map(([name, value]) => (
                         <span key={name} className="font-mono text-xs whitespace-nowrap">
@@ -639,9 +634,9 @@ export default function ApplicationDetail() {
             </h2>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               <dt className="text-muted-foreground">Last seen</dt>
-              <dd className="font-mono text-xs">{fmtSeen(app.lastSeenAt)}</dd>
+              <dd className="font-mono text-xs">{formatDateTime(app.lastSeenAt)}</dd>
               <dt className="text-muted-foreground">Stale since</dt>
-              <dd className="font-mono text-xs">{fmtSeen(app.staleSince)}</dd>
+              <dd className="font-mono text-xs">{formatDateTime(app.staleSince)}</dd>
               <dt className="text-muted-foreground">Image</dt>
               <dd className="font-mono text-xs">{app.image ?? '—'}</dd>
               <dt className="text-muted-foreground">Source</dt>

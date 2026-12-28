@@ -710,7 +710,7 @@ export default function Workers() {
                       </div>
                       {tb.lastAutovacuum && (
                         <div className="mt-1 text-xs text-muted-foreground">
-                          Last autovacuum: {new Date(tb.lastAutovacuum).toLocaleString()}
+                          Last autovacuum: {formatDateTime(tb.lastAutovacuum)}
                         </div>
                       )}
                     </div>

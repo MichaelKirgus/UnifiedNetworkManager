@@ -201,12 +201,20 @@ export function NotificationChannelsTab() {
   );
 }
 
+/** "When" cell for the delivery history — DELIVERY_COLUMNS is module-level
+ * and cannot call hooks, so the user's time prefs come from this per-row
+ * component (same pattern as LastSeenCell in Applications.tsx). */
+function DeliveryWhenCell({ sentAt }: { sentAt: string }) {
+  const { formatDateTime } = useTimeFormat();
+  return <span className="text-xs text-muted-foreground">{formatDateTime(sentAt)}</span>;
+}
+
 const DELIVERY_COLUMNS: DataTableColumn<NotificationDelivery>[] = [
   {
     header: 'When',
     key: 'sentAt',
     width: 160,
-    render: (d) => <span className="text-xs text-muted-foreground">{new Date(d.sentAt).toLocaleString()}</span>,
+    render: (d) => <DeliveryWhenCell sentAt={d.sentAt} />,
     sortAccessor: (d) => d.sentAt,
   },
   { header: 'Channel', key: 'channelName', width: 180, render: (d) => <span className="text-sm text-secondary">{d.channelName ?? d.channelId}</span> },
