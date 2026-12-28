@@ -47,6 +47,10 @@ const nextcloud: SerializedApplication = {
   image: 'nextcloud:28',
   lastSeenAt: '2026-12-21T00:00:00.000Z',
   staleSince: null,
+  ips: ['10.0.0.5'],
+  ports: ['8081'],
+  exposedPorts: [],
+  containerState: 'RUNNING',
 };
 
 function renderPage() {
@@ -82,5 +86,33 @@ describe('Applications page', () => {
     const link = name.closest('a');
     expect(link).not.toBeNull();
     expect(link).toHaveAttribute('href', '/applications/app-1');
+  });
+
+  // Task 5 (A): Endpoint column + reason tooltip on the Status cell.
+  it('renders the endpoint from ips + the EXPOSE fallback port', async () => {
+    applicationsMock.mockResolvedValue([
+      { ...nextcloud, ips: ['10.0.0.5'], ports: [], exposedPorts: ['8080'] },
+    ]);
+    renderPage();
+    expect(await screen.findByText('nextcloud-main')).toBeInTheDocument();
+    expect(screen.getByText('10.0.0.5:8080')).toBeInTheDocument();
+  });
+
+  it('renders an em dash when the app has no inventory match', async () => {
+    applicationsMock.mockResolvedValue([
+      { ...nextcloud, ips: [], ports: [], exposedPorts: [] },
+    ]);
+    renderPage();
+    expect(await screen.findByText('nextcloud-main')).toBeInTheDocument();
+    expect(screen.getByText('—')).toBeInTheDocument();
+  });
+
+  it('carries the health-reason messages as the Status cell tooltip', async () => {
+    applicationsMock.mockResolvedValue([
+      { ...nextcloud, healthReasons: [{ severity: 'critical', message: 'tcp check failed: refused' }] },
+    ]);
+    renderPage();
+    const status = await screen.findByText('UNKNOWN');
+    expect(status).toHaveAttribute('title', 'tcp check failed: refused');
   });
 });

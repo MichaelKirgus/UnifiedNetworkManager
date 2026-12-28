@@ -56,6 +56,9 @@ export interface HealthContainerInput {
   deviceId: string;
   pluginId: string;
   name: string;
+  /** Container state at collection time ('RUNNING' | 'STOPPED' | …). Only
+   *  RUNNING containers are probed; anything else yields a skip delta. */
+  state: string;
   extra: string; // JSON column — parsed defensively by the selector
 }
 
@@ -121,18 +124,36 @@ export function parseContainerExtra(raw: string): HealthTarget {
   return { ips, ports: ports.length > 0 ? ports : exposedPorts };
 }
 
+/** Delta for an app whose container is not RUNNING: status forced to UNKNOWN
+ *  with a reason naming the state. Rides the same write-only-on-change path
+ *  as evaluated deltas (the status domain is unchanged). */
+export interface HealthSkipDelta {
+  id: string;
+  status: 'UNKNOWN';
+  reasons: HealthReason[];
+}
+
+/** Result of the pure selection: evaluable candidates + skip deltas for apps
+ *  whose container exists but is not RUNNING. */
+export interface HealthSelection {
+  candidates: HealthCandidate[];
+  skipped: HealthSkipDelta[];
+}
+
 /**
  * Pure selection: applications that (a) are not STALE, (b) have a profile with
  * at least one declared health check, (c) have a live container-inventory row
- * matching the v1 identity locator (device, plugin, name). STALE apps, apps
- * without a profile, profiles without checks, and apps without an inventory
- * match are skipped — their persisted status is left untouched.
+ * matching the v1 identity locator (device, plugin, name), and (d) whose
+ * container is RUNNING. STALE apps, apps without a profile, profiles without
+ * checks, and apps without an inventory match are skipped — their persisted
+ * status is left untouched. Non-RUNNING containers yield a skip delta naming
+ * the state (UNKNOWN) instead of a probe against a dead endpoint.
  */
 export function selectHealthCandidates(input: {
   apps: HealthAppInput[];
   profiles: HealthProfileInput[];
   containers: HealthContainerInput[];
-}): HealthCandidate[] {
+}): HealthSelection {
   const checksByProfile = new Map<string, AppHealthCheck[]>();
   for (const p of input.profiles) checksByProfile.set(p.id, parseHealthChecks(p.healthChecks));
 
@@ -142,6 +163,7 @@ export function selectHealthCandidates(input: {
   }
 
   const candidates: HealthCandidate[] = [];
+  const skipped: HealthSkipDelta[] = [];
   for (const a of input.apps) {
     if (a.status === 'STALE') continue;
     if (a.sourceDeviceId === null) continue; // host gone — the STALE sweep owns these
@@ -152,6 +174,16 @@ export function selectHealthCandidates(input: {
       `${a.sourceDeviceId}\u0000${a.sourcePluginId}\u0000${a.sourceLocator}`,
     );
     if (!container) continue; // no live inventory match — leave status untouched
+    if (container.state !== 'RUNNING') {
+      skipped.push({
+        id: a.id,
+        status: 'UNKNOWN',
+        reasons: [
+          { severity: 'warning', message: `container state ${container.state} — health checks skipped` },
+        ],
+      });
+      continue;
+    }
     candidates.push({
       id: a.id,
       sourceDeviceId: a.sourceDeviceId,
@@ -161,7 +193,7 @@ export function selectHealthCandidates(input: {
       target: parseContainerExtra(container.extra),
     });
   }
-  return candidates;
+  return { candidates, skipped };
 }
 
 // --- Pure core: evaluation ---------------------------------------------------
@@ -252,12 +284,12 @@ async function runAppHealthCycle(): Promise<void> {
     healthReasons: a.healthReasons,
   }));
 
-  const candidates = selectHealthCandidates({
+  const { candidates, skipped } = selectHealthCandidates({
     apps,
     profiles: await db.query.appProfiles.findMany(),
     containers: await db.query.containers.findMany(),
   });
-  if (candidates.length === 0) return;
+  if (candidates.length === 0 && skipped.length === 0) return;
 
   // Bind the broker per app: exec runs through the assigned plugin's
   // POST /workload/exec, gated by the system setting.
@@ -270,7 +302,10 @@ async function runAppHealthCycle(): Promise<void> {
     },
   }));
 
-  const deltas = await computeApplicationHealth(withGates);
+  // Skip deltas (non-RUNNING containers) ride the same write-only-on-change
+  // path as evaluated ones — one UNKNOWN write on the flip, none after.
+  const evaluated = candidates.length > 0 ? await computeApplicationHealth(withGates) : [];
+  const deltas: ApplicationHealthDelta[] = [...evaluated, ...skipped];
 
   const persistedById = new Map(apps.map((a) => [a.id, a]));
   let writes = 0;

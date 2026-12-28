@@ -78,6 +78,10 @@ const UNHEALTHY: SerializedApplication = {
   image: 'nextcloud:28',
   lastSeenAt: '2026-12-21T00:00:00.000Z',
   staleSince: null,
+  ips: ['10.0.0.5'],
+  ports: ['8081'],
+  exposedPorts: [],
+  containerState: 'RUNNING',
 };
 
 function renderPage(initialPath = '/applications/app-1') {
@@ -575,5 +579,71 @@ describe('ApplicationDetail plugin bindings section (per-app-bindings Task 6)', 
     expect(
       await screen.findByText('Plugin is already bound to this application'),
     ).toBeInTheDocument();
+  });
+});
+
+// Task 5 (A): the Probe target block — what the health worker actually probes,
+// folded the same way the worker folds it (ips[0] + ports[0] ?? exposedPorts[0]).
+describe('ApplicationDetail probe target', () => {
+  beforeEach(() => {
+    apiMock.application.mockReset();
+    apiMock.appLogs.mockReset();
+    apiMock.appMetrics.mockReset();
+    permState.perms.clear();
+  });
+
+  afterEach(() => cleanup());
+
+  it('renders the resolved endpoint, state chip and the three lists', async () => {
+    apiMock.application.mockResolvedValue({
+      ...UNHEALTHY,
+      ips: ['10.0.0.5'],
+      ports: ['8081'],
+      exposedPorts: ['443'],
+      containerState: 'RUNNING',
+    });
+    renderPage();
+    const section = await screen.findByTestId('app-target-section');
+    expect(within(section).getByText('10.0.0.5:8081')).toBeInTheDocument();
+    expect(within(section).getByText('RUNNING')).toBeInTheDocument();
+    expect(within(section).getByText(/IPs:/)).toBeInTheDocument();
+    expect(within(section).getByText(/published:/)).toBeInTheDocument();
+    expect(within(section).getByText(/exposed:/)).toBeInTheDocument();
+  });
+
+  it('notes the EXPOSE fallback when nothing is published', async () => {
+    apiMock.application.mockResolvedValue({
+      ...UNHEALTHY,
+      ips: ['10.0.0.5'],
+      ports: [],
+      exposedPorts: ['5432'],
+      containerState: 'RUNNING',
+    });
+    renderPage();
+    const section = await screen.findByTestId('app-target-section');
+    expect(
+      within(section).getByText('no host publishing — probing the container port'),
+    ).toBeInTheDocument();
+    expect(within(section).getByText('10.0.0.5:5432')).toBeInTheDocument();
+  });
+
+  it('renders the container state chip when stopped', async () => {
+    apiMock.application.mockResolvedValue({ ...UNHEALTHY, containerState: 'STOPPED' });
+    renderPage();
+    const section = await screen.findByTestId('app-target-section');
+    expect(within(section).getByText('STOPPED')).toBeInTheDocument();
+  });
+
+  it('hints when the app has no inventory match', async () => {
+    apiMock.application.mockResolvedValue({
+      ...UNHEALTHY,
+      ips: [],
+      ports: [],
+      exposedPorts: [],
+      containerState: null,
+    });
+    renderPage();
+    const section = await screen.findByTestId('app-target-section');
+    expect(within(section).getByText(/No inventory match/)).toBeInTheDocument();
   });
 });

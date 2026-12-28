@@ -310,16 +310,16 @@ it('getApplication carries the same target fields', async () => { /* detail rout
 - Consumes: Task 4's serialized shape (mirror rule: field-for-field parity).
 - Produces: UI only. Endpoint display rule: `ips[0]` + `:` + (`ports[0] ?? exposedPorts[0]`); `—` when no ips.
 
-- [ ] **Step 1: Write the failing tests** (follow each page's existing fixture/mock pattern):
+- [x] **Step 1: Write the failing tests** (follow each page's existing fixture/mock pattern):
   - `Applications.test.tsx`: renders `10.0.0.5:8080` in the Endpoint cell when `ips: ['10.0.0.5'], ports: [], exposedPorts: ['8080']`; renders `—` when `ips: []`; the Status cell carries a `title` containing the health-reason message.
   - `ApplicationDetail.test.tsx`: `data-testid="app-target-section"` renders the resolved target line + the three lists; when `ports: []` and `exposedPorts: [5432]` it shows the EXPOSE-fallback note ("no host publishing — probing the container port"); `containerState: 'STOPPED'` renders the state chip.
-- [ ] **Step 2: Run → RED** (`cd webapp && npx vitest run src/pages/Applications.test.tsx src/pages/ApplicationDetail.test.tsx --maxWorkers=1`).
-- [ ] **Step 3: Implement.**
+- [x] **Step 2: Run → RED** (`cd webapp && npx vitest run src/pages/Applications.test.tsx src/pages/ApplicationDetail.test.tsx --maxWorkers=1`).
+- [x] **Step 3: Implement.**
   - `client.ts`: mirror the four fields (parity comment).
   - `Applications.tsx`: insert the **Endpoint** column after Device (`DataTableColumn<SerializedApplication>[]`); mono text; `title` tooltip = full ip list + `published: … / exposed: …` breakdown; Status cell gains `title={app.healthReasons.map(r => r.message).join('\n')}` when non-empty.
   - `ApplicationDetail.tsx`: **Probe target** block at the top of the Health section — state chip (when non-null), target line `ips[0]:port`, lists (IPs / published / exposed), EXPOSE-fallback note when `ports.length === 0 && exposedPorts.length > 0`, and `—`/hint when the app has no inventory match.
-- [ ] **Step 4: Run → GREEN** + webapp typecheck.
-- [ ] **Step 5 (on approval):** `git add webapp/src/api/client.ts webapp/src/pages/Applications.tsx webapp/src/pages/Applications.test.tsx webapp/src/pages/ApplicationDetail.tsx webapp/src/pages/ApplicationDetail.test.tsx && git commit -m "feat(webapp): endpoint column and probe-target block on application pages"`
+- [x] **Step 4: Run → GREEN** + webapp typecheck.
+- [x] **Step 5 (on approval):** `git add webapp/src/api/client.ts webapp/src/pages/Applications.tsx webapp/src/pages/Applications.test.tsx webapp/src/pages/ApplicationDetail.tsx webapp/src/pages/ApplicationDetail.test.tsx && git commit -m "feat(webapp): endpoint column and probe-target block on application pages"`
 
 ---
 
@@ -333,7 +333,7 @@ it('getApplication carries the same target fields', async () => { /* detail rout
 - Consumes: nothing new (container rows already carry `state`; the selector's `findMany` returns full rows).
 - Produces: `HealthContainerInput.state: string`; `HealthSkipDelta { id: string; status: 'UNKNOWN'; reasons: HealthReason[] }`; `selectHealthCandidates` returns `HealthSelection { candidates: HealthCandidate[]; skipped: HealthSkipDelta[] }`. Task 8 builds on this signature.
 
-- [ ] **Step 1: Write the failing tests** (update existing selector tests for the new return shape + `state` field as part of RED):
+- [x] **Step 1: Write the failing tests** (update existing selector tests for the new return shape + `state` field as part of RED):
 
 ```ts
 it('stopped containers produce skip deltas naming the state', () => {
@@ -358,10 +358,10 @@ it('STALE apps are still excluded entirely (no skip delta)', () => { /* staleSin
 
 Plus a worker-level test: skip deltas flow through `healthWriteNeeded` (an app flipping HEALTHY → stopped container gets exactly one UNKNOWN write; a second cycle with unchanged state writes nothing).
 
-- [ ] **Step 2: Run → RED.**
-- [ ] **Step 3: Implement.** Add `state: string` to `HealthContainerInput`. In `selectHealthCandidates`, for each app that passes the existing gates (not STALE, profile with ≥1 check, container row found): `row.state === 'RUNNING'` → candidate (as today); otherwise → skip delta with message `` `container state ${row.state} — health checks skipped` `` (warning). Return `{ candidates, skipped }`. In `runAppHealthCycle`, merge `skipped` into the delta list before the write loop — `healthWriteNeeded`/write path untouched. No status-domain change (spec §4).
-- [ ] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
-- [ ] **Step 5 (on approval):** `git add api/src/workers/appObservability.ts api/src/workers/appObservability.test.ts && git commit -m "feat(apps): skip health checks for non-running containers"`
+- [x] **Step 2: Run → RED.**
+- [x] **Step 3: Implement.** Add `state: string` to `HealthContainerInput`. In `selectHealthCandidates`, for each app that passes the existing gates (not STALE, profile with ≥1 check, container row found): `row.state === 'RUNNING'` → candidate (as today); otherwise → skip delta with message `` `container state ${row.state} — health checks skipped` `` (warning). Return `{ candidates, skipped }`. In `runAppHealthCycle`, merge `skipped` into the delta list before the write loop — `healthWriteNeeded`/write path untouched. No status-domain change (spec §4).
+- [x] **Step 4: Run → GREEN** + full api jest `--maxWorkers=2`.
+- [x] **Step 5 (on approval):** `git add api/src/workers/appObservability.ts api/src/workers/appObservability.test.ts && git commit -m "feat(apps): skip health checks for non-running containers"`
 
 ---
 

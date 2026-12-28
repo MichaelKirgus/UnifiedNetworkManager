@@ -53,6 +53,7 @@ const container = (over: Partial<HealthContainerInput> = {}): HealthContainerInp
   deviceId: 'd1',
   pluginId: 'ix-truenas',
   name: 'nextcloud',
+  state: 'RUNNING',
   extra: JSON.stringify({ ips: ['10.0.0.5'], ports: [8081] }),
   ...over,
 });
@@ -113,7 +114,7 @@ describe('parseContainerExtra exposedPorts fold', () => {
 
 describe('selectHealthCandidates', () => {
   it('joins app → profile checks → container extra on (device, plugin, locator)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile()],
       containers: [container()],
@@ -127,7 +128,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips STALE applications', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app({ status: 'STALE' })],
       profiles: [profile()],
       containers: [container()],
@@ -136,7 +137,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications with no profile', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app({ profileId: null })],
       profiles: [profile()],
       containers: [container()],
@@ -145,7 +146,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications whose profile has no health checks', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile({ healthChecks: '[]' })],
       containers: [container()],
@@ -154,7 +155,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications with no matching container row (exact three-part join)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile()],
       containers: [
@@ -167,7 +168,7 @@ describe('selectHealthCandidates', () => {
   });
 
   it('keeps an application whose container extra lacks ips/ports (checks become unrunnable → UNKNOWN)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app()],
       profiles: [profile()],
       containers: [container({ extra: '{}' })],
@@ -177,12 +178,50 @@ describe('selectHealthCandidates', () => {
   });
 
   it('skips applications with a null sourceDeviceId (host gone — STALE sweep owns them)', () => {
-    const candidates = selectHealthCandidates({
+    const { candidates } = selectHealthCandidates({
       apps: [app({ sourceDeviceId: null })],
       profiles: [profile()],
       containers: [container()],
     });
     expect(candidates).toHaveLength(0);
+  });
+
+  // --- Task 6 (D1): only RUNNING containers are probed; every other state
+  // yields a skip delta that names the state (UNKNOWN, never a stale verdict).
+
+  it('stopped containers produce skip deltas naming the state', () => {
+    const sel = selectHealthCandidates({
+      apps: [app()],
+      profiles: [profile()],
+      containers: [container({ state: 'STOPPED' })],
+    });
+    expect(sel.candidates).toEqual([]);
+    expect(sel.skipped).toEqual([{
+      id: 'a1',
+      status: 'UNKNOWN',
+      reasons: [{ severity: 'warning', message: 'container state STOPPED — health checks skipped' }],
+    }]);
+  });
+
+  it.each(['RESTARTING', 'PAUSED', 'ERROR', 'UNKNOWN'])('state %s also skips with a named-state delta', (state) => {
+    const sel = selectHealthCandidates({
+      apps: [app()],
+      profiles: [profile()],
+      containers: [container({ state })],
+    });
+    expect(sel.candidates).toEqual([]);
+    expect(sel.skipped).toHaveLength(1);
+    expect(sel.skipped[0].reasons[0].message).toContain(`container state ${state}`);
+  });
+
+  it('STALE apps are still excluded entirely (no skip delta)', () => {
+    const sel = selectHealthCandidates({
+      apps: [app({ status: 'STALE' })],
+      profiles: [profile()],
+      containers: [container({ state: 'STOPPED' })],
+    });
+    expect(sel.candidates).toEqual([]);
+    expect(sel.skipped).toEqual([]);
   });
 });
 
@@ -297,6 +336,25 @@ describe('healthWriteNeeded', () => {
       healthWriteNeeded(
         { status: 'UNHEALTHY', healthReasons: '[{"message":"refused","severity":"critical"}]' },
         { status: 'UNHEALTHY', reasons: [{ severity: 'critical', message: 'refused' }] },
+      ),
+    ).toBe(false);
+  });
+
+  // Task 6 (D1): skip deltas ride the same write path — an app that flipped
+  // HEALTHY → stopped container gets exactly ONE UNKNOWN write; a second
+  // cycle with unchanged persisted state writes nothing.
+  it('skip deltas write once (HEALTHY → UNKNOWN) then nothing when unchanged', () => {
+    const skipDelta = {
+      status: 'UNKNOWN',
+      reasons: [{ severity: 'warning' as const, message: 'container state STOPPED — health checks skipped' }],
+    };
+    expect(
+      healthWriteNeeded({ status: 'HEALTHY', healthReasons: '[]' }, skipDelta),
+    ).toBe(true);
+    expect(
+      healthWriteNeeded(
+        { status: 'UNKNOWN', healthReasons: JSON.stringify(skipDelta.reasons) },
+        skipDelta,
       ),
     ).toBe(false);
   });
