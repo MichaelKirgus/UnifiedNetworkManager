@@ -2337,14 +2337,30 @@ async function ingestInventory(
           },
         });
       }
+      // Dataset-inventory completeness signal (ix-truenas 0.34.0+): when the
+      // plugin's pool.dataset.query failed, its payload carries pools + boot
+      // rows but no dataset rows — that absence means COLLECTION FAILED, not
+      // "datasets were removed". Without this guard the delete below would
+      // silently wipe the whole dataset tree (observed on TrueNAS 27.0.1:
+      // DATA01/* vanished while pools and boot environments survived). Protect
+      // dataset/zvol rows until a poll succeeds; pool/other rows stay
+      // authoritative (their queries succeeded). Rows still age out via
+      // sweepStaleInventory if collection never recovers.
+      const dsInventoryError = typeof metrics['storage.datasetInventoryError'] === 'string'
+        ? (metrics['storage.datasetInventoryError'] as string).trim()
+        : '';
       const seenFsNames = new Set(values.map((v) => v.name));
       if (seenFsNames.size > 0) {
-        await db.delete(schema.storageFilesystems)
-          .where(and(
-            eq(schema.storageFilesystems.deviceId, deviceId),
-            eq(schema.storageFilesystems.pluginId, pluginId),
-            notInArray(schema.storageFilesystems.name, Array.from(seenFsNames))
-          ));
+        const deleteConds = [
+          eq(schema.storageFilesystems.deviceId, deviceId),
+          eq(schema.storageFilesystems.pluginId, pluginId),
+          notInArray(schema.storageFilesystems.name, Array.from(seenFsNames)),
+        ];
+        if (dsInventoryError) {
+          deleteConds.push(notInArray(schema.storageFilesystems.type, ['zfs-dataset', 'zfs-zvol']));
+          console.warn(`[telemetry] dataset inventory incomplete for device ${deviceId} — ${dsInventoryError}; keeping stale dataset/zvol rows instead of wiping (they age out via the stale sweep if collection never recovers)`);
+        }
+        await db.delete(schema.storageFilesystems).where(and(...deleteConds));
       }
     }
 
