@@ -156,7 +156,7 @@ export const firewallRuleAddAction: ActionDescriptor = {
     const rows = await ctx.client.get<Row[]>(entry.table).catch(() => [] as Row[]);
     const existing = rows.find((r) => rosString(r, ['comment']) === comment);
     if (existing) {
-      return { success: true, applied: false, details: { skipped: `rule with comment "${comment}" already exists (${entry.table} .id ${rosString(existing, ['.id'])})` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `rule with comment "${comment}" already exists (${entry.table} .id ${rosString(existing, ['.id'])})` } };
     }
 
     try {
@@ -167,7 +167,7 @@ export const firewallRuleAddAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>(entry.table).catch(() => [] as Row[])).find((r) => rosString(r, ['comment']) === comment);
     if (!after) return { success: false, error: `Verification failed — rule "${comment}" not present after create.` };
-    return { success: true, applied: true, details: normalizeRule(after, entry.kind) } as const;
+    return { success: true, applied: true, verified: true, details: normalizeRule(after, entry.kind) } as const;
   },
 };
 
@@ -250,7 +250,7 @@ export const firewallRuleUpdateAction: ActionDescriptor = {
     if (typeof body['comment'] === 'string' && rosString(after, ['comment']) !== body['comment']) {
       return { success: false, error: `Verification failed — comment is "${rosString(after, ['comment'])}" after update.` };
     }
-    return { success: true, applied: true, details: normalizeRule(after, found.kind) } as const;
+    return { success: true, applied: true, verified: true, details: normalizeRule(after, found.kind) } as const;
   },
 };
 
@@ -277,7 +277,7 @@ export const firewallRuleToggleAction: ActionDescriptor = {
     const wantDisabled = input.enabled === false;
     const currentlyDisabled = rosString(found.row, ['disabled']) === 'true';
     if (currentlyDisabled === wantDisabled) {
-      return { success: true, applied: false, details: { skipped: `rule already ${wantDisabled ? 'disabled' : 'enabled'}`, vendorRuleId: rosString(found.row, ['.id']) } };
+      return { success: true, applied: false, verified: true, details: { skipped: `rule already ${wantDisabled ? 'disabled' : 'enabled'}`, vendorRuleId: rosString(found.row, ['.id']) } };
     }
 
     const id = rosString(found.row, ['.id']);
@@ -292,7 +292,7 @@ export const firewallRuleToggleAction: ActionDescriptor = {
     if (!after || rosString(after, ['disabled']) === 'true' !== wantDisabled) {
       return { success: false, error: 'Verification failed — rule state unchanged.' };
     }
-    return { success: true, applied: true, details: normalizeRule(after, found.kind) } as const;
+    return { success: true, applied: true, verified: true, details: normalizeRule(after, found.kind) } as const;
   },
 };
 
@@ -313,7 +313,7 @@ export const firewallRuleDeleteAction: ActionDescriptor = {
     if (!vendorRuleId) return { success: false, error: "Identify the rule by `vendorRuleId` (from firewall.rules.read)." };
 
     const found = await findRule(ctx, vendorRuleId);
-    if (!found) return { success: true, applied: false, details: { skipped: `no firewall rule (vendorRuleId=${vendorRuleId})` } };
+    if (!found) return { success: true, applied: false, verified: true, details: { skipped: `no firewall rule (vendorRuleId=${vendorRuleId})` } };
 
     const id = rosString(found.row, ['.id']);
     if (!id) return { success: false, error: `Rule has no .id — cannot remove it.` };
@@ -325,7 +325,7 @@ export const firewallRuleDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>(found.table).catch(() => [] as Row[])).find((r) => rosString(r, ['.id']) === id);
     if (after) return { success: false, error: 'Verification failed — rule still present.' };
-    return { success: true, applied: true, details: { deleted: vendorRuleId, table: found.kind } };
+    return { success: true, applied: true, verified: true, details: { deleted: vendorRuleId, table: found.kind } };
   },
 };
 
@@ -401,7 +401,7 @@ export const firewallAliasAddAction: ActionDescriptor = {
 
     const rows = await ctx.client.get<Row[]>('/ip/firewall/address-list').catch(() => [] as Row[]);
     if (rows.some((r) => rosString(r, ['list']) === name && normalizeAddressListEntry(rosString(r, ['address']) ?? '') === address)) {
-      return { success: true, applied: false, details: { skipped: `${name} already contains ${address}` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `${name} already contains ${address}` } };
     }
 
     try {
@@ -412,7 +412,7 @@ export const firewallAliasAddAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/ip/firewall/address-list').catch(() => [] as Row[])).find((r) => rosString(r, ['list']) === name && normalizeAddressListEntry(rosString(r, ['address']) ?? '') === address);
     if (!after) return { success: false, error: `Verification failed — ${address} not in "${name}" after add.` };
-    return { success: true, applied: true, details: { list: name, added: address } };
+    return { success: true, applied: true, verified: true, details: { list: name, added: address } };
   },
 };
 
@@ -433,7 +433,7 @@ export const firewallAliasDeleteAction: ActionDescriptor = {
 
     const rows = await ctx.client.get<Row[]>('/ip/firewall/address-list').catch(() => [] as Row[]);
     const mine = rows.filter((r) => rosString(r, ['list']) === name && normalizeAddressListEntry(rosString(r, ['address']) ?? '') === address);
-    if (mine.length === 0) return { success: true, applied: false, details: { skipped: `${name} does not contain ${address}` } };
+    if (mine.length === 0) return { success: true, applied: false, verified: true, details: { skipped: `${name} does not contain ${address}` } };
 
     let removed = 0;
     for (const r of mine) {
@@ -445,7 +445,7 @@ export const firewallAliasDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/ip/firewall/address-list').catch(() => [] as Row[])).filter((r) => rosString(r, ['list']) === name && normalizeAddressListEntry(rosString(r, ['address']) ?? '') === address);
     if (after.length > 0) return { success: false, error: `Verification failed — ${address} still in "${name}".` };
-    return { success: true, applied: true, details: { list: name, removed } };
+    return { success: true, applied: true, verified: true, details: { list: name, removed } };
   },
 };
 
