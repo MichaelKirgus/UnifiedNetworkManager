@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ArrowDownToLine, ArrowUpFromLine, Camera, ChevronDown, ChevronUp, Database, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, Camera, Database, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Layout } from '../components/Layout';
 import { DialogShell } from '../components/DialogShell';
 import { FileBrowserDialog } from '../components/FileBrowserDialog';
 import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
+import { PageTabs } from '../components/PageTabs';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
 import { TypeBadge } from '../components/TypeBadge';
@@ -412,6 +413,10 @@ export default function Storage() {
   // Global Execute/Plan mode — decides whether page actions run immediately or
   // are saved as (unexecuted) plans for later execution/scheduling.
   const { mode } = useExecutionMode();
+
+  // Logical (pools/datasets/filesystems) vs Physical (disks & media) — same
+  // PageTabs pattern as Security / Firewall / Mail. Logical is the default.
+  const [tab, setTab] = useState<'logical' | 'physical'>('logical');
 
   // The API polls plugins every ~30s and upserts the storage inventory — refresh
   // at the same cadence so pools/datasets/disks track live state.
@@ -911,41 +916,10 @@ export default function Storage() {
     },
   ];
 
-  // --- Horizontal splitter: filesystem table (top) vs disk table (bottom) --------
-  const [disksOpen, setDisksOpen] = useState(true);
-  const [tablePct, setTablePct] = useState(58);
-  const vSplitRef = useRef<HTMLDivElement>(null);
-  const vDragCleanup = useRef<(() => void) | null>(null);
-
-  useEffect(() => () => { vDragCleanup.current?.(); }, []);
-
-  const startVDrag = (e: ReactMouseEvent) => {
-    e.preventDefault();
-    const el = vSplitRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const move = (ev: globalThis.MouseEvent) => {
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setTablePct(Math.min(85, Math.max(20, pct)));
-    };
-    const up = () => {
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', up);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      vDragCleanup.current = null;
-    };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    vDragCleanup.current = up;
-  };
-
   return (
     <Layout title="Storage">
-      {/* Full-height column: filesystem / disk tables split by a horizontal
-          splitter — collapsing the disks gives its space back to the table. */}
+      {/* Full-height column: page chrome on top, then the Logical / Physical
+          tab bar — each tab's table fills the remaining height. */}
       <div className="flex h-full min-h-0 flex-col">
         {storageQuery.isLoading && <p className="shrink-0 text-sm text-muted-foreground">Loading storage inventory...</p>}
         {storageQuery.isError && (
@@ -995,94 +969,59 @@ export default function Storage() {
           </div>
         )}
 
-        <div ref={vSplitRef} className="flex min-h-0 flex-1 flex-col">
-          {/* Filesystem table (top) — fixed share of the page height while the
-              disk table is open; when collapsed it takes everything left. */}
-          <div
-            className={clsx('min-h-0', !disksOpen && 'flex-1')}
-            style={{ height: disksOpen ? `${tablePct}%` : undefined }}
-          >
-            {storageQuery.data && (
-              <DataTable<StorageFilesystemRow>
-                columns={fsColumns}
-                rows={filesystems}
-                rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
-                storageKey="storage-filesystems"
-                autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
-                fillHeight
-                searchPlaceholder="Search filesystems…"
-                selectable
-                bulkActions={[
-                  // The boot pool is invisible to pool.scrub — it gets its own action.
-                  { label: 'Scrub', onClick: fsBulk('storage.scrub', 'Scrub selected pools', (r) => isRealPool(r) && !isBootPoolRow(r), 'No selected rows are ZFS data pools — nothing to scrub.') },
-                  { label: 'Scrub boot pool', onClick: fsBulk('storage.boot-scrub', 'Scrub selected boot pools', (r) => isBootPoolRow(r), 'No selected rows are OS boot pools — nothing to scrub.') },
-                  { label: 'Mount', onClick: fsBulk('storage.mount', 'Mount selected datasets', (r) => isDatasetLike(r) && !isMounted(r), 'No selected datasets are unmounted — nothing to mount.') },
-                  { label: 'Unmount', onClick: fsBulk('storage.unmount', 'Unmount selected datasets', (r) => isDatasetLike(r) && isMounted(r), 'No selected datasets are mounted — nothing to unmount.') },
-                  {
-                    label: 'Delete',
-                    confirm: (c) => `Permanently delete ${c} filesystem(s)? This is destructive and removes all data in them.`,
-                    // Boot rows are never deletable from here — BEs go through bootenv.destroy.
-                    onClick: fsBulk('storage.delete', 'Delete selected', (r) => !isBootRow(r), 'Selected rows are OS boot pool / boot environments only — they cannot be deleted from here.'),
-                  },
-                ]}
-                emptyMessage="No filesystems reported yet — devices with a storage plugin (TrueNAS pools/datasets, RouterOS/SwOS root filesystem) populate this view within a poll cycle."
-                expandable={{
-                  // Hierarchical nesting: pools → datasets → sub-datasets/zvols.
-                  childrenOf: (row) => childrenByParentKey.get(`${row.deviceId}|${row.pluginId}|${row.name}`) ?? [],
-                  renderChild: (child, _parent, ctx) => <DatasetChildRow child={child} ctx={ctx} />,
-                }}
-              />
-            )}
-          </div>
+        <PageTabs
+          tabs={[
+            { id: 'logical', label: 'Logical', icon: <Database className="h-3.5 w-3.5" />, count: storageQuery.data ? filesystems.length : null },
+            { id: 'physical', label: 'Physical', icon: <HardDrive className="h-3.5 w-3.5" />, count: storageQuery.data ? disks.length : null },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
 
-          {/* Horizontal splitter between the two tables. */}
-          {disksOpen && (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onMouseDown={startVDrag}
-              className="group relative -my-1 h-3 shrink-0 cursor-row-resize"
-              title="Drag to resize — or collapse the disk table for full filesystem height"
-            >
-              <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-muted transition-colors group-hover:bg-accent-hover" />
-              <div className="absolute left-1/2 top-1/2 flex h-3 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center">
-                <span className="h-1 w-6 rounded-full bg-status-neutral transition-colors group-hover:bg-accent-hover" />
-              </div>
-            </div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {tab === 'logical' && storageQuery.data && (
+            <DataTable<StorageFilesystemRow>
+              columns={fsColumns}
+              rows={filesystems}
+              rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
+              storageKey="storage-filesystems"
+              autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
+              fillHeight
+              searchPlaceholder="Search filesystems…"
+              selectable
+              bulkActions={[
+                // The boot pool is invisible to pool.scrub — it gets its own action.
+                { label: 'Scrub', onClick: fsBulk('storage.scrub', 'Scrub selected pools', (r) => isRealPool(r) && !isBootPoolRow(r), 'No selected rows are ZFS data pools — nothing to scrub.') },
+                { label: 'Scrub boot pool', onClick: fsBulk('storage.boot-scrub', 'Scrub selected boot pools', (r) => isBootPoolRow(r), 'No selected rows are OS boot pools — nothing to scrub.') },
+                { label: 'Mount', onClick: fsBulk('storage.mount', 'Mount selected datasets', (r) => isDatasetLike(r) && !isMounted(r), 'No selected datasets are unmounted — nothing to mount.') },
+                { label: 'Unmount', onClick: fsBulk('storage.unmount', 'Unmount selected datasets', (r) => isDatasetLike(r) && isMounted(r), 'No selected datasets are mounted — nothing to unmount.') },
+                {
+                  label: 'Delete',
+                  confirm: (c) => `Permanently delete ${c} filesystem(s)? This is destructive and removes all data in them.`,
+                  // Boot rows are never deletable from here — BEs go through bootenv.destroy.
+                  onClick: fsBulk('storage.delete', 'Delete selected', (r) => !isBootRow(r), 'Selected rows are OS boot pool / boot environments only — they cannot be deleted from here.'),
+                },
+              ]}
+              emptyMessage="No filesystems reported yet — devices with a storage plugin (TrueNAS pools/datasets, RouterOS/SwOS root filesystem) populate this view within a poll cycle."
+              expandable={{
+                // Hierarchical nesting: pools → datasets → sub-datasets/zvols.
+                childrenOf: (row) => childrenByParentKey.get(`${row.deviceId}|${row.pluginId}|${row.name}`) ?? [],
+                renderChild: (child, _parent, ctx) => <DatasetChildRow child={child} ctx={ctx} />,
+              }}
+            />
           )}
-
-          {/* Disk table (bottom) — takes the remaining height. The header stays
-              mounted when collapsed so it can be re-opened. */}
-          <div className={clsx('shrink-0 min-h-0', disksOpen && 'flex-1')}>
-            <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-card">
-              <button
-                type="button"
-                onClick={() => setDisksOpen((o) => !o)}
-                className="flex w-full shrink-0 items-center justify-between px-4 py-3 text-left"
-                aria-expanded={disksOpen}
-              >
-                <span className="flex items-center gap-2 text-sm font-semibold text-secondary">
-                  <HardDrive size={16} className="text-muted-foreground" />
-                  Physical disks &amp; media
-                </span>
-                {disksOpen ? <ChevronDown size={18} className="text-faint" /> : <ChevronUp size={18} className="text-faint" />}
-              </button>
-              {disksOpen && (
-                <div className="min-h-0 flex-1 border-t border-border p-3">
-                  <DataTable<StorageDiskRow>
-                    columns={diskColumns}
-                    rows={disks}
-                    rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
-                    storageKey="storage-disks"
-                    autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
-                    fillHeight
-                    searchPlaceholder="Search disks…"
-                    emptyMessage="No physical disk data reported yet — TrueNAS appliances report their drives (model, serial, capacity, pool membership) within a poll cycle."
-                  />
-                </div>
-              )}
-            </div>
-          </div>
+          {tab === 'physical' && (
+            <DataTable<StorageDiskRow>
+              columns={diskColumns}
+              rows={disks}
+              rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
+              storageKey="storage-disks"
+              autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
+              fillHeight
+              searchPlaceholder="Search disks…"
+              emptyMessage="No physical disk data reported yet — TrueNAS appliances report their drives (model, serial, capacity, pool membership) within a poll cycle."
+            />
+          )}
         </div>
 
         {/* Snapshot / quota dialogs */}
