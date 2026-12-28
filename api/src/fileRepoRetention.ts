@@ -286,6 +286,30 @@ export async function resolveDefaultPolicyId(name: string, category: string): Pr
   return policyMatches(policy, { name, category }) ? id : null;
 }
 
+/**
+ * Resolves the retention policy for a freshly uploaded file (plugin/intent
+ * uploads only — POST /plugin/files). An explicit policy id
+ * (x-file-retention-policy) BEATS the global default: the policy must EXIST
+ * (enabled or disabled — a disabled template is still assignable; enforcement
+ * just won't run until it's re-enabled) and its matchers are BYPASSED (the
+ * caller's choice wins). An explicit-but-unknown id is a hard 400 — never a
+ * silent fallback. Empty/absent falls through to the global default
+ * resolution, unchanged.
+ */
+export async function resolveUploadPolicyId(opts: {
+  name: string;
+  category: string;
+  explicitPolicyId?: string | null;
+}): Promise<string | null> {
+  const explicit = (opts.explicitPolicyId ?? '').trim();
+  if (explicit) {
+    const policy = await getRetentionPolicy(explicit);
+    if (!policy) throw new RetentionError(400, `Retention policy "${explicit}" not found`);
+    return policy.id;
+  }
+  return resolveDefaultPolicyId(opts.name, opts.category);
+}
+
 /** Assigns (or clears, with null) the retention policy of one file. */
 export async function setFileRetentionPolicy(fileId: string, policyId: string | null): Promise<void> {
   const row = await db.query.repoFiles.findFirst({ where: (t) => eq(t.id, fileId) });

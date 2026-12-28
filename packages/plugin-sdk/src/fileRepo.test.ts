@@ -1,16 +1,28 @@
 /**
  * Tests for the file-repo client's provider targeting + the shared
- * provider-input schema fragment (Task 1 of file-repo instance selection).
+ * provider-input schema fragment (Task 1 of file-repo instance selection),
+ * and the retention-policy targeting added on top (plan
+ * 2026-12-28-action-retention-policy, Task 1).
  *
  * upload() must send `x-file-provider: <id>` when meta.providerId is set and
  * omit the header entirely when it is not; the returned entry surfaces the
  * API's providerId field. FILE_REPO_PROVIDER_INPUT is the one input-schema
  * fragment every file-repo-writing action reuses.
+ *
+ * Same contract for retention: upload() sends `x-file-retention-policy: <id>`
+ * when meta.retentionPolicyId is set and omits the header when it is not; the
+ * entry surfaces the API's retentionPolicyId — the ACTUAL assigned policy (a
+ * deduped upload reports the EXISTING row's policy). RETENTION_POLICY_INPUT is
+ * the shared policy-input fragment every repo-writing action reuses.
  */
 
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createFileRepoClient, FILE_REPO_PROVIDER_INPUT } from './fileRepo';
+import {
+  createFileRepoClient,
+  FILE_REPO_PROVIDER_INPUT,
+  RETENTION_POLICY_INPUT,
+} from './fileRepo';
 
 /** The entry shape the stub server answers uploads with. */
 const STUB_ENTRY = {
@@ -23,6 +35,7 @@ const STUB_ENTRY = {
   uploadedBy: null,
   createdAt: '2026-12-18T00:00:00Z',
   providerId: 'prov-1',
+  retentionPolicyId: 'pol-1',
 };
 
 let server: http.Server;
@@ -81,5 +94,34 @@ describe('FILE_REPO_PROVIDER_INPUT', () => {
     expect(FILE_REPO_PROVIDER_INPUT.type).toBe('string');
     expect(FILE_REPO_PROVIDER_INPUT.dynamicOptions).toBe('fileRepoProviders');
     expect(FILE_REPO_PROVIDER_INPUT.label).toBe('File-repo instance');
+  });
+});
+
+describe('createFileRepoClient().upload() retention-policy targeting', () => {
+  it('sends x-file-retention-policy and surfaces retentionPolicyId when meta.retentionPolicyId is set', async () => {
+    const client = createFileRepoClient({ baseUrl });
+    const entry = await client.upload(Buffer.from('x'), { name: 'n', retentionPolicyId: 'pol-1' });
+
+    expect(seenRequests).toHaveLength(1);
+    expect(seenRequests[0]['x-file-retention-policy']).toBe('pol-1');
+    expect(entry.retentionPolicyId).toBe('pol-1');
+  });
+
+  it('omits x-file-retention-policy when meta.retentionPolicyId is absent', async () => {
+    const client = createFileRepoClient({ baseUrl });
+    const entry = await client.upload(Buffer.from('x'), { name: 'n' });
+
+    expect(seenRequests).toHaveLength(1);
+    expect(seenRequests[0]['x-file-retention-policy']).toBeUndefined();
+    // The entry still carries whatever the API reported.
+    expect(entry.retentionPolicyId).toBe('pol-1');
+  });
+});
+
+describe('RETENTION_POLICY_INPUT', () => {
+  it('is a string input schema marked with the retentionPolicies dynamic option', () => {
+    expect(RETENTION_POLICY_INPUT.type).toBe('string');
+    expect(RETENTION_POLICY_INPUT.dynamicOptions).toBe('retentionPolicies');
+    expect(RETENTION_POLICY_INPUT.label).toBe('Retention policy');
   });
 });

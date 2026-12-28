@@ -11,6 +11,13 @@
  *    resolution, and on repo failure the success-with-warning + base64
  *    fallback branch stays exactly as it was.
  *
+ * The same contract extends to the optional `retentionPolicyId` input
+ * (Task 4): explicit → forwarded as meta.retentionPolicyId (x-file-retention-
+ * policy header) and reported back as details.repoRetentionPolicyId (the
+ * row's ACTUAL policy); an explicitly selected policy rejecting the upload
+ * FAILS the action naming the policy (the provider branch still fires first
+ * when both are set); absent/empty → default resolution untouched.
+ *
  * The router side is a fake SSH pool serving `/export`; the file repo is a
  * stub injected by mocking the SDK's createFileRepoClient factory (the action
  * builds it lazily on first upload, then caches it at module level — hence
@@ -38,7 +45,7 @@ jest.mock('@unm/plugin-sdk', () => {
 /** One captured upload call. */
 interface UploadCall {
   data: Buffer;
-  meta: { name: string; category?: string; tags?: string[]; providerId?: string };
+  meta: { name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string };
 }
 
 /** Stub file-repo client: records uploads; optionally rejects them all. */
@@ -46,7 +53,7 @@ function makeStubRepo(opts: { failUpload?: string } = {}): { stub: FileRepoClien
   const uploads: UploadCall[] = [];
   let nextId = 0;
   const stub = {
-    async upload(data: Buffer | Uint8Array, meta: { name: string; category?: string; tags?: string[]; providerId?: string }): Promise<FileRepoEntry> {
+    async upload(data: Buffer | Uint8Array, meta: { name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string }): Promise<FileRepoEntry> {
       uploads.push({ data: Buffer.from(data), meta });
       if (opts.failUpload) throw new Error(opts.failUpload);
       // The API reports the instance ACTUALLY hosting the bytes (dedupe may
@@ -61,6 +68,7 @@ function makeStubRepo(opts: { failUpload?: string } = {}): { stub: FileRepoClien
         uploadedBy: null,
         createdAt: new Date().toISOString(),
         providerId: meta.providerId ?? null,
+        retentionPolicyId: meta.retentionPolicyId ?? null,
       };
     },
     async list(): Promise<FileRepoEntry[]> { return []; },
@@ -165,5 +173,67 @@ describe('config.backup.download — file-repo instance selection (providerId)',
     expect(d.warning).toBe('Backup downloaded but could NOT be stored in the UNM file repository: repo is down');
     expect(typeof d.backupBase64).toBe('string');
     expect(d.repoFileId).toBeUndefined();
+  });
+});
+
+describe('config.backup.download — retention policy selection (retentionPolicyId)', () => {
+  beforeEach(() => {
+    (globalThis as Record<string, unknown>).__mtmosRepoStub = null;
+  });
+
+  it('declares the shared retentionPolicyId input on the backup action — and NOT on config.restore', () => {
+    expect(configBackupDownloadAction.inputSchema['retentionPolicyId']).toBeDefined();
+    expect((configBackupDownloadAction.inputSchema['retentionPolicyId'] as { dynamicOptions?: string }).dynamicOptions).toBe('retentionPolicies');
+    // Restore reads auto-route through the repo — it must never grow the input.
+    expect('retentionPolicyId' in configRestoreAction.inputSchema).toBe(false);
+  });
+
+  it('forwards an explicit retentionPolicyId to the repo upload and reports the assigned policy', async () => {
+    const { stub, uploads } = makeStubRepo();
+    (globalThis as Record<string, unknown>).__mtmosRepoStub = stub;
+    const r = await configBackupDownloadAction.execute(ctxFor(), { retentionPolicyId: 'pol-1' });
+    expect(r.success).toBe(true);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].meta.retentionPolicyId).toBe('pol-1');
+    expect((r.details as Record<string, unknown>).repoRetentionPolicyId).toBe('pol-1');
+  });
+
+  it('omits retentionPolicyId when the input is absent — default resolution untouched', async () => {
+    const { stub, uploads } = makeStubRepo();
+    (globalThis as Record<string, unknown>).__mtmosRepoStub = stub;
+    const r = await configBackupDownloadAction.execute(ctxFor(), {});
+    expect(r.success).toBe(true);
+    expect(uploads[0].meta.retentionPolicyId).toBeUndefined();
+    // No policy assigned → the row carries null (kept forever).
+    expect((r.details as Record<string, unknown>).repoRetentionPolicyId).toBe(null);
+  });
+
+  it('trims an explicit retentionPolicyId and treats a blank one as absent', async () => {
+    const { stub, uploads } = makeStubRepo();
+    (globalThis as Record<string, unknown>).__mtmosRepoStub = stub;
+    const trimmed = await configBackupDownloadAction.execute(ctxFor(), { retentionPolicyId: '  pol-1  ' });
+    expect(trimmed.success).toBe(true);
+    expect(uploads[0].meta.retentionPolicyId).toBe('pol-1');
+    const blank = await configBackupDownloadAction.execute(ctxFor(), { retentionPolicyId: '   ' });
+    expect(blank.success).toBe(true);
+    expect(uploads[1].meta.retentionPolicyId).toBeUndefined();
+  });
+
+  it('FAILS naming the policy when an explicitly selected policy rejects the upload', async () => {
+    const { stub } = makeStubRepo({ failUpload: 'HTTP 400: Retention policy "pol-gone" not found' });
+    (globalThis as Record<string, unknown>).__mtmosRepoStub = stub;
+    const r = await configBackupDownloadAction.execute(ctxFor(), { retentionPolicyId: 'pol-gone' });
+    // Explicit selection must never degrade to success-with-warning.
+    expect(r.success).toBe(false);
+    expect(r.error).toBe('Could not store the backup with retention policy "pol-gone": HTTP 400: Retention policy "pol-gone" not found');
+  });
+
+  it('the PROVIDER branch fires first when both an instance and a policy are selected and the upload rejects', async () => {
+    const { stub } = makeStubRepo({ failUpload: 'HTTP 400: unknown file-repo provider' });
+    (globalThis as Record<string, unknown>).__mtmosRepoStub = stub;
+    const r = await configBackupDownloadAction.execute(ctxFor(), { providerId: 'p-gone', retentionPolicyId: 'pol-1' });
+    expect(r.success).toBe(false);
+    // Review Focus 5: error attribution — the instance error wins.
+    expect(r.error).toBe('Could not store the backup in file-repo instance "p-gone": HTTP 400: unknown file-repo provider');
   });
 });

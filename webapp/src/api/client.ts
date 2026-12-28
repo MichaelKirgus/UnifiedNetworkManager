@@ -4370,8 +4370,9 @@ export interface InputSchemaProperty {
   max?: number;
   enum?: (string | number)[];
   /** Marker for inputs whose options come from a live endpoint instead of
-   * `enum` (e.g. 'fileRepoProviders' → GET /files/providers). */
-  dynamicOptions?: 'fileRepoProviders';
+   * `enum`: 'fileRepoProviders' → GET /files/providers (provider ids);
+   * 'retentionPolicies' → GET /files/retention-policies (policy ids). */
+  dynamicOptions?: 'fileRepoProviders' | 'retentionPolicies';
   items?: InputSchemaProperty;
   properties?: Record<string, InputSchemaProperty>;
 }

@@ -247,6 +247,31 @@ describe('addRepoFile — explicit provider targeting', () => {
     const dateDir = new Date().toISOString().slice(0, 10);
     expect(fs.existsSync(path.join(repoDir, 'firmware', dateDir, 'local.bin'))).toBe(true);
   });
+
+  it('local volume: an explicit retentionPolicyId reaches the INSERTED ROW — assignment is provider-independent', async () => {
+    resolveProvider.mockResolvedValue(null); // default resolution found nothing online
+    findFirst
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(
+        row({
+          id: 'file-local-pol',
+          name: 'local-pol.bin',
+          sha256: SHA_LOCAL,
+          sizeBytes: 11,
+          storagePath: `firmware/${new Date().toISOString().slice(0, 10)}/local-pol.bin`,
+          providerId: null,
+        }),
+      );
+
+    const result = await addRepoFile({ data: Buffer.from('local bytes'), name: 'local-pol.bin', category: 'firmware', retentionPolicyId: 'pol-1' });
+
+    expect(storeBlob).not.toHaveBeenCalled();
+    // The persistence hop: the resolved policy lands on the db.insert payload
+    // alongside providerId null — assignment is provider-independent
+    // (addRepoFile is the dumb persister; resolveUploadPolicyId owns semantics).
+    expect(insertValues).toHaveBeenCalledWith(expect.objectContaining({ providerId: null, retentionPolicyId: 'pol-1', sha256: SHA_LOCAL }));
+    expect(result.deduplicated).toBe(false);
+  });
 });
 
 describe('internal POST /plugin/files — x-file-provider wiring', () => {

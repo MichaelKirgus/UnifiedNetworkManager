@@ -22,7 +22,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, RETENTION_POLICY_INPUT, webFetchViaApi } from '@unm/plugin-sdk';
 import { isWriteOk, LcosWebClient, parseLcosConfigText, REDACTED, redactConfig, tableCell, type ParsedLcosConfig } from './webapi';
 import { ianaToLxTimezoneEnum } from './lcosOids';
 import { deviceModelDigits, findRepoFirmwareTarget, liveVersionCore, parseLxFwFileName } from './firmwareFiles';
@@ -1536,9 +1536,13 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
     // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
     // mutate/ share the reference). Absent/empty = today's default resolution.
     providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
   },
   execute: async (ctx: LxActionContext, input: Record<string, unknown>): Promise<ActionResult> => {
     const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     const c = client(ctx);
     let text: string;
     try {
@@ -1552,10 +1556,13 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'cfg' });
     let repoFileId: string | null = null;
     let repoProviderId: string | null = null;
+    let repoRetentionPolicyId: string | null = null;
     try {
-      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup', providerId }, 120_000);
+      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
       repoFileId = entry.id;
       repoProviderId = entry.providerId ?? null;
+      // The policy ACTUALLY assigned to the row (null = no policy → kept forever).
+      repoRetentionPolicyId = entry.retentionPolicyId ?? null;
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (GetConfig)` }).catch(() => undefined);
     } catch (e) {
       if (providerId) {
@@ -1563,6 +1570,11 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
         // warning — the user picked this provider on purpose; surface the
         // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
         return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
       }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
@@ -1588,6 +1600,8 @@ const configBackupDownload: ActionDescriptor<LxActionContext> = {
         repoFileId,
         // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
         repoProviderId,
+        // The retention policy ACTUALLY assigned to the row (null = no policy → kept forever).
+        repoRetentionPolicyId,
       },
     };
   },
@@ -1836,16 +1850,24 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
     // Absent/empty = today's default resolution; the cache store stays
     // best-effort — the flash never fails because of it.
     providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract) for the
+    // URL-source fleet cache upload. Absent/empty = default resolution;
+    // best-effort — a rejecting upload warns, the flash never fails.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
   },
   execute: async (ctx: LxActionContext, input): Promise<ActionResult> => {
     const allowDowngrade = input.allowDowngrade === true;
     // Same normalization as the config-backup actions: trim, blank → absent.
     const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     // Fleet-cache outcome (URL source only) — surfaced in the success details:
     // repoProviderId = the ACTUAL instance hosting the cached row (null =
     // system default); repoStoreWarning = best-effort rejection notice
     // (explicit providerId only — an absent one keeps today's silent behavior).
     let repoProviderId: string | null | undefined; // undefined = no cache row written
+    // The retention policy ACTUALLY assigned to the cache row (undefined = no
+    // cache row written; null = no policy → kept forever).
+    let repoRetentionPolicyId: string | null | undefined;
     let repoStoreWarning: string | undefined;
     const repoFileId = typeof input.repoFileId === 'string' && input.repoFileId.trim() ? input.repoFileId.trim() : null;
     const imageUrl = typeof input.url === 'string' && /^https?:\/\//i.test(input.url.trim()) ? input.url.trim() : null;
@@ -1952,13 +1974,18 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
         // explicit providerId a rejecting upload must NOT fail the flash), but
         // an explicit selection gets a visible warning in the result details.
         try {
-          const entry = await fileRepo().upload(data, { name: meta.name, category: 'firmware', providerId }, FW_DOWNLOAD_TIMEOUT_MS);
+          const entry = await fileRepo().upload(data, { name: meta.name, category: 'firmware', providerId, retentionPolicyId }, FW_DOWNLOAD_TIMEOUT_MS);
           meta.id = entry.id;
           meta.sha256 = entry.sha256 ?? null;
           repoProviderId = entry.providerId ?? null;
+          repoRetentionPolicyId = entry.retentionPolicyId ?? null;
         } catch (e) {
           if (providerId) {
             repoStoreWarning = `Could not cache the firmware in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}`;
+          } else if (retentionPolicyId) {
+            // Explicit policy selection → a visible warning (the flash still
+            // proceeds — the fleet cache stays best-effort).
+            repoStoreWarning = `Could not cache the firmware with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}`;
           }
           /* repo unavailable — continue with the downloaded bytes */
         }
@@ -1970,6 +1997,7 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
     // today's details byte-for-byte).
     const cacheDetails: Record<string, unknown> = {};
     if (repoProviderId !== undefined) cacheDetails.repoProviderId = repoProviderId;
+    if (repoRetentionPolicyId !== undefined) cacheDetails.repoRetentionPolicyId = repoRetentionPolicyId;
     if (repoStoreWarning !== undefined) cacheDetails.repoStoreWarning = repoStoreWarning;
 
     // --- Local integrity check -----------------------------------------------------
