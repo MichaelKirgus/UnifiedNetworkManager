@@ -1,13 +1,14 @@
 # Netcup DNS Plugin (legacy CCP API)
 
-Read-only ingestion of netcup DNS zones and records into UnifiedNetworkManager,
-via the legacy CCP web-service API
-(`https://ccp.netcup.net/run/webservice/servers/endpoint.php?JSON`).
+Ingestion **and plan-gated record writes** for netcup DNS zones, via the legacy
+CCP web-service API (`https://ccp.netcup.net/run/webservice/servers/endpoint.php?JSON`).
 
-Phase 1 is **monitoring only**: zones and records surface as device metrics
-(`netcup.dns.zones`, `netcup.dns.records`) rendered by the generic device page.
-No record *writes* — that surface (plan-gated, dangerous, per-action permissions)
-is a deliberate future phase.
+- **0.1.0** — monitoring: zones and records surface as device metrics
+  (`netcup.dns.zones`, `netcup.dns.records`).
+- **0.2.0** — record writes: canonical `dnszone.record.add/update/delete`
+  catalog actions (add/update = `write`, delete = `dangerous` with a dedicated
+  permission). SOA/DNSSEC editing (`updateDnsZone`) remains a future phase —
+  its param shape is not verifiable from the pinned sources.
 
 ## What it ingests
 
@@ -65,16 +66,49 @@ aellwein Go client, which agree exactly) — see
 | `logout` | + apisessionid | — |
 | `infoDnsZone` | + domainname | `{name, ttl, serial, refresh, retry, expire, dnssecstatus}` |
 | `infoDnsRecords` | + domainname | `{dnsrecords: [{id, hostname, type, priority, destination, deleterecord, state}]}` |
+| `updateDnsRecords` | + domainname, dnsrecordset | `{dnsrecords: [...]}` — the updated records (the action verifies against them) |
 
 Every response envelope: `{serverrequestid, clientrequestid, action, status,
 statuscode, shortmessage, longmessage, responsedata?}`. Statuscode `5028` =
 domain/zone not found.
 
-## Future phases (not in 0.1.0)
+## Record writes (0.2.0)
 
-- **Write actions** (`updateDnsZone` / `updateDnsRecords`) — plan-gated,
-  `dangerous` risk level, per-action permission ids, automation-template
-  eligible. Shapes already captured from the same sources.
-- **Dedicated zones view** — the existing DNS page is internal-only
-  (hostname → device); a vendor zones view following the `Vms.tsx` pattern is
-  tracked as separate webapp follow-up work.
+Three catalog actions, executed as plan steps (standard plan → 2FA → execute →
+audit trail):
+
+| Intent | Risk | Permission |
+|---|---|---|
+| `dnszone.record.add` | write | `dnszone:write` |
+| `dnszone.record.update` | write | `dnszone:write` |
+| `dnszone.record.delete` | **dangerous** | `dnszone:dnszone.record.delete` |
+
+Semantics:
+
+- **Wire shape** (legacy `updateDnsRecords`, one record per step):
+  add = `{id:"", deleterecord:"false", state:"yes"}`;
+  delete = `{id:<recordId>, deleterecord:"TRUE"}`;
+  update = `{id:<recordId>, deleterecord:"false"}` with only the changed
+  fields. The update-in-place shape is inferred from the pinned sources — the
+  outgoing body is pinned in unit tests; the live canary runs at prod deploy.
+- **Identity** — `vendorRecordId` when the caller holds it, else
+  (hostname, type[, destination/oldDestination]). Ambiguous or missing targets
+  are refused with the candidate list — never guessed. hostname/type always
+  echo the READ form (identity consistency); a rename is delete+add.
+- **Absent fields are not written** — update touches only destination/priority
+  when explicitly provided; no silent defaults.
+- **Idempotent** — add of an identical record, or update with no changed field,
+  is a verified no-op (no write call).
+- **Verified** — the response's updated-records array is compared against the
+  target state; `verified:true` only when observed.
+- **Guarded** — writes are refused for zones outside the configured `domains`
+  option; a provided per-record `ttl` is refused (netcup legacy has none — the
+  zone TTL applies).
+- **Politeness** — one record op per plan step; netcup is hit once per step
+  (login + infoDnsRecords + updateDnsRecords + logout), never batched beyond
+  what the plan asked for.
+
+## Future phases
+
+- **SOA / DNSSEC editing** (`updateDnsZone`) — param shape not verifiable from
+  the pinned sources; deferred until it can be pinned.

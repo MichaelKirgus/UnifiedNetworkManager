@@ -133,6 +133,8 @@ export interface CanonicalRecordRow {
   /** netcup has no per-record TTL — always null (the zone TTL applies). */
   ttl: number | null;
   state: string | null;
+  /** Opaque vendor record id (netcup record `id`) — precise identity for the dnszone write actions. */
+  vendorRecordId: string | null;
 }
 
 function canonNum(v: string): number | null {
@@ -169,6 +171,7 @@ export function buildCanonicalDnsRows(zones: ZoneRow[], records: RecordRowOut[])
       destination: r.destination,
       ttl: null, // netcup records carry no per-record TTL
       state: canonText(r.state),
+      vendorRecordId: canonText(r.id),
     })),
   };
 }

@@ -8,9 +8,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { ExecutionModeProvider } from '../executionMode';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZonesPanel } from './ZonesPanel';
-import type { DnsRow, DnsZoneRecordRow, DnsZoneRow } from '../api/client';
+import type { CatalogEntry, DnsRow, DnsZoneRecordRow, DnsZoneRow } from '../api/client';
 
 const PERMISSIONS_KEY = 'unm:permissions';
 
@@ -20,6 +22,7 @@ vi.mock('../api/client', async () => {
     dnsZones: vi.fn(),
     dnsZoneRecords: vi.fn(),
     listSettings: vi.fn(),
+    pluginActions: vi.fn(),
   };
   return {
     ...actual,
@@ -30,7 +33,7 @@ vi.mock('../api/client', async () => {
 
 import { api } from '../api/client';
 const apiMock = api as unknown as {
-  [K in 'dnsZones' | 'dnsZoneRecords' | 'listSettings']: ReturnType<typeof vi.fn>;
+  [K in 'dnsZones' | 'dnsZoneRecords' | 'listSettings' | 'pluginActions']: ReturnType<typeof vi.fn>;
 };
 
 // --- Test data ---------------------------------------------------------------
@@ -78,6 +81,7 @@ const record = (hostname: string, type: string, destination: string): DnsZoneRec
   destination,
   ttl: null,
   state: 'active',
+  vendorRecordId: '111',
   collectedAt: LAST_SEEN,
   deviceName: 'Edge GW',
   siteName: 'HQ',
@@ -89,7 +93,65 @@ const internalRows: DnsRow[] = [
   { name: 'nas', domains: ['example.org'], ips: ['192.168.1.50'], devices: [] },
 ];
 
+const WRITE_PERMISSIONS = ['dns:read', 'system:read', 'dnszone:write', 'dnszone:dnszone.record.delete'];
+
+/** The dnszone.record.* catalog entries the netcup-dns plugin advertises. */
+const writeCatalog: CatalogEntry[] = [
+  {
+    id: 'dnszone.record.add',
+    label: 'Add DNS zone record',
+    description: 'Adds one record.',
+    module: 'DNS',
+    riskLevel: 'write',
+    deviceCount: 1,
+    requiredPermission: 'dnszone:write',
+    inputSchema: {
+      domain: { type: 'string', required: true },
+      hostname: { type: 'string', required: true },
+      type: { type: 'string', required: true },
+      destination: { type: 'string', required: true },
+    },
+  },
+  {
+    id: 'dnszone.record.update',
+    label: 'Update DNS zone record',
+    description: 'Partially updates one record.',
+    module: 'DNS',
+    riskLevel: 'write',
+    deviceCount: 1,
+    requiredPermission: 'dnszone:write',
+    inputSchema: {
+      domain: { type: 'string', required: true },
+      hostname: { type: 'string', required: true },
+      type: { type: 'string', required: true },
+      vendorRecordId: { type: 'string' },
+      oldDestination: { type: 'string' },
+      destination: { type: 'string' },
+      priority: { type: 'number' },
+    },
+  },
+  {
+    id: 'dnszone.record.delete',
+    label: 'Delete DNS zone record',
+    description: 'Deletes one record.',
+    module: 'DNS',
+    riskLevel: 'dangerous',
+    deviceCount: 1,
+    requiredPermission: 'dnszone:dnszone.record.delete',
+    inputSchema: {
+      domain: { type: 'string', required: true },
+      hostname: { type: 'string', required: true },
+      type: { type: 'string', required: true },
+      vendorRecordId: { type: 'string' },
+      destination: { type: 'string' },
+    },
+  },
+];
+
 function defaultApiMocks(correlationEnabled = true) {
+  // Empty action catalog by default — the write buttons stay hidden unless a
+  // test explicitly advertises them (gating is the thing under test).
+  apiMock.pluginActions.mockResolvedValue({ pluginId: 'netcup-dns', actions: [] });
   apiMock.dnsZones.mockResolvedValue([zone, staleZone]);
   apiMock.dnsZoneRecords.mockImplementation((domain: string) => {
     if (domain === 'example.org') {
@@ -200,5 +262,72 @@ describe('ZonesPanel', () => {
     expect(
       await screen.findByText(/No DNS zones ingested yet/),
     ).toBeInTheDocument();
+  });
+
+  // --- Record writes (dnszone.record.*) -------------------------------------
+
+  it('shows Add/Edit/Delete write buttons when the catalog advertises them and the session has the permissions', async () => {
+    localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(WRITE_PERMISSIONS));
+    apiMock.pluginActions.mockResolvedValue({ pluginId: 'netcup-dns', actions: writeCatalog });
+    const user = userEvent.setup();
+    renderPanel();
+
+    await screen.findByText('example.org');
+    await user.click(screen.getByText('example.org'));
+
+    expect(await screen.findByText('Add record')).toBeInTheDocument();
+    // Two records → one Edit + one Delete button each.
+    expect(screen.getAllByTitle('Edit record (dnszone.record.update)')).toHaveLength(2);
+    expect(
+      screen.getAllByTitle('Delete record (dnszone.record.delete — dangerous, public DNS)'),
+    ).toHaveLength(2);
+  });
+
+  it('hides write buttons when the session lacks the required permissions', async () => {
+    // Catalog advertises the actions, but the session only has dns:read.
+    apiMock.pluginActions.mockResolvedValue({ pluginId: 'netcup-dns', actions: writeCatalog });
+    const user = userEvent.setup();
+    renderPanel();
+
+    await screen.findByText('example.org');
+    await user.click(screen.getByText('example.org'));
+    await screen.findByText('Recent changes'); // dialog open
+
+    expect(screen.queryByText('Add record')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('Edit record (dnszone.record.update)')).not.toBeInTheDocument();
+    expect(
+      screen.queryByTitle('Delete record (dnszone.record.delete — dangerous, public DNS)'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('edit opens the ActionDialog with the row identity prefilled', async () => {
+    localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(WRITE_PERMISSIONS));
+    apiMock.pluginActions.mockResolvedValue({ pluginId: 'netcup-dns', actions: writeCatalog });
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <ExecutionModeProvider>
+            <ZonesPanel internalRows={internalRows} />
+          </ExecutionModeProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText('example.org');
+    await user.click(screen.getByText('example.org'));
+    const editButtons = await screen.findAllByTitle('Edit record (dnszone.record.update)');
+    await user.click(editButtons[0]);
+
+    // ActionDialog renders the catalog entry's schema form, seeded from the row.
+    expect(await screen.findByText('Update DNS zone record')).toBeInTheDocument();
+    // Prefilled identity: hostname 'www' (input value); the current value seeds
+    // BOTH destination and oldDestination (the disambiguator) — two inputs.
+    expect(screen.getByDisplayValue('www')).toBeInTheDocument();
+    expect(screen.getAllByDisplayValue('203.0.113.10')).toHaveLength(2);
+    expect(document.getElementById('schema-oldDestination')).toBeInTheDocument();
   });
 });

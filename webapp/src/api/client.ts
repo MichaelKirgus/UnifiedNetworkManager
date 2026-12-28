@@ -2078,6 +2078,8 @@ export interface DnsZoneRecordRow {
   /** Per-record TTL — null on vendors without one (netcup: the zone TTL applies). */
   ttl: number | null;
   state: string | null;
+  /** Opaque vendor record id (netcup record `id`) — precise identity for dnszone.record.update/delete. */
+  vendorRecordId: string | null;
   collectedAt: string;
   deviceName: string | null;
   siteName: string | null;

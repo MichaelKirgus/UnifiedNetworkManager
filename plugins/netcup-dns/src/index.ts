@@ -37,9 +37,12 @@ import {
   createPluginLogger,
   createPluginServer,
   errorDescriptor,
+  isTransientTransportError,
   readSettings,
   resolvePluginIdentity,
+  validateInput,
 } from '@unm/plugin-sdk';
+import { registry as dnsActionRegistry, errMsg as dnsErrMsg, type NetcupDnsActionContext } from './actions';
 import path from 'node:path';
 import { createNetcupDnsClient, NetcupDnsApiError } from './client/netcupDnsClient';
 import { NETCUP_DNS_DEVICE_SUPPORT } from './deviceSupport';
@@ -55,9 +58,9 @@ import {
 const identity = resolvePluginIdentity({
   uuid: '00000000-0000-4000-8000-00000000001a',
   name: 'Netcup DNS Plugin',
-  version: '0.1.0',
+  version: '0.2.0',
   vendors: ['netcup'],
-  capabilities: ['monitoring'],
+  capabilities: ['monitoring', 'configuration'],
 });
 
 // --- Options --------------------------------------------------------------------
@@ -154,6 +157,11 @@ const server = createPluginServer({
     requiredSecretType: 'apiKey',
     metrics: METRIC_DESCRIPTORS,
     options: PLUGIN_OPTIONS,
+    // Plan-gated record writes (dnszone.record.* canonical intents) — the
+    // registry validates the permission naming at construction (prefix
+    // 'dnszone': shared 'dnszone:write', per-action delete permission).
+    actions: dnsActionRegistry.listCatalog(),
+    modules: dnsActionRegistry.listModules(),
     deviceSupport: NETCUP_DNS_DEVICE_SUPPORT,
   },
 });
@@ -299,6 +307,83 @@ app.post('/monitoring', async (req, res) => {
         ? `netcup authentication failed — check the API key/password and customer number: ${message}`
         : `netcup DNS collection failed: ${message}`,
     );
+  }
+});
+
+// --- POST /config ------------------------------------------------------------------------
+// Plan-gated record writes (dnszone.record.add/update/delete). Mirrors the
+// netcup-scp /config shape: unknown action → 400; invalid input / execute
+// failure → 200 { success:false, result }. execute() never throws — the
+// registry wraps it; only construction failures land in the catch below.
+app.post('/config', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const deviceId = typeof body['deviceId'] === 'string' ? body['deviceId'] : 'unknown';
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi !== false);
+
+  const actionId = typeof body['actionId'] === 'string' ? body['actionId'] : undefined;
+  const input = (body['input'] && typeof body['input'] === 'object' ? body['input'] : {}) as Record<string, unknown>;
+  if (!actionId) {
+    res.status(400).json({ success: false, result: { error: 'Missing actionId' } });
+    return;
+  }
+
+  const action = dnsActionRegistry.getAction(actionId);
+  if (!action) {
+    res.status(400).json({ success: false, result: { error: `Unknown action "${actionId}"` } });
+    return;
+  }
+
+  // Endpoint + credentials resolve exactly like /monitoring: the request body
+  // wins (the plan path carries the resolved device + bound secret), settings
+  // are the fallback. The customer number is an option (identifier, not secret).
+  const baseUrl = normalizeBaseUrl(
+    typeof body['managementAddress'] === 'string' && body['managementAddress'].trim() !== ''
+      ? body['managementAddress']
+      : settings['baseUrl'],
+  );
+  const customerNumber =
+    typeof body['customerNumber'] === 'string' && body['customerNumber'].trim() !== ''
+      ? body['customerNumber'].trim()
+      : typeof settings['customerNumber'] === 'string'
+        ? (settings['customerNumber'] as string).trim()
+        : '';
+  const cred = (body['credentials'] ?? {}) as Record<string, unknown>;
+  const apiKey = typeof cred['apiKey'] === 'string' ? cred['apiKey'] : '';
+  const apiSecret = typeof cred['apiSecret'] === 'string' ? cred['apiSecret'] : '';
+  if (!baseUrl || !customerNumber || !apiKey || !apiSecret) {
+    res.status(200).json({
+      success: false,
+      result: { error: 'Missing credentials — bind an "apiKey" secret (API key + API password) and set the customer number.' },
+    });
+    return;
+  }
+
+  const issues = validateInput(action.inputSchema, input);
+  if (issues.length > 0) {
+    res.status(200).json({
+      success: false,
+      result: { error: `Invalid input for ${actionId}: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}` },
+    });
+    return;
+  }
+
+  try {
+    const client = createNetcupDnsClient({
+      baseUrl,
+      customerNumber,
+      apiKey,
+      apiSecret,
+      timeoutMs: clampInt(settings['timeoutMs'], 1000, 9000, 9000),
+    });
+    const ctx: NetcupDnsActionContext = { client, settings, domains: parseDomains(settings['domains']) };
+    const result = await action.execute(ctx, input);
+    logger.info(`configuration action ${actionId} for ${deviceId}: ${result.success ? 'ok' : 'failed'} (applied=${String(result.applied ?? false)}, verified=${String(result.verified ?? false)})`);
+    res.status(200).json({ success: result.success, result });
+  } catch (err) {
+    logger.error(`configuration action ${actionId} for ${deviceId} threw: ${dnsErrMsg(err)}`);
+    const retryable = !(err instanceof NetcupDnsApiError) && isTransientTransportError(err);
+    res.status(200).json({ success: false, result: { error: dnsErrMsg(err), ...(retryable ? { retryable: true } : {}) } });
   }
 });
 

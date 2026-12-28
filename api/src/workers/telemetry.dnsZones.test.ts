@@ -334,9 +334,9 @@ describe('dnsRecords inventory ingest', () => {
   it('upserts normalized record rows (hostname lowercased, type uppercased, priority/ttl numeric or null)', async () => {
     await pollWith({
       dnsRecords: [
-        { domain: 'Kirgus-IT.DE', hostname: 'WWW', type: 'a', destination: '203.0.113.10', priority: null, ttl: 300, state: 'active' },
+        { domain: 'Kirgus-IT.DE', hostname: 'WWW', type: 'a', destination: '203.0.113.10', priority: null, ttl: 300, state: 'active', vendorRecordId: '12345' },
         { domain: 'kirgus-it.de', hostname: '@', type: 'MX', destination: 'mail.kirgus-it.de', priority: 10 },
-        { domain: 'kirgus-it.de', hostname: 'sub', type: 'TXT', destination: 'v=spf1 -all', state: '' },
+        { domain: 'kirgus-it.de', hostname: 'sub', type: 'TXT', destination: 'v=spf1 -all', state: '', vendorRecordId: '' },
       ],
     });
 
@@ -352,9 +352,10 @@ describe('dnsRecords inventory ingest', () => {
       priority: null,
       ttl: 300,
       state: 'active',
+      vendorRecordId: '12345',
     });
-    expect(records[1]).toMatchObject({ hostname: '@', type: 'MX', priority: 10, ttl: null });
-    expect(records[2]).toMatchObject({ state: null }); // '' → null
+    expect(records[1]).toMatchObject({ hostname: '@', type: 'MX', priority: 10, ttl: null, vendorRecordId: null }); // absent → null
+    expect(records[2]).toMatchObject({ state: null, vendorRecordId: null }); // '' → null
   });
 
   it('skips rows missing identity fields (domain/hostname/type/destination)', async () => {

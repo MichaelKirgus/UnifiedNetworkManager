@@ -121,8 +121,8 @@ describe('buildCanonicalDnsRows', () => {
       { domain: 'example.org', serial: '2026122801', ttl: 3600, refresh: 7200, retry: 3600, expire: 1209600, dnssec: 'signed' },
     ]);
     expect(out.dnsRecords).toEqual([
-      { domain: 'example.org', hostname: 'www', type: 'A', priority: null, destination: '93.184.216.34', ttl: null, state: 'active' },
-      { domain: 'example.org', hostname: '@', type: 'MX', priority: 10, destination: 'mail.example.org', ttl: null, state: null },
+      { domain: 'example.org', hostname: 'www', type: 'A', priority: null, destination: '93.184.216.34', ttl: null, state: 'active', vendorRecordId: '1' },
+      { domain: 'example.org', hostname: '@', type: 'MX', priority: 10, destination: 'mail.example.org', ttl: null, state: null, vendorRecordId: '2' },
     ]);
   });
 

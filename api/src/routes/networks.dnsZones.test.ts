@@ -88,6 +88,7 @@ function recordRow(overrides: Record<string, unknown> = {}) {
     destination: '203.0.113.10',
     ttl: 300,
     state: 'active',
+    vendorRecordId: '98765',
     collectedAt: NOW,
     ...overrides,
   };
@@ -214,7 +215,7 @@ describe('GET /dns/zones/:domain/records (listDnsZoneRecords)', () => {
     const rendered = dialect.sqlToQuery(arg.where);
     expect(rendered.sql).toContain('"domain" =');
     expect(rendered.params).toContain('kirgus-it.de');
-    expect((res.payload as Record<string, unknown>[])[0]).toMatchObject({ deviceName: 'Edge GW', pluginName: 'netcup-dns' });
+    expect((res.payload as Record<string, unknown>[])[0]).toMatchObject({ deviceName: 'Edge GW', pluginName: 'netcup-dns', vendorRecordId: '98765' });
   });
 
   it('empty domain → 400', async () => {

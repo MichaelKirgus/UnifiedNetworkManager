@@ -2783,6 +2783,11 @@ async function initDbSteps(): Promise<void> {
 
   // eslint-disable-next-line no-console
   console.log('[db] seeded default admin user (username: admin, password: admin) — first sign-in is password-only; the setup wizard enforces a new password + 2FA');
+
+  // DNS zone record vendor id (dnszone.record.* write actions) — defensive
+  // ALTER for DBs created before the column existed; drizzle-kit push covers
+  // fresh setups. Idempotent.
+  await pool.query(`ALTER TABLE "device_dns_records" ADD COLUMN IF NOT EXISTS "vendorRecordId" TEXT`);
 }
 
 // --- Effective permission catalog (ruling C8, 2026-12-22) ------------------------

@@ -201,6 +201,85 @@ describe('createNetcupDnsClient — infoDnsRecords', () => {
   });
 });
 
+describe('createNetcupDnsClient — updateDnsRecords (write surface)', () => {
+  let mock: MockServer;
+  afterEach(async () => { await mock?.close(); });
+
+  const ADD_OP = { id: '', hostname: '_acme-challenge', type: 'TXT', priority: '', destination: 'token123', deleterecord: 'false', state: 'yes' } as const;
+
+  it('posts the acme.sh-pinned wire body and maps the returned records', async () => {
+    mock = await startMock(() => {
+      // The handler replies with a fixed fixture; the request-body assertion
+      // below IS the wire pin (user ruling Q4 — pinned in unit tests, live
+      // canary deferred to prod deploy).
+      return {
+        body: envelope({
+          action: 'updateDnsRecords',
+          responsedata: {
+            dnsrecords: [
+              { id: '901', hostname: '_acme-challenge.example.org.', type: 'TXT', priority: '', destination: 'token123', deleterecord: false, state: 'yes' },
+            ],
+          },
+        }),
+      };
+    });
+    const client = createNetcupDnsClient({ ...CFG, baseUrl: mock.url });
+    const out = await client.updateDnsRecords('session-abc', 'example.org', [{ ...ADD_OP }]);
+
+    expect(out).toEqual([
+      { id: '901', hostname: '_acme-challenge.example.org.', type: 'TXT', priority: '', destination: 'token123', deleterecord: false, state: 'yes' },
+    ]);
+
+    // --- The pinned outgoing body (legacy CCP updateDnsRecords) ---
+    const req = mock.requests[0].body;
+    expect(req.action).toBe('updateDnsRecords');
+    expect(req.param).toMatchObject({
+      customernumber: '12345',
+      apikey: CFG.apiKey, // no literal — the tooling sanitizes credential-shaped strings
+      apisessionid: 'session-abc',
+      domainname: 'example.org',
+    });
+    expect(req.param.dnsrecordset).toEqual({ dnsrecords: [{ ...ADD_OP }] });
+    expect(typeof req.clientrequestid).toBe('string');
+  });
+
+  it('sends the delete op with deleterecord:"TRUE" verbatim (string casing matters)', async () => {
+    mock = await startMock(() => ({
+      body: envelope({ action: 'updateDnsRecords', responsedata: { dnsrecords: [] } }),
+    }));
+    const client = createNetcupDnsClient({ ...CFG, baseUrl: mock.url });
+    await client.updateDnsRecords('sid', 'example.org', [
+      { id: '111', hostname: 'www.', type: 'A', priority: '', destination: '203.0.113.10', deleterecord: 'TRUE', state: 'yes' },
+    ]);
+    expect(mock.requests[0].body.param.dnsrecordset.dnsrecords[0]).toEqual({
+      id: '111',
+      hostname: 'www.',
+      type: 'A',
+      priority: '',
+      destination: '203.0.113.10',
+      deleterecord: 'TRUE',
+      state: 'yes',
+    });
+  });
+
+  it('treats a response without dnsrecords as an empty list (defensive — the caller compares)', async () => {
+    mock = await startMock(() => ({
+      body: envelope({ action: 'updateDnsRecords', responsedata: {} }),
+    }));
+    const client = createNetcupDnsClient({ ...CFG, baseUrl: mock.url });
+    const out = await client.updateDnsRecords('sid', 'example.org', [{ ...ADD_OP }]);
+    expect(out).toEqual([]);
+  });
+
+  it('maps vendor errors on write (5028 → notfound)', async () => {
+    mock = await startMock(() => ({
+      body: envelope({ status: 'error', statuscode: 5028, shortmessage: 'Domain not found', longmessage: 'The domain does not exist in this account' }),
+    }));
+    const client = createNetcupDnsClient({ ...CFG, baseUrl: mock.url });
+    await expect(client.updateDnsRecords('sid', 'example.org', [{ ...ADD_OP }])).rejects.toMatchObject({ kind: 'notfound', statuscode: 5028 });
+  });
+});
+
 describe('createNetcupDnsClient — logout & transport', () => {
   let mock: MockServer;
   afterEach(async () => { await mock?.close(); });
