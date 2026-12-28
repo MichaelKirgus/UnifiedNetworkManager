@@ -588,7 +588,7 @@ export default function Files() {
       key: 'createdAt',
       width: 170,
       sortAccessor: (row) => new Date(row.createdAt).getTime(),
-      render: (row) => <span className="whitespace-nowrap text-xs text-secondary" title={new Date(row.createdAt).toISOString()}>{formatDateTime(row.createdAt)}</span>,
+      render: (row) => <span className="whitespace-nowrap text-xs text-secondary" title={formatDateTime(row.createdAt)}>{formatDateTime(row.createdAt)}</span>,
     },
     {
       header: 'Actions',

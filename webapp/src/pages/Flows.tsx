@@ -61,18 +61,20 @@ function ClassPill({ internal }: { internal: boolean }) {
   );
 }
 
-/** Compact relative age for the flow-sources table ("3m ago", "2h ago"). */
-function fmtRelative(tsMs: number): string {
+/** Compact relative age for the flow-sources table ("3m ago", "2h ago").
+ * Absolute fallbacks (future timestamps, >48 h old) render through the
+ * user's time-format preferences — never raw UTC ISO slices. */
+function fmtRelative(tsMs: number, formatTime: (v: number) => string, formatDate: (v: number) => string): string {
   if (!Number.isFinite(tsMs)) return '—';
   const diffMs = Date.now() - tsMs;
-  if (diffMs < 0) return new Date(tsMs).toISOString().slice(11, 16);
+  if (diffMs < 0) return formatTime(tsMs);
   const s = Math.floor(diffMs / 1000);
   if (s < 60) return `${s}s ago`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ago`;
   const h = Math.floor(m / 60);
   if (h < 48) return `${h}h ago`;
-  return new Date(tsMs).toISOString().slice(0, 10);
+  return formatDate(tsMs);
 }
 
 /** Human labels for the flow security finding kinds. */
@@ -193,7 +195,7 @@ export default function Flows() {
   const windowIso = useMemo(() => resolveTimeRangeIso(range), [range]);
   // Every flow query shares the site filter (null = no filter).
   const siteParam = () => (siteId || undefined);
-  const { formatDateTime } = useTimeFormat();
+  const { formatDateTime, formatTime, formatDate } = useTimeFormat();
 
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: () => api.sites(), enabled: can('sites:read') });
 
@@ -688,7 +690,7 @@ export default function Flows() {
       render: (row) => (
         <span className="font-mono text-xs">
           {formatDateTime(new Date(row.lastSeenMs).toISOString())}
-          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs)}</span>
+          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs, formatTime, formatDate)}</span>
         </span>
       ),
     },

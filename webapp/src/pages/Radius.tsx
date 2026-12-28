@@ -169,6 +169,7 @@ function P12PasswordPanel({ password }: { password: string }) {
  * get per-platform import steps + the P12 password.
  */
 function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () => void }) {
+  const { formatDate } = useTimeFormat();
   const [platformId, setPlatformId] = useState('windows');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -198,7 +199,7 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
   return (
     <DialogShell
       title={`Install certificate — ${row.name}`}
-      subtitle={`${row.cn} · valid until ${new Date(row.notAfter).toLocaleDateString()}`}
+      subtitle={`${row.cn} · valid until ${formatDate(row.notAfter)}`}
       icon={<KeyRound className="h-4 w-4" />}
       onClose={onClose}
       maxWidth="max-w-md"
@@ -477,6 +478,7 @@ function WifiCertsSection() {
 
 /** The full EAP-TLS client-cert section body — CA chain health, enrollment form, table. */
 export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHide: () => void }) {
+  const { formatDate } = useTimeFormat();
   const queryClient = useQueryClient();
   const canManage = can('ca:manage');
   // Deleting a revoked cert destroys its stored private key permanently —
@@ -1064,7 +1066,7 @@ export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean
       />
 
       {renewMutation.isSuccess && (
-        <p className="text-xs text-success-fg">Intermediate renewed — now valid until {renewMutation.data.intermediateNotAfter ? new Date(renewMutation.data.intermediateNotAfter).toLocaleDateString() : 'a later date'}.</p>
+        <p className="text-xs text-success-fg">Intermediate renewed — now valid until {renewMutation.data.intermediateNotAfter ? formatDate(renewMutation.data.intermediateNotAfter) : 'a later date'}.</p>
       )}
       {renewMutation.isError && (
         <p className="text-xs text-danger-fg">{(renewMutation.error as Error).message}</p>
@@ -2598,6 +2600,7 @@ function formatCertDn(dn: string): string {
 
 /** One CA-chain certificate (root or intermediate): subject DN, SHA-256 fingerprint, expiry. */
 function CaCertCard({ label, cert }: { label: string; cert: CertIdentity | null | undefined }) {
+  const { formatDateTime } = useTimeFormat();
   if (!cert) {
     return (
       <div className="rounded-md border border-border bg-card p-3">
@@ -2612,7 +2615,7 @@ function CaCertCard({ label, cert }: { label: string; cert: CertIdentity | null 
     <div className="rounded-md border border-border bg-card p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-secondary">{label}</span>
-        <span className="text-xs text-muted-foreground" title={cert.notAfter}>expires {cert.notAfter}</span>
+        <span className="text-xs text-muted-foreground" title={formatDateTime(cert.notAfter)}>expires {formatDateTime(cert.notAfter)}</span>
       </div>
       <div className="mt-1.5 break-all font-mono text-xs">{formatCertDn(cert.subject)}</div>
       <div className="mt-1 break-all font-mono text-xs text-muted-foreground" title={`Serial ${cert.serial}`}>

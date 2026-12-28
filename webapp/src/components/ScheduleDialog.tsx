@@ -86,8 +86,6 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
   function describeDue(): string {
     const dueMs = dueIso();
     if (typeof dueMs !== 'number' || Number.isNaN(dueMs)) return '';
-    const d = new Date(dueMs);
-    const when = d.toLocaleString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const diffMin = Math.round((dueMs - Date.now()) / 60_000);
     return diffMin >= 1 ? `in ~${diffMin} min` : '';
   }

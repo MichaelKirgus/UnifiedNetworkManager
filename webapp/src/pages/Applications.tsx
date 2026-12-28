@@ -4,6 +4,7 @@ import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { Layout } from '../components/Layout';
 import { api, type SerializedApplication } from '../api/client';
+import { useTimeFormat } from '../utils/time';
 
 // List view over the durable application identities (Plan 1 Task 6); the name
 // cell links to the detail view with the health panel (Plan 2 Task 9). Log
@@ -12,11 +13,12 @@ import { api, type SerializedApplication } from '../api/client';
 // STALE rows are dimmed but kept: an application PERSISTS when its workload
 // disappears (STALE-not-delete), so a dimmed row is a feature, not noise.
 
-/** ISO timestamp → local string; tolerates null/invalid (fresh rows have none). */
-function fmtSeen(iso: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
+/** "Last seen" cell — the columns array is module-level and cannot call
+ * hooks, so the user's time prefs come from this per-row component
+ * (formatDateTime renders "—" for null/invalid, same as the old helper). */
+function LastSeenCell({ iso }: { iso: string | null }) {
+  const { formatDateTime } = useTimeFormat();
+  return <>{formatDateTime(iso)}</>;
 }
 
 const columns: DataTableColumn<SerializedApplication>[] = [
@@ -83,7 +85,7 @@ const columns: DataTableColumn<SerializedApplication>[] = [
   {
     header: 'Last seen',
     key: 'lastSeenAt',
-    render: (row) => <span className="font-mono text-xs">{fmtSeen(row.lastSeenAt)}</span>,
+    render: (row) => <span className="font-mono text-xs"><LastSeenCell iso={row.lastSeenAt} /></span>,
     sortAccessor: (row) => row.lastSeenAt,
   },
 ];

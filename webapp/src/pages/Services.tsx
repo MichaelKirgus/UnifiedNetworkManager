@@ -12,6 +12,7 @@ import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../exe
 import { api, ServiceRow } from '../api/client';
 import { usePlanTracking } from '../hooks/usePlanTracking';
 import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
+import { useTimeFormat } from '../utils/time';
 
 /** Small colored pill for the init system / service framework. */
 const TYPE_STYLES: Record<string, string> = {
@@ -25,6 +26,7 @@ const TYPE_STYLES: Record<string, string> = {
 };
 
 export default function Services() {
+  const { formatDateTime } = useTimeFormat();
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const { mode } = useExecutionMode();
@@ -169,7 +171,7 @@ export default function Services() {
       width: 170,
       hiddenByDefault: true,
       sortAccessor: (row) => new Date(row.collectedAt).getTime(),
-      render: (row) => <span className="font-mono text-xs">{new Date(row.collectedAt).toLocaleString()}</span>,
+      render: (row) => <span className="font-mono text-xs">{formatDateTime(row.collectedAt)}</span>,
     },
   ];
 

@@ -5,6 +5,7 @@ import { api, type DeviceGroup } from '../api/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Trash2, Users, Star, X } from 'lucide-react';
 import { bannerDangerCls, btnIconCls, btnPrimaryCls } from './styles';
+import { useTimeFormat } from '../utils/time';
 
 const emptyForm = { name: '', description: '', siteId: '' };
 
@@ -22,6 +23,7 @@ export interface DeviceGroupsPanelHandle {
  * ref; read/write affordances are gated on groups:write inside here.
  */
 export const DeviceGroupsPanel = forwardRef<DeviceGroupsPanelHandle>(function DeviceGroupsPanel(_props, ref) {
+  const { formatDate } = useTimeFormat();
   const queryClient = useQueryClient();
   const canWrite = can('groups:write');
 
@@ -187,7 +189,7 @@ export const DeviceGroupsPanel = forwardRef<DeviceGroupsPanelHandle>(function De
       key: 'createdAt',
       sortable: true,
       sortAccessor: (row: DeviceGroup) => row.createdAt ?? '',
-      render: (row: DeviceGroup) => row.createdAt ? new Date(row.createdAt).toLocaleDateString() : '',
+      render: (row: DeviceGroup) => row.createdAt ? formatDate(row.createdAt) : '',
     },
   ];
 
