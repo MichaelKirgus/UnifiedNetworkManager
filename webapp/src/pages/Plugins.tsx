@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Check, ExternalLink, RefreshCw, Settings } from 'lucide-react';
+import { BookOpen, Check, ExternalLink, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { OptionForm } from '../components/OptionForm';
@@ -17,6 +17,15 @@ const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 function isOnline(plugin: Plugin): boolean {
   if (!plugin.lastSeenAt) return false;
   return Date.now() - new Date(plugin.lastSeenAt).getTime() < ONLINE_WINDOW_MS;
+}
+
+// A plugin is stale when its lastSeenAt is older than 14 days (D8) - registry
+// data (icon, support profile, metrics history) may be out of date.
+const STALE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+function isStale(plugin: Plugin): boolean {
+  if (!plugin.lastSeenAt) return false;
+  return Date.now() - new Date(plugin.lastSeenAt).getTime() > STALE_WINDOW_MS;
 }
 
 /** Human-readable byte size (MB with one decimal, GB above 1024 MB). */
@@ -308,6 +317,60 @@ function RenewTlsButton({ plugin }: { plugin: Plugin }) {
   );
 }
 
+/**
+ * "Remove plugin" action (Task 5): DELETE /plugins/:id removes the registry row,
+ * its device assignments and settings, and purges the permission grants the
+ * plugin sourced exclusively. Rendered but DISABLED without plugins:delete
+ * (D6 ruling: never hidden - operators can see what they lack). The confirm
+ * warns the plugin should be stopped first (D10); the server does not block
+ * removal of a running plugin.
+ */
+function DeletePluginButton({ plugin }: { plugin: Plugin }) {
+  const queryClient = useQueryClient();
+  const allowed = can('plugins:delete');
+  const mutation = useMutation({
+    mutationFn: () => api.deletePlugin(plugin.id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['plugins'] });
+    },
+  });
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={`Delete ${plugin.name}`}
+        title={
+          allowed
+            ? 'Remove this plugin from the registry — purges its exclusively-sourced permission grants'
+            : 'Requires the plugins:delete permission'
+        }
+        disabled={!allowed || mutation.isPending}
+        className={btnIconCls}
+        onClick={() => {
+          if (
+            !window.confirm(
+              `Remove "${plugin.name}" from the registry?\n\n` +
+                'Stop the plugin before removing it — a running plugin may keep re-registering itself.\n\n' +
+                'Its device assignments, settings and exclusively-sourced permission grants are purged. ' +
+                'Plans referencing it will fail with 409 until removed.',
+            )
+          ) {
+            return;
+          }
+          mutation.mutate();
+        }}
+      >
+        <Trash2 className="h-4 w-4" />
+      </button>
+      {mutation.isError && (
+        <span title={(mutation.error as Error).message} className="text-xs text-danger-fg">
+          failed
+        </span>
+      )}
+    </>
+  );
+}
+
 export default function Plugins() {
   const queryClient = useQueryClient();
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
@@ -418,6 +481,14 @@ export default function Plugins() {
               mTLS
             </span>
           )}
+          {isStale(row) && (
+            <span
+              title="Last seen more than 14 days ago — registry data (icon, support profile, metrics) may be out of date"
+              className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning-fg"
+            >
+              stale
+            </span>
+          )}
         </div>
       ),
     },
@@ -454,6 +525,8 @@ export default function Plugins() {
           {can('ca:manage') && (
             <RenewTlsButton plugin={row} />
           )}
+          {/* Rendered but DISABLED without plugins:delete (ruling D6: never hidden). */}
+          <DeletePluginButton plugin={row} />
         </div>
       ),
     },

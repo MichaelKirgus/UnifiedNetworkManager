@@ -11,7 +11,7 @@ import { BulkActionDialog } from '../components/BulkActionDialog';
 import { VirtualSwitch } from '../components/VirtualSwitch';
 import { EnclosureTray } from '../components/EnclosureTray';
 import { api, CatalogEntry, DeviceStateResponse, StateItem, StateSection } from '../api/client';
-import { can } from '../auth/permissions';
+import { actionAllowed, can } from '../auth/permissions';
 import { bannerDangerCls, btnSecondaryCls } from '../components/styles';
 
 /**
@@ -505,19 +505,25 @@ function StateItemRow({
   );
 }
 
-/** A compact action button — red-tinted for dangerous catalog entries. */
+/** A compact action button — red-tinted for dangerous catalog entries.
+ *  Fine-grained RBAC (D6): entries whose `requiredPermission` the session
+ *  lacks render DISABLED (never hidden) with a "Requires permission: <id>"
+ *  title — the action stays visible so users know what is missing. */
 function ActionButton({ entry, onClick }: { entry: CatalogEntry; onClick: () => void }) {
   const dangerous = entry.riskLevel === 'dangerous';
+  const allowed = actionAllowed(entry);
   return (
     <button
       type="button"
-      title={entry.description ?? entry.label}
+      title={!allowed ? `Requires permission: ${entry.requiredPermission}` : (entry.description ?? entry.label)}
       onClick={onClick}
+      disabled={!allowed}
       className={clsx(
         'rounded-md border px-2 py-1 text-xs font-medium',
         dangerous
           ? 'border-danger-border bg-danger text-danger-fg hover:bg-danger'
-          : 'border-border bg-card text-secondary hover:bg-background'
+          : 'border-border bg-card text-secondary hover:bg-background',
+        !allowed && 'cursor-not-allowed opacity-50'
       )}
     >
       {entry.label}

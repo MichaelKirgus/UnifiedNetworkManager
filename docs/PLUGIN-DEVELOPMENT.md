@@ -620,6 +620,105 @@ non-idempotent or device-downing operation. Everything else (config writes,
 service restarts, container upgrades) should keep the default so "device not
 ready yet" failures self-heal.
 
+### Permission declarations (`ActionDescriptor.requiredPermission`)
+
+Every action that changes something declares **the permission it requires** in
+its own `/discover` catalog entry. The API core stays vendor-agnostic: it
+enforces whatever the persisted catalog declares (ruling C8) — declared
+permissions flow into the role picker next to the core ones, and the plan gates
+(authoring + execute) check them generically. No vendor strings ever land in
+API core.
+
+#### The prefix convention
+
+Pass your namespace to the registry factory:
+
+```ts
+export const registry = createRegistry<MyContext>(actions, {
+  permissionPrefix: 'myvendor',   // your permission namespace
+});
+```
+
+Every declared `requiredPermission` must start with `myvendor:` — the SDK
+validator enforces the shape at module import (see *Fail-fast* below). Reads
+declare nothing; the prefix governs every id you do declare.
+
+#### The granularity rule (three tiers — D1)
+
+| Action class | Declaration |
+|---|---|
+| `riskLevel: 'read'` | **none** — reads ride the plugin catalog; there is no `:read` permission |
+| Non-destructive write | `<prefix>:write` — the shared domain write permission |
+| `riskLevel: 'dangerous'` **or** destructive-id action | `<prefix>:<actionId>` — its own permission, **never shared** across actions |
+
+The third tier is the point: a dangerous action must not hide behind a shared
+`:write` id, or granting "write" would silently grant the dangerous operation
+too. A migration that splits an action out of `:write` is **fail-closed** —
+existing holders of `:write` LOSE the capability until an operator re-grants
+the new per-action permission (it appears in the role picker as soon as the
+plugin re-registers).
+
+#### `DESTRUCTIVE_ID_PATTERN` — the floor; the audit — the ceiling
+
+The SDK exports `DESTRUCTIVE_ID_PATTERN` and `isDestructiveActionId()`: an
+action **id** containing delete, destroy, kill, wipe, purge, remove, reset,
+unmount, unassign, decommission, terminate or detach must declare
+`<prefix>:<actionId>`. That is the mechanical, fail-closed floor — an
+undefined `riskLevel` counts as non-read, so false positives fail closed.
+
+The pattern is deliberately dumb; the **semantic ceiling lives in your audit**.
+For NEW plugins run every write through this rule of thumb and promote to a
+per-action id when ANY box hits:
+
+- [ ] **Irreversible data loss** — destroys user data, shares, snapshots or configs with no rollback
+- [ ] **Irrecoverable replacement** — firmware/OS/image/app updates that replace running software or config
+- [ ] **Forced workload termination** — kills/stops/reboots/shuts down running VMs, containers, hosts or sessions
+- [ ] **Security-boundary change** — auth policy, firewall rules, update channel/profile, certificate or credential scope
+
+Reversible, additive, availability-only writes stay at `<prefix>:write`. Record
+every promotion — and every borderline *keep* — with a one-line rationale in
+your plugin README; the audit trail is part of the contract.
+
+#### Fail-fast at startup
+
+`createRegistry` runs `validatePermissionDeclarations` whenever
+`permissionPrefix` is set. It throws ONE error listing every offending action
+when:
+
+1. a `requiredPermission` is outside the `<prefix>:` namespace;
+2. a `dangerous` action does not declare exactly `<prefix>:<actionId>`;
+3. a destructive-id, non-read action does not declare exactly
+   `<prefix>:<actionId>`.
+
+The throw happens at module import, so the plugin fails to start — and the
+standardized contract suite (§12a) catches violations in CI before deploy.
+There is no lint mode: a violation is a startup violation.
+
+#### What plugin removal purges
+
+`DELETE /plugins/:id` (gated by the core `plugins:delete` permission + 2FA)
+removes the registry row, its device assignments and its settings in one
+transaction, then purges the permission grants the plugin **sourced
+exclusively** (D2/D3): an id another still-registered plugin also declares
+survives, and a plugin that never polled since the provenance upgrade has
+empty provenance — nothing is purged (inert dangling grants self-heal after
+the first `/discover` poll). Plans referencing a removed plugin fail closed
+with `409` on execute/retry. Practical consequence: declarations carry
+provenance — when you rename or drop a per-action id, old grants do not follow
+it; operators re-grant from the role picker.
+
+#### Worked examples
+
+- **`plugins/ix-truenas/docs/README.md`** — the derivation-helper pattern
+  (`declareTruenasPermissions()` applied to the actions array before
+  `createRegistry`, pinned by registry-shape tests so derivation and contract
+  cannot drift), the full per-action id inventory, and the audit-promoted
+  writes with one-line rationales plus the borderline keeps.
+- **`plugins/nginxproxymanager/docs/README.md`** — the double-prefix id shape
+  `npm:npm.proxyhost.delete` (namespace `npm:` + action id `npm.proxyhost.delete`,
+  deliberately not renamed because persisted plans/grants reference it) and the
+  D11 re-grant note for the `npm:write` → per-action migration.
+
 ---
 
 ## 7. Device state — `POST /state` (the Config page)
@@ -868,7 +967,7 @@ Samples are kept `LOG_RETENTION_DAYS` (default 7) and swept by the same retentio
 
 ---
 
-## 11. Verification checklist (per plugin)
+## 12. Verification checklist (per plugin)
 
 ```bash
 cd plugins/<your-plugin> && npx tsc --noEmit        # type-check
@@ -890,7 +989,7 @@ Then, from the repo root: `make build`, and for a live check
 `docker compose up -d --build <your-plugin> api` — confirm `/discover` returns
 the expected catalog and the API registers the plugin.
 
-### 11a. The standardized contract suite (CI gate)
+### 12a. The standardized contract suite (CI gate)
 
 Every plugin is covered by the **plugin test kit** (`packages/plugin-test-kit`)
 — a Docker-free harness that spawns your BUILT plugin standalone against

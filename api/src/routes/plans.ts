@@ -1335,6 +1335,18 @@ router.post(
   async (req, res) => {
     const plan = await loadEditablePlan(res, String(req.params.id ?? ''), 'executed');
     if (!plan) return;
+    // Plugin-removal gate: a plan whose plugin row is gone can never execute -
+    // 409 instead of a confusing downstream failure. System plans carry the
+    // SYSTEM_PLUGIN_ID sentinel and have no plugins row by design; exempt them.
+    if (plan.pluginId !== SYSTEM_PLUGIN_ID) {
+      const pluginRow = await db.query.plugins.findFirst({
+        where: (plugins, { eq }) => eq(plugins.id, plan.pluginId),
+      });
+      if (!pluginRow) {
+        res.status(409).json({ error: 'Plugin removed — plan cannot execute' });
+        return;
+      }
+    }
     // Firewall plans re-check firewall:write at execution time (authoring can
     // be done ahead of time, the mutation itself must still pass the gate).
     if (plan.intentActionId?.startsWith('firewall.') && !requireFirewallWrite(req, res)) {
@@ -1377,6 +1389,16 @@ router.post(
     if (plan.status === 'executing') {
       res.status(409).json({ error: 'This plan is still executing — cancel it or wait for completion before retrying' });
       return;
+    }
+    // Plugin-removal gate (mirrors execute): removed plugin -> 409, system plans exempt.
+    if (plan.pluginId !== SYSTEM_PLUGIN_ID) {
+      const pluginRow = await db.query.plugins.findFirst({
+        where: (plugins, { eq }) => eq(plugins.id, plan.pluginId),
+      });
+      if (!pluginRow) {
+        res.status(409).json({ error: 'Plugin removed — plan cannot execute' });
+        return;
+      }
     }
     // Device-level access control — a retry re-applies every step's device.
     if (!(await assertPlanAccess(req, res, String(req.params.id ?? '')))) return;

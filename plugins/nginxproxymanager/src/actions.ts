@@ -360,7 +360,13 @@ const deleteAction: ActionDescriptor<NpmActionContext> = {
   description: 'Deletes the given proxy host (DELETE /{hostID}). Idempotent — already-absent is a no-op.',
   module: MODULE,
   riskLevel: 'dangerous' as const,
-  requiredPermission: 'npm:write',
+  // Fine-grained RBAC (Task 7, D11): the dangerous delete no longer hides behind
+  // the shared `npm:write` domain id. The SDK validator (validatePermissionDeclarations)
+  // requires a dangerous action to declare EXACTLY `${prefix}:${actionId}` — and the
+  // action id is `npm.proxyhost.delete`, so the permission id is `npm:npm.proxyhost.delete`.
+  // The id is NOT renamed (persisted plans/grants reference it). Existing `npm:write`
+  // holders LOSE the delete capability until re-granted (fail-closed by design).
+  requiredPermission: 'npm:npm.proxyhost.delete',
   deviceCount: 1 as const,
   inputSchema: hostIdSchema,
   execute: async (ctx, input) => {
@@ -379,11 +385,18 @@ const deleteAction: ActionDescriptor<NpmActionContext> = {
 };
 
 /** The NPM action registry — the single source for /discover + /config. */
-export const NPM_REGISTRY = createRegistry<NpmActionContext>([
-  listAction,
-  enableAction,
-  disableAction,
-  createAction,
-  updateAction,
-  deleteAction,
-]);
+export const NPM_REGISTRY = createRegistry<NpmActionContext>(
+  [
+    listAction,
+    enableAction,
+    disableAction,
+    createAction,
+    updateAction,
+    deleteAction,
+  ],
+  // Fine-grained RBAC (Task 7): opt into the namespace contract — every declared
+  // requiredPermission must live in the `npm:` namespace, dangerous/destructive
+  // actions must declare exactly `npm:<actionId>`, and violations fail fast here
+  // at module import instead of drifting into the persisted catalog.
+  { permissionPrefix: 'npm' },
+);

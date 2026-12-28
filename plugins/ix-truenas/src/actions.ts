@@ -13,7 +13,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { ActionDescriptor, ActionResult, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, dynamicSshHostVerifier, FILE_REPO_PROVIDER_INPUT, FileRepoClient, INTENT_CONTAINERS_IMAGE_SET, INTENT_L2_TOPOLOGY_READ, INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, L2Topology, pickNumber, pickString, pollUntil, PreflightInterfaceOption, PreflightResult, resolveSshCredentials, SshError } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, dynamicSshHostVerifier, FILE_REPO_PROVIDER_INPUT, FileRepoClient, INTENT_CONTAINERS_IMAGE_SET, INTENT_L2_TOPOLOGY_READ, INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, isDestructiveActionId, L2Topology, pickNumber, pickString, pollUntil, PreflightInterfaceOption, PreflightResult, resolveSshCredentials, SshError } from '@unm/plugin-sdk';
 import { TruenasClient, TruenasCredentials, TruenasRpcError } from './client/truenasClient';
 import { hostSshPort, sshPool } from './ssh';
 import { invalidateDockerEnrichment, normalizeVmDevice, sshHostOf } from './enrichment';
@@ -7304,7 +7304,47 @@ export const PREFLIGHT_RESOLVERS: Record<string, (ctx: TruenasActionContext, inp
   [INTENT_NETWORK_CREATE]: preflightNetworkCreate,
 };
 
-export const registry = createRegistry<TruenasActionContext>([
+// ---------------------------------------------------------------------------
+// Permission declarations (fine-grained RBAC reference sweep — Task 7)
+// ---------------------------------------------------------------------------
+//
+// Every non-read action declares a permission in the `truenas` namespace:
+//   - riskLevel 'dangerous'            → `truenas:<actionId>`   (SDK invariant)
+//   - destructive action id (non-read) → `truenas:<actionId>`   (SDK invariant)
+//   - audit-promoted writes (below)    → `truenas:<actionId>`
+//   - every other write                → `truenas:write`
+//   - reads                            → no requiredPermission
+//
+// The declarations are DERIVED here (documented helper applied to the actions
+// array before createRegistry — compact for a 94-action registry) instead of
+// repeated per descriptor. createRegistry validates the result at module
+// import (fail-fast); the registry-shape tests in ./actions.test.ts pin the
+// FINAL values so the derivation and the contract cannot drift. Full audit
+// rationale + borderline keeps: docs/README.md.
+//
+// Audit-promoted writes — D1 rule of thumb (irreversible software replacement /
+// system-wide channel change): these get their own permission instead of
+// hiding behind the shared `truenas:write`:
+const TRUENAS_AUDIT_PROMOTED_WRITES: readonly string[] = [
+  'containers.upgrade', // upgrades apps to their latest version — irrecoverable software replacement
+  'containers.update', // applies edited compose config + redeploys the app — irrecoverable replacement
+  'images.update', // re-pulls image refs + redeploys running apps — irrecoverable replacement
+  'update.profile.set', // update-channel change pulls major versions system-wide
+  'containers.image.set', // points apps at a different image + redeploys — same class as images.update
+];
+
+function declareTruenasPermissions(actions: ActionDescriptor<TruenasActionContext>[]): ActionDescriptor<TruenasActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      TRUENAS_AUDIT_PROMOTED_WRITES.includes(a.id);
+    return { ...a, requiredPermission: perAction ? `truenas:${a.id}` : 'truenas:write' };
+  });
+}
+
+export const registry = createRegistry<TruenasActionContext>(declareTruenasPermissions([
   systemInfoAction,
   poolsReadAction,
   interfacesReadAction,
@@ -7399,4 +7439,10 @@ export const registry = createRegistry<TruenasActionContext>([
   servicesStartAction,
   servicesStopAction,
   servicesRestartAction,
-]);
+]), {
+  // Fine-grained RBAC (Task 7): opt into the `truenas:` namespace contract —
+  // dangerous/destructive actions must declare exactly `truenas:<actionId>`,
+  // every declared permission must live in the namespace, and violations throw
+  // here at module import (fail-fast) instead of drifting into the catalog.
+  permissionPrefix: 'truenas',
+});

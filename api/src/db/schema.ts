@@ -763,6 +763,37 @@ export const pluginSettings = pgTable(
   }
 );
 
+// Permission provenance: which plugin DECLARED each plugin-scoped permission
+// id (recorded on every /discover upsert that carries an action catalog).
+// Grants reference permission ids; this table lets plugin removal purge
+// exactly the grants whose ids that plugin alone sourced (shared ids survive)
+// and makes reinstalls start fail-closed instead of inheriting stale grants.
+export const permissionSources = pgTable(
+  'permission_sources',
+  {
+    permissionId: text('permissionId').notNull(),
+    sourcePluginId: text('sourcePluginId').notNull(),
+    // Plugin display name at declaration time (kept fresh on re-declaration).
+    pluginName: text('pluginName').notNull(),
+    // ISO timestamp of the declaration that created this row (re-declaration
+    // refreshes pluginName but leaves declaredAt at first declaration).
+    declaredAt: text('declaredAt').notNull(),
+  },
+  (table) => {
+    return {
+      // Real composite PK — initDb() creates the table with this PRIMARY KEY,
+      // so it MUST be declared here too or drizzle-kit push tries to delete it
+      // and crashes on the diff. The name must match what Postgres
+      // auto-generates (<table>_pkey) because drizzle-kit matches composite PKs
+      // by constraint name (same rationale as networks_pkey above).
+      pkPermissionSources: primaryKey({
+        name: 'permission_sources_pkey',
+        columns: [table.permissionId, table.sourcePluginId],
+      }),
+    };
+  }
+);
+
 export const configJobs = pgTable('config_jobs', {
   id: text('id').primaryKey(),
   deviceId: text('deviceId').notNull(),

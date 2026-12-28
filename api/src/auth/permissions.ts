@@ -140,6 +140,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'notifications:write': 'Change personal notification visibility settings',
   'configs:apply': 'Submit configuration jobs to devices (requires 2FA)',
   'plugins:manage': 'Change global plugin settings',
+  'plugins:delete': 'Remove a plugin from the registry (purges the permission grants it sourced exclusively)',
   'secrets:read': 'View secrets (metadata only — values stay encrypted)',
   'secrets:write': 'Create and update secrets',
   'secrets:delete': 'Delete secrets',
@@ -257,4 +258,66 @@ export function diffDeclaredPermissions(
 ): string[] {
   const before = new Set(collectDeclaredPermissions(oldDescriptorsJson ?? ''));
   return collectDeclaredPermissions(newDescriptorsJson ?? '').filter((p) => !before.has(p));
+}
+
+/**
+ * Partition `submitted` ids into known vs unknown: the ids that appear in
+ * NEITHER the effective catalog NOR the row's already-stored permissions.
+ * Tolerant validation (fine-grained RBAC): an id the row already carries stays
+ * acceptable even when it vanished from the catalog — e.g. the plugin that
+ * declared it was uninstalled — so the role/user remains editable instead of
+ * being locked out by an orphan grant. Only genuinely NEW unknown ids are
+ * rejected. Pure: callers feed it the effective catalog + stored ids.
+ */
+export function splitKnownFromUnknown(
+  submitted: string[],
+  effective: string[],
+  alreadyStored: string[],
+): string[] {
+  const known = new Set([...effective, ...alreadyStored]);
+  return submitted.filter((id) => !known.has(id));
+}
+
+/**
+ * Permission ids whose provenance rows are ALL for `pluginId` — i.e. no other
+ * plugin declares them. Removing `pluginId` must purge exactly these grants;
+ * an id also sourced by another plugin survives (the grant still resolves).
+ * Pure: the DB wrapper feeds it the permission_sources rows.
+ */
+export function exclusiveSourceIds(
+  rows: Array<{ permissionId: string; sourcePluginId: string }>,
+  pluginId: string,
+): string[] {
+  const sources = new Map<string, Set<string>>();
+  for (const row of rows) {
+    let set = sources.get(row.permissionId);
+    if (!set) {
+      set = new Set();
+      sources.set(row.permissionId, set);
+    }
+    set.add(row.sourcePluginId);
+  }
+  const out: string[] = [];
+  for (const [permissionId, set] of sources) {
+    if (set.size === 1 && set.has(pluginId)) out.push(permissionId);
+  }
+  return out;
+}
+
+/**
+ * Re-serialize a JSON grant array (users.permissions / roles.permissions)
+ * without `ids`. Returns `null` when nothing would change — or the stored
+ * value is not a JSON array — so the caller skips the UPDATE entirely.
+ */
+export function filterOutPermissions(jsonText: string, ids: Set<string>): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const kept = parsed.filter((p) => !(typeof p === 'string' && ids.has(p)));
+  if (kept.length === parsed.length) return null;
+  return JSON.stringify(kept);
 }

@@ -8,8 +8,8 @@ import { resolveTelemetrySplit } from './db/telemetrySplit';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
-import { eq, isNull } from 'drizzle-orm';
-import { ALL_PERMISSIONS, collectDeclaredPermissions, extractRequiredPermission } from './auth/permissions';
+import { eq, isNull, sql } from 'drizzle-orm';
+import { ALL_PERMISSIONS, collectDeclaredPermissions, extractRequiredPermission, exclusiveSourceIds, filterOutPermissions } from './auth/permissions';
 import * as schema from './db/schema';
 import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './db/partitioning';
 
@@ -409,6 +409,20 @@ async function initDbSteps(): Promise<void> {
   await pool.query(
     `ALTER TABLE plugins ADD COLUMN IF NOT EXISTS "actionDescriptors" TEXT`
   );
+
+  // Permission provenance (fine-grained RBAC): which plugin DECLARED each
+  // plugin-scoped permission id, recorded on every /discover upsert that
+  // carries an action catalog. Grants reference permission ids; this table
+  // lets plugin removal purge exactly the grants whose ids that plugin alone
+  // sourced (shared ids survive) and makes reinstalls start fail-closed.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS permission_sources (
+      "permissionId" TEXT NOT NULL,
+      "sourcePluginId" TEXT NOT NULL,
+      "pluginName" TEXT NOT NULL,
+      "declaredAt" TEXT NOT NULL,
+      PRIMARY KEY ("permissionId", "sourcePluginId")
+    )`);
 
   // Plugin icon + device model catalog (see schema.plugins.iconUrl/deviceModels).
   await pool.query(`ALTER TABLE plugins ADD COLUMN IF NOT EXISTS "iconUrl" TEXT`);
@@ -2784,7 +2798,7 @@ export async function resolveActionRequiredPermission(pluginId: string, actionId
  * Picker-ready catalog of plugin-declared permissions with synthesized
  * descriptions (declaring plugin + action ids) for GET /permissions.
  */
-export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; description: string }>> {
+export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; description: string; pluginName: string; actions: string[] }>> {
   const rows = await db.query.plugins.findMany({ columns: { id: true, name: true, actionDescriptors: true } });
   const byId = new Map<string, { pluginName: string; actions: string[] }>();
   for (const row of rows) {
@@ -2809,7 +2823,72 @@ export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; 
   return [...byId.entries()].map(([id, acc]) => ({
     id,
     description: `Plugin action permission — declared by ${acc.pluginName} (${acc.actions.join(', ')})`,
+    pluginName: acc.pluginName,
+    actions: acc.actions,
   }));
+}
+
+/**
+ * Record permission provenance (fine-grained RBAC, Task 1): one row per
+ * (permissionId, pluginId) so grants can later learn WHICH plugin declared
+ * the permission they reference. Idempotent upsert — re-declaration refreshes
+ * pluginName (the display name can change between versions) but keeps the
+ * original declaredAt. Called from discovery's upsertPlugin on every catalog
+ * carrying actions; best-effort there (discovery must never fail on it).
+ */
+export async function recordPermissionSources(pluginId: string, pluginName: string, declaredIds: string[]): Promise<void> {
+  if (declaredIds.length === 0) return;
+  const now = new Date().toISOString();
+  await db
+    .insert(schema.permissionSources)
+    .values(declaredIds.map((permissionId) => ({ permissionId, sourcePluginId: pluginId, pluginName, declaredAt: now })))
+    .onConflictDoUpdate({
+      target: [schema.permissionSources.permissionId, schema.permissionSources.sourcePluginId],
+      // Keep the name fresh; declaredAt stays at first declaration.
+      set: { pluginName: sql`excluded."pluginName"` },
+    });
+}
+
+/** Drop every provenance row for a plugin (called when the plugin is removed). */
+export async function removePermissionSources(pluginId: string): Promise<void> {
+  await db.delete(schema.permissionSources).where(eq(schema.permissionSources.sourcePluginId, pluginId));
+}
+
+/**
+ * Permission ids granted somewhere that ONLY `pluginId` declares — exactly
+ * the grants a plugin removal must purge (ids another plugin also declares
+ * survive). Delegates the shared-vs-exclusive decision to the pure
+ * exclusiveSourceIds() helper.
+ */
+export async function permissionsSourcedExclusivelyBy(pluginId: string): Promise<string[]> {
+  const rows = await db.query.permissionSources.findMany({
+    columns: { permissionId: true, sourcePluginId: true },
+  });
+  return exclusiveSourceIds(rows, pluginId);
+}
+
+/**
+ * Purge permission ids from every grant carrier: roles.permissions and
+ * users.permissions (both JSON string arrays). Rows whose stored value does
+ * not contain any of the ids are left untouched (filterOutPermissions
+ * returns null = nothing would change). Malformed stored JSON is skipped,
+ * never overwritten.
+ */
+export async function purgePermissionGrants(permissionIds: string[]): Promise<void> {
+  if (permissionIds.length === 0) return;
+  const ids = new Set(permissionIds);
+  const roles = await db.query.roles.findMany();
+  for (const role of roles) {
+    const next = filterOutPermissions(role.permissions, ids);
+    if (next === null) continue;
+    await db.update(schema.roles).set({ permissions: next }).where(eq(schema.roles.name, role.name));
+  }
+  const users = await db.query.users.findMany();
+  for (const user of users) {
+    const next = filterOutPermissions(user.permissions, ids);
+    if (next === null) continue;
+    await db.update(schema.users).set({ permissions: next }).where(eq(schema.users.id, user.id));
+  }
 }
 
 /**

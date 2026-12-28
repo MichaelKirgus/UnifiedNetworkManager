@@ -37,8 +37,8 @@ export { withPort, resolveEndpointCandidates, toWsUrl, buildWebUiUrl, insecureHt
 export type { DeviceApiResult, EndpointTransport, EndpointPorts, EndpointOptions, WebUiUrlOptions } from './http';
 export { suggestPortLayout, portNumberFromKey } from './portLayout';
 export { INVENTORY_INTERVAL_MS, errorDescriptor, modelFirmwareDescriptors, gaugeMetric, textMetric, tableMetric } from './metrics';
-export { validateInput, isValidInput, createRegistry } from './actions';
-export type { ValidationIssue, ActionDescriptor, ActionRegistry } from './actions';
+export { validateInput, isValidInput, createRegistry, DESTRUCTIVE_ID_PATTERN, isDestructiveActionId, validatePermissionDeclarations } from './actions';
+export type { ValidationIssue, ActionDescriptor, ActionRegistry, RegistryOptions } from './actions';
 export { PlanningError, STEP_TOKEN_PATTERN, shiftStepTokens, finalizePlan, SYSTEM_STEP_WAIT, SYSTEM_STEP_INVENTORY_REFRESH, isSystemStepAction, appendSettleAndRefresh } from './planning';
 // Canonical fleet intents (cross-vendor network rollout contract). See intents.ts.
 export { INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, INTENT_DNS_SET, INTENT_DNS_DELETE, INTENT_DNS_RENAME, INTENT_CONTAINERS_IMAGE_SET, INTENT_FIREWALL_RULE_ADD, INTENT_FIREWALL_RULE_UPDATE, INTENT_FIREWALL_RULE_TOGGLE, INTENT_FIREWALL_RULE_DELETE, INTENT_FIREWALL_APPLY, CANONICAL_INTENTS, isCanonicalIntent, NETWORK_CREATE_SCHEMA, NETWORK_DELETE_SCHEMA, DNS_SET_SCHEMA, DNS_DELETE_SCHEMA, DNS_RENAME_SCHEMA, CONTAINER_IMAGE_SET_SCHEMA, FIREWALL_RULE_ADD_SCHEMA, FIREWALL_RULE_UPDATE_SCHEMA, FIREWALL_RULE_TOGGLE_SCHEMA, FIREWALL_RULE_DELETE_SCHEMA, FIREWALL_APPLY_SCHEMA, CANONICAL_INTENT_SCHEMAS } from './intents';

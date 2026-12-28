@@ -3990,7 +3990,7 @@ export interface Role {
 }
 
 export interface PermissionCatalog {
-  permissions: { id: string; description: string }[];
+  permissions: { id: string; description: string; /** Set for plugin-declared permissions (fine-grained RBAC). */ pluginName?: string; /** Action ids the declaring plugin associated with this permission. */ actions?: string[] }[];
   roles: { name: string; description?: string | null; permissions: string[]; deviceScope?: DeviceScope }[];
 }
 
@@ -4485,6 +4485,8 @@ export interface CatalogEntry {
   timeoutMs?: number;
   /** When false the plan executor never re-dispatches this action (flapping guard). */
   retryOnDispatchFailure?: boolean;
+  /** Fine-grained RBAC: permission the session must carry for this action to be offered enabled. */
+  requiredPermission?: string;
   inputSchema?: InputSchema;
 }
 
@@ -5711,6 +5713,12 @@ export const api = {
       `/devices/${deviceId}/telemetry?limit=${limit}`
     ),
   plugins: () => apiFetch<Plugin[]>('/plugins'),
+  /** Remove a plugin from the registry (purges its exclusively-sourced permission grants). */
+  deletePlugin: (pluginId: string) =>
+    apiFetch<{ ok: true; purgedPermissions: string[]; removedDeviceAssignments: number; removedSettings: number }>(
+      `/plugins/${pluginId}`,
+      { method: 'DELETE' },
+    ),
   secrets: () => apiFetch<Secret[]>('/secrets'),
   secretProviders: () => apiFetch<SecretProvider[]>('/secrets/providers'),
   createSecret: (body: {

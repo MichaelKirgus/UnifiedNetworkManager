@@ -3,6 +3,9 @@ import { eq } from 'drizzle-orm';
 import { db, pool, getEffectivePermissions } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { invalidateUserPermissions } from '../auth/livePermissions';
+import { clearApiTokenResolutionCache } from '../auth/apiTokens';
+import { splitKnownFromUnknown } from '../auth/permissions';
 import { parseDeviceScope, invalidateDeviceAccessCache, validateDeviceScopeField } from '../deviceAccess';
 
 const router = Router();
@@ -24,8 +27,16 @@ function serializeRole(row: typeof schema.roles.$inferSelect) {
   };
 }
 
-/** Validates a role payload; returns values or an error message. */
-async function validateRolePayload(body: Record<string, unknown>, partial: boolean) {
+/**
+ * Validates a role payload; returns values or an error message.
+ *
+ * `roleName` identifies the role being UPDATED (PATCH): its currently stored
+ * permission ids feed splitKnownFromUnknown as `alreadyStored`, so an orphan
+ * grant (id vanished from the catalog — e.g. its plugin was uninstalled) never
+ * locks the role out of edits. Create mode (POST) passes no name →
+ * alreadyStored = [].
+ */
+async function validateRolePayload(body: Record<string, unknown>, partial: boolean, roleName?: string) {
   const values: { name?: string; description?: string | null; permissions?: string[]; deviceScope?: Record<string, string[]> } = {};
 
   if (body.name !== undefined || !partial) {
@@ -50,7 +61,22 @@ async function validateRolePayload(body: Record<string, unknown>, partial: boole
     // Ruling C8: validate against the EFFECTIVE catalog — core permissions plus
     // the ones plugin action catalogs declare (they are grantable like core ones).
     const effective = await getEffectivePermissions();
-    const unknown = cleaned.filter((p) => !effective.includes(p));
+    // Orphan tolerance (fine-grained RBAC): on update, ids already stored on
+    // this role stay acceptable even when they vanished from the catalog; only
+    // genuinely NEW unknown ids are rejected (splitKnownFromUnknown).
+    let alreadyStored: string[] = [];
+    if (roleName !== undefined) {
+      const existing = await db.query.roles.findFirst({ where: eq(schema.roles.name, roleName) });
+      if (existing) {
+        try {
+          const stored = JSON.parse(existing.permissions);
+          if (Array.isArray(stored)) alreadyStored = stored.filter((p): p is string => typeof p === 'string');
+        } catch {
+          /* keep [] */
+        }
+      }
+    }
+    const unknown = splitKnownFromUnknown(cleaned, effective, alreadyStored);
     if (unknown.length > 0) {
       return { error: `Unknown permission id(s): ${unknown.join(', ')}` };
     }
@@ -99,6 +125,10 @@ router.post('/roles', requireAuth, requirePermission('users:write'), async (req:
     createdAt: new Date().toISOString(),
   });
 
+  // call both (D9): a new role can instantly grant permissions to users carrying an orphan reference to it.
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
+
   const created = await db.query.roles.findFirst({ where: eq(schema.roles.name, check.values.name!) });
   res.status(201).json(serializeRole(created!));
 });
@@ -106,7 +136,7 @@ router.post('/roles', requireAuth, requirePermission('users:write'), async (req:
 // PATCH /roles/:name — update a role's description/permissions (requires users:write).
 router.patch('/roles/:name', requireAuth, requirePermission('users:write'), async (req: Request, res: Response) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const check = await validateRolePayload(body, true);
+  const check = await validateRolePayload(body, true, String(req.params.name ?? ''));
   if ('error' in check) {
     res.status(400).json({ error: check.error });
     return;
@@ -131,6 +161,10 @@ router.patch('/roles/:name', requireAuth, requirePermission('users:write'), asyn
   // Scope rules changed — drop the per-user allowed-id caches so members of
   // this role see the new scope immediately (not after the 5 s TTL).
   invalidateDeviceAccessCache();
+
+  // call both (D9): role permission changes affect every member — drop the live-permission and token-resolution caches.
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
 
   const updated = await db.query.roles.findFirst({ where: eq(schema.roles.name, String(req.params.name ?? '')) });
   res.status(200).json(serializeRole(updated!));
@@ -163,6 +197,11 @@ router.delete('/roles/:name', requireAuth, requirePermission('users:write'), asy
   }
 
   await db.delete(schema.roles).where(eq(schema.roles.name, name));
+
+  // call both (D9): deletion is guarded against assigned users, but a concurrent assignment could slip through — drop both caches anyway.
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
+
   res.status(204).send();
 });
 

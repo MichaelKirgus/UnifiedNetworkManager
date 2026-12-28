@@ -1,5 +1,5 @@
 import { useNavigate, useLocation, Navigate, Route, Routes } from 'react-router-dom';
-import { ReactNode } from 'react';
+import { ReactNode, useEffect } from 'react';
 import Login from './pages/Login';
 import Devices from './pages/Devices';
 import DeviceDetail from './pages/DeviceDetail';
@@ -64,7 +64,7 @@ import MyAccount from './pages/MyAccount';
 import OnboardingPage from './pages/OnboardingPage';
 import { OnboardingRedirect } from './components/OnboardingRedirect';
 import { useInstanceTitle } from './hooks/useInstanceTitle';
-import { can } from './auth/permissions';
+import { can, refreshStoredPermissions } from './auth/permissions';
 
 /**
  * Read permission each page requires. Single source of truth for the route
@@ -193,6 +193,24 @@ function HomeRedirect() {
 export default function App() {
   // Reflect the instance display name in the browser tab title on every page.
   useInstanceTitle();
+
+  // Fine-grained RBAC (Task 6): keep the stored permission list live — refresh
+  // from /auth/me every 60 s and whenever the window regains focus, so role or
+  // grant changes made elsewhere take effect without a re-login. Errors are
+  // swallowed inside refreshStoredPermissions (gating keeps the last known list).
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void refreshStoredPermissions();
+    }, 60_000);
+    const onFocus = () => {
+      void refreshStoredPermissions();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
 
   return (
     <>
