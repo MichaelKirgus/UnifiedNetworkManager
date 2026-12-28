@@ -3,13 +3,13 @@ import clsx from 'clsx';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
 import { PageTabs } from '../components/PageTabs';
-import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { api, PostgresTableStat, SystemEvent, WorkerRuntime } from '../api/client';
 import { tier2MirrorNames } from './workersPgTier2';
 import { formatMs } from '../components/formatMetric';
 import { useTimeFormat } from '../utils/time';
 import { can } from '../auth/permissions';
-import { Activity, ChevronDown, ChevronRight, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset, AlertTriangle, Clock, TrendingUp } from 'lucide-react';
+import { Activity, Cpu, Database, Gauge, Globe, Play, Save, ServerCog, TimerReset, AlertTriangle, Clock, TrendingUp } from 'lucide-react';
 import { btnPrimaryCls, btnSecondaryCls, chipInfoCls, fieldCls } from '../components/styles';
 
 /** Window duration in compact form (ms → "15 min" / "2 h" / "90 s"). */
@@ -336,10 +336,26 @@ export default function Workers() {
   function PgPartitionRow({ child, ctx }: { child: PostgresTableStat; ctx: ExpandChildContext }) {
     return (
       <tr className="bg-accent-sky/40 dark:bg-muted/70">
-        <td className="px-1 py-2 align-middle"><span className="inline-block h-6 w-6" /></td>
         {ctx.selectable && <td className="px-3 py-2" />}
-        {ctx.columns.map((col) => (
-          <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">{partitionCell(col.key, child)}</td>
+        {ctx.columns.map((col, colIdx) => (
+          <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
+            {colIdx === 0 ? (
+              <span className="flex items-center gap-1.5">
+                {/* Partitions are leaves — the spacer indents them one step
+                 * under their parent table. */}
+                <TreeToggle
+                  level={ctx.depth + 1}
+                  hasChildren={ctx.hasChildren}
+                  expanded={ctx.expanded}
+                  onToggle={ctx.onToggle}
+                  childCount={ctx.childCount}
+                />
+                <span className="min-w-0">{partitionCell(col.key, child)}</span>
+              </span>
+            ) : (
+              partitionCell(col.key, child)
+            )}
+          </td>
         ))}
       </tr>
     );

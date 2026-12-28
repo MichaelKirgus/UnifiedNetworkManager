@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import { ConsoleDialog } from '../components/ConsoleDialog';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { Layout } from '../components/Layout';
-import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { useReauthAction } from '../hooks/useReauthAction';
@@ -155,11 +155,11 @@ interface DeviceActionContext {
   readOnly?: boolean;
 }
 
-function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActionContext): ReactNode {
+function nodeCell(key: string, node: VmNode, actions?: DeviceActionContext): ReactNode {
   switch (key) {
     case 'name':
       return (
-        <span className="block truncate font-mono text-xs text-secondary" style={{ paddingLeft: 18 + depth * 14 }} title={node.label ?? node.dtype}>
+        <span className="block truncate font-mono text-xs text-secondary" title={node.label ?? node.dtype}>
           {node.label ?? '—'}
         </span>
       );
@@ -231,13 +231,25 @@ function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActi
 function ChildRow({ node, ctx, actions }: { node: VmNode; ctx: ExpandChildContext; actions?: DeviceActionContext }) {
   return (
     <tr className="bg-accent-indigo/40 dark:bg-muted/70">
-      <td className="px-1 py-2 align-middle">
-        <span className="inline-block h-6 w-6" />
-      </td>
       {ctx.selectable && <td className="px-3 py-2" />}
-      {ctx.columns.map((col) => (
+      {ctx.columns.map((col, colIdx) => (
         <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-          {nodeCell(col.key, node, ctx.depth, actions)}
+          {colIdx === 0 ? (
+            <span className="flex items-center gap-1.5">
+              {/* VM children (NICs, disks, ISOs) are leaves — the spacer keeps
+               * their labels aligned with expandable siblings at this level. */}
+              <TreeToggle
+                level={ctx.depth + 1}
+                hasChildren={ctx.hasChildren}
+                expanded={ctx.expanded}
+                onToggle={ctx.onToggle}
+                childCount={ctx.childCount}
+              />
+              <span className="min-w-0">{nodeCell(col.key, node, actions)}</span>
+            </span>
+          ) : (
+            nodeCell(col.key, node, actions)
+          )}
         </td>
       ))}
     </tr>

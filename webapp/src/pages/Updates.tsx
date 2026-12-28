@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
-import { DataTable, DataTableColumn, type ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, type ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { useReauthAction } from '../hooks/useReauthAction';
 import { createAndExecutePlan, useExecutionMode } from '../executionMode';
@@ -836,15 +836,12 @@ export default function Updates() {
     },
   ];
 
-  /** One expanded child rendered as a FULL `<tr>` — an empty chevron cell plus
-   * one cell per visible column (ctx.columns), so it stays aligned with the
-   * header. Children are leaves: no recursive expansion on this page. */
+  /** One expanded child rendered as a FULL `<tr>` — one cell per visible column
+   * (ctx.columns), so it stays aligned with the header. Children are leaves:
+   * the tree node leading the first cell is a spacer indented under the device. */
   function UpdateChildRow({ child, ctx }: { child: UpdateNode; ctx: ExpandChildContext }) {
     return (
       <tr className="bg-accent-sky/40 dark:bg-muted/70">
-        <td className="px-1 py-2 align-middle">
-          <span className="inline-block h-6 w-6" />
-        </td>
         {/* Selection cell — children ARE individually selectable (bulk-update a
          * few specific apps/packages), so render a real checkbox here; the cell is
          * only present when the table itself is selectable. */}
@@ -859,9 +856,22 @@ export default function Updates() {
             />
           </td>
         )}
-        {ctx.columns.map((col) => (
+        {ctx.columns.map((col, colIdx) => (
           <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-            {childCell(col.key, child)}
+            {colIdx === 0 ? (
+              <span className="flex items-center gap-1.5">
+                <TreeToggle
+                  level={ctx.depth + 1}
+                  hasChildren={ctx.hasChildren}
+                  expanded={ctx.expanded}
+                  onToggle={ctx.onToggle}
+                  childCount={ctx.childCount}
+                />
+                <span className="min-w-0">{childCell(col.key, child)}</span>
+              </span>
+            ) : (
+              childCell(col.key, child)
+            )}
           </td>
         ))}
       </tr>

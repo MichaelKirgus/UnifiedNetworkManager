@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Container, Download, EyeOff, FileCode2, FolderOpen, Loader2, Play, Plus, RotateCw, ScrollText, Square, Tag, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronUp, Container, Download, EyeOff, FileCode2, FolderOpen, Loader2, Play, Plus, RotateCw, ScrollText, Square, Tag, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConsoleDialog } from '../components/ConsoleDialog';
@@ -9,7 +9,7 @@ import { CreateAppCandidate, type AppMode } from './CreateAppPage';
 import { FileBrowserDialog } from '../components/FileBrowserDialog';
 import { ResizableDialog } from '../components/ResizableDialog';
 import { Layout } from '../components/Layout';
-import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
 import { StateBadge } from '../components/StatusBadge';
@@ -1077,11 +1077,11 @@ function ContainerNodeActions({ node, ctx }: { node: TreeNode; ctx: ChildActionC
 }
 
 /** Cell content for one column of an expanded child row — mirrors the top-level
- * column renders so children line up with the header. ONLY the name column is
- * indented (the hierarchy cue); every other cell aligns normally under its
- * header, exactly like a regular data row. Container rows fill most columns;
- * volume leaves only use the name column (indented one step deeper). */
-function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildActionContext, fmtDateTime?: (v: string) => string): ReactNode {
+ * column renders so children line up with the header. The hierarchy cue is the
+ * TreeToggle leading the first cell (see ChildRow); every cell aligns normally
+ * under its header, exactly like a regular data row. Container rows fill most
+ * columns; volume leaves only use the name column. */
+function nodeCell(key: string, node: TreeNode, actions?: ChildActionContext, fmtDateTime?: (v: string) => string): ReactNode {
   switch (key) {
     case 'name': {
       if (node.kind === 'container') {
@@ -1089,17 +1089,18 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
         // is lighter than the card in dark mode, where secondary text would drop
         // below readable contrast.
         return (
-          <span className="block truncate font-medium text-foreground" style={{ paddingLeft: 18 + depth * 14 }} title={node.service ?? undefined}>
+          <span className="block truncate font-medium text-foreground" title={node.service ?? undefined}>
             {node.service ?? '—'}
           </span>
         );
       }
-      // Volume leaf — the mount lives in the name column, indented under its container.
-      // A Browse icon (when the plugin supports 'filesystem' and a host path is known)
-      // opens the filesystem browser on this volume's HOST location.
+      // Volume leaf — the mount lives in the name column, under its container's
+      // tree node. A Browse icon (when the plugin supports 'filesystem' and a
+      // host path is known) opens the filesystem browser on this volume's HOST
+      // location.
       const browsable = !!actions?.canBrowse && node.volumeSource != null;
       return (
-        <span className="flex items-center gap-1" style={{ paddingLeft: 32 + depth * 14 }}>
+        <span className="flex items-center gap-1">
           <span className="block truncate font-mono text-xs text-muted-foreground" title={node.volumeText}>
             {node.volumeText}
           </span>
@@ -1199,28 +1200,28 @@ function ChildRow({ node, ctx, actions }: { node: TreeNode; ctx: ExpandChildCont
   // muted-panel shades instead (container rows lighter than volume leaves).
   return (
     <tr className={node.kind === 'volume' ? 'bg-background/60 dark:bg-muted/40' : 'bg-accent-sky/40 dark:bg-muted/70'}>
-      <td className="px-1 py-2 align-middle">
-        {ctx.hasChildren ? (
-          <button
-            type="button"
-            onClick={ctx.onToggle}
-            aria-expanded={ctx.expanded}
-            title={ctx.expanded ? 'Collapse volume mounts' : 'Show volume mounts'}
-            className="flex h-6 w-6 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
-          >
-            {ctx.expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-          </button>
-        ) : (
-          <span className="inline-block h-6 w-6" />
-        )}
-      </td>
       {/* Empty selection cell — the table is selectable, so parent rows carry a
-       * checkbox column between chevron and data. Children are NOT selectable,
-       * but without this cell every child's content shifts one column left. */}
+       * checkbox column before the data. Children are NOT selectable, but
+       * without this cell every child's content shifts one column left. */}
       {ctx.selectable && <td className="px-3 py-2" />}
-      {ctx.columns.map((col) => (
+      {ctx.columns.map((col, colIdx) => (
         <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-          {nodeCell(col.key, node, ctx.depth, actions, formatDateTime)}
+          {colIdx === 0 ? (
+            <span className="flex items-center gap-1.5">
+              <TreeToggle
+                level={ctx.depth + 1}
+                hasChildren={ctx.hasChildren}
+                expanded={ctx.expanded}
+                onToggle={ctx.onToggle}
+                childCount={ctx.childCount}
+                expandTitle="Show volume mounts"
+                collapseTitle="Collapse volume mounts"
+              />
+              <span className="min-w-0">{nodeCell(col.key, node, actions, formatDateTime)}</span>
+            </span>
+          ) : (
+            nodeCell(col.key, node, actions, formatDateTime)
+          )}
         </td>
       ))}
     </tr>
