@@ -13,7 +13,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { ActionDescriptor, ActionResult, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, dynamicSshHostVerifier, FILE_REPO_PROVIDER_INPUT, FileRepoClient, INTENT_CONTAINERS_IMAGE_SET, INTENT_L2_TOPOLOGY_READ, INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, isDestructiveActionId, L2Topology, pickNumber, pickString, pollUntil, PreflightInterfaceOption, PreflightResult, resolveSshCredentials, SshError } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, dynamicSshHostVerifier, FILE_REPO_PROVIDER_INPUT, FileRepoClient, INTENT_CONTAINERS_IMAGE_SET, INTENT_L2_TOPOLOGY_READ, INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, isDestructiveActionId, L2Topology, pickNumber, pickString, pollUntil, PreflightInterfaceOption, PreflightResult, RETENTION_POLICY_INPUT, resolveSshCredentials, SshError } from '@unm/plugin-sdk';
 import { TruenasClient, TruenasCredentials, TruenasRpcError } from './client/truenasClient';
 import { hostSshPort, sshPool } from './ssh';
 import { invalidateDockerEnrichment, normalizeVmDevice, sshHostOf } from './enrichment';
@@ -494,9 +494,13 @@ const configBackupDownloadAction: ActionDescriptor<TruenasActionContext> = {
     // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
     // mutate/ share the reference). Absent/empty = today's default resolution.
     providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
   },
   async execute(ctx: TruenasActionContext, input: Record<string, unknown>): Promise<ActionResult> {
     const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     const options: Record<string, unknown> = {};
     for (const k of ['secretseed', 'pool_keys', 'root_authorized_keys'] as const) {
       if (input[k] === true) options[k] = true; // defaults are false — only send explicit trues
@@ -559,10 +563,12 @@ const configBackupDownloadAction: ActionDescriptor<TruenasActionContext> = {
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'db' });
     let repoFileId: string | null = null;
     let repoProviderId: string | null = null;
+    let repoRetentionPolicyId: string | null = null;
     try {
-      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId }, 120_000);
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
       repoFileId = entry.id;
       repoProviderId = entry.providerId ?? null;
+      repoRetentionPolicyId = entry.retentionPolicyId ?? null;
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host ?? 'appliance'} (config.save)` }).catch(() => undefined);
     } catch (e) {
       if (providerId) {
@@ -570,6 +576,11 @@ const configBackupDownloadAction: ActionDescriptor<TruenasActionContext> = {
         // warning — the user picked this provider on purpose; surface the
         // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
         return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
       }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
@@ -597,6 +608,8 @@ const configBackupDownloadAction: ActionDescriptor<TruenasActionContext> = {
         repoFileId,
         // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
         repoProviderId,
+        // The retention policy ACTUALLY assigned to the row (null = no policy → kept forever).
+        repoRetentionPolicyId,
       },
     };
   },
