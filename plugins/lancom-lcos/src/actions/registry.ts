@@ -487,17 +487,26 @@ const configRestore: ActionDescriptor = {
     if (input.repoFileId) {
       void fileRepo().recordUse(String(input.repoFileId), { deviceId: ctx.deviceId ?? undefined, note: `restored on ${ctx.host} (SFTP /config)` }).catch(() => undefined);
     }
-    return {
-      success: true,
-      details: {
-        source,
-        sizeBytes: payload.length,
-        beforeName: beforeName ?? null,
-        afterName: afterName ?? null,
-        expectedName,
-        note: 'Configuration written to /config. LCOS applies it live; verify reachability and key settings (management IP, NTP, DNS).',
-      },
+    // The SFTP write above is the apply; this re-read is the confirmation. Only a
+    // setup name that actually CHANGED is meaningful evidence the router applied
+    // the document: when the restored config carries the same name the device
+    // already had (or the name is unreadable / mismatched), the OID cannot tell
+    // "applied" from "not applied", so verified is omitted rather than fabricated.
+    const nameConfirms = !!expectedName && afterName === expectedName && expectedName !== beforeName;
+    const details = {
+      source,
+      sizeBytes: payload.length,
+      beforeName: beforeName ?? null,
+      afterName: afterName ?? null,
+      expectedName,
+      note: nameConfirms
+        ? 'Configuration written to /config and confirmed: the setup name now matches the restored document.'
+        : 'Configuration written to /config. LCOS applies it live; verify reachability and key settings (management IP, NTP, DNS).',
     };
+    if (nameConfirms) {
+      return { success: true, verified: true, details };
+    }
+    return { success: true, details };
   },
 };
 
@@ -562,7 +571,7 @@ const systemNameSet: ActionDescriptor = {
     if (!name) return { success: false, error: '`name` is required.' };
 
     const before = await readScalar(ctx, SYS.setupName);
-    if (before === name) return { success: true, details: { noOp: true, name } };
+    if (before === name) return { success: true, verified: true, details: { noOp: true, name } };
 
     try {
       const results = await runLcosCliCommands(ctx.terminalPool, { host: ctx.address, port: ctx.sshPort ?? 22, creds }, ['cd Setup', `set Name ${cliQuote(name)}`]);
@@ -575,7 +584,7 @@ const systemNameSet: ActionDescriptor = {
     if (after !== name) {
       return { success: false, error: `Verification failed — lcsSetupName is '${after ?? 'unreadable'}' after setting to '${name}'.` };
     }
-    return { success: true, details: { before: before ?? null, after } };
+    return { success: true, verified: true, details: { before: before ?? null, after } };
   },
 };
 
@@ -617,7 +626,7 @@ const systemTimezoneCliSet: ActionDescriptor = {
     }
 
     const beforeRaw = await readScalar(ctx, SETUP_TIME.timezone);
-    if (beforeRaw === String(enumVal)) return { success: true, details: { noOp: true, enumValue: enumVal } };
+    if (beforeRaw === String(enumVal)) return { success: true, verified: true, details: { noOp: true, enumValue: enumVal } };
 
     try {
       const results = await runLcosCliCommands(ctx.terminalPool, { host: ctx.address, port: ctx.sshPort ?? 22, creds }, ['cd Setup', `set Time/Timezone ${enumVal}`]);
@@ -630,7 +639,7 @@ const systemTimezoneCliSet: ActionDescriptor = {
     if (afterRaw !== String(enumVal)) {
       return { success: false, error: `Verification failed — lcsSetupTimeTimezone is '${afterRaw ?? 'unreadable'}' after setting enum ${enumVal}.` };
     }
-    return { success: true, details: { beforeEnum: beforeRaw ?? null, afterEnum: afterRaw, minutes } };
+    return { success: true, verified: true, details: { beforeEnum: beforeRaw ?? null, afterEnum: afterRaw, minutes } };
   },
 };
 
