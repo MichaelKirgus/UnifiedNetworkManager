@@ -365,7 +365,24 @@ const setStateAction: ActionDescriptor<WledActionContext> = {
 
     const res = await postJson(ctx.client, '/json', { state });
     if (!res.ok) return { success: false, details: { error: `State change rejected (${res.error})` } };
-    return { success: true, applied: true, details: { note: `State set: ${JSON.stringify(state)}.` } };
+
+    // Verify by re-reading /json/state — confirm the controller actually reports
+    // the on/bri we just set. Soft, matching wled.rename: a device that is slow
+    // to answer, mid crossfade-transition, or clamping brightness (WLED never
+    // reports bri 0 — it keeps the last non-zero value) yields an unverified
+    // success rather than failing a change the device already accepted.
+    const wantOn = typeof state.on === 'boolean' ? state.on : undefined;
+    const wantBri = typeof state.bri === 'number' ? state.bri : undefined;
+    const after = await get(ctx.client, '/json/state');
+    if (after.ok && after.data && typeof after.data === 'object') {
+      const st = after.data as { on?: unknown; bri?: unknown };
+      const onOk = wantOn === undefined || st.on === wantOn;
+      const briOk = wantBri === undefined || st.bri === wantBri;
+      if (onOk && briOk) {
+        return { success: true, applied: true, verified: true, details: { note: `State set: ${JSON.stringify(state)}.` } };
+      }
+    }
+    return { success: true, applied: true, details: { note: `State set: ${JSON.stringify(state)}. Could not confirm on re-read (device slow, mid-transition, or brightness clamped).` } };
   },
 };
 
