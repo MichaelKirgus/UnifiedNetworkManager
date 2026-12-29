@@ -160,4 +160,26 @@ describe('Roles page — grouped permission picker + orphan chips', () => {
     // A served+stored id still renders as a checked checkbox.
     expect(screen.getByRole('checkbox', { name: /devices:read/ })).toBeChecked();
   });
+
+  it('renders a group-only scope as device-restricted, not "—" (fail-open parity pin)', async () => {
+    const groupScopedRole: Role = {
+      name: 'group-operator',
+      description: 'Scoped by device group only',
+      permissions: ['devices:read'],
+      deviceScope: { groupIds: ['g1'] },
+    };
+    apiMock.roles.mockResolvedValue([groupScopedRole]);
+    renderPage();
+    expect(await screen.findByText('device-restricted')).toBeTruthy();
+    const badge = screen.getByText('device-restricted').closest('span');
+    expect(badge?.getAttribute('title')).toContain('1 group(s)');
+  });
+
+  it('still renders "—" for an empty scope (no over-tightening regression)', async () => {
+    renderPage();
+    await screen.findByText('operator');
+    const row = screen.getByText('operator').closest('tr');
+    expect(row?.textContent).toContain('—');
+    expect(row?.textContent).not.toContain('device-restricted');
+  });
 });

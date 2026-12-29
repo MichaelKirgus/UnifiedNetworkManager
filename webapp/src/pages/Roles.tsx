@@ -103,10 +103,11 @@ export default function Roles() {
       sortable: false as const,
       render: (row) => {
         const s = row.deviceScope ?? {};
-        if (!s.siteIds?.length && !s.tags?.length && !s.deviceIds?.length) return <span className="text-faint">—</span>;
+        if (!s.siteIds?.length && !s.tags?.length && !s.deviceIds?.length && !s.groupIds?.length)
+          return <span className="text-faint">—</span>;
         return (
           <span
-            title={`Limited to ${s.siteIds?.length ?? 0} site(s), ${s.tags?.length ?? 0} tag(s), ${s.deviceIds?.length ?? 0} device(s).`}
+            title={`Limited to ${s.siteIds?.length ?? 0} site(s), ${s.tags?.length ?? 0} tag(s), ${s.deviceIds?.length ?? 0} device(s), ${s.groupIds?.length ?? 0} group(s).`}
             className="inline-flex items-center gap-1 rounded-full bg-info px-2 py-0.5 text-xs font-medium text-info-fg"
           >
             <Globe className="h-3 w-3" />
