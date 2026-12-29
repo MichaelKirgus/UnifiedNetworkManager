@@ -240,6 +240,9 @@ git commit -m "feat(nginxproxymanager): reverseProxyHosts inventory metric emiss
 **Files:**
 - Modify: `plugins/nginxproxymanager/src/plan.ts`
 - Test: `plugins/nginxproxymanager/src/plan.test.ts` (extend; create if absent)
+- Test: `plugins/nginxproxymanager/src/index.test.ts` (update the stale `/plan` step-count pin — the tail adds `unm.*` steps per device)
+
+> Note (R11 plan-gap): the Task 5 refresh tail updates the stale step-count pins in `plan.test.ts` (fan-out test) and `index.test.ts` (`/plan` route test) — filter out `unm.*` system steps and assert the write fan-out count, per controller ruling R11.
 
 **Interfaces:**
 - Consumes: SDK `appendSettleAndRefresh(plan, invalidateActions: string[], waitMs: number)` (`packages/plugin-sdk/src/planning.ts:127-148` — appends `SYSTEM_STEP_WAIT` + `SYSTEM_STEP_INVENTORY_REFRESH` per device that received a matching step); Task 3 canonical ids + existing vendor write ids; homeassistant precedent (`plugins/homeassistant/src/plan.ts` task 7.1).
