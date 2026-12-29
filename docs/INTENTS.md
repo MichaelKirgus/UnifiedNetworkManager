@@ -23,6 +23,9 @@ plugin pick it up.
 | `network.delete` | `INTENT_NETWORK_DELETE` | Remove the named network's rows (idempotent no-op when absent) | `'N'` |
 | `dns.set` | `INTENT_DNS_SET` | Add/update a static DNS host entry (hostname → IP), idempotent upsert | `'N'` — one step per device, any count |
 | `dns.delete` | `INTENT_DNS_DELETE` | Remove the named static DNS entry (idempotent no-op when absent) | `'N'` |
+| `dnszone.record.add` | `INTENT_DNSZONE_RECORD_ADD` | Add one record to a vendor-managed DNS zone (immediate; idempotent when an identical record exists) | `1` — single-device step (vendor-zone write, not device fan-out) |
+| `dnszone.record.update` | `INTENT_DNSZONE_RECORD_UPDATE` | Partially update one vendor-zone record (only destination/priority, only when provided) | `1` |
+| `dnszone.record.delete` | `INTENT_DNSZONE_RECORD_DELETE` | Delete one vendor-zone record (dangerous; ambiguous targets refused) | `1` |
 | `l2.topology.read` | `INTENT_L2_TOPOLOGY_READ` | Read-only L2 hierarchy — attach-point source for preflight | `1` — single-device read helper, NOT a fan-out intent |
 | `containers.image.set` | `INTENT_CONTAINERS_IMAGE_SET` | Point containers at different images (tag bump or full image swap) | `1` — single-device step; in `CANONICAL_INTENTS`, so plan creation fans it out across devices AND the bulk step endpoint accepts multi-device steps |
 
@@ -126,6 +129,41 @@ reconfigures; **openwrt** updates the section's hostname option in place
 **routeros** PUTs each record's `name` by `.id` (the `comment` is untouched);
 **lcos** dels the single-keyed row and re-adds it under the new name with BOTH
 address families in one CLI command.
+
+## `dnszone.record.*` — field contract
+
+Record writes on **vendor-managed DNS zones** — a different model from `dns.*`
+above: `dns.set/delete/rename` maintain each device's *internal static resolver*
+entries (hostname → IP, the DNS page), while `dnszone.record.*` writes records
+on zones hosted at the vendor (today: netcup, over the legacy CCP
+`updateDnsRecords`), surfaced in the DNS page's **Zones** tab. One record op
+per step — the legacy API offers no staging to promise atomicity, so
+multi-record changes are multiple plan steps.
+
+| Field | Type / constraint | Meaning | Supported by |
+|---|---|---|---|
+| `domain` | string, required, ≤255 | Zone that owns the record. Writes are REFUSED for zones outside the plugin's configured `domains` option — it never blind-writes a zone it does not ingest. | netcup-dns |
+| `hostname` | string, required | Record host **in the form the vendor read path returns** — identity field: update/delete echo it back verbatim; a "rename" is delete+add (two steps). | netcup-dns |
+| `type` | string, required, ≤16 | Record type (A, AAAA, CNAME, MX, TXT, PTR, SRV…). Identity field, same echo rule. | netcup-dns |
+| `destination` | string, required (add) / optional (update, delete), ≤2048 | Record value (rdata). On update: omit = leave unchanged (absent fields are NOT written). On delete: optional disambiguator when several records share (hostname, type). | netcup-dns |
+| `oldDestination` | string, optional, ≤2048 | The record's CURRENT value — the update-side disambiguator when several records share (hostname, type) (the delete schema uses `destination` for that role). | netcup-dns |
+| `priority` | number, optional, 0..65535 | MX/SRV priority. On update: omit = leave unchanged. | netcup-dns |
+| `vendorRecordId` | string, optional, ≤64 | The opaque vendor record id UNM stores per ingested record — the preferred identity for update/delete when the caller holds it. Otherwise identity is (hostname, type[, destination]): ambiguous or missing targets are REFUSED with the candidate list, never guessed. | netcup-dns |
+
+Semantics (all three intents):
+
+- **Idempotent** — add of an identical existing record, or update with no
+  changed field, is a verified no-op (`applied:false`, no write call).
+- **Verified** — `verified:true` only when the records array carried by the
+  vendor's write RESPONSE shows the target state (update: the returned record
+  matches the written fields; delete: the record is gone). A mismatch reports
+  `verified:false` with an explanatory note — never a silent success.
+- **No per-record TTL** — netcup legacy records have none (the zone TTL
+  applies); a provided `ttl` is REFUSED rather than silently dropped (the
+  canonical superset keeps `ttl` for future vendors that support it).
+- Permissions are plugin-declared: `dnszone:write` (add/update),
+  `dnszone:dnszone.record.delete` (delete — `dangerous` risk level, browser
+  confirm in the UI).
 
 ## `containers.image.set` — field contract
 
