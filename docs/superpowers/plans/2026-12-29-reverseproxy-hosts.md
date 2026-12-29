@@ -145,6 +145,9 @@ git commit -m "feat(sdk): canonical reverseproxy.host.* intent family + schemas"
 **Files:**
 - Modify: `plugins/nginxproxymanager/src/actions.ts` (extract shared executors; add four canonical descriptors)
 - Test: `plugins/nginxproxymanager/src/actions.test.ts` (extend; fake-`NpmClient` + `host()` helper pattern already in the file)
+- Test: `plugins/nginxproxymanager/src/index.test.ts` (extend the `/discover` catalog pin with the four canonical `reverseproxy.host.*` ids)
+
+> Note (fix round 1, ledger R8): the catalog-growth `/discover` pin update is part of Task 3 (C1 plan-gap; precedent: Task 2's barrel Files patch 572b768b).
 
 **Interfaces:**
 - Consumes: Task 2 constants (`INTENT_REVERSEPROXY_HOST_*`, `REVERSEPROXY_HOST_*_SCHEMA`); existing vendor descriptors `npm.proxyhost.{list,enable,disable,create,update,delete}` and their executors; `domainList()` normalizer (`actions.ts:58`); the `bool()` passthrough helper; `NPM_REGISTRY = createRegistry<NpmActionContext>(...)` pattern.
