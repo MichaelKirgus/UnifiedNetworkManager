@@ -29,7 +29,7 @@ One control plane for a mixed-vendor estate — here's what that looks like in p
 ## Features
 
 - **Open API** — vendor-neutral REST contract in [`openapi/`](openapi/unified-network-manager.openapi.yaml), validated at runtime on every request.
-- **Plugin system** — vendor adapters are independent microservices that self-register with the API; a device can carry **multiple plugins at once**, each with its own credentials. All 35 shipped plugins: [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Plugin system** — vendor adapters are independent microservices that self-register with the API; a device can carry **multiple plugins at once**, each with its own credentials. All 36 shipped plugins: [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Authentication with RBAC + 2FA** — JWT auth, DB-backed roles, TOTP/passkey for privileged operations (gate AMRs configurable per user, incl. a per-user `token` grant for service accounts); credential verification delegated to the pluggable basic-auth identity provider.
 - **Secrets management** — device credentials encrypted at rest by the pluggable secrets-provider plugin (the API only ever stores ciphertext); generatable types (WireGuard keys, tunnel PSKs, OpenVPN CA) creatable from the UI or as part of a plan.
 - **Configuration workflows** — single-device config jobs plus multi-step [plans](docs/PLANS-AUTOMATIONS.md): dependencies, token substitution between step results, pre-write snapshots and secret provisioning.
