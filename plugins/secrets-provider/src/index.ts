@@ -39,6 +39,9 @@ const identity = resolvePluginIdentity({
  * shared contract types come from @unm/plugin-sdk). The webapp renders forms
  * dynamically from this, and the API validates/relays the fields. This is the
  * provider-declared contract (flexible: a provider can offer custom types).
+ * Rule: every type declared here must be a generic credential shape — no
+ * vendor- or product-named types; vendor-specific auth logic (token endpoints,
+ * exchanges, retries) lives in the consuming plugin.
  */
 export const SECRET_TYPES: SecretType[] = [
   {
@@ -59,12 +62,13 @@ export const SECRET_TYPES: SecretType[] = [
     ],
   },
   {
-    // netcup SCP — OAuth2 refresh token from the Keycloak realm "scp" (device-code
-    // login, e.g. via the `netcup` CLI). The netcup-scp plugin exchanges it for a
-    // short-lived access token on demand; the user only re-authenticates when the
-    // refresh token lapses (~30 days without use).
-    type: 'scpRefreshToken',
-    label: 'netcup SCP Refresh Token',
+    // Generic OAuth2 refresh token — a single password field holding the
+    // refresh token from an OAuth2 authorization server. The consuming plugin
+    // exchanges it for short-lived access tokens on demand (e.g. netcup SCP's
+    // Keycloak realm "scp"); the secret only lapses when the refresh token
+    // goes unused (~30 days for netcup).
+    type: 'oauth2RefreshToken',
+    label: 'OAuth2 Refresh Token',
     fields: [
       { name: 'refreshToken', label: 'Refresh Token', input: 'password', secret: true, required: true },
     ],
