@@ -27,6 +27,7 @@ import flowsRouter from './routes/flows';
 import applicationsRouter from './routes/applications';
 import geoipRouter from './routes/geoip';
 import mailRouter from './routes/mail';
+import reverseProxyRouter from './routes/reverseProxy';
 import documentedHostsRouter from './routes/documentedHosts';
 import documentedNetworksRouter from './routes/documentedNetworks';
 import updatesRouter from './routes/updates';
@@ -355,6 +356,8 @@ async function main(): Promise<void> {
   api.use(geoipRouter);
   // Cross-device mail inventory (/mail/domains, /mail/mailboxes, /mail/aliases).
   api.use(mailRouter);
+  // Cross-device reverse-proxy host inventory (Reverse Proxy page) — gated on reverseproxy:read.
+  api.use(reverseProxyRouter);
   // User-maintained host documentation (/documented-hosts + CSV import).
   api.use(documentedHostsRouter);
   // User-maintained network documentation (/documented-networks + CSV import).

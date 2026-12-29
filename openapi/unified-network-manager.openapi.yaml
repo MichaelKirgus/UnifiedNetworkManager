@@ -9227,6 +9227,42 @@ paths:
         '401':
           description: Authentication required
 
+  /reverse-proxy-hosts:
+    get:
+      tags: [Inventory]
+      summary: List all reverse-proxy hosts across devices
+      description: >-
+        Cross-device view of the normalized `reverse_proxy_hosts` inventory
+        table, populated by the telemetry worker from each plugin's
+        /monitoring metrics (`reverseProxyHosts[]`). Vendors normalize to one
+        unified shape at collection time — nginx ProxyManager is the first
+        producer — so all vendors share the same columns; vendor-specific
+        fields live in `meta`. One row per host on one device, no merging.
+        Rows are removed when absent from a plugin's latest report
+        (delete-on-absent lifecycle).
+      parameters:
+        - in: query
+          name: deviceId
+          required: false
+          schema: { type: string }
+          description: Filter to one device
+        - in: query
+          name: siteId
+          required: false
+          schema: { type: string }
+          description: Filter to devices belonging to a site
+      responses:
+        '200':
+          description: Reverse-proxy host rows (device + plugin identity included)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReverseProxyHostRow'
+        '401':
+          description: Authentication required
+
   /security-events:
     get:
       tags: [Security]
@@ -17066,6 +17102,32 @@ components:
           type: array
           items: { type: string }
           description: "Tokens that are neither IP literals nor CIDRs — alias names not expandable from the inventory"
+
+    ReverseProxyHostRow:
+      type: object
+      required: [deviceId, pluginId, vendorHostId, domains, forwardScheme, forwardHost, forwardPort, enabled, certificateName, collectedAt]
+      properties:
+        deviceId: { type: string }
+        deviceName: { type: [string, 'null'], description: "Display name of the device this reverse proxy runs on" }
+        managementAddress: { type: [string, 'null'] }
+        siteName: { type: [string, 'null'] }
+        pluginId: { type: string, description: "Plugin instance id that reported this host" }
+        pluginName: { type: [string, 'null'], description: "Display name of the reporting plugin instance" }
+        vendorHostId: { type: string, description: "Stable vendor-side identity (the vendor's numeric host id stringified at collection); part of the row key — TEXT end-to-end, never coerced" }
+        domains:
+          type: array
+          items: { type: string }
+          description: "SNI/server names this host answers for (vendor-normalized string array)"
+        forwardScheme: { type: string, description: "Upstream scheme ('http' or 'https')" }
+        forwardHost: { type: string, description: "Upstream address ('' = unset)" }
+        forwardPort: { type: integer, description: "Upstream port (0 = unset)" }
+        enabled: { type: boolean, description: "Whether the host is active on the device" }
+        certificateName: { type: string, description: "Resolved certificate name ('' = no certificate, or the certificate is not in the device's inventory — certs are inventory-gated upstream)" }
+        meta:
+          type: [object, 'null']
+          additionalProperties: true
+          description: "Vendor-specific extras (e.g. nginx_online)"
+        collectedAt: { type: string, format: date-time, description: "When the reporting plugin last observed this host" }
 
     StorageFilesystemRow:
       type: object
