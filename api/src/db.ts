@@ -1351,6 +1351,31 @@ async function initDbSteps(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_firewall_rules_device ON firewall_rules ("deviceId")`);
 
+  // Reverse-proxy hosts inventory table (Reverse Proxy page) — same lifecycle
+  // as firewall_rules. One row per reverse-proxy host on one device, normalized
+  // by the plugin to a unified shape. PK = deviceId+pluginId+vendorHostId
+  // (vendorHostId is the vendor's numeric host id stored as TEXT — identity
+  // fidelity, spec §1); delete-on-absent at ingest keys on vendorHostId per
+  // device+plugin. collectedAt is DB-side TIMESTAMPTZ (DEFAULT now()), unlike
+  // the TEXT collectedAt of the other inventory tables.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS reverse_proxy_hosts (
+      "deviceId" TEXT NOT NULL,
+      "pluginId" TEXT NOT NULL,
+      "vendorHostId" TEXT NOT NULL,
+      domains JSONB NOT NULL,
+      "forwardScheme" TEXT NOT NULL DEFAULT 'http',
+      "forwardHost" TEXT NOT NULL DEFAULT '',
+      "forwardPort" INTEGER NOT NULL DEFAULT 0,
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      "certificateName" TEXT NOT NULL DEFAULT '',
+      meta JSONB,
+      "collectedAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY ("deviceId", "pluginId", "vendorHostId")
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_reverse_proxy_hosts_device ON reverse_proxy_hosts ("deviceId")`);
+
   // Services inventory table (Services page) — same lifecycle as tunnels/routes.
   // One row per service on one device, normalized by the plugin to a unified
   // shape. PK = deviceId+pluginId+name+type so a service managed by two

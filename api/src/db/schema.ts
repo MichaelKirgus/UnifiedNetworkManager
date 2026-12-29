@@ -1732,6 +1732,53 @@ export const firewallRules = pgTable(
   }
 );
 
+// One row per reverse-proxy host on one device, as reported by a plugin's
+// `reverseProxyHosts` metric. Powers the cross-device Reverse Proxy page with
+// the same upsert-per-poll + delete-on-absent lifecycle as firewall_rules.
+// Vendors normalize to this unified shape at collection time (nginx
+// ProxyManager is the first producer). `vendorHostId` is the stable identity —
+// TEXT end-to-end (the vendor's numeric host id stringified at collection;
+// never coerced to a number, spec §1). `certificateName` '' is normal: certs
+// are inventory-gated upstream, so a host whose certificate isn't in the
+// device's inventory list simply reports ''.
+export const reverseProxyHosts = pgTable(
+  'reverse_proxy_hosts',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Stable vendor-side identity (String of the vendor's numeric host id).
+    // Part of the PK — TEXT end-to-end, never coerced (Global Constraints).
+    vendorHostId: text('vendorHostId').notNull(),
+    // SNI/server names this host answers for (vendor-normalized string array).
+    domains: jsonb('domains').notNull().$type<string[]>(),
+    // Upstream scheme ('http' | 'https').
+    forwardScheme: text('forwardScheme').notNull().default('http'),
+    // Upstream address ('' = unset).
+    forwardHost: text('forwardHost').notNull().default(''),
+    // Upstream port (0 = unset).
+    forwardPort: integer('forwardPort').notNull().default(0),
+    enabled: boolean('enabled').notNull().default(true),
+    // Resolved certificate name ('' = no certificate, or the certificate is
+    // not in the device's inventory — certs are inventory-gated upstream, so
+    // '' is normal, never a malformed-row signal).
+    certificateName: text('certificateName').notNull().default(''),
+    // Vendor-specific extras (JSON object, nullable): nginx_online, etc.
+    meta: jsonb('meta'),
+    // DB-side collection timestamp: DEFAULT now() on insert, refreshed to
+    // now() on every conflict update — the worker clock never lands here.
+    collectedAt: timestamp('collectedAt', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => {
+    return {
+      pkReverseProxyHosts: primaryKey({
+        name: 'reverse_proxy_hosts_pkey',
+        columns: [table.deviceId, table.pluginId, table.vendorHostId],
+      }),
+      idxReverseProxyHostsDevice: index('idx_reverse_proxy_hosts_device').on(table.deviceId),
+    };
+  }
+);
+
 // One row per gateway group on one device, as reported by a plugin's
 // `gatewayGroups` metric. Same upsert-per-poll + delete-on-absent + 24h-sweep
 // lifecycle as firewall_rules. OPNsense pre-joins per-member live health into

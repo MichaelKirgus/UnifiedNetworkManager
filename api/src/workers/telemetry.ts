@@ -57,7 +57,7 @@ const INVENTORY_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 /** Metric keys that carry cross-device inventory (ingested into their own tables). */
 const INVENTORY_METRIC_KEYS = [
   'networks', 'arp', 'ndp', 'hosts', 'dhcpLeases', 'wlanClients', 'macTable', 'dockerHosts', 'vmHosts',
-  'tunnels', 'routes', 'dnsEntries', 'dnsZones', 'dnsRecords', 'dhcpNetworks', 'dhcpReservations', 'firewallRules', 'gatewayGroups', 'gateways', 'certificates', 'services',
+  'tunnels', 'routes', 'dnsEntries', 'dnsZones', 'dnsRecords', 'dhcpNetworks', 'dhcpReservations', 'firewallRules', 'reverseProxyHosts', 'gatewayGroups', 'gateways', 'certificates', 'services',
   'wifiNetworks', 'wifiAirtime', 'wifiRadios', 'wifiNeighbors',
   'ports', 'filesystems', 'disks', 'containers', 'images', 'vms', 'gpus', 'updates',
   'mailDomains', 'mailMailboxes', 'mailAliases',
@@ -1814,6 +1814,81 @@ async function ingestInventory(
             eq(schema.firewallRules.deviceId, deviceId),
             eq(schema.firewallRules.pluginId, pluginId),
             or(...staleFw.map((k) => and(eq(schema.firewallRules.ruleType, k.ruleType), eq(schema.firewallRules.vendorRuleId, k.vendorRuleId))))
+          )
+        );
+      }
+    }
+
+    // --- reverse-proxy hosts --------------------------------------------------
+    // Same present-vs-absent contract as firewallRules: a PRESENT-but-empty
+    // array is authoritative ("this device has no reverse-proxy hosts right
+    // now") so stale rows are wiped; an ABSENT key means "plugin doesn't report
+    // reverse-proxy hosts" and must not touch the table. Identity is
+    // `vendorHostId` — TEXT end-to-end (the vendor's numeric host id stringified
+    // at collection; never coerced, spec §1). `certificateName` '' is normal
+    // (certs are inventory-gated upstream), never a malformed-row signal.
+    // `collectedAt` is DB-side (TIMESTAMPTZ DEFAULT now()) — the worker clock
+    // never lands here; the upsert refreshes it with now().
+    const rawReverseProxyHosts = Array.isArray(metrics['reverseProxyHosts']) ? (metrics['reverseProxyHosts'] as unknown[]) : null;
+    if (rawReverseProxyHosts !== null) {
+      const values: {
+        deviceId: string; pluginId: string; vendorHostId: string;
+        domains: string[]; forwardScheme: string; forwardHost: string; forwardPort: number;
+        enabled: boolean; certificateName: string; meta: Record<string, unknown> | null;
+      }[] = [];
+      for (const raw of rawReverseProxyHosts) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const vendorHostId = typeof r['vendorHostId'] === 'string' ? (r['vendorHostId'] as string).trim() : '';
+        if (!vendorHostId) continue; // part of the conflict key — TEXT identity, never coerced
+        values.push({
+          deviceId,
+          pluginId,
+          vendorHostId,
+          domains: Array.isArray(r['domains']) ? (r['domains'] as unknown[]).filter((d): d is string => typeof d === 'string') : [],
+          forwardScheme: typeof r['forwardScheme'] === 'string' && (r['forwardScheme'] as string).trim() !== '' ? (r['forwardScheme'] as string).trim() : 'http',
+          forwardHost: typeof r['forwardHost'] === 'string' ? (r['forwardHost'] as string).trim() : '',
+          forwardPort: typeof r['forwardPort'] === 'number' && Number.isFinite(r['forwardPort']) ? Math.trunc(r['forwardPort']) : 0,
+          enabled: r['enabled'] !== false, // absent/true = enabled; only explicit false disables
+          certificateName: typeof r['certificateName'] === 'string' ? (r['certificateName'] as string).trim() : '',
+          meta: r['meta'] && typeof r['meta'] === 'object' ? (r['meta'] as Record<string, unknown>) : null,
+        });
+      }
+      // Same de-dup guard as the other inventory blocks (last wins).
+      const hostByKey = new Map<string, typeof values[number]>();
+      for (const v of values) {
+        hostByKey.set(`${v.deviceId}|${v.pluginId}|${v.vendorHostId}`, v);
+      }
+      if (hostByKey.size > 0) {
+        await db.insert(schema.reverseProxyHosts).values(Array.from(hostByKey.values())).onConflictDoUpdate({
+          target: [schema.reverseProxyHosts.deviceId, schema.reverseProxyHosts.pluginId, schema.reverseProxyHosts.vendorHostId],
+          set: {
+            domains: sql`excluded.domains`,
+            forwardScheme: sql`excluded."forwardScheme"`,
+            forwardHost: sql`excluded."forwardHost"`,
+            forwardPort: sql`excluded."forwardPort"`,
+            enabled: sql`excluded.enabled`,
+            certificateName: sql`excluded."certificateName"`,
+            meta: sql`excluded.meta`,
+            collectedAt: sql`now()`,
+          },
+        });
+      }
+      // A host deleted on the device must vanish from the page, not linger.
+      // Keyed on vendorHostId per device+plugin (single-column identity →
+      // inArray, like mailAliases).
+      const existingHostKeys = await db
+        .select({ vendorHostId: schema.reverseProxyHosts.vendorHostId })
+        .from(schema.reverseProxyHosts)
+        .where(and(eq(schema.reverseProxyHosts.deviceId, deviceId), eq(schema.reverseProxyHosts.pluginId, pluginId)));
+      const seenHostKeys = new Set(values.map((v) => v.vendorHostId));
+      const staleHosts = existingHostKeys.filter((k) => !seenHostKeys.has(k.vendorHostId));
+      if (staleHosts.length > 0) {
+        await db.delete(schema.reverseProxyHosts).where(
+          and(
+            eq(schema.reverseProxyHosts.deviceId, deviceId),
+            eq(schema.reverseProxyHosts.pluginId, pluginId),
+            inArray(schema.reverseProxyHosts.vendorHostId, staleHosts.map((k) => k.vendorHostId))
           )
         );
       }
