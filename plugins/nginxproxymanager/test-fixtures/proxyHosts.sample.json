@@ -1,0 +1,35 @@
+[
+  {
+    "id": 1,
+    "domain_names": ["app1.example.com"],
+    "forward_scheme": "http",
+    "forward_host": "10.20.0.11",
+    "forward_port": 3000
+  },
+  {
+    "id": 2,
+    "domain_names": ["secure.example.com"],
+    "forward_scheme": "https",
+    "forward_host": "10.20.0.12",
+    "forward_port": 8443,
+    "enabled": true,
+    "certificate_id": 7,
+    "meta": { "nginx_online": true }
+  },
+  {
+    "id": 3,
+    "domain_names": ["legacy.example.com"],
+    "forward_scheme": "http",
+    "forward_host": "10.20.0.13",
+    "forward_port": 8080,
+    "enabled": false
+  },
+  {
+    "id": 4,
+    "domain_names": ["*.example.com"],
+    "forward_scheme": "https",
+    "forward_host": "10.20.0.14",
+    "forward_port": 443,
+    "enabled": true
+  }
+]
