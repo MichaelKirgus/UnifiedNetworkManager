@@ -14453,6 +14453,10 @@ components:
           type: array
           items: { type: string }
           description: "Explicitly visible device ids"
+        groupIds:
+          type: array
+          items: { type: string }
+          description: "Visible devices belonging to ANY of these device groups"
 
     User:
       type: object
@@ -20028,11 +20032,12 @@ components:
       description: >-
         Which devices a trigger/action applies to. "Any rule matches" semantics —
         empty/absent = every device; otherwise the device qualifies when it
-        matches ANY provided list (site id, tag or explicit id).
+        matches ANY provided list (site id, tag, group or explicit id).
       properties:
         siteIds: { type: array, items: { type: string } }
         tags: { type: array, items: { type: string } }
         deviceIds: { type: array, items: { type: string } }
+        groupIds: { type: array, items: { type: string } }
 
     AutomationScheduleSpec:
       oneOf:
