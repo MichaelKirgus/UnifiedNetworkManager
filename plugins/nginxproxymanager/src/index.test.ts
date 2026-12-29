@@ -491,7 +491,11 @@ describe('POST /plan (Plan 4c Task 5)', () => {
     expect(status).toBe(200);
     const plan = json['plan'] as Record<string, unknown>;
     expect(plan['intentActionId']).toBe('npm.proxyhost.enable');
-    expect((plan['steps'] as unknown[]).length).toBe(2);
+    // Task 5 tail: writes carry a best-effort unm.wait + unm.inventory.refresh
+    // per device; filter system steps out so this pin keeps asserting the
+    // fan-out contract only.
+    const steps = plan['steps'] as Array<Record<string, unknown>>;
+    expect(steps.filter((s) => !String(s['actionId']).startsWith('unm.'))).toHaveLength(2);
   });
 
   test('unknown action → 400 with the PlanningError message', async () => {

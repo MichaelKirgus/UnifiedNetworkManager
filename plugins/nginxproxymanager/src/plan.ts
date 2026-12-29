@@ -10,11 +10,30 @@
  * idempotent so re-runs are safe.
  */
 
-import { finalizePlan, type Plan, type PlanRequest, PlanningError } from '@unm/plugin-sdk';
+import { appendSettleAndRefresh, finalizePlan, type Plan, type PlanRequest, PlanningError } from '@unm/plugin-sdk';
 import { NPM_REGISTRY } from './actions';
 
 // Re-exported so index.ts keeps a single import source for the plan contract.
 export { PlanningError };
+
+/**
+ * Action ids whose applied writes mutate NPM proxy-host state and therefore
+ * invalidate the 15-minute inventory cache: the four canonical
+ * reverseproxy.host.* ids plus the five vendor npm.proxyhost.* write ids.
+ * `npm.proxyhost.list` is a read action and is deliberately NOT listed —
+ * reads must not trigger the refresh tail.
+ */
+export const WRITE_ACTION_IDS: string[] = [
+  'reverseproxy.host.add',
+  'reverseproxy.host.update',
+  'reverseproxy.host.toggle',
+  'reverseproxy.host.delete',
+  'npm.proxyhost.create',
+  'npm.proxyhost.update',
+  'npm.proxyhost.enable',
+  'npm.proxyhost.disable',
+  'npm.proxyhost.delete',
+];
 
 /**
  * True when a step's action mutates the NPM instance (write/dangerous).
@@ -42,5 +61,12 @@ export async function buildPlan(req: PlanRequest): Promise<Plan> {
   // Single-device fan-out — one step per device, same input (copied, never aliased).
   const rawSteps = devices.map((d) => ({ deviceId: d.deviceId, actionId, input: { ...(inputs ?? {}) } }));
 
-  return finalizePlan(actionId, devices, [], rawSteps, isDirtyStep);
+  const plan = finalizePlan(actionId, devices, [], rawSteps, isDirtyStep);
+
+  // After any applied proxy-host write, append a best-effort unm.wait +
+  // unm.inventory.refresh per device so the change does not look like a
+  // no-op inside the 15-minute inventory window. NPM needs no settle time
+  // (writes are synchronous), hence waitMs 0. Reads (npm.proxyhost.list)
+  // are not in WRITE_ACTION_IDS and get no tail.
+  return appendSettleAndRefresh(plan, WRITE_ACTION_IDS, 0);
 }
