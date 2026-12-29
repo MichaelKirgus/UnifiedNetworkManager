@@ -188,6 +188,61 @@ LiteLLM mapping: `POST /health/test_connection`.
 |---|---|---|---|
 | `model` | string, required, 1..256 | LiteLLM model/deployment name to probe from the proxy. | litellm |
 
+## Reverse Proxy Hosts — `reverseproxy.host.*` field contract
+
+Write intents for reverse-proxy host management — the cross-vendor abstraction
+behind UNM's Reverse Proxy page (Nginx Proxy Manager first). They ride the same
+canonical-intent machinery as the firewall-rule and llm intents: one id
+everywhere, flat superset schemas, and identity supplied by the read model
+(per-row buttons on the page) — never free-text id fields. All four actions are
+single-device (`deviceCount: 1`): a proxy host lives on exactly one device and
+`vendorHostId` is device-scoped.
+
+| Intent id | SDK constant | Direction | Permission (nginxproxymanager) |
+|---|---|---|---|
+| `reverseproxy.host.add` | `INTENT_REVERSEPROXY_HOST_ADD` | write | `npm:write` |
+| `reverseproxy.host.update` | `INTENT_REVERSEPROXY_HOST_UPDATE` | write | `npm:write` |
+| `reverseproxy.host.toggle` | `INTENT_REVERSEPROXY_HOST_TOGGLE` | write | `npm:write` |
+| `reverseproxy.host.delete` | `INTENT_REVERSEPROXY_HOST_DELETE` | **dangerous** | `npm:reverseproxy.host.delete` |
+
+Permissions are plugin-prefixed per the house pattern; the dangerous delete
+declares its own `${prefix}:${actionId}` grant and never shares the domain-level
+`npm:write`.
+
+**`vendorHostId` is TEXT** — the vendor's host id exactly as the read model
+emits it (NPM's numeric host id, rendered as a string; ≤64 chars). The read
+path emits it, the write paths consume it, and the plugin maps it onto its
+native id inside `execute` — callers never parse or cast it. Same identity flow
+as the firewall-rule `vendorRuleId`.
+
+**`reverseproxy.host.add`** — create a proxy-host entry: one or more domains
+answered by an upstream forward target (scheme + host + port).
+
+| Field | Type / constraint | Meaning | Supported by |
+|---|---|---|---|
+| `domains` | string[], required, 1..255 chars each | Domains/FQDNs the proxy entry answers for (at least one). | nginxproxymanager |
+| `forwardScheme` | string, required, `http` \| `https` | Upstream scheme. | nginxproxymanager |
+| `forwardHost` | string, required, 1..255 | Upstream host name or address. | nginxproxymanager |
+| `forwardPort` | number, required, 1..65535 | Upstream port. | nginxproxymanager |
+| `enabled` | boolean, optional, default `true` | Optional at create. Vendors that cannot disable at create time compose create→disable (idempotent). | nginxproxymanager |
+
+Vendor-specific extras (NPM's certificate, access list, forced-SSL, caching,
+exploit-blocking, websocket, HTTP/2, HSTS, trust-forwarded-proto and
+advanced-config fields) ride the SAME canonical action ids: the plugin declares
+them in its own catalog `inputSchema` — canonical core fields plus
+vendor-optional extras. The canonical superset never enumerates vendor fields.
+
+**`reverseproxy.host.update`** — PARTIAL update: `vendorHostId` (string,
+required, ≤64) plus any subset of the add fields. Absent fields are NOT written
+(the absent-fields-not-written rule — no silent defaults).
+
+**`reverseproxy.host.toggle`** — enable/disable an existing entry:
+`vendorHostId` (string, required, ≤64) + `enabled` (boolean, required). Nothing
+else.
+
+**`reverseproxy.host.delete`** — remove an existing entry: `vendorHostId`
+(string, required, ≤64) only.
+
 ## `l2.topology.read` — result contract
 
 Empty input schema. Returns an `L2Topology`
@@ -199,16 +254,17 @@ it.
 
 ## Implementation matrix (as of 2026-09)
 
-| Plugin | create | delete | l2.topology.read | preflight resolver | llm.deployment.toggle | llm.test_connection | Notes |
-|---|---|---|---|---|---|---|---|
-| opnsense | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | staged REST (26.7+) or SSH fallback; DHCP via dnsmasq only |
-| openwrt | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | UCI over SSH, one batch + commit + reload |
-| lancom-lcos | ✅ `'N'` write | ✅ `'N'` **dangerous** | ✅ `1` read | yes | — | — | LCOS CLI tables; only plugin with `dhcpPool`+`ssid`; delete tears down 5 tables |
-| mikrotik-routeros | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | RouterOS API; `vlanPorts` → `/interface/switch.vlan` (switch-chip SoCs) |
-| mikrotik-swos | ✅ `'N'` write (**L2-only**) | ✅ `'N'` write | ✅ `1` read | yes | — | — | `vlanId` required; L3 inputs reported `l3Skipped`; delete accepts optional `vlanId` |
-| generic-ssh | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | iproute2 over SSH + best-effort ifupdown hook persistence |
-| ix-truenas | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | `interface.assign` upsert (full property set); no DHCP/SSID surface |
-| litellm | — | — | — | no | ✅ | ✅ | LiteLLM proxy gateway; deployment block/unblock + `/health/test_connection` — see field contract above |
+| Plugin | create | delete | l2.topology.read | preflight resolver | llm.deployment.toggle | llm.test_connection | reverseproxy.host.* | Notes |
+|---|---|---|---|---|---|---|---|---|
+| opnsense | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | — | staged REST (26.7+) or SSH fallback; DHCP via dnsmasq only |
+| openwrt | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | — | UCI over SSH, one batch + commit + reload |
+| lancom-lcos | ✅ `'N'` write | ✅ `'N'` **dangerous** | ✅ `1` read | yes | — | — | — | LCOS CLI tables; only plugin with `dhcpPool`+`ssid`; delete tears down 5 tables |
+| mikrotik-routeros | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | — | RouterOS API; `vlanPorts` → `/interface/switch.vlan` (switch-chip SoCs) |
+| mikrotik-swos | ✅ `'N'` write (**L2-only**) | ✅ `'N'` write | ✅ `1` read | yes | — | — | — | `vlanId` required; L3 inputs reported `l3Skipped`; delete accepts optional `vlanId` |
+| generic-ssh | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | — | iproute2 over SSH + best-effort ifupdown hook persistence |
+| ix-truenas | ✅ `'N'` write | ✅ `'N'` write | ✅ `1` read | yes | — | — | — | `interface.assign` upsert (full property set); no DHCP/SSID surface |
+| litellm | — | — | — | no | ✅ | ✅ | — | LiteLLM proxy gateway; deployment block/unblock + `/health/test_connection` — see field contract above |
+| nginxproxymanager | — | — | — | no | — | — | ✅ `1` write; delete **dangerous** | Nginx Proxy Manager — reverse-proxy host CRUD via the canonical ids — see field contract above |
 
 All seven plugins register a preflight resolver for `network.create`
 (`PREFLIGHT_RESOLVERS` in each plugin's `index.ts`).

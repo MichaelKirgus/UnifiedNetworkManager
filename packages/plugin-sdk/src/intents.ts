@@ -106,6 +106,30 @@ export const INTENT_LLM_DEPLOYMENT_TOGGLE = 'llm.deployment.toggle' as const;
 /** Canonical id for a proxy-originated backend connectivity test (POST /health/test_connection). */
 export const INTENT_LLM_TEST_CONNECTION = 'llm.test_connection' as const;
 
+// ---------------------------------------------------------------------------
+// Reverse proxy hosts — the cross-vendor abstraction for proxy-host CRUD
+// ---------------------------------------------------------------------------
+/**
+ * Canonical intent ids for reverse-proxy host management — the cross-vendor
+ * abstraction behind UNM's Reverse Proxy page: create, update, enable/disable
+ * and delete proxy-host entries (one or more domains → an upstream forward
+ * target). Same machinery as the firewall-rule intents: one id everywhere,
+ * flat superset schemas, and identity supplied by the read model — the plugin
+ * maps `vendorHostId` (the vendor's host id, as TEXT) onto its native id in
+ * `execute`. All four actions are single-device (`deviceCount: 1`): proxy-host
+ * writes are inherently single-device and `vendorHostId` is device-scoped.
+ *
+ * Vendor-specific extras (TLS certificates, access lists, HSTS, advanced
+ * config, …) ride the SAME canonical action ids: a plugin declares them in its
+ * own catalog inputSchema for `reverseproxy.host.add`/`.update` (canonical
+ * core fields + vendor-optional extras). The canonical core never enumerates
+ * vendor fields.
+ */
+export const INTENT_REVERSEPROXY_HOST_ADD = 'reverseproxy.host.add' as const;
+export const INTENT_REVERSEPROXY_HOST_UPDATE = 'reverseproxy.host.update' as const;
+export const INTENT_REVERSEPROXY_HOST_TOGGLE = 'reverseproxy.host.toggle' as const;
+export const INTENT_REVERSEPROXY_HOST_DELETE = 'reverseproxy.host.delete' as const;
+
 /** All canonical intent ids, in rollout order. */
 export const CANONICAL_INTENTS: readonly string[] = [
   INTENT_NETWORK_CREATE,
@@ -124,6 +148,10 @@ export const CANONICAL_INTENTS: readonly string[] = [
   INTENT_FIREWALL_APPLY,
   INTENT_LLM_DEPLOYMENT_TOGGLE,
   INTENT_LLM_TEST_CONNECTION,
+  INTENT_REVERSEPROXY_HOST_ADD,
+  INTENT_REVERSEPROXY_HOST_UPDATE,
+  INTENT_REVERSEPROXY_HOST_TOGGLE,
+  INTENT_REVERSEPROXY_HOST_DELETE,
 ];
 
 // ---------------------------------------------------------------------------
@@ -582,6 +610,53 @@ export const LLM_TEST_CONNECTION_SCHEMA: InputSchema = {
   model: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'Gateway model/deployment name to probe from the proxy' },
 };
 
+// ---------------------------------------------------------------------------
+// Reverse proxy hosts — canonical input schemas (flat superset contract)
+// ---------------------------------------------------------------------------
+
+/**
+ * Canonical input schema for `reverseproxy.host.add` — create a proxy-host
+ * entry: one or more domains answered by an upstream forward target
+ * (scheme + host + port). `enabled` is optional at create (default true);
+ * vendors that cannot disable at create time compose create→disable
+ * (idempotent). No identity field — the vendor assigns `vendorHostId` and
+ * the read model emits it for the update/toggle/delete actions.
+ */
+export const REVERSEPROXY_HOST_ADD_SCHEMA: InputSchema = {
+  domains: { type: 'array', required: true, items: { type: 'string', minLength: 1, maxLength: 255 }, description: 'Domains/FQDNs the proxy entry answers for (at least one).' },
+  forwardScheme: { type: 'string', required: true, enum: ['http', 'https'], description: 'Upstream scheme — http | https' },
+  forwardHost: { type: 'string', required: true, minLength: 1, maxLength: 255, description: 'Upstream host name or address' },
+  forwardPort: { type: 'number', required: true, min: 1, max: 65535, description: 'Upstream port (1–65535)' },
+  enabled: { type: 'boolean', required: false, default: true, description: 'Optional at create. Vendors that cannot disable at create time compose create→disable (idempotent).' },
+};
+
+/**
+ * Canonical input schema for `reverseproxy.host.update` — a PARTIAL update:
+ * only fields present in the input are written; absent fields keep their
+ * current value (the absent-fields-not-written rule — no silent defaults).
+ * Identity: `vendorHostId` from the read model (the vendor's host id, as
+ * TEXT); the plugin maps it onto its native id in `execute`.
+ */
+export const REVERSEPROXY_HOST_UPDATE_SCHEMA: InputSchema = {
+  vendorHostId: { type: 'string', required: true, maxLength: 64, description: 'Proxy-host identity from the read model (vendor host id, as text)' },
+  domains: { type: 'array', required: false, items: { type: 'string', minLength: 1, maxLength: 255 }, description: 'New domains/FQDNs list. Omit to leave it unchanged.' },
+  forwardScheme: { type: 'string', required: false, enum: ['http', 'https'], description: 'New upstream scheme. Omit to leave it unchanged.' },
+  forwardHost: { type: 'string', required: false, minLength: 1, maxLength: 255, description: 'New upstream host. Omit to leave it unchanged.' },
+  forwardPort: { type: 'number', required: false, min: 1, max: 65535, description: 'New upstream port. Omit to leave it unchanged.' },
+  enabled: { type: 'boolean', required: false, description: 'New enabled state. Omit to leave it unchanged.' },
+};
+
+/** Canonical input schema for `reverseproxy.host.toggle` (enable/disable an existing proxy host). */
+export const REVERSEPROXY_HOST_TOGGLE_SCHEMA: InputSchema = {
+  vendorHostId: { type: 'string', required: true, maxLength: 64, description: 'Proxy-host identity from the read model (vendor host id, as text)' },
+  enabled: { type: 'boolean', required: true, description: 'New enabled state' },
+};
+
+/** Canonical input schema for `reverseproxy.host.delete` (remove an existing proxy host). */
+export const REVERSEPROXY_HOST_DELETE_SCHEMA: InputSchema = {
+  vendorHostId: { type: 'string', required: true, maxLength: 64, description: 'Proxy-host identity from the read model (vendor host id, as text)' },
+};
+
 /** Canonical intent → input schema lookup (the superset contract). */
 export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_NETWORK_CREATE]: NETWORK_CREATE_SCHEMA,
@@ -600,6 +675,10 @@ export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_FIREWALL_APPLY]: FIREWALL_APPLY_SCHEMA,
   [INTENT_LLM_DEPLOYMENT_TOGGLE]: LLM_DEPLOYMENT_TOGGLE_SCHEMA,
   [INTENT_LLM_TEST_CONNECTION]: LLM_TEST_CONNECTION_SCHEMA,
+  [INTENT_REVERSEPROXY_HOST_ADD]: REVERSEPROXY_HOST_ADD_SCHEMA,
+  [INTENT_REVERSEPROXY_HOST_UPDATE]: REVERSEPROXY_HOST_UPDATE_SCHEMA,
+  [INTENT_REVERSEPROXY_HOST_TOGGLE]: REVERSEPROXY_HOST_TOGGLE_SCHEMA,
+  [INTENT_REVERSEPROXY_HOST_DELETE]: REVERSEPROXY_HOST_DELETE_SCHEMA,
 };
 
 // ---------------------------------------------------------------------------
