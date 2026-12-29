@@ -100,7 +100,7 @@ function frQuote(s: string): string {
 /**
  * Extracts the RADIUS shared secret from a decrypted secret's fields. The
  * secrets-provider types that make sense for a NAS client are single-value —
- * apiKeyNoSecret (apiKey), tunnelPsk (psk), scpRefreshToken (refreshToken) …;
+ * apiKeyNoSecret (apiKey), tunnelPsk (psk), oauth2RefreshToken (refreshToken) …;
  * multi-field types map to their secret half (usernamePassword → password,
  * apiKey → apiSecret). Anything else is not usable as a shared secret.
  */
