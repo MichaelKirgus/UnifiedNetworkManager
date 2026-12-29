@@ -5,7 +5,7 @@ monitoring plus plan-gated VM and firewall management over the official SCP REST
 
 - **API base:** `https://servercontrolpanel.de/scp-core` (verified live; spec version 2026.1020.x)
 - **Auth:** OAuth2 Bearer tokens from netcup's Keycloak realm `scp` — see [Getting a token](#getting-an-api-token) below
-- **Secret types:** *netcup SCP Refresh Token* (preferred, auto-refreshing) or *API Key (without secret)* (static access token)
+- **Secret types:** *OAuth2 Refresh Token* (preferred, auto-refreshing) or *API Key (without secret)* (static access token)
 
 ## Getting a token
 
@@ -16,7 +16,7 @@ which performs exactly this flow and stores only a refresh token:
 
 1. `netcup auth login` — opens the browser for device-code approval.
 2. **Preferred:** copy the refresh token from `~/.config/netcup-scp-cli/credentials`
-   (`{"refresh_token": "…"}`) into an UNM secret of type **netcup SCP Refresh Token**
+   (`{"refresh_token": "…"}`) into an UNM secret of type **OAuth2 Refresh Token**
    and bind it to your SCP device. The plugin exchanges it for fresh access tokens
    on demand (cached in-process); the refresh token stays valid as long as it is
    used at least once every ~30 days — so a bound UNM device keeps itself alive.
@@ -30,7 +30,7 @@ which performs exactly this flow and stores only a refresh token:
 | --- | --- |
 | Plugin | netcup SCP Plugin |
 | Management address | `www.servercontrolpanel.de` — a bare host. UNM device addresses must not carry a scheme or path; the plugin adds `https://` and the `/scp-core` API prefix automatically. **It must match the host you logged in with:** netcup's Keycloak realm is per-host, so a refresh token minted via `www.` (e.g. by the netcup CLI) only works against `www.` — mixing hosts fails with "Invalid token issuer". |
-| Secret | *netcup SCP Refresh Token* (preferred) **or** *API Key (without secret)* containing a static access token |
+| Secret | *OAuth2 Refresh Token* (preferred) **or** *API Key (without secret)* containing a static access token |
 
 One UNM device = one netcup account. All VMs in that account appear as rows of
 the **Servers** metric table; every interface IP alias feeds UNM's Networks page,
