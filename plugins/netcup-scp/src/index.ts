@@ -175,9 +175,9 @@ const server = createPluginServer({
   discovery: {
     // Two credential modes, both from netcup's Keycloak realm "scp": a static
     // access token (apiKeyNoSecret) or — preferred — an OAuth2 refresh token
-    // (scpRefreshToken), which the plugin exchanges for fresh access tokens on demand.
+    // (oauth2RefreshToken), which the plugin exchanges for fresh access tokens on demand.
     requiredSecretType: 'apiKeyNoSecret',
-    requiredSecretTypes: ['apiKeyNoSecret', 'scpRefreshToken'],
+    requiredSecretTypes: ['apiKeyNoSecret', 'oauth2RefreshToken'],
     metrics: METRIC_DESCRIPTORS,
     options: PLUGIN_OPTIONS,
     actions: actionRegistry.listCatalog(),
@@ -216,7 +216,7 @@ function endpointsOf(settings: Record<string, unknown>, managementAddress: strin
 
 /** Resolves the SCP credential from the request's credentials body.
  *  Accepts either secret type: `apiKeyNoSecret` (static access token in
- *  `apiKey`) or `scpRefreshToken` (OAuth2 refresh token in `refreshToken`). */
+ *  `apiKey`) or `oauth2RefreshToken` (OAuth2 refresh token in `refreshToken`). */
 function resolveCredentials(credentials: Record<string, unknown> | undefined): { token?: string; refreshToken?: string; error?: string } {
   if (!credentials || typeof credentials !== 'object') return { error: 'Missing credentials' };
   const token = typeof credentials['apiKey'] === 'string' && credentials['apiKey'].length > 0 ? credentials['apiKey'].trim() : undefined;
@@ -225,7 +225,7 @@ function resolveCredentials(credentials: Record<string, unknown> | undefined): {
   if (refreshToken) return { refreshToken };
   return {
     error:
-      'Missing SCP credential — bind either an "API Key (without secret)" containing a static access token, or a "netcup SCP Refresh Token" secret (preferred: it auto-refreshes and only lapses after ~30 days of non-use).',
+      'Missing SCP credential — bind either an "API Key (without secret)" containing a static access token, or an "OAuth2 Refresh Token" secret (preferred: it auto-refreshes and only lapses after ~30 days of non-use).',
   };
 }
 

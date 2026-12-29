@@ -172,7 +172,13 @@ describe('GET /dns/zones (listDnsZones)', () => {
   });
 
   it('returns enriched zone rows (device + plugin names)', async () => {
-    mockZoneQuery.findMany.mockResolvedValue([zoneRow()]);
+    // `stale` is computed against the route's real Date.now(), while the zoneRow()
+    // fixture default is the FIXED instant NOW — seed a collectedAt relative to
+    // wall-clock so this test cannot time-bomb once real time passes the 24h
+    // staleness threshold measured from NOW.
+    mockZoneQuery.findMany.mockResolvedValue([
+      zoneRow({ collectedAt: new Date(Date.now() - 60_000).toISOString() }),
+    ]);
     mockRecordQuery.findMany.mockResolvedValue([recordRow(), recordRow({ hostname: 'mail', type: 'MX', priority: 10 })]);
     mockEventQuery.findMany.mockResolvedValue([eventRow()]);
 
