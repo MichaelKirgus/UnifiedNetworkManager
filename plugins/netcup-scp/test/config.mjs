@@ -194,7 +194,16 @@ export default {
             JSON.stringify(vmHosts ?? []),
           );
 
-          // --- Refresh-token mode: a second poll with an scpRefreshToken credential. ---
+          // --- Descriptor pin: the plugin must offer the generic OAuth2 refresh-token type. ---
+          const disc = await fetch(`${url}/discover`).then((r) => r.json()).catch(() => ({}));
+          rec.check(
+            'X',
+            '/discover requires the generic oauth2RefreshToken credential type',
+            JSON.stringify(disc.requiredSecretTypes) === JSON.stringify(['apiKeyNoSecret', 'oauth2RefreshToken']) && disc.requiredSecretType === 'apiKeyNoSecret',
+            `requiredSecretTypes=${JSON.stringify(disc.requiredSecretTypes ?? null)} requiredSecretType=${JSON.stringify(disc.requiredSecretType ?? null)}`,
+          );
+
+          // --- Refresh-token mode: a second poll with an oauth2RefreshToken credential. ---
           const before = ap.requests.length;
           const monRes = await fetch(`${url}/monitoring`, {
             method: 'POST',

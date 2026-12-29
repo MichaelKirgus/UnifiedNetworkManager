@@ -294,7 +294,7 @@ export class ScpClient {
   readonly baseUrl: string;
   /** Static Bearer token (apiKeyNoSecret secret) — used verbatim when set. */
   private staticToken?: string;
-  /** Refresh token (scpRefreshToken secret) — exchanged on demand when no static token is bound. */
+  /** Refresh token (oauth2RefreshToken secret) — exchanged on demand when no static token is bound. */
   private refreshToken?: string;
   private tokenEndpoint: string;
   private timeoutMs: number;
