@@ -61,6 +61,26 @@ export interface RecordData {
   state: string;
 }
 
+/**
+ * One record operation in the `updateDnsRecords` wire shape — ALL fields are
+ * STRINGS (pinned from acme.sh + aellwein): add = `id:""` +
+ * `deleterecord:"false"` + `state:"yes"`; delete = `id:<recordId>` +
+ * `deleterecord:"TRUE"`; update (inferred — see plan doc §1a) = `id:<recordId>`
+ * + `deleterecord:"false"` + the new field values.
+ */
+export interface DnsRecordOp {
+  id: string;
+  hostname: string;
+  type: string;
+  /** "" when the type has no priority (MX/SRV only). */
+  priority: string;
+  destination: string;
+  /** "false" = create/update, "TRUE" = delete (acme.sh spelling). */
+  deleterecord: 'false' | 'TRUE';
+  /** "yes" on create; echoed from the read record on update/delete. */
+  state: string;
+}
+
 export interface NetcupDnsClientConfig {
   baseUrl: string;
   customerNumber: string;
@@ -76,6 +96,11 @@ export interface NetcupDnsClient {
   logout(sessionId: string): Promise<void>;
   infoDnsZone(sessionId: string, domain: string): Promise<ZoneData>;
   infoDnsRecords(sessionId: string, domain: string): Promise<RecordData[]>;
+  /**
+   * Applies record operations (legacy CCP `updateDnsRecords`) and returns the
+   * updated record list — the response doubles as the verification re-read.
+   */
+  updateDnsRecords(sessionId: string, domain: string, ops: DnsRecordOp[]): Promise<RecordData[]>;
 }
 
 interface Envelope {
@@ -116,6 +141,19 @@ let requestCounter = 0;
 function clientRequestId(): string {
   requestCounter += 1;
   return `unm-netcup-dns-${Date.now()}-${requestCounter}`;
+}
+
+/** Defensive record mapping — every field coerced to string (the wire speaks strings). */
+function mapRecord(r: RecordData): RecordData {
+  return {
+    id: String(r.id ?? ''),
+    hostname: String(r.hostname ?? ''),
+    type: String(r.type ?? ''),
+    priority: String(r.priority ?? ''),
+    destination: String(r.destination ?? ''),
+    deleterecord: Boolean(r.deleterecord),
+    state: String(r.state ?? ''),
+  };
 }
 
 export function createNetcupDnsClient(cfg: NetcupDnsClientConfig): NetcupDnsClient {
@@ -212,15 +250,21 @@ export function createNetcupDnsClient(cfg: NetcupDnsClientConfig): NetcupDnsClie
       const env = await call('infoDnsRecords', { ...baseParam(sessionId), domainname: domain });
       const data = env.responsedata as { dnsrecords?: RecordData[] } | undefined;
       const records = Array.isArray(data?.dnsrecords) ? data!.dnsrecords! : [];
-      return records.map((r) => ({
-        id: String(r.id ?? ''),
-        hostname: String(r.hostname ?? ''),
-        type: String(r.type ?? ''),
-        priority: String(r.priority ?? ''),
-        destination: String(r.destination ?? ''),
-        deleterecord: Boolean(r.deleterecord),
-        state: String(r.state ?? ''),
-      }));
+      return records.map(mapRecord);
+    },
+
+    async updateDnsRecords(sessionId: string, domain: string, ops: DnsRecordOp[]): Promise<RecordData[]> {
+      const env = await call('updateDnsRecords', {
+        ...baseParam(sessionId),
+        domainname: domain,
+        dnsrecordset: { dnsrecords: ops },
+      });
+      // The updated dnsrecords array rides the success response (acme.sh parses
+      // the new record id out of it) — that IS the verification re-read. Parse
+      // defensively: a missing/empty array is not an error; the caller compares.
+      const data = env.responsedata as { dnsrecords?: RecordData[] } | undefined;
+      const records = Array.isArray(data?.dnsrecords) ? data!.dnsrecords! : [];
+      return records.map(mapRecord);
     },
   };
 }

@@ -7604,7 +7604,7 @@ paths:
           description: Zone apex (e.g. kirgus-it.de)
       responses:
         '200':
-          description: Zone record rows (hostname, type, priority, destination, TTL, state)
+          description: Zone record rows (hostname, type, priority, destination, TTL, state, vendorRecordId)
           content:
             application/json:
               schema:

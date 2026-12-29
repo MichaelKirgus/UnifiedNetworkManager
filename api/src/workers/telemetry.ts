@@ -1247,7 +1247,8 @@ async function ingestInventory(
     if (rawDnsRecords !== null) {
       const values: {
         deviceId: string; pluginId: string; domain: string; hostname: string; type: string;
-        priority: number | null; destination: string; ttl: number | null; state: string | null; collectedAt: string;
+        priority: number | null; destination: string; ttl: number | null; state: string | null;
+        vendorRecordId: string | null; collectedAt: string;
       }[] = [];
       for (const raw of rawDnsRecords) {
         if (!raw || typeof raw !== 'object') continue;
@@ -1266,6 +1267,9 @@ async function ingestInventory(
           destination,
           ttl: zoneIntOrNull(r['ttl']),
           state: zoneTextOrNull(r['state']),
+          // Opaque vendor record id (dnszone write actions address it when known).
+          // Absent/non-string → null (defensive: older plugin builds don't emit it).
+          vendorRecordId: zoneTextOrNull(r['vendorRecordId']),
           collectedAt,
         });
       }
@@ -1281,11 +1285,13 @@ async function ingestInventory(
             schema.deviceDnsRecords.domain, schema.deviceDnsRecords.hostname,
             schema.deviceDnsRecords.type, schema.deviceDnsRecords.destination,
           ],
-          // priority/ttl/state refresh — a record edited at the vendor tracks.
+          // priority/ttl/state/vendorRecordId refresh — a record edited at the
+          // vendor tracks (the vendor id travels with the record identity).
           set: {
             priority: sql`excluded."priority"`,
             ttl: sql`excluded."ttl"`,
             state: sql`excluded."state"`,
+            vendorRecordId: sql`excluded."vendorRecordId"`,
             collectedAt: sql`excluded."collectedAt"`,
           },
         });

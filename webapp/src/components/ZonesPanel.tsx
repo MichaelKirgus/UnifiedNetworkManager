@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueries } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { Globe2 } from 'lucide-react';
-import { api, type DnsRow, type DnsZoneRecordRow, type DnsZoneRow } from '../api/client';
+import { Globe2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { api, type CatalogEntry, type DnsRow, type DnsZoneRecordRow, type DnsZoneRow } from '../api/client';
 import { DataTable, type DataTableColumn } from './DataTable';
 import { DeviceChip } from './DeviceChip';
 import { DialogShell } from './DialogShell';
+import { ActionDialog } from './ActionDialog';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { useTimeFormat } from '../utils/time';
-import { can } from '../auth/permissions';
+import { actionAllowed, can } from '../auth/permissions';
 import {
   correlateDns,
   internalFqdns,
@@ -21,8 +23,10 @@ import {
  * Zones tab of the DNS page — the AUTHORITATIVE side of DNS (vendor zone APIs
  * via DNS-provider plugins), fed by `GET /dns/zones` (device_dns_zones /
  * device_dns_records / device_dns_zone_events, maintained by the telemetry
- * worker's dnsZones/dnsRecords ingest). Read-only surface — zone/record write
- * actions are a follow-up.
+ * worker's dnsZones/dnsRecords ingest. Record writes (add/update/delete) ride
+ * the plugin's `dnszone.record.*` catalog actions through the standard
+ * plan → 2FA → execute flow (ActionDialog), gated per action on the plugin's
+ * advertised catalog + the session's requiredPermission.
  *
  * Sections:
  *  1. Zone table — SOA serial (▲ changed badge), per-type record counts,
@@ -62,13 +66,47 @@ const stateLabel: Record<CorrelationRow['state'], string> = {
   'public-only': 'public only',
 };
 
-/** Drill-down dialog: one zone's records + recent change events. */
-function ZoneDrillDialog({ zone, onClose }: { zone: DnsZoneRow; onClose: () => void }) {
+/** What the drill dialog can open: a catalog action + its prefilled inputs. */
+interface ZoneEditState {
+  entry: CatalogEntry;
+  prefill: Record<string, unknown>;
+}
+
+/**
+ * Drill-down dialog: one zone's records + recent change events + record writes.
+ *
+ * Write actions (dnszone.record.add/update/delete) reuse the house ActionDialog
+ * (schema-driven form → 1-step plan → 2FA → execute). Each button is gated on
+ * the plugin advertising the action AND the session carrying its
+ * requiredPermission (actionAllowed). Identities are prefilled from the row —
+ * including the vendor record id when the ingest carries it — so the plugin
+ * can address the exact record.
+ */
+function ZoneDrillDialog({
+  zone,
+  hasAction,
+  actionsOf,
+  onClose,
+}: {
+  zone: DnsZoneRow;
+  hasAction: (pluginId: string, actionId: string) => boolean;
+  actionsOf: (pluginId: string) => CatalogEntry[] | undefined;
+  onClose: () => void;
+}) {
   const { formatDateTime } = useTimeFormat();
   const recordsQuery = useQuery({
     queryKey: ['dns-zone-records', zone.domain],
     queryFn: () => api.dnsZoneRecords(zone.domain),
   });
+  const [editing, setEditing] = useState<ZoneEditState | null>(null);
+
+  const catalog = actionsOf(zone.pluginId) ?? [];
+  const addEntry = catalog.find((a) => a.id === 'dnszone.record.add');
+  const updateEntry = catalog.find((a) => a.id === 'dnszone.record.update');
+  const deleteEntry = catalog.find((a) => a.id === 'dnszone.record.delete');
+  const canAdd = !!addEntry && hasAction(zone.pluginId, 'dnszone.record.add') && actionAllowed(addEntry);
+  const canUpdate = !!updateEntry && hasAction(zone.pluginId, 'dnszone.record.update') && actionAllowed(updateEntry);
+  const canDelete = !!deleteEntry && hasAction(zone.pluginId, 'dnszone.record.delete') && actionAllowed(deleteEntry);
 
   const columns: DataTableColumn<DnsZoneRecordRow>[] = [
     { header: 'Hostname', key: 'hostname', render: (r) => <span className="font-mono text-xs">{r.hostname}</span> },
@@ -77,9 +115,69 @@ function ZoneDrillDialog({ zone, onClose }: { zone: DnsZoneRow; onClose: () => v
     { header: 'Destination', key: 'destination', render: (r) => <span className="font-mono text-xs">{r.destination}</span> },
     { header: 'TTL', key: 'ttl', width: 70, render: (r) => (r.ttl == null ? <span className="text-faint">zone</span> : r.ttl) },
     { header: 'State', key: 'state', width: 80, render: (r) => r.state ?? <span className="text-faint">—</span> },
+    {
+      // Record writes — gated per action (catalog + requiredPermission).
+      // Identities (vendorRecordId, oldDestination) come from the row so the
+      // plugin addresses the exact record; a stale view refuses safely.
+      header: '',
+      key: 'actions',
+      width: 80,
+      render: (r) => {
+        if (!canUpdate && !canDelete) return null;
+        return (
+          <span className="flex items-center gap-1">
+            {canUpdate && updateEntry && (
+              <button
+                type="button"
+                title="Edit record (dnszone.record.update)"
+                onClick={() =>
+                  setEditing({
+                    entry: updateEntry,
+                    prefill: {
+                      domain: zone.domain,
+                      hostname: r.hostname,
+                      type: r.type,
+                      vendorRecordId: r.vendorRecordId ?? undefined,
+                      oldDestination: r.destination,
+                      destination: r.destination,
+                      priority: r.priority ?? undefined,
+                    },
+                  })
+                }
+                className="rounded p-1 text-secondary hover:bg-muted hover:text-foreground"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {canDelete && deleteEntry && (
+              <button
+                type="button"
+                title="Delete record (dnszone.record.delete — dangerous, public DNS)"
+                onClick={() =>
+                  setEditing({
+                    entry: deleteEntry,
+                    prefill: {
+                      domain: zone.domain,
+                      hostname: r.hostname,
+                      type: r.type,
+                      vendorRecordId: r.vendorRecordId ?? undefined,
+                      destination: r.destination,
+                    },
+                  })
+                }
+                className="rounded p-1 text-secondary hover:bg-danger/20 hover:text-danger-fg"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </span>
+        );
+      },
+    },
   ];
 
   return (
+    <>
     <DialogShell
       title={<span className="font-mono">{zone.domain}</span>}
       subtitle={[zone.deviceName ?? zone.deviceId, zone.pluginName ?? zone.pluginId].filter(Boolean).join(' · ')}
@@ -101,6 +199,20 @@ function ZoneDrillDialog({ zone, onClose }: { zone: DnsZoneRow; onClose: () => v
           </span>
         </span>
       </div>
+
+      {/* Record writes — gated on the plugin's advertised catalog + the
+          session's requiredPermission (actionAllowed). */}
+      {canAdd && addEntry && (
+        <div className="mb-2 flex justify-end">
+          <button
+            type="button"
+            onClick={() => setEditing({ entry: addEntry, prefill: { domain: zone.domain } })}
+            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add record
+          </button>
+        </div>
+      )}
 
       {recordsQuery.isLoading && <p className="text-sm text-muted-foreground">Loading records…</p>}
       {recordsQuery.isError && (
@@ -149,6 +261,16 @@ function ZoneDrillDialog({ zone, onClose }: { zone: DnsZoneRow; onClose: () => v
         </div>
       )}
     </DialogShell>
+      {editing && (
+        <ActionDialog
+          deviceId={zone.deviceId}
+          pluginId={zone.pluginId}
+          entry={editing.entry}
+          prefill={editing.prefill}
+          onClose={() => setEditing(null)}
+        />
+      )}
+    </>
   );
 }
 
@@ -175,6 +297,14 @@ export function ZonesPanel({ internalRows }: { internalRows: DnsRow[] }) {
   }, [settingsQuery.data]);
 
   const [drill, setDrill] = useState<DnsZoneRow | null>(null);
+
+  // Record-write gating: the plugins that own ingested zones, catalog-fetched
+  // per plugin (same 'dns' namespace key the Entries tab uses — shared cache).
+  const pluginIds = useMemo(
+    () => [...new Set((zonesQuery.data ?? []).map((z) => z.pluginId))],
+    [zonesQuery.data],
+  );
+  const { hasAction, actionsOf } = usePluginActionCatalogs(pluginIds, 'dns');
 
   // --- Split-horizon correlation inputs ---------------------------------------
   // Internal side: the Entries-tab rows (GET /dns), expanded to FQDNs.
@@ -408,7 +538,9 @@ export function ZonesPanel({ internalRows }: { internalRows: DnsRow[] }) {
         </div>
       )}
 
-      {drill && <ZoneDrillDialog zone={drill} onClose={() => setDrill(null)} />}
+      {drill && (
+        <ZoneDrillDialog zone={drill} hasAction={hasAction} actionsOf={actionsOf} onClose={() => setDrill(null)} />
+      )}
     </div>
   );
 }

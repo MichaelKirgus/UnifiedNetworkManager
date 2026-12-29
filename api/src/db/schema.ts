@@ -4127,6 +4127,10 @@ export const deviceDnsRecords = pgTable(
     ttl: integer('ttl'),
     // Vendor record state (e.g. netcup 'active'/'disabled'). NULL = no notion.
     state: text('state'),
+    // Opaque vendor record id (netcup record `id`) — the precise identity for
+    // dnszone.record.update/delete when the caller holds it. Attribute only:
+    // NOT part of the dedupe conflict target.
+    vendorRecordId: text('vendorRecordId'),
     collectedAt: text('collectedAt').notNull(),
   },
   (table) => {
