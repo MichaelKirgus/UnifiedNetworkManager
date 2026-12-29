@@ -214,7 +214,7 @@ export default function Users() {
   const isDeviceRestricted = (row: User): boolean => {
     if (effectivePermissions(row).has('devices:all')) return false;
     const s = row.deviceScope ?? {};
-    return Boolean(s.siteIds?.length || s.tags?.length || s.deviceIds?.length);
+    return Boolean(s.siteIds?.length || s.tags?.length || s.deviceIds?.length || s.groupIds?.length);
   };
   const credsUser = usersQuery.data?.find((u) => u.id === credsId) ?? null;
   // Self-credential ops need users:self-credentials; other-user ops need users:manage-credentials.
@@ -268,7 +268,7 @@ export default function Users() {
           )}
           {isDeviceRestricted(row) && (
             <span
-              title={`Limited to ${row.deviceScope!.siteIds?.length ?? 0} site(s), ${row.deviceScope!.tags?.length ?? 0} tag(s), ${row.deviceScope!.deviceIds?.length ?? 0} device(s).`}
+              title={`Limited to ${row.deviceScope!.siteIds?.length ?? 0} site(s), ${row.deviceScope!.tags?.length ?? 0} tag(s), ${row.deviceScope!.deviceIds?.length ?? 0} device(s), ${row.deviceScope!.groupIds?.length ?? 0} group(s).`}
               className="inline-flex items-center gap-1 rounded-full bg-info px-2 py-0.5 text-xs font-medium text-info-fg"
             >
               <Globe className="h-3 w-3" />

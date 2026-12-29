@@ -15,6 +15,7 @@ import { db, pool } from '../db';
 import type { Device } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { invalidateDeviceAccessCache } from '../deviceAccess';
 
 const router = Router();
 
@@ -285,6 +286,10 @@ router.put('/device-groups/:id/members', requireAuth, requirePermission('groups:
       await db.update(schema.devices).set({ groupId: id }).where(eq(schema.devices.id, d.id));
     }
   }
+
+  // Membership moved — drop the device-access snapshot + per-user caches so
+  // group-scoped callers see the change immediately (devices.ts precedent).
+  invalidateDeviceAccessCache();
 
   const members = await groupMembers(id);
   // If the elected source member left the group, clear the election.
