@@ -39,6 +39,8 @@ import {
 import {
   IpError,
   addDeviceIp,
+  buildDeviceAddressViews,
+  findAddressClash,
   listDeviceAddresses,
   listDeviceIpsForMany,
   removeDeviceIp,
@@ -353,10 +355,10 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
       const plugins = enrichment.viewsByDevice.get(device.id) ?? [];
       const perPluginTelemetry = plugins.map((p) => enrichment.latestTelemetry.get(`${device.id}|${p.pluginId}`));
       const summaryMetrics = perPluginTelemetry.flatMap((t) => summaryMetricsFor(t));
-      const ips: { address: string; isPrimary: boolean }[] = [
-        { address: device.managementAddress, isPrimary: true },
-        ...(ipsByDevice.get(device.id) ?? []).map((ip) => ({ address: ip.address, isPrimary: false })),
-      ];
+      // Address view built by the SAME owner the detail endpoint uses, so the
+      // list payload carries the secondary row ids the webapp edit-form diff
+      // depends on (missing ids => every secondary looks new on save => 409).
+      const ips = buildDeviceAddressViews(device.managementAddress, ipsByDevice.get(device.id) ?? []);
       // Firmware/serial come from the latest telemetry, primary plugin first.
       const primaryPluginId = plugins.find((p) => p.isPrimary)?.pluginId ?? plugins[0]?.pluginId;
       const orderedTelemetry = [...perPluginTelemetry].sort(
@@ -680,6 +682,26 @@ router.patch('/devices/:id', requireAuth, requirePermission('devices:write'), as
   if (!existing) {
     res.status(404).json({ error: 'Device not found' });
     return;
+  }
+
+  // Re-addressing must never land on an existing secondary IP. addDeviceIp
+  // guards the primary at add time, but PATCH used to let the primary move
+  // onto a registered secondary — creating a duplicate the address broker
+  // then rejects, and the syslog attribution index mis-attributes. Reject
+  // with 409 so the duplicate is removed explicitly. Only fires when the
+  // address actually CHANGES: a no-op re-save of an already-clashing row
+  // (legacy data) must not block unrelated edits.
+  if (updates.managementAddress && updates.managementAddress !== existing.managementAddress) {
+    const secondaries = await db.query.deviceIps.findMany({
+      where: (rows) => eq(rows.deviceId, deviceId),
+    });
+    const clash = findAddressClash(secondaries, updates.managementAddress);
+    if (clash) {
+      res.status(409).json({
+        error: `"managementAddress": ${clash.address} is already registered as a secondary IP of this device — remove that address first, or choose a different management address`,
+      });
+      return;
+    }
   }
 
   await db.update(schema.devices).set(updates).where(eq(schema.devices.id, deviceId));

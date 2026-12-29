@@ -9,7 +9,7 @@ jest.mock('./db', () => ({ db: { query: { deviceIps: { findMany: jest.fn() } } }
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-uuid') }));
 
 import { db } from './db';
-import { listDeviceIpsForMany } from './deviceIps';
+import { buildDeviceAddressViews, findAddressClash, listDeviceIpsForMany } from './deviceIps';
 
 const mockFindMany = db.query.deviceIps.findMany as jest.Mock;
 
@@ -50,5 +50,40 @@ describe('listDeviceIpsForMany', () => {
     // pin the contract at the call level without reaching into drizzle internals.
     expect(cfg.where).toBeDefined();
     expect(Array.isArray(cfg.orderBy)).toBe(true);
+  });
+});
+
+describe('buildDeviceAddressViews', () => {
+  it('puts the primary first (id null) and keeps secondary row ids + order', () => {
+    // The webapp edit form diffs secondary IPs against these row ids —
+    // dropping them makes every existing secondary look "new" on save (409).
+    const views = buildDeviceAddressViews('10.1.1.50', [
+      { id: 'sec-1', address: '10.1.1.58' },
+      { id: 'sec-2', address: '10.1.1.54' },
+    ]);
+    expect(views).toEqual([
+      { address: '10.1.1.50', isPrimary: true, id: null },
+      { address: '10.1.1.58', isPrimary: false, id: 'sec-1' },
+      { address: '10.1.1.54', isPrimary: false, id: 'sec-2' },
+    ]);
+  });
+
+  it('returns just the primary when there are no secondaries', () => {
+    expect(buildDeviceAddressViews('10.0.0.1', [])).toEqual([
+      { address: '10.0.0.1', isPrimary: true, id: null },
+    ]);
+  });
+});
+
+describe('findAddressClash', () => {
+  it('matches case-insensitively and tolerates surrounding whitespace', () => {
+    expect(findAddressClash([{ address: 'Mail.Example.COM' }], ' mail.example.com ')).toEqual({
+      address: 'Mail.Example.COM',
+    });
+  });
+
+  it('returns null when nothing matches', () => {
+    expect(findAddressClash([{ address: '10.0.0.2' }], '10.0.0.3')).toBeNull();
+    expect(findAddressClash([], '10.0.0.2')).toBeNull();
   });
 });

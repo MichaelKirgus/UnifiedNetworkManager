@@ -1176,6 +1176,8 @@ paths:
           description: Missing devices:write permission
         '404':
           description: Device not found
+        '409':
+          description: The new managementAddress is already registered as a secondary IP of this device
     delete:
       tags: [Devices]
       summary: Delete a device
@@ -14356,6 +14358,11 @@ components:
         sourceDeviceId: { type: [string, 'null'], description: "Elected HA source member (must be a member; null = none)" }
         sourceDeviceName: { type: [string, 'null'] }
         memberCount: { type: integer, description: "Number of devices currently in the group" }
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceGroupMember'
+          description: "Member devices (included by the list and detail endpoints)"
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
 
