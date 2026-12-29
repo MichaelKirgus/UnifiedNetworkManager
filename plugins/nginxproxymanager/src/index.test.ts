@@ -145,7 +145,7 @@ function npmOkHandler(hosts: { id: number; domain_names: string[]; enabled?: boo
 }
 
 describe('GET /discover (Plan 4c Task 5)', () => {
-  test('serves the six proxy-host actions + the Proxy Hosts module', async () => {
+  test('serves the six vendor proxy-host actions, the four canonical reverseproxy.host actions + the Proxy Hosts module', async () => {
     const { status, json } = await getJson('/discover');
     expect(status).toBe(200);
     const discovery = json['discovery'] as Record<string, unknown> | undefined;
@@ -158,6 +158,10 @@ describe('GET /discover (Plan 4c Task 5)', () => {
       'npm.proxyhost.enable',
       'npm.proxyhost.list',
       'npm.proxyhost.update',
+      'reverseproxy.host.add',
+      'reverseproxy.host.delete',
+      'reverseproxy.host.toggle',
+      'reverseproxy.host.update',
     ]);
     expect(root['modules']).toEqual(['Proxy Hosts']);
   });
