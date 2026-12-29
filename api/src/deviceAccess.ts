@@ -53,6 +53,7 @@ interface DeviceRowLite {
   id: string;
   siteId: string | null;
   tags: string[];
+  groupId: string | null;
 }
 
 interface SnapshotEntry {
@@ -107,9 +108,11 @@ export function parseDeviceScope(raw: unknown): DeviceScope {
   const siteIds = clean(record.siteIds);
   const tags = clean(record.tags);
   const deviceIds = clean(record.deviceIds);
+  const groupIds = clean(record.groupIds);
   if (siteIds.length > 0) scope.siteIds = siteIds;
   if (tags.length > 0) scope.tags = tags;
   if (deviceIds.length > 0) scope.deviceIds = deviceIds;
+  if (groupIds.length > 0) scope.groupIds = groupIds;
   return scope;
 }
 
@@ -137,7 +140,8 @@ export function isScopeEmpty(scope: DeviceScope): boolean {
   return (
     (scope.siteIds?.length ?? 0) === 0 &&
     (scope.tags?.length ?? 0) === 0 &&
-    (scope.deviceIds?.length ?? 0) === 0
+    (scope.deviceIds?.length ?? 0) === 0 &&
+    (scope.groupIds?.length ?? 0) === 0
   );
 }
 
@@ -163,16 +167,21 @@ export function isUnrestricted(req: Request): boolean {
   return (req.user?.permissions ?? []).includes(UNRESTRICTED_PERMISSION);
 }
 
-/** In-memory snapshot of all devices (id + siteId + tags), TTL-gated. */
+/** In-memory snapshot of all devices (id + siteId + tags + groupId), TTL-gated. */
 async function getDeviceSnapshot(): Promise<DeviceRowLite[]> {
   const now = Date.now();
   if (deviceSnapshot && now - deviceSnapshot.cachedAt < SNAPSHOT_TTL_MS) return deviceSnapshot.rows;
 
   const rows = await db.query.devices.findMany({
-    columns: { id: true, siteId: true, tags: true },
+    columns: { id: true, siteId: true, tags: true, groupId: true },
   });
   deviceSnapshot = {
-    rows: rows.map((r) => ({ id: r.id, siteId: r.siteId, tags: parseStringArray(r.tags) })),
+    rows: rows.map((r) => ({
+      id: r.id,
+      siteId: r.siteId,
+      tags: parseStringArray(r.tags),
+      groupId: r.groupId,
+    })),
     cachedAt: now,
   };
   return deviceSnapshot.rows;
@@ -228,9 +237,14 @@ export async function allowedDeviceIds(req: Request): Promise<Set<string> | null
 
     const siteSet = new Set(scope.siteIds ?? []);
     const tagSet = new Set(scope.tags ?? []);
+    const groupSet = new Set(scope.groupIds ?? []);
     const idSet = new Set<string>(scope.deviceIds ?? []);
     for (const row of rows) {
-      if ((row.siteId !== null && siteSet.has(row.siteId)) || row.tags.some((t) => tagSet.has(t))) {
+      if (
+        (row.siteId !== null && siteSet.has(row.siteId)) ||
+        row.tags.some((t) => tagSet.has(t)) ||
+        (row.groupId !== null && groupSet.has(row.groupId))
+      ) {
         idSet.add(row.id);
       }
     }
