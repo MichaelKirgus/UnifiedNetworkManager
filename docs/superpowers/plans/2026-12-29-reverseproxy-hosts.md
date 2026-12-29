@@ -82,6 +82,7 @@ git commit -m "docs(reverseproxy): design spec, implementation plan, step-0 list
 
 **Files:**
 - Modify: `packages/plugin-sdk/src/intents.ts` (append after the `FIREWALL_RULE_*` / `DNSZONE_RECORD_*` block; registration arrays near the bottom)
+- Modify: `packages/plugin-sdk/src/index.ts` (barrel: extend the named-export list with the eight new names — additive only; `c9d628b1` precedent)
 - Test: `packages/plugin-sdk/src/reverseproxyIntents.test.ts` (create; mirror `firewallIntents.test.ts`)
 - Modify: `docs/INTENTS.md` (human reference — must stay in sync)
 
@@ -127,7 +128,7 @@ expect(CANONICAL_INTENT_SCHEMAS['reverseproxy.host.add']).toBeDefined(); // etc.
 ```
 
 - [ ] **Step 2.2: Run test to verify it fails.** Run: `cd packages/plugin-sdk && npx jest reverseproxyIntents > /tmp/t2.log 2>&1; rc=$?; echo RC=$rc` Expected: FAIL — exports undefined / ids not registered.
-- [ ] **Step 2.3: Implement** the four constants + four schemas in `intents.ts` exactly as above; append ids to `CANONICAL_INTENTS` and entries to `CANONICAL_INTENT_SCHEMAS` (follow the `FIREWALL_RULE_*` placement and comment style).
+- [ ] **Step 2.3: Implement** the four constants + four schemas in `intents.ts` exactly as above; append ids to `CANONICAL_INTENTS` and entries to `CANONICAL_INTENT_SCHEMAS` (follow the `FIREWALL_RULE_*` placement and comment style). Also extend the barrel named-export list in `packages/plugin-sdk/src/index.ts` with the eight new names (additive only) and rebuild dist (`npm run build`): Tasks 3+ import from `'@unm/plugin-sdk'` (resolves to `main: dist/index.js`), so omitting this hits TS2305 at the first consumer — precedent: `c9d628b1` fixed exactly this gap for the llm family after the fact.
 - [ ] **Step 2.4: Run test to verify it passes.** Same command. Expected: PASS. Then full sdk suite: `cd packages/plugin-sdk && npx jest --passWithNoTests > /tmp/t2full.log 2>&1; rc=$?` Expected: PASS, counts = baseline + new tests only.
 - [ ] **Step 2.5: Sync `docs/INTENTS.md`** — add a "Reverse Proxy Hosts" section: four ids, direction (write), permissions (`npm:write` for add/update/toggle; `npm:reverseproxy.host.delete` for delete — plugin-prefixed per house pattern), the `vendorHostId` TEXT note, and the matrix row.
 - [ ] **Step 2.6: Commit.**
