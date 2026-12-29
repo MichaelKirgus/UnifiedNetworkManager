@@ -8,7 +8,13 @@
  * verified re-reads, hostId string coercion).
  */
 import { isDestructiveActionId, validateInput } from '@unm/plugin-sdk';
-import { NpmNotFoundError, type NpmClient, type NpmProxyHost } from './client/npmClient';
+import {
+  NpmNotFoundError,
+  type NpmClient,
+  type NpmProxyHost,
+  type NpmProxyHostCreate,
+  type NpmProxyHostUpdate,
+} from './client/npmClient';
 import { NPM_REGISTRY, type NpmActionContext } from './actions';
 
 const host = (over: Partial<NpmProxyHost> & { id: number; domains: string[] }): NpmProxyHost =>
@@ -89,7 +95,11 @@ describe('NPM registry shape (Plan 4c Task 3)', () => {
   test('registers exactly the six npm.proxyhost.* actions with the pinned risk levels (C6)', () => {
     const actions = NPM_REGISTRY.listActions();
     const byId = new Map(actions.map((a) => [a.id, a]));
-    expect(actions).toHaveLength(6);
+    // Task 3 (reverse-proxy-hosts): the registry also carries the four canonical
+    // reverseproxy.host.* actions; the C6 pin stays scoped to the vendor aliases
+    // (their ids/risk levels are asserted verbatim below, unmodified).
+    expect(actions.filter((a) => a.id.startsWith('npm.proxyhost.'))).toHaveLength(6);
+    expect(actions.filter((a) => a.id.startsWith('reverseproxy.host.'))).toHaveLength(4);
     expect(byId.get('npm.proxyhost.list')?.riskLevel).toBe('read');
     expect(byId.get('npm.proxyhost.enable')?.riskLevel).toBe('write');
     expect(byId.get('npm.proxyhost.disable')?.riskLevel).toBe('write');
@@ -102,7 +112,10 @@ describe('NPM registry shape (Plan 4c Task 3)', () => {
   test('single module + catalog entries carry id/riskLevel/inputSchema', () => {
     expect(NPM_REGISTRY.listModules()).toEqual(['Proxy Hosts']);
     const catalog = NPM_REGISTRY.listCatalog();
-    expect(catalog).toHaveLength(6);
+    // Task 3: the vendor-alias count stays pinned verbatim (C6); the four
+    // canonical reverseproxy.host.* entries are pinned separately.
+    expect(catalog.filter((c) => c.id.startsWith('npm.proxyhost.'))).toHaveLength(6);
+    expect(catalog.filter((c) => c.id.startsWith('reverseproxy.host.'))).toHaveLength(4);
     const create = catalog.find((c) => c.id === 'npm.proxyhost.create');
     expect(create?.riskLevel).toBe('write');
     expect(create?.inputSchema?.forwardScheme?.enum).toEqual(['http', 'https']);
@@ -343,5 +356,224 @@ describe('catalog requiredPermission declarations', () => {
     expect(create?.requiredPermission).toBe('npm:write');
     expect(del?.requiredPermission).toBe('npm:npm.proxyhost.delete');
     expect(list?.requiredPermission).toBeUndefined();
+  });
+});
+
+// --- Canonical reverseproxy.host.* actions (reverse-proxy-hosts Task 3) --------------
+// The four canonical ids delegate to the SAME shared executors as the vendor
+// aliases (single implementation, two ids). Pins per the task brief: (a) registry
+// shape, (b) domains→domain_names wire mapping + extras passthrough, (c) toggle
+// delegation (call counts), (d) dangerous delete + fine-grained permission,
+// (e) Review Focus 5 enabled:false-at-create composition — the fake's create
+// ignores `enabled` (host() defaults enabled:true), the pessimistic NPM case —
+// (f) vendorHostId '42'→42 coercion. (a2)/(e2)/(g) additionally pin the catalog
+// schema merge, the composition guard, and the canonical update mapping.
+
+describe('canonical reverseproxy.host.* actions (Task 3)', () => {
+  test('(a) the four canonical ids exist with the pinned risk levels, permissions and deviceCount', () => {
+    const byId = new Map(NPM_REGISTRY.listActions().map((act) => [act.id, act]));
+    const add = byId.get('reverseproxy.host.add');
+    const upd = byId.get('reverseproxy.host.update');
+    const tog = byId.get('reverseproxy.host.toggle');
+    const del = byId.get('reverseproxy.host.delete');
+    expect(add?.riskLevel).toBe('write');
+    expect(upd?.riskLevel).toBe('write');
+    expect(tog?.riskLevel).toBe('write');
+    expect(del?.riskLevel).toBe('dangerous');
+    expect(add?.requiredPermission).toBe('npm:write');
+    expect(upd?.requiredPermission).toBe('npm:write');
+    expect(tog?.requiredPermission).toBe('npm:write');
+    expect(del?.requiredPermission).toBe('npm:reverseproxy.host.delete');
+    for (const act of [add, upd, tog, del]) {
+      expect(act?.deviceCount).toBe(1);
+      expect(act?.module).toBe('Proxy Hosts');
+    }
+  });
+
+  test('(a2) catalog schemas: SDK core + the 11 extras on add/update; core-only on toggle/delete', () => {
+    const byId = new Map(NPM_REGISTRY.listCatalog().map((c) => [c.id, c]));
+    const add = byId.get('reverseproxy.host.add')?.inputSchema;
+    expect(add?.domains?.required).toBe(true);
+    expect(add?.forwardScheme?.enum).toEqual(['http', 'https']);
+    expect(add?.forwardPort?.min).toBe(1);
+    expect(add?.enabled?.default).toBe(true);
+    expect(add?.vendorHostId).toBeUndefined(); // add carries no identity field
+    expect(add?.certificateId?.type).toBe('number');
+    expect(add?.advancedConfig?.type).toBe('string');
+    const upd = byId.get('reverseproxy.host.update')?.inputSchema;
+    expect(upd?.vendorHostId?.required).toBe(true);
+    expect(upd?.vendorHostId?.maxLength).toBe(64);
+    expect(upd?.domains?.required).toBe(false);
+    expect(upd?.sslForced?.type).toBe('boolean');
+    const tog = byId.get('reverseproxy.host.toggle')?.inputSchema;
+    expect(tog?.vendorHostId?.required).toBe(true);
+    expect(tog?.enabled?.required).toBe(true);
+    expect(tog?.certificateId).toBeUndefined(); // toggle is core-only (SCP precedent)
+    const del = byId.get('reverseproxy.host.delete')?.inputSchema;
+    expect(del?.vendorHostId?.required).toBe(true);
+    expect(del?.enabled).toBeUndefined();
+    expect(del?.domains).toBeUndefined();
+  });
+
+  test('(b) canonical add maps domains→domain_names on the wire and passes extras through', async () => {
+    const client = makeFakeClient();
+    let wire: NpmProxyHostCreate | undefined;
+    const spy: NpmClient = {
+      ...client,
+      createProxyHost: async (input) => {
+        wire = input;
+        return client.createProxyHost(input);
+      },
+    };
+    const result = await NPM_REGISTRY.getAction('reverseproxy.host.add')!.execute(ctx(spy), {
+      domains: ['app.example.com'],
+      forwardScheme: 'https',
+      forwardHost: '10.0.0.9',
+      forwardPort: 8443,
+      certificateId: 7,
+      advancedConfig: 'proxy_read_timeout 30s;',
+    });
+    expect(result.success).toBe(true);
+    expect(result.applied).toBe(true);
+    expect(result.verified).toBe(true);
+    expect(wire?.domain_names).toEqual(['app.example.com']);
+    expect(wire?.forward_scheme).toBe('https');
+    expect(wire?.forward_port).toBe(8443);
+    expect(wire?.certificate_id).toBe(7);
+    expect(wire?.advanced_config).toBe('proxy_read_timeout 30s;');
+  });
+
+  test('(c) canonical toggle delegates to the enable/disable executors (call counts)', async () => {
+    const client = makeFakeClient([host({ id: 42, domains: ['a.example.com'], enabled: false })]);
+    const on = await NPM_REGISTRY.getAction('reverseproxy.host.toggle')!.execute(ctx(client), {
+      vendorHostId: '42',
+      enabled: true,
+    });
+    expect(on.success).toBe(true);
+    expect(on.applied).toBe(true);
+    expect(on.verified).toBe(true);
+    expect(client.hosts.get(42)?.enabled).toBe(true);
+    const off = await NPM_REGISTRY.getAction('reverseproxy.host.toggle')!.execute(ctx(client), {
+      vendorHostId: '42',
+      enabled: false,
+    });
+    expect(off.success).toBe(true);
+    expect(off.applied).toBe(true);
+    expect(client.hosts.get(42)?.enabled).toBe(false);
+    // Delegation is visible on the wire: exactly one enable + one disable call.
+    expect(client.calls.filter((c) => c === 'enable:42')).toHaveLength(1);
+    expect(client.calls.filter((c) => c === 'disable:42')).toHaveLength(1);
+    // Idempotent: toggling to the current state issues no enable/disable call.
+    const callsBefore = client.calls.length;
+    const again = await NPM_REGISTRY.getAction('reverseproxy.host.toggle')!.execute(ctx(client), {
+      vendorHostId: '42',
+      enabled: false,
+    });
+    expect(again.applied).toBe(false);
+    expect(again.verified).toBe(true);
+    expect(client.calls.slice(callsBefore)).toEqual(['get:42']);
+  });
+
+  test('(d) canonical delete is dangerous with the fine-grained permission; removes the host, idempotent when absent', async () => {
+    const del = NPM_REGISTRY.getAction('reverseproxy.host.delete')!;
+    expect(del.riskLevel).toBe('dangerous');
+    expect(del.requiredPermission).toBe('npm:reverseproxy.host.delete');
+    expect(isDestructiveActionId('reverseproxy.host.delete')).toBe(true);
+    const client = makeFakeClient([host({ id: 5, domains: ['a.example.com'] })]);
+    const result = await del.execute(ctx(client), { vendorHostId: '5' });
+    expect(result.success).toBe(true);
+    expect(result.applied).toBe(true);
+    expect(client.hosts.has(5)).toBe(false);
+    const again = await del.execute(ctx(client), { vendorHostId: '5' });
+    expect(again.success).toBe(true);
+    expect(again.applied).toBe(false);
+    expect(again.verified).toBe(true);
+  });
+
+  test('(e) Review Focus 5: enabled:false at create composes create→disable; the re-run is a safe no-op', async () => {
+    // makeFakeClient's createProxyHost ignores `enabled` (host() defaults
+    // enabled:true) — the pessimistic NPM case the composition must cover.
+    const client = makeFakeClient();
+    const input = {
+      domains: ['app.example.com'],
+      forwardScheme: 'http',
+      forwardHost: '10.0.0.5',
+      forwardPort: 8080,
+      enabled: false,
+    };
+    const first = await NPM_REGISTRY.getAction('reverseproxy.host.add')!.execute(ctx(client), input);
+    expect(first.success).toBe(true);
+    expect(first.applied).toBe(true);
+    expect(client.hosts.get(100)?.enabled).toBe(false); // ends DISABLED
+    expect(client.calls).toContain('disable:100');
+    const second = await NPM_REGISTRY.getAction('reverseproxy.host.add')!.execute(ctx(client), input);
+    expect(second.success).toBe(true);
+    expect(second.applied).toBe(false); // safe no-op
+    expect(second.verified).toBe(true);
+    expect(client.calls.filter((c) => c === 'create')).toHaveLength(1); // no second create
+  });
+
+  test('(e2) canonical add with enabled true (or omitted) never composes a disable', async () => {
+    const client = makeFakeClient();
+    const result = await NPM_REGISTRY.getAction('reverseproxy.host.add')!.execute(ctx(client), {
+      domains: ['app.example.com'],
+      forwardScheme: 'http',
+      forwardHost: '10.0.0.5',
+      forwardPort: 8080,
+      enabled: true,
+    });
+    expect(result.success).toBe(true);
+    expect(client.hosts.get(100)?.enabled).toBe(true);
+    expect(client.calls.some((c) => c.startsWith('disable:'))).toBe(false);
+  });
+
+  test('(f) vendorHostId "42" is coerced to the number 42 before the wire', async () => {
+    const client = makeFakeClient([host({ id: 42, domains: ['a.example.com'], enabled: false })]);
+    const tog = await NPM_REGISTRY.getAction('reverseproxy.host.toggle')!.execute(ctx(client), {
+      vendorHostId: '42',
+      enabled: true,
+    });
+    expect(tog.success).toBe(true);
+    expect(client.calls).toContain('enable:42');
+    expect(client.calls).not.toContain('enable:NaN');
+    expect(tog.details?.hostId).toBe(42); // number, not the string '42'
+    const del = await NPM_REGISTRY.getAction('reverseproxy.host.delete')!.execute(ctx(client), {
+      vendorHostId: '42',
+    });
+    expect(del.success).toBe(true);
+    expect(client.calls).toContain('delete:42');
+    expect(client.calls).not.toContain('delete:NaN');
+  });
+
+  test('(g) canonical update maps domains→domainNames, coerces vendorHostId, and composes enabled via the toggle path', async () => {
+    const client = makeFakeClient([host({ id: 9, domains: ['a.example.com'], forward_port: 80, enabled: true })]);
+    let wire: NpmProxyHostUpdate | undefined;
+    const spy: NpmClient = {
+      ...client,
+      updateProxyHost: async (id, input) => {
+        wire = input;
+        return client.updateProxyHost(id, input);
+      },
+    };
+    const result = await NPM_REGISTRY.getAction('reverseproxy.host.update')!.execute(ctx(spy), {
+      vendorHostId: '9',
+      domains: ['b.example.com'],
+      forwardPort: 9090,
+      enabled: false,
+    });
+    expect(result.success).toBe(true);
+    expect(wire?.domain_names).toEqual(['b.example.com']);
+    expect(wire?.forward_port).toBe(9090);
+    expect('enabled' in (wire ?? {})).toBe(false); // enabled is composed, never PUT
+    expect(client.hosts.get(9)?.enabled).toBe(false); // the disable path ran
+    expect(client.calls).toContain('disable:9');
+    // Omitted enabled → state untouched (absent-fields-not-written rule).
+    const kept = await NPM_REGISTRY.getAction('reverseproxy.host.update')!.execute(ctx(client), {
+      vendorHostId: '9',
+      forwardPort: 8080,
+    });
+    expect(kept.success).toBe(true);
+    expect(client.hosts.get(9)?.enabled).toBe(false);
+    expect(client.hosts.get(9)?.forward_port).toBe(8080);
   });
 });
