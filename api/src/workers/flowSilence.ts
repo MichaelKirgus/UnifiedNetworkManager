@@ -98,7 +98,7 @@ export async function runFlowSilenceCheck(): Promise<void> {
   // exporter identity are excluded: no stable key to dedupe against.
   const result = await poolTelemetry.query(
     `SELECT "collectorId", "agentIp", COUNT(*)::bigint AS tuples,
-            (EXTRACT(EPOCH FROM MAX("ts")) * 1000)::bigint AS lastSeenMs
+            (EXTRACT(EPOCH FROM MAX("ts")) * 1000)::bigint AS "lastSeenMs"
      FROM flow_micro
      WHERE "ts" >= to_timestamp($1 / 1000.0)
        AND COALESCE("agentIp", '') <> ''

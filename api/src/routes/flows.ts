@@ -1164,8 +1164,8 @@ router.get(
 
       const result = await poolTelemetry.query(
         `SELECT "collectorId", "agentIp", COUNT(*)::bigint AS tuples,
-                COALESCE(SUM(bytes * GREATEST("sampleRate", 1)), 0)::bigint AS estBytes,
-                (EXTRACT(EPOCH FROM MAX("ts")) * 1000)::bigint AS lastSeenMs
+                COALESCE(SUM(bytes * GREATEST("sampleRate", 1)), 0)::bigint AS "estBytes",
+                (EXTRACT(EPOCH FROM MAX("ts")) * 1000)::bigint AS "lastSeenMs"
          FROM flow_micro
          WHERE "ts" >= to_timestamp($1 / 1000.0) AND "ts" < to_timestamp($2 / 1000.0)
            AND COALESCE("agentIp", '') <> ''

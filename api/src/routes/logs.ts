@@ -397,7 +397,7 @@ router.get(
       }
       const result = await poolTelemetry.query(
         `SELECT "deviceId", "senderIp", "hostname",
-                COUNT(*)::bigint AS count, MAX("tsMs")::bigint AS lastSeenMs
+                COUNT(*)::bigint AS count, MAX("tsMs")::bigint AS "lastSeenMs"
          FROM security_events
          WHERE "tsMs" >= $1 AND "tsMs" < $2
          GROUP BY "deviceId", "senderIp", "hostname"`,
