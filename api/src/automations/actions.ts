@@ -17,7 +17,7 @@ import { isCanonicalIntent } from '@unm/plugin-sdk';
 import { db } from '../db';
 import * as schema from '../db/schema';
 import { emitNotification } from '../notifications';
-import { sweepFileRepoRetention } from '../fileRepoRetention';
+import { sweepFileRepoRetention, getRetentionPolicy } from '../fileRepoRetention';
 import { listFileRepoProviders } from '../fileRepoBroker';
 import { catalogDeviceCount, createPlanCore, PlanBuildError } from '../utils/createPlanCore';
 import { enqueuePlanExecution } from '../workers/planExecutor';
@@ -34,6 +34,8 @@ export interface ActionResult {
   error?: string;
   /** Set when the action was deliberately skipped (e.g. requireNoReboot guard) — not a failure. */
   skipped?: string | null;
+  /** Non-fatal advisory (e.g. a dangling retention policy) — the run stays 'succeeded'. */
+  warning?: string;
   /** Plan ids created by an intent action (empty for other types). */
   planIds: string[];
 }
@@ -169,6 +171,19 @@ export async function executeAction(automationId: string, automationName: string
           const nameTemplate = typeof action.nameTemplate === 'string' ? action.nameTemplate.trim() : '';
           const name = (nameTemplate ? renderTemplate(nameTemplate, vars).trim().slice(0, 256) : '') || defaultName;
 
+          // Retention-policy binding (resolved BEFORE the insert so BOTH branches carry it):
+          // a DISABLED policy still keeps the binding; a DANGLING policy never fails the
+          // action (D3) — the backup is kept forever and the advisory rides back as warning.
+          let policyId: string | null = action.retentionPolicyId ?? null;
+          let retentionWarning: string | undefined;
+          if (policyId) {
+            const policy = await getRetentionPolicy(policyId);
+            if (!policy) {
+              policyId = null;
+              retentionWarning = `Retention policy ${action.retentionPolicyId} no longer exists — backup kept forever (no policy assigned)`;
+            }
+          }
+
           if (action.destination === 'repo') {
             // Mirror POST /backups (routes/backups.ts): strict providerId binding —
             // "no fallback to siblings". Store the bytes FIRST, insert the row
@@ -189,9 +204,12 @@ export async function executeAction(automationId: string, automationName: string
               sha256: identity.sha256,
               source: 'repo',
               providerId: provider.id,
+              retentionPolicyId: policyId,
+              automationId,
+              secretsPassphraseSecretId: action.secretsPassphraseSecretId ?? null,
               createdAt: new Date().toISOString(),
             });
-            return { ok: true, planIds: [] };
+            return { ok: true, planIds: [], warning: retentionWarning };
           }
 
           await storeLocalBackup(id, buffer);
@@ -204,9 +222,12 @@ export async function executeAction(automationId: string, automationName: string
             sha256,
             source: 'local',
             providerId: null,
+            retentionPolicyId: policyId,
+            automationId,
+            secretsPassphraseSecretId: action.secretsPassphraseSecretId ?? null,
             createdAt: new Date().toISOString(),
           });
-          return { ok: true, planIds: [] };
+          return { ok: true, planIds: [], warning: retentionWarning };
         }
 
         if (action.kind === 'replicationSync') {

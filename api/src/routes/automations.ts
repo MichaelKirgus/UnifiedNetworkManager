@@ -103,7 +103,7 @@ async function computeNextUpdateRun(automationId: string, triggers: TriggerBlock
   return earliest === null ? null : new Date(earliest).toISOString();
 }
 
-function serializeRun(row: { id: string; automationId: string; firedAt: string; triggerType: string; context: string; status: string; error: string | null; planIds: string }): AutomationRun {
+export function serializeRun(row: { id: string; automationId: string; firedAt: string; triggerType: string; context: string; status: string; error: string | null; warning: string | null; planIds: string }): AutomationRun {
   return {
     id: row.id,
     automationId: row.automationId,
@@ -112,6 +112,7 @@ function serializeRun(row: { id: string; automationId: string; firedAt: string; 
     context: parseJsonField(row.context, {}),
     status: row.status as AutomationRun['status'],
     error: row.error ?? null,
+    warning: row.warning ?? null,
     planIds: parseJsonField<string[]>(row.planIds, []),
   };
 }

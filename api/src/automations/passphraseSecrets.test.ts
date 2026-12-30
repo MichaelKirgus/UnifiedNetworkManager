@@ -16,15 +16,17 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { collectPassphraseSecretIds, deleteOrphanedPassphraseSecret, provisionPassphraseSecrets } from './passphraseSecrets';
+import { collectPassphraseSecretIds, deleteOrphanedPassphraseSecret, provisionPassphraseSecrets, readBackupPassphrase } from './passphraseSecrets';
+import * as passphraseSecretsModule from './passphraseSecrets';
 import { validateAutomationDraft } from './engine';
-import { createSecret, updateSecret, deleteSecret } from '../secretsProvider';
+import { createSecret, updateSecret, deleteSecret, getSecretFresh } from '../secretsProvider';
 import type { ActionBlock, AutomationDraft } from './types';
 
 jest.mock('../secretsProvider', () => ({
   createSecret: jest.fn(),
   updateSecret: jest.fn(),
   deleteSecret: jest.fn(),
+  getSecretFresh: jest.fn(),
 }));
 
 const whereMock = jest.fn();
@@ -41,6 +43,7 @@ jest.mock('../db', () => ({
 const createSecretMock = createSecret as unknown as jest.Mock;
 const updateSecretMock = updateSecret as unknown as jest.Mock;
 const deleteSecretMock = deleteSecret as unknown as jest.Mock;
+const getSecretFreshMock = getSecretFresh as unknown as jest.Mock;
 
 const backupAction = (over: Record<string, unknown> = {}): ActionBlock =>
   ({
@@ -69,7 +72,7 @@ describe('provisionPassphraseSecrets', () => {
     const { draft, createdIds } = await provisionPassphraseSecrets(
       draftWith(backupAction({ secretsPassphrase: 'hunter2' })), 'user-1');
     expect(createSecretMock).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'automation_backup_passphrase',
+      type: 'backupPassphrase',
       fields: { passphrase: 'hunter2' },
       userId: 'user-1',
     }));
@@ -120,6 +123,37 @@ describe('provisionPassphraseSecrets', () => {
     // …after provisioning, the very same draft is valid.
     const { draft } = await provisionPassphraseSecrets(raw, 'user-1');
     expect(validateAutomationDraft(draft)).toEqual([]);
+  });
+});
+
+describe('secret-type constants (Task 2 switch)', () => {
+  it('provisions the NEW backupPassphrase type and keeps the legacy name for reads', () => {
+    const mod = passphraseSecretsModule as unknown as Record<string, string | undefined>;
+    expect(mod.PASSPHRASE_SECRET_TYPE).toBe('backupPassphrase');
+    expect(mod.LEGACY_PASSPHRASE_SECRET_TYPE).toBe('automation_backup_passphrase');
+  });
+});
+
+describe('readBackupPassphrase — type-agnostic read (new + legacy secrets)', () => {
+  it('reads a secret provisioned with the NEW backupPassphrase type', async () => {
+    getSecretFreshMock.mockResolvedValue({ type: 'backupPassphrase', fields: { passphrase: 'new-type-pass' } });
+    await expect(readBackupPassphrase({ secretsPassphraseSecretId: 'sec-new' })).resolves.toBe('new-type-pass');
+    expect(getSecretFreshMock).toHaveBeenCalledWith('sec-new');
+  });
+
+  it('reads a LEGACY automation_backup_passphrase secret — pre-switch rules keep working', async () => {
+    getSecretFreshMock.mockResolvedValue({ type: 'automation_backup_passphrase', fields: { passphrase: 'legacy' } });
+    await expect(readBackupPassphrase({ secretsPassphraseSecretId: 'sec-legacy' })).resolves.toBe('legacy');
+  });
+
+  it('returns undefined when no secret id is bound', async () => {
+    await expect(readBackupPassphrase({ secretsPassphraseSecretId: undefined })).resolves.toBeUndefined();
+    expect(getSecretFreshMock).not.toHaveBeenCalled();
+  });
+
+  it('throws naming the secret id when the secret has no passphrase field (message unchanged)', async () => {
+    getSecretFreshMock.mockResolvedValue({ type: 'backupPassphrase', fields: {} });
+    await expect(readBackupPassphrase({ secretsPassphraseSecretId: 'sec-bad' })).rejects.toThrow('sec-bad');
   });
 });
 

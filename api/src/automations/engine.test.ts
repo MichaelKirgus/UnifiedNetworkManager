@@ -201,6 +201,14 @@ describe('validateAutomationDraft', () => {
     expect(longName.some((e) => e.includes('nameTemplate must be at most 256 characters'))).toBe(true);
     expect(validateAutomationDraft(backupDraft({ nameTemplate: 'unm-{{firedAtIso}}' }))).toEqual([]);
     expect(validateAutomationDraft(backupDraft({}))).toEqual([]);
+
+    // retentionPolicyId must be a non-empty string or null; null/absent = keep forever.
+    const badPolicy = validateAutomationDraft(backupDraft({ retentionPolicyId: 42 }));
+    expect(badPolicy.some((e) => e.includes('retentionPolicyId must be a non-empty string or null'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ retentionPolicyId: '   ' })).some((e) => e.includes('retentionPolicyId must be a non-empty string or null'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ retentionPolicyId: 'pol-1' }))).toEqual([]);
+    expect(validateAutomationDraft(backupDraft({ retentionPolicyId: null }))).toEqual([]);
+    expect(validateAutomationDraft(backupDraft({}))).toEqual([]);
   });
 
   it('rejects duplicate trigger/action ids and bad cooldownSec', () => {

@@ -899,8 +899,18 @@ function NotificationActionEditor({ block, onChange }: { block: Extract<Automati
   );
 }
 
+/** Picker option value that reveals the transient passphrase input ("＋ Create new…"). */
+const CREATE_NEW_SECRET_OPTION='__new__';
+
 function InternalActionEditor({ block, onChange }: { block: Extract<AutomationActionBlock, { type: 'internal' }>; onChange: (b: AutomationActionBlock) => void }) {
   const targetsQuery = useQuery({ queryKey: ['replication-targets'], queryFn: () => api.listReplicationTargets() });
+  // Task 10: retention policies + backup-passphrase secrets — the same shared
+  // react-query keys the Files/Secrets pages use (one fetch each); backup
+  // blocks only, mirroring the provider/meta queries below.
+  const retentionQuery = useQuery({ queryKey: ['retentionPolicies'], queryFn: api.listRetentionPolicies, enabled: block.kind === 'backup' });
+  const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets, enabled: block.kind === 'backup' });
+  // "＋ Create new…" chosen in the passphrase picker — reveals the transient input.
+  const [creatingNewSecret, setCreatingNewSecret] = useState(false);
   // Shared react-query cache key with SchemaForm's FileRepoProviderSelect and
   // Files/Backups — one fetch for the same data, same offline/stale conventions.
   const providersQuery = useQuery({ queryKey: ['repoFileProviders'], queryFn: api.repoFileProviders, enabled: block.kind === 'backup' });
@@ -924,6 +934,20 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
   // (same convention as SchemaForm's FileRepoProviderSelect) — the run then
   // fails loudly at fire time instead of the select silently blanking.
   const staleProviderId = destination === 'repo' && currentProviderId !== '' && !providers.some((p) => p.id === currentProviderId) ? currentProviderId : null;
+  // Task 10 derived state: the retention select offers ENABLED policies only
+  // (a disabled policy keeps any existing binding at the API — it is just not
+  // re-choosable); the picker lists both backup-passphrase secret types; the
+  // picker is active only once /secrets resolves — a query error (e.g. 403
+  // without secrets:read) degrades to the bare transient input, unchanged.
+  const retentionPolicies = (retentionQuery.data?.policies ?? []).filter((p) => p.enabled);
+  // I1: a bound policy that is no longer enabled must not blank the select —
+  // render a stale extra option (same convention as staleProviderId above).
+  // Gated on query success so the marker does not flash during load, when the
+  // enabled list is legitimately empty.
+  const boundRetentionPolicyId = block.retentionPolicyId ?? '';
+  const staleRetentionPolicyId = boundRetentionPolicyId !== '' && retentionQuery.isSuccess && !retentionPolicies.some((p) => p.id === boundRetentionPolicyId) ? boundRetentionPolicyId : null;
+  const backupSecrets = (secretsQuery.data ?? []).filter((s) => s.type === 'backupPassphrase' || s.type === 'automation_backup_passphrase');
+  const pickerActive = secretsQuery.isSuccess;
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
@@ -995,6 +1019,26 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
               </div>
             )
           )}
+          <div>
+            <label className={labelCls} htmlFor={`internal-retention-${block.id}`}>Retention policy</label>
+            <select
+              id={`internal-retention-${block.id}`}
+              className={fieldCls}
+              value={block.retentionPolicyId ?? ''}
+              // Enabled policies only — a DISABLED policy keeps any existing
+              // binding at the API (backups are kept until it is re-enabled);
+              // it is simply not offered as a new choice here.
+              onChange={(e) => onChange({ ...block, retentionPolicyId: e.target.value || undefined })}
+            >
+              <option value="">No policy (keep forever)</option>
+              {retentionPolicies.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {`${p.name} (${p.maxAgeDays ? p.maxAgeDays + 'd' : 'no age'} · keep ${p.keepLatestPerDevice ?? '∞'}/producer)`}
+                </option>
+              ))}
+              {staleRetentionPolicyId && <option value={staleRetentionPolicyId}>{staleRetentionPolicyId} (not enabled)</option>}
+            </select>
+          </div>
           {meta && (
             <div className="sm:col-span-2">
               <span className={labelCls}>Sections</span>
@@ -1018,6 +1062,38 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
           )}
           {effectiveSections(block).includes('secrets') && (
             <div className="sm:col-span-2">
+              {pickerActive && (
+                <>
+                  <label className={labelCls} htmlFor={`internal-passphrase-secret-${block.id}`}>Passphrase secret</label>
+                  <select
+                    id={`internal-passphrase-secret-${block.id}`}
+                    className={fieldCls}
+                    value={block.secretsPassphraseSecretId ?? (creatingNewSecret ? CREATE_NEW_SECRET_OPTION : '')}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === CREATE_NEW_SECRET_OPTION) {
+                        // "Create new…" — drop any bound secret and reveal the
+                        // transient input (markup below, unchanged).
+                        setCreatingNewSecret(true);
+                        onChange({ ...block, secretsPassphraseSecretId: undefined });
+                      } else {
+                        // Binding a stored secret replaces a typed transient —
+                        // the plaintext must not ride along into the draft.
+                        setCreatingNewSecret(false);
+                        onChange({ ...block, secretsPassphraseSecretId: v || undefined, secretsPassphrase: undefined });
+                      }
+                    }}
+                  >
+                    <option value="" disabled>Select an existing secret…</option>
+                    {backupSecrets.map((s) => (
+                      <option key={s.id} value={s.id}>{`${s.label} (${s.type})`}</option>
+                    ))}
+                    <option value={CREATE_NEW_SECRET_OPTION}>＋ Create new…</option>
+                  </select>
+                </>
+              )}
+              {(!pickerActive || creatingNewSecret || !!block.secretsPassphraseSecretId) && (
+                <>
               <label className={labelCls} htmlFor={`internal-passphrase-${block.id}`}>Secrets passphrase</label>
               <input
                 id={`internal-passphrase-${block.id}`}
@@ -1028,6 +1104,8 @@ function InternalActionEditor({ block, onChange }: { block: Extract<AutomationAc
                 placeholder={block.secretsPassphraseSecretId ? 'Set — leave blank to keep' : 'Required'}
                 onChange={(e) => onChange({ ...block, secretsPassphrase: e.target.value || undefined })}
               />
+                </>
+              )}
               <p className={helpCls}>Encrypts the device-credentials envelope inside the archive — stored as a UNM secret, never in the rule. You need it to restore the secrets section.</p>
             </div>
           )}

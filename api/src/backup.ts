@@ -668,6 +668,24 @@ export async function deleteRepoBackup(provider: FileRepoProvider, sha256: strin
   await deleteBlobViaProvider(provider, sha256);
 }
 
+/**
+ * Shared delete path: removes a backup's bytes, then its metadata row
+ * (bytes first, row second). Repo source throws BackupError(409) via
+ * resolveBoundProvider when the bound instance is gone; a repo row with no
+ * providerId is a server error (500).
+ */
+export async function deleteBackupRow(
+  row: Pick<typeof schema.backups.$inferSelect, 'id' | 'source' | 'providerId' | 'sha256'>,
+): Promise<void> {
+  if (row.source === 'repo') {
+    if (!row.providerId) throw new BackupError('Repo backup has no bound provider', 500);
+    await deleteRepoBackup(await resolveBoundProvider(row.providerId), row.sha256); // 409 when instance gone
+  } else {
+    await deleteLocalBackup(row.id);
+  }
+  await db.delete(schema.backups).where(eq(schema.backups.id, row.id));
+}
+
 // ---------------------------------------------------------------------------
 // Safe merge engine (shared by restore + replication)
 // ---------------------------------------------------------------------------

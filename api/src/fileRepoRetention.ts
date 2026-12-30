@@ -20,11 +20,13 @@
  * both call `sweepFileRepoRetention()`, which deletes violators through
  * deleteRepoFile() — so bytes are removed from whichever file-repo provider
  * owns them (or the api-local volume), for every plugin with the `fileRepo`
- * capability. No SDK or plugin change is involved.
+ * capability. The same policies also prune BACKUPS in the same sweep (through
+ * deleteBackupRow()). No SDK or plugin change is involved.
  */
 
 import { randomUUID } from 'crypto';
-import { asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { deleteBackupRow } from './backup';
 import { db } from './db';
 import * as schema from './db/schema';
 import { deleteRepoFile } from './fileRepo';
@@ -74,7 +76,14 @@ export class RetentionError extends Error {
 export interface PolicySweepOutcome {
   policyId: string;
   name: string;
+  /** Repo files deleted for this policy. */
   deleted: number;
+  /**
+   * Backups pruned for this policy. ALWAYS present on a produced outcome —
+   * 0 included (files-only rows and policies whose backups dimension found
+   * nothing). Stable shape for the OpenAPI schema + webapp client mirror.
+   */
+  backupsDeleted: number;
 }
 
 /** The result of one full retention sweep (worker or manual). */
@@ -366,12 +375,92 @@ export function deviceKeyFor(name: string): string {
   return dot > 1 ? base.slice(0, dot) : base;
 }
 
+// ── Backup pruning (pure planner) ───────────────────────────────────────────
+
+/**
+ * Pure decision function for the backup dimension of the retention sweep (no
+ * db, no side effects — unit-testable). For each ENABLED policy, returns the
+ * ids of the backups assigned to it that violate the policy:
+ *
+ *  - age: `createdAt < now - maxAgeDays*86400e3` — ISO-8601 strings compare
+ *    lexicographically (same trick as the file sweep); strict `<`, so a
+ *    backup exactly AT the cutoff survives;
+ *  - count: grouped by producer (`automationId ?? 'manual'`), only the newest
+ *    `keepLatestPerDevice` per producer survive (createdAt DESC, id DESC
+ *    tiebreak).
+ *
+ * AGE IS APPLIED FIRST and the count dimension runs on the age survivors. A
+ * policy with neither dimension deletes nothing. Rows whose retentionPolicyId
+ * is not among `policies` are NEVER returned — the caller passes ENABLED
+ * policies only, and null-policy rows are never queried at all. Per-policy
+ * output order is the input row order (deterministic); every passed policy
+ * gets an entry (empty when nothing is deleted).
+ */
+export function planBackupSweepDeletions(
+  backups: { id: string; createdAt: string; automationId: string | null; retentionPolicyId: string }[],
+  policies: Pick<RetentionPolicy, 'id' | 'maxAgeDays' | 'keepLatestPerDevice'>[],
+  now: Date,
+): Map<string /*policyId*/, string[] /*backupIds to delete*/> {
+  type Bak = (typeof backups)[number];
+  const plan = new Map<string, string[]>();
+  const byPolicy = new Map<string, Bak[]>();
+  for (const b of backups) {
+    const g = byPolicy.get(b.retentionPolicyId);
+    if (g) g.push(b);
+    else byPolicy.set(b.retentionPolicyId, [b]);
+  }
+  for (const pol of policies) {
+    const ids: string[] = [];
+    plan.set(pol.id, ids); // every passed policy gets an entry — empty included
+    const maxAgeDays = pol.maxAgeDays ?? 0;
+    const keepN = pol.keepLatestPerDevice ?? 0;
+    if (maxAgeDays <= 0 && keepN <= 0) continue; // nothing to enforce
+    const rows = byPolicy.get(pol.id) ?? [];
+    const toDelete = new Set<string>();
+
+    // Age dimension FIRST — ISO-8601 strings compare lexicographically.
+    let survivors: Bak[] = rows;
+    if (maxAgeDays > 0) {
+      const cutoff = new Date(now.getTime() - maxAgeDays * 86400e3).toISOString();
+      survivors = [];
+      for (const b of rows) {
+        if (b.createdAt < cutoff) toDelete.add(b.id);
+        else survivors.push(b);
+      }
+    }
+
+    // Count dimension — newest keepN per producer survive, the rest go.
+    if (keepN > 0) {
+      const groups = new Map<string, Bak[]>();
+      for (const b of [...survivors].sort(
+        (a, z) => z.createdAt.localeCompare(a.createdAt) || z.id.localeCompare(a.id),
+      )) {
+        const k = b.automationId ?? 'manual';
+        const g = groups.get(k);
+        if (g) g.push(b);
+        else groups.set(k, [b]);
+      }
+      for (const group of groups.values()) {
+        for (let i = keepN; i < group.length; i++) toDelete.add(group[i].id);
+      }
+    }
+
+    for (const b of rows) if (toDelete.has(b.id)) ids.push(b.id);
+  }
+  return plan;
+}
+
 /**
  * Runs one full retention sweep: for every ENABLED policy with at least one
  * enforcement dimension, deletes the assigned files that violate it (age and/or
  * per-device count — union of both). Deletion goes through deleteRepoFile(), so
  * provider-backed bytes are removed from the owning file-repo plugin. Never
  * throws on individual file failures — a stuck blob must not wedge the sweep.
+ *
+ * The same policies also prune BACKUPS (see planBackupSweepDeletions): one
+ * query over schema.backups filtered by the enabled policy ids, deleted
+ * through deleteBackupRow(). totalDeleted counts files + backups; every
+ * per-policy outcome carries backupsDeleted — 0 included, never omitted.
  */
 export async function sweepFileRepoRetention(): Promise<RetentionSweepResult> {
   const policies = await db.query.repoRetentionPolicies.findMany({ where: (t) => eq(t.enabled, true) });
@@ -385,7 +474,7 @@ export async function sweepFileRepoRetention(): Promise<RetentionSweepResult> {
 
     const files = await db.query.repoFiles.findMany({ where: (t) => eq(t.retentionPolicyId, pol.id) });
     if (files.length === 0) {
-      perPolicy.push({ policyId: pol.id, name: pol.name, deleted: 0 });
+      perPolicy.push({ policyId: pol.id, name: pol.name, deleted: 0, backupsDeleted: 0 });
       continue;
     }
 
@@ -419,11 +508,47 @@ export async function sweepFileRepoRetention(): Promise<RetentionSweepResult> {
       } catch { /* tolerate — orphaned blobs are harmless, row stays for retry */ }
     }
     totalDeleted += deleted;
-    perPolicy.push({ policyId: pol.id, name: pol.name, deleted });
+    perPolicy.push({ policyId: pol.id, name: pol.name, deleted, backupsDeleted: 0 });
 
     if (deleted > 0) {
       // eslint-disable-next-line no-console
       console.log(`[file-retention] policy "${pol.name}" removed ${deleted} expired file(s)`);
+    }
+  }
+
+  // ── Backup dimension ──────────────────────────────────────────────────────
+  // One query over the backups assigned to the ENABLED policies (null-policy
+  // rows are never queried — "no policy = keep forever"), planned by the pure
+  // function above, deleted row-by-row through deleteBackupRow(). A failing
+  // row is counted NOWHERE and stays for the next sweep — same tolerance as
+  // the file loop. Every produced outcome carries backupsDeleted, 0 included.
+  if (policies.length > 0) {
+    const enabledPolicyIds = policies.map((p) => p.id);
+    const rows = await db
+      .select()
+      .from(schema.backups)
+      .where(inArray(schema.backups.retentionPolicyId, enabledPolicyIds));
+    // inArray over a non-empty id list can never match a NULL policy id — the
+    // guard exists purely to narrow the row type for the planner's contract.
+    const plannerRows = rows.filter(
+      (b): b is (typeof rows)[number] & { retentionPolicyId: string } => b.retentionPolicyId !== null,
+    );
+    const plan = planBackupSweepDeletions(plannerRows, policies, new Date());
+    const rowById = new Map(rows.map((r) => [r.id, r] as const));
+    for (const [policyId, ids] of plan) {
+      if (ids.length === 0) continue;
+      let backupsDeleted = 0;
+      for (const id of ids) {
+        const row = rowById.get(id);
+        if (!row) continue; // the planner only echoes ids it was given — unreachable
+        try {
+          await deleteBackupRow(row);
+          backupsDeleted++;
+        } catch { /* tolerate — a stuck blob must not wedge the sweep */ }
+      }
+      totalDeleted += backupsDeleted;
+      const outcome = perPolicy.find((o) => o.policyId === policyId);
+      if (outcome) outcome.backupsDeleted = backupsDeleted;
     }
   }
 

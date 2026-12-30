@@ -44,7 +44,10 @@ const mockScope = buildDeviceScopeFilter as jest.Mock;
 
 const dialect = new PgDialect();
 const DAY_MS = 24 * 60 * 60 * 1000;
-const NOW = '2026-12-28T12:00:00.000Z';
+// Relative on purpose: a fixed date rots past the 24h staleness threshold, because
+// the route-level stale computation uses the real Date.now() (only the pure-function
+// tests inject `now`). One hour back keeps every fixture fresh at any run time.
+const NOW = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
 function fakeRes() {
   const res = {

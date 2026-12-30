@@ -339,6 +339,12 @@ export interface InternalAction {
    * served rules.
    */
   secretsPassphrase?: string;
+  /**
+   * backup only: retention policy bound to the produced backup row
+   * (backups.retentionPolicyId). null/absent = keep forever. A DISABLED
+   * policy keeps the binding — backups are kept until it is re-enabled.
+   */
+  retentionPolicyId?: string | null;
   /** replicationSync only: replication_targets.id. */
   targetId?: string;
 }
@@ -383,6 +389,9 @@ export interface AutomationRun {
   /** 'skipped' = every action was deliberately skipped (e.g. requireNoReboot guard). */
   status: 'succeeded' | 'failed' | 'partial' | 'skipped';
   error?: string | null;
+  /** Non-fatal advisory persisted on the run row (e.g. a dangling retention
+   *  policy) — the run status is unaffected by warnings. */
+  warning?: string | null;
   planIds: string[];
 }
 

@@ -222,6 +222,7 @@ function validateAction(a: ActionBlock, where: string): string[] {
         }
         if (a.destination === 'repo' && !(typeof a.providerId === 'string' && a.providerId.trim())) e.push(`${where}: destination "repo" requires a providerId`);
         if (a.nameTemplate !== undefined && (typeof a.nameTemplate !== 'string' || a.nameTemplate.length > 256)) e.push(`${where}: nameTemplate must be at most 256 characters`);
+        if (a.retentionPolicyId !== undefined && a.retentionPolicyId !== null && (typeof a.retentionPolicyId !== 'string' || !a.retentionPolicyId.trim())) e.push(`${where}: retentionPolicyId must be a non-empty string or null`);
       } else if (a.kind === 'replicationSync') {
         if (!a.targetId || typeof a.targetId !== 'string') e.push(`${where}: targetId is required for replicationSync`);
       } else if (a.kind === 'retentionSweep') {

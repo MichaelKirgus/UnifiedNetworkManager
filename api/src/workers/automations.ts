@@ -97,6 +97,7 @@ export async function fireRule(automation: Automation, trigger: TriggerBlock, co
   let skipCount = 0;
   const errors: string[] = [];
   const planIds: string[] = [];
+  const warnings: string[] = [];
 
   for (const action of automation.actions) {
     try {
@@ -110,6 +111,9 @@ export async function fireRule(automation: Automation, trigger: TriggerBlock, co
         failCount++;
         errors.push(`${action.type}: ${res.error ?? 'failed'}`);
       }
+      // Non-fatal advisory (e.g. dangling retention policy) — collected but
+      // NEVER counted toward failures and never flipped into the status below.
+      if (res.warning) warnings.push(res.warning);
       planIds.push(...res.planIds);
     } catch (err) {
       // executeAction is contractually non-throwing — this is a safety net.
@@ -119,6 +123,9 @@ export async function fireRule(automation: Automation, trigger: TriggerBlock, co
   }
 
   const status = failCount === 0 ? (skipCount > 0 && okCount === 0 ? 'skipped' : 'succeeded') : okCount === 0 ? 'failed' : 'partial';
+  // Unique non-empty advisories joined for the run row (status above is UNCHANGED —
+  // a warning never flips a run to failed/partial).
+  const joinedWarnings = [...new Set(warnings.filter((w) => w && w.trim()))].join('; ');
   try {
     await db.insert(schema.automationRuns).values({
       id: uuidv4(),
@@ -128,6 +135,7 @@ export async function fireRule(automation: Automation, trigger: TriggerBlock, co
       context: JSON.stringify(context),
       status,
       error: errors.length > 0 ? errors.join('; ').slice(0, 2000) : null,
+      warning: joinedWarnings || null,
       planIds: JSON.stringify(planIds),
     });
     await db.update(schema.automations).set({ lastFiredAt: nowIso }).where(eq(schema.automations.id, automation.id));
