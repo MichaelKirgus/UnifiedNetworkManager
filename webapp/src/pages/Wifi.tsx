@@ -154,49 +154,97 @@ function BandPanel({
   );
 }
 
-/** Neighbor networks seen by device scan engines (inSSIDer's network list). */
-function NeighborList({ neighbors }: { neighbors: WifiNeighborRef[] }) {
-  const MAX_SHOWN = 30;
-  const shown = neighbors.slice(0, MAX_SHOWN);
-  return (
-    <div className="flex h-full flex-col rounded-lg border border-border bg-card p-3">
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-sm font-semibold text-secondary">Neighbor networks</span>
-        <span className="text-xs text-faint">{neighbors.length} seen by your devices</span>
-      </div>
-      {shown.length === 0 ? (
-        <p className="m-auto text-xs text-faint">No neighbor scan data yet — LANCOM LX APs populate this within a poll cycle.</p>
-      ) : (
-        <ul className="-my-1 min-h-0 flex-1 divide-y divide-border overflow-y-auto">
-          {shown.map((n) => {
-            const dbm = n.signalDbm ?? null;
-            // Map -90…-30 dBm onto a 4–100% bar width.
-            const pct = dbm === null ? 0 : Math.max(4, Math.min(100, ((dbm + 90) / 60) * 100));
-            const color = dbm === null ? 'bg-muted' : dbm >= -55 ? 'bg-status-ok' : dbm >= -70 ? 'bg-status-warn' : 'bg-status-critical';
-            return (
-              <li key={`${n.deviceId}-${n.bssid}`} className="flex items-center gap-2 py-1.5" title={`BSSID ${n.bssid}${n.siteName ? ` · site ${n.siteName}` : ''} — seen by ${n.deviceName ?? n.managementAddress ?? 'unknown device'}`}>
-                <div className="h-1.5 w-16 shrink-0 overflow-hidden rounded bg-muted">
-                  <div className={`h-full ${color}`} style={{ width: `${pct}%` }} />
-                </div>
-                <span className={clsx('w-40 truncate text-xs', n.ssid ? 'font-medium text-secondary' : 'italic text-faint')}>
-                  {n.ssid || `hidden (${n.bssid.slice(-5)})`}
-                </span>
-                <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
-                  {n.band || '—'}G · ch {n.channel ?? '?'}
-                </span>
-                <span className="w-12 shrink-0 text-right font-mono text-xs text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-xs text-faint">{n.deviceName ?? n.managementAddress ?? ''}</span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {neighbors.length > MAX_SHOWN && (
-        <p className="mt-2 text-center text-xs text-faint">+{neighbors.length - MAX_SHOWN} more (weakest signals hidden)</p>
-      )}
-    </div>
-  );
+/** Signal bar fill for neighbor networks (same thresholds as the old list:
+ * ≥ -55 dBm green, ≥ -70 amber, weaker red, no data neutral). */
+function signalBarColor(dbm: number | null): string {
+  if (dbm === null) return 'bg-muted';
+  return dbm >= -55 ? 'bg-status-ok' : dbm >= -70 ? 'bg-status-warn' : 'bg-status-critical';
 }
+
+/** Neighbors tab columns — a DataTable so rows are sortable (signal, channel,
+ * band, SSID, device) and searchable via the quick-search box. Hidden SSIDs
+ * stay findable by BSSID through the SSID column's searchText. */
+const neighborColumns: DataTableColumn<WifiNeighborRef>[] = [
+  {
+    header: 'SSID',
+    key: 'ssid',
+    width: 180,
+    searchText: (row) => `${row.ssid ?? ''} ${row.bssid}`,
+    render: (row) =>
+      row.ssid ? (
+        <span className="font-medium text-foreground">{row.ssid}</span>
+      ) : (
+        <span className="italic text-faint" title={`Hidden network — BSSID ${row.bssid}`}>
+          hidden ({row.bssid.slice(-5)})
+        </span>
+      ),
+  },
+  {
+    header: 'Band',
+    key: 'band',
+    width: 70,
+    render: (row) => (
+      <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
+        {row.band || '—'}G
+      </span>
+    ),
+  },
+  {
+    header: 'Channel',
+    key: 'channel',
+    width: 85,
+    sortAccessor: (row) => row.channel ?? -1,
+    render: (row) => <span className="font-mono text-xs text-secondary">{row.channel ?? '?'}</span>,
+  },
+  {
+    header: 'Signal',
+    key: 'signalDbm',
+    width: 150,
+    // Nulls sort as "weakest" (-101) instead of sinking — they ARE the floor.
+    sortAccessor: (row) => row.signalDbm ?? -101,
+    render: (row) => {
+      const dbm = row.signalDbm ?? null;
+      // Map -90…-30 dBm onto a 4–100% bar width.
+      const pct = dbm === null ? 0 : Math.max(4, Math.min(100, ((dbm + 90) / 60) * 100));
+      return (
+        <div className="flex items-center gap-2">
+          <div className="h-1.5 w-16 shrink-0 overflow-hidden rounded bg-muted">
+            <div className={`h-full ${signalBarColor(dbm)}`} style={{ width: `${pct}%` }} />
+          </div>
+          <span className="font-mono text-xs text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
+        </div>
+      );
+    },
+  },
+  {
+    header: 'BSSID',
+    key: 'bssid',
+    width: 150,
+    render: (row) => <span className="font-mono text-xs text-secondary">{row.bssid}</span>,
+  },
+  {
+    header: 'Site',
+    key: 'siteName',
+    width: 110,
+    render: (row) =>
+      row.siteName ? (
+        <span className="text-xs text-secondary">{row.siteName}</span>
+      ) : (
+        <span className="text-faint">—</span>
+      ),
+  },
+  {
+    header: 'Seen by',
+    key: 'deviceName',
+    width: 200,
+    searchText: (row) => `${row.deviceName ?? ''} ${row.managementAddress ?? ''}`,
+    render: (row) => (
+      <span className="text-xs text-secondary" title={row.siteName ? `site ${row.siteName}` : undefined}>
+        {row.deviceName ?? row.managementAddress ?? 'unknown device'}
+      </span>
+    ),
+  },
+];
 
 export default function Wifi() {
   // The API polls plugins every 30s and upserts the WiFi inventory — refresh at
@@ -414,8 +462,16 @@ export default function Wifi() {
         )}
 
         {tab === 'neighbors' && (
-          <div className="min-h-0 flex-1">
-            <NeighborList neighbors={neighbors} />
+          <div className="flex min-h-0 flex-1 flex-col">
+            <DataTable<WifiNeighborRef>
+              columns={neighborColumns}
+              rows={neighbors}
+              rowKey={(row) => `${row.deviceId}-${row.bssid}`}
+              storageKey="wifi-neighbors"
+              fillHeight
+              searchPlaceholder="Search neighbors…"
+              emptyMessage="No neighbor scan data yet — LANCOM LX APs populate this within a poll cycle."
+            />
           </div>
         )}
       </div>
