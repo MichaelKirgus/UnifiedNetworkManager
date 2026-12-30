@@ -6,6 +6,7 @@ import { TotpEnrollmentDialog } from '../components/TotpEnrollmentDialog';
 import { PasskeyManager } from '../components/PasskeyManager';
 import { TimePreferencesCard } from '../components/TimePreferencesCard';
 import { api, TotpEnrollment } from '../api/client';
+import { AUTH_QUERY_STALETIME_MS } from '../api/queryPolicy';
 import { can } from '../auth/permissions';
 import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
@@ -23,7 +24,7 @@ export default function MyAccount() {
   const [newPassword, setNewPassword] = useState('');
   const [enrollment, setEnrollment] = useState<TotpEnrollment | null>(null);
 
-  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: AUTH_QUERY_STALETIME_MS });
 
   const changePassword = useMutation({
     mutationFn: (body: { newPassword: string; currentPassword: string }) => api.resetUserPassword(meQuery.data!.id, body),

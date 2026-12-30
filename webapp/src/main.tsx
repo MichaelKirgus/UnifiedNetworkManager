@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { shouldRetryQuery } from './api/queryPolicy';
 import App from './App';
 import { ExecutionModeProvider } from './executionMode';
 import { NavLockProvider } from './components/NavLock';
@@ -11,7 +12,9 @@ import './index.css';
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      // Never retry a 429 (see api/queryPolicy.ts) — retrying rate-limited
+      // requests keeps the per-IP bucket exhausted.
+      retry: shouldRetryQuery,
       refetchOnWindowFocus: false,
     },
   },

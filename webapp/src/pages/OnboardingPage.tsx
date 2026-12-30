@@ -8,6 +8,7 @@ import { PasskeyManager } from '../components/PasskeyManager';
 import { TimePreferencesCard } from '../components/TimePreferencesCard';
 import { useTimeFormat } from '../utils/time';
 import { api, BackupEntry, BackupManifest, SectionMergeReport, TotpEnrollment } from '../api/client';
+import { AUTH_QUERY_STALETIME_MS } from '../api/queryPolicy';
 import { can } from '../auth/permissions';
 import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, fieldCls } from '../components/styles';
 
@@ -50,7 +51,7 @@ export default function OnboardingPage() {
   const [totpError, setTotpError] = useState<string | null>(null);
 
   // Step 2 — instance name.
-  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: AUTH_QUERY_STALETIME_MS });
   const [instanceName, setInstanceName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
   useEffect(() => {

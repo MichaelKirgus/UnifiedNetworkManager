@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { LogOut, Lock, Network, PanelLeftClose, PanelLeftOpen, SlidersHorizontal } from 'lucide-react';
 import { can, clearPermissions, clearUsername } from '../auth/permissions';
 import { api } from '../api/client';
+import { AUTH_QUERY_STALETIME_MS } from '../api/queryPolicy';
 import { activePlanCount, usePlanActivity } from '../planActivity';
 import { MY_ACCOUNT_ITEM, orderedNavItems, BADGE_COLORS, type NavItem } from './navItems';
 import { NavCustomizer } from './NavCustomizer';
@@ -87,7 +88,7 @@ export function Sidebar() {
 
   const [customizing, setCustomizing] = useState(false);
 
-  const prefsQuery = useQuery({ queryKey: ['navPrefs'], queryFn: api.getNavPrefs });
+  const prefsQuery = useQuery({ queryKey: ['navPrefs'], queryFn: api.getNavPrefs, staleTime: AUTH_QUERY_STALETIME_MS });
   const countsQuery = useQuery({
     queryKey: ['navCounts'],
     queryFn: api.navCounts,

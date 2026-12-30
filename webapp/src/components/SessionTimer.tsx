@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Clock3 } from 'lucide-react';
 import { api, ApiError, setAccessToken } from '../api/client';
+import { AUTH_QUERY_STALETIME_MS } from '../api/queryPolicy';
 import { clearPermissions, clearUsername } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 
@@ -38,37 +40,40 @@ export interface SessionState {
 }
 
 /**
- * Session state for the app shell: fetches the SERVER-computed expiry once on
- * mount (so per-user TTL caps and later-shortened global timeouts are honored),
- * then ticks every second. Drives the top-bar countdown chip, the amber
- * "ending soon" banner, and the automatic sign-out at zero — so a timed-out
- * session navigates to /login by itself instead of waiting for a failing API
- * call to notice. Extending is NOT done here: it requires re-proving a second
- * factor (see ExtendSessionDialog), which this hook only reports as allowed.
+ * Session state for the app shell: the SERVER-computed expiry (so per-user TTL
+ * caps and later-shortened global timeouts are honored), fetched once and
+ * shared via the ['session'] query — remounting the shell on navigation serves
+ * it from cache for AUTH_QUERY_STALETIME_MS instead of re-requesting it (that
+ * per-navigation churn fed the auth rate-limit bucket). Ticks every second.
+ * Drives the top-bar countdown chip, the amber "ending soon" banner, and the
+ * automatic sign-out at zero — so a timed-out session navigates to /login by
+ * itself instead of waiting for a failing API call to notice. Extending is NOT
+ * done here: it requires re-proving a second factor (see ExtendSessionDialog),
+ * which this hook only reports as allowed.
  */
 export function useSessionState(): SessionState {
-  const [expiresAt, setExpiresAt] = useState<number | null>(null);
-  const [warnSeconds, setWarnSeconds] = useState(0);
-  const [extensionAllowed, setExtensionAllowed] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  // Fetch the server-computed expiry. A 401 here means the session is already
-  // gone — bounce to /login (apiFetch only auto-redirects for coded 401s; a
-  // plain expired token carries no code). Re-runnable after an extension.
-  const load = useCallback(async () => {
-    try {
-      const s = await api.sessionInfo();
-      setExpiresAt(s.expiresAt);
-      setWarnSeconds(s.warnSeconds);
-      setExtensionAllowed(Boolean(s.extensionAllowed));
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) signOutExpired();
-    }
-  }, []);
+  const sessionQuery = useQuery({
+    queryKey: ['session'],
+    queryFn: api.sessionInfo,
+    staleTime: AUTH_QUERY_STALETIME_MS,
+    // The 401 -> sign-out bounce below must be immediate, and a rate-limited
+    // 429 must never be retried (see api/queryPolicy.ts).
+    retry: false,
+  });
 
+  const expiresAt = sessionQuery.data?.expiresAt ?? null;
+  const warnSeconds = sessionQuery.data?.warnSeconds ?? 0;
+  const extensionAllowed = Boolean(sessionQuery.data?.extensionAllowed);
+
+  // A 401 here means the session is already gone — bounce to /login
+  // (apiFetch only auto-redirects for coded 401s; a plain expired token
+  // carries no code). Any other failure: leave the chip hidden rather than
+  // showing stale data. Re-fetches after an extension via refresh().
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (sessionQuery.error instanceof ApiError && sessionQuery.error.status === 401) signOutExpired();
+  }, [sessionQuery.error]);
 
   // One-second tick while a session is known.
   useEffect(() => {
@@ -87,7 +92,15 @@ export function useSessionState(): SessionState {
 
   const warning = remainingMs !== null && warnSeconds > 0 && remainingMs <= warnSeconds * 1000;
 
-  return { expiresAt, remainingMs, warning, extensionAllowed, refresh: load };
+  return {
+    expiresAt,
+    remainingMs,
+    warning,
+    extensionAllowed,
+    refresh: async () => {
+      await sessionQuery.refetch();
+    },
+  };
 }
 
 /** Top-bar countdown chip — hidden until the session expiry is known. */

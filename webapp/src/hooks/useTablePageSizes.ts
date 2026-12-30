@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
+import { AUTH_QUERY_STALETIME_MS } from '../api/queryPolicy';
 
 /** Fallback rows-per-page choices — mirrors the API registry default for `tablePageSizeOptions`. */
 export const DEFAULT_TABLE_PAGE_SIZES: number[] = [25, 50, 100];
@@ -24,6 +25,6 @@ export function parseTablePageSizeOptions(raw: unknown): number[] {
  * `tablePageSizeOptions` setting, served via GET /auth/me (no system:read needed).
  * Reads the shared ['me'] query so it costs no extra request. */
 export function useTablePageSizeOptions(): number[] {
-  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: AUTH_QUERY_STALETIME_MS });
   return useMemo(() => parseTablePageSizeOptions(meQuery.data?.tablePageSizeOptions), [meQuery.data]);
 }

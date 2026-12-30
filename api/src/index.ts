@@ -101,6 +101,7 @@ import { LEADER_KEYS, runAsLeader } from './workers/leader';
 import { initWorker } from './workers/stats';
 import { attachConsoleProxy } from './consoleProxy';
 import { clientIpKeyGenerator, parseTrustProxy } from './utils/clientIp';
+import { mountAuthLimiter } from './authRateLimit';
 import { setPluginTransports } from './utils/pluginHttp';
 import { startApiMtls } from './ca/apiMtls';
 import { apiVersion } from './version';
@@ -180,17 +181,8 @@ const generalLimiter = rateLimit({
   },
 });
 
-// Tighter limiter for the authentication endpoints, matching the OpenAPI
-// spec's documented `429 Too many login attempts` response for /auth/login.
-const authLimiter = rateLimit({
-  windowMs: 60_000,
-  limit: 10,
-  // Same client-IP resolution as the general limiter (see above).
-  keyGenerator: clientIpKeyGenerator(),
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many login attempts' },
-});
+// The tight auth brute-force limiter (credential endpoints ONLY — see
+// authRateLimit.ts) is mounted below, next to the auth router.
 
 async function main(): Promise<void> {
   // LAST LINE OF DEFENSE (v0.19.3): a single unhandled promise rejection must
@@ -325,7 +317,13 @@ async function main(): Promise<void> {
     })
   );
 
-  api.use('/auth', authLimiter);
+  // Brute-force limiter: credential-verification endpoints ONLY (login,
+  // 2FA/passkey verification, revalidate, session-extend, password change —
+  // see authRateLimit.ts). Session-management / app-chrome endpoints
+  // (/auth/me, /auth/session, /auth/flow, /auth/me/preferences, ...) stay
+  // on the general limiter above: sharing the brute-force bucket with them
+  // is what let ordinary browsing exhaust it and 429 the login page itself.
+  mountAuthLimiter(api);
   api.use(authRouter);
   api.use(devicesRouter);
   api.use(pluginsRouter);
