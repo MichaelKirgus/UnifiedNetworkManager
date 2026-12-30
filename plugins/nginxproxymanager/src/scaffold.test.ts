@@ -16,7 +16,7 @@ describe('nginxproxymanager plugin scaffold (Plan 4c Task 1)', () => {
   test('pins the plugin identity constants', () => {
     expect(NGINXPROXYMANAGER_PLUGIN_UUID).toBe('00000000-0000-4000-8000-000000000019');
     expect(NGINXPROXYMANAGER_PLUGIN_NAME).toBe('Nginx Proxy Manager Plugin');
-    expect(NGINXPROXYMANAGER_PLUGIN_VERSION).toBe('0.2.0');
+    expect(NGINXPROXYMANAGER_PLUGIN_VERSION).toBe('0.3.0');
   });
 
   test('device support points at the docs + license', () => {
