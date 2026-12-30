@@ -28,6 +28,12 @@ export interface WorkerRuntime {
   periodMs: number | null;
   /** Estimated next scheduled execution (ISO), or null when unscheduled. */
   nextBeatAt: string | null;
+  /**
+   * Guard-skip counters — attached by getWorkerRuntimes() ONLY when the worker
+   * has skipped at least one cycle (Task 4 status visibility). Absent for
+   * healthy workers so existing Workers-page payloads serialize unchanged.
+   */
+  skippedOverlaps?: { total: number; consecutive: number };
 }
 
 export interface TelemetryCycleStats {
@@ -199,6 +205,32 @@ export function recordSkippedTelemetryBeat(): void {
   telemetryStats.cyclesSkippedOverlap += 1;
 }
 
+/** Per-worker counters for work skipped by guards (name → totals). */
+const workerSkips = new Map<string, { total: number; consecutive: number }>();
+
+/** Records one skipped cycle for `name` (guard hit; consecutive streak). */
+export function recordWorkerSkip(name: string): void {
+  const s = workerSkips.get(name);
+  if (s) {
+    s.total += 1;
+    s.consecutive += 1;
+  } else {
+    workerSkips.set(name, { total: 1, consecutive: 1 });
+  }
+}
+
+/** Clears the consecutive streak for `name` after a successful cycle (keeps total). */
+export function resetWorkerSkips(name: string): void {
+  const s = workerSkips.get(name);
+  if (s) s.consecutive = 0;
+}
+
+/** Current skip counters for `name` (zeros when never recorded). */
+export function getWorkerSkips(name: string): { total: number; consecutive: number } {
+  const s = workerSkips.get(name);
+  return s ? { total: s.total, consecutive: s.consecutive } : { total: 0, consecutive: 0 };
+}
+
 /** Appends to the event ring buffer (newest last, capped at MAX_EVENTS). */
 export function recordEvent(type: SystemEventType, message: string, worker: string | null = null): void {
   events.push({ id: nextEventId++, at: new Date().toISOString(), type, worker, message });
@@ -207,7 +239,12 @@ export function recordEvent(type: SystemEventType, message: string, worker: stri
 
 /** Snapshot of all registered workers (stable order). */
 export function getWorkerRuntimes(): WorkerRuntime[] {
-  return Array.from(runtimes.values());
+  return Array.from(runtimes.values()).map((rt) => {
+    // Attach skip counters only once a skip was actually recorded — healthy
+    // workers keep the exact previous payload shape (Task 4 visibility).
+    const skips = getWorkerSkips(rt.name);
+    return skips.total > 0 ? { ...rt, skippedOverlaps: skips } : rt;
+  });
 }
 
 /** Recent events, newest first. */
@@ -265,6 +302,16 @@ export interface TableBloatStat {
   lastAutovacuum: string | null;
 }
 
+/**
+ * security_events DEFAULT partition footprint (Task 4 retention visibility) —
+ * planner row estimate + total size in bytes, coerced from pg's bigint strings
+ * at the probe boundary.
+ */
+export interface SecurityEventsDefaultStat {
+  approxRows: number;
+  sizeBytes: number;
+}
+
 export interface PostgresStats {
   version: string;
   databaseName: string;
@@ -290,6 +337,12 @@ export interface PostgresStats {
    * field entirely, so existing consumers are unaffected.
    */
   telemetry?: PostgresStats;
+  /**
+   * security_events DEFAULT partition footprint (Task 4 retention visibility)
+   * — populated ONLY under `telemetry` when the DB split is active and the
+   * probe succeeded; omitted on probe failure or single-instance payloads.
+   */
+  securityEventsDefault?: SecurityEventsDefaultStat;
 }
 
 /** One-shot read-only snapshot of ONE Postgres instance (pg_catalog only). */
@@ -472,15 +525,100 @@ async function getPostgresStatsFor(p: Pool): Promise<PostgresStats> {
 }
 
 /**
+ * Warn threshold for the security_events DEFAULT partition size (bytes) —
+ * the 2026-12 incident surface (~134M rows / ~67 GiB grew there while
+ * retention sweeps were skipped). Exported so ops can tune it later.
+ */
+export const SECURITY_EVENTS_DEFAULT_WARN_BYTES = 20 * 1024 * 1024 * 1024;
+
+/** Consecutive skipped retention sweeps before the streak warning fires. */
+const RETENTION_SKIP_STREAK_WARN = 3;
+
+/** Per-condition dedup window for the retention-risk warning (10 minutes). */
+const RETENTION_WARN_DEDUPE_MS = 10 * 60 * 1000;
+
+/** Per-condition timestamp of the last emitted warning (module-level dedupe). */
+const lastWarnedAt = new Map<string, number>();
+
+/**
+ * Emits the retention-risk warning at most once per condition per 10 minutes
+ * (module-level lastWarnedAt map; tests drive the clock with
+ * jest.spyOn(Date, 'now')).
+ */
+function warnRetentionRiskOnce(condition: 'size' | 'streak', detail: string): void {
+  const now = Date.now();
+  const last = lastWarnedAt.get(condition);
+  if (last !== undefined && now - last < RETENTION_WARN_DEDUPE_MS) return;
+  lastWarnedAt.set(condition, now);
+  console.warn(
+    '[status] security_events DEFAULT partition growing / retention sweeps skipping — investigate',
+    detail
+  );
+}
+
+/**
+ * Read-only probe of the security_events DEFAULT partition footprint on the
+ * telemetry pool — failure-tolerant by contract (Task 4): on error it warns
+ * and returns null so status building NEVER fails because of this. The
+ * namespace predicate mirrors the ensure code
+ * (db/securityEventsPartitioning.ts: nspname = 'public') so a same-named
+ * relation in another schema cannot shadow the probe.
+ */
+async function getSecurityEventsDefaultStat(): Promise<SecurityEventsDefaultStat | null> {
+  try {
+    const res = await poolTelemetry.query(
+      `SELECT c.reltuples::bigint AS rows, pg_total_relation_size(c.oid) AS size FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'security_events_default'`
+    );
+    const row = res.rows?.[0];
+    if (!row) return null;
+    // pg delivers bigint as string — coerce explicitly.
+    return { approxRows: Number(row.rows), sizeBytes: Number(row.size) };
+  } catch (err) {
+    console.warn(
+      '[status] security_events DEFAULT partition probe failed (omitting field):',
+      (err as Error)?.message ?? err
+    );
+    return null;
+  }
+}
+
+/**
  * One-shot read-only snapshot of the Postgres instance(s) (pg_catalog only).
  * Split mode (DATABASE_URL_TELEMETRY set): core stats under the existing
  * fields, the telemetry instance nested under `telemetry` — additive, so
- * single-instance payloads and existing consumers are unaffected.
+ * single-instance payloads and existing consumers are unaffected. The
+ * security_events DEFAULT partition footprint rides along under `telemetry`
+ * (Task 4 retention visibility), and the retention-risk warning is evaluated
+ * on every build, deduped per condition (see warnRetentionRiskOnce).
  */
 export async function getPostgresStats(): Promise<PostgresStats> {
-  const [core, telemetry] = await Promise.all([
+  const [core, telemetry, securityEventsDefault] = await Promise.all([
     getPostgresStatsFor(pool),
     isTelemetrySplit ? getPostgresStatsFor(poolTelemetry) : Promise.resolve(null),
+    // The DEFAULT-partition probe runs ONLY on the telemetry pool, and only
+    // when the split is active (same gate as the telemetry snapshot above).
+    isTelemetrySplit ? getSecurityEventsDefaultStat() : Promise.resolve(null),
   ]);
-  return telemetry ? { ...core, telemetry } : core;
+
+  if (securityEventsDefault && securityEventsDefault.sizeBytes > SECURITY_EVENTS_DEFAULT_WARN_BYTES) {
+    warnRetentionRiskOnce(
+      'size',
+      `security_events DEFAULT partition is ${securityEventsDefault.sizeBytes} bytes (threshold ${SECURITY_EVENTS_DEFAULT_WARN_BYTES})`
+    );
+  }
+  // The retention worker records skips under this exact name
+  // (workers/securityEventRetention.ts). The streak warning is split-independent.
+  const retentionSkips = getWorkerSkips('securityEventRetention');
+  if (retentionSkips.consecutive >= RETENTION_SKIP_STREAK_WARN) {
+    warnRetentionRiskOnce(
+      'streak',
+      `securityEventRetention has skipped ${retentionSkips.consecutive} consecutive sweeps`
+    );
+  }
+
+  if (!telemetry) return core;
+  return {
+    ...core,
+    telemetry: securityEventsDefault ? { ...telemetry, securityEventsDefault } : telemetry,
+  };
 }

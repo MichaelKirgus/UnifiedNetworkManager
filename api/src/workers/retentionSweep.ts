@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { getEffectiveSettingValue } from '../systemSettings';
 
 /**
@@ -46,6 +46,65 @@ export class BusyGuard {
   }
 }
 
+/** Per-statement time bounds for {@link runBoundedTx} (milliseconds; omitted = unbounded). */
+export interface BoundedTimeouts {
+  statementTimeoutMs?: number;
+  lockTimeoutMs?: number;
+}
+
+/**
+ * Opens a transaction on `client` and applies the provided time bounds with
+ * SET LOCAL — so they die with the transaction and can never leak onto a
+ * pooled connection afterwards. Only provided values are emitted. The values
+ * are integers interpolated into the SQL (internally generated, never user
+ * input — same convention as dailyPartitionDDL).
+ */
+export async function applyBoundedTimeouts(
+  client: PoolClient,
+  timeouts: BoundedTimeouts,
+): Promise<void> {
+  await client.query('BEGIN');
+  if (timeouts.statementTimeoutMs !== undefined) {
+    await client.query(`SET LOCAL statement_timeout = ${timeouts.statementTimeoutMs}`);
+  }
+  if (timeouts.lockTimeoutMs !== undefined) {
+    await client.query(`SET LOCAL lock_timeout = ${timeouts.lockTimeoutMs}`);
+  }
+}
+
+/**
+ * Runs `fn` inside a single transaction bounded by `timeouts`: BEGIN +
+ * SET LOCAL (via {@link applyBoundedTimeouts}), `fn(client)`, COMMIT. On any
+ * failure — including a failing COMMIT — a best-effort ROLLBACK is attempted
+ * and the ORIGINAL error is rethrown; the client is always released back to
+ * the pool. This is what keeps a locked or runaway maintenance statement
+ * (e.g. the 2026-12 stuck security_events delete) from pinning a connection
+ * forever: the transaction aborts on its own timeout and the next tick retries.
+ */
+export async function runBoundedTx<T>(
+  p: Pool,
+  timeouts: BoundedTimeouts,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await p.connect();
+  try {
+    await applyBoundedTimeouts(client, timeouts);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // Best-effort: the connection may already be broken by the failing
+      // statement/COMMIT; release() below still returns it to the pool.
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 /**
  * Deletes rows matching `whereSql` in batches of at most `limit` rows each and
  * returns the total number deleted. The inner SELECT picks a bounded id set
@@ -59,6 +118,16 @@ export class BusyGuard {
  * EXPLICIT parameter with no default: since the DB split every retention
  * sweep targets either the core or the tier-2 (telemetry) instance, and a
  * silently wrong default would delete from the wrong database.
+ *
+ * `options` is OPT-IN (Task 3 of the 2026-12 hardening): when provided, the
+ * whole loop runs on ONE dedicated client and every batch is its own bounded
+ * transaction (BEGIN + SET LOCAL statement/lock timeouts via
+ * {@link applyBoundedTimeouts} + DELETE + COMMIT), so a runaway or
+ * lock-blocked batch aborts itself instead of pinning a pooled connection.
+ * A failing batch rolls back (best-effort), releases the client and RETHROWS
+ * the original error — a silent retention stop is worse than a failed beat.
+ * Without `options` the legacy single-statement path is used verbatim (no
+ * client, no transaction) by every caller that passes five arguments.
  */
 export async function batchedDelete(
   table: string,
@@ -66,18 +135,51 @@ export async function batchedDelete(
   params: readonly unknown[],
   limit: number,
   p: Pool,
+  options?: BoundedTimeouts,
 ): Promise<number> {
-  let total = 0;
-  for (;;) {
-    const res = await p.query(
-      `DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE ${whereSql} LIMIT $${params.length + 1})`,
-      [...params, limit],
-    );
-    const n = res.rowCount ?? 0;
-    total += n;
-    if (n === 0) break; // nothing left — settled
+  // One template for both paths — the bounded and legacy DELETE statements
+  // are identical by construction (pinned in retentionSweep.batchTimeouts).
+  const sql = `DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE ${whereSql} LIMIT $${params.length + 1})`;
+  const args = [...params, limit];
+
+  if (options === undefined) {
+    // Legacy path: bare pool.query per batch, no client, no transaction.
+    let total = 0;
+    for (;;) {
+      const res = await p.query(sql, args);
+      const n = res.rowCount ?? 0;
+      total += n;
+      if (n === 0) break; // nothing left — settled
+    }
+    return total;
   }
-  return total;
+
+  // Bounded path: ONE dedicated client for the whole loop; each batch is its
+  // own transaction so the SET LOCAL bounds die with it and can never leak
+  // onto the pooled connection afterwards.
+  const client = await p.connect();
+  try {
+    let total = 0;
+    for (;;) {
+      await applyBoundedTimeouts(client, options);
+      const res = await client.query(sql, args);
+      const n = res.rowCount ?? 0;
+      total += n;
+      await client.query('COMMIT');
+      if (n === 0) break; // nothing left — settled
+    }
+    return total;
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // Best-effort: the connection may already be broken by the failing
+      // statement/COMMIT; release() below still returns it to the pool.
+    }
+    throw err; // a 57014 cancellation must surface as a beat error in the logs
+  } finally {
+    client.release();
+  }
 }
 
 /** Default batch size when the setting is missing/invalid. */

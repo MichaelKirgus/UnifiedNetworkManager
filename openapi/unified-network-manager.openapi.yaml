@@ -19260,6 +19260,13 @@ components:
         lastBeatDurationMs: { type: [integer, 'null'] }
         beatErrors: { type: integer }
         lastError: { type: [string, 'null'] }
+        skippedOverlaps:
+          type: object
+          description: "Guard-skip counters — present ONLY when the worker has skipped at least one cycle (guard hit); absent for healthy workers"
+          required: [total, consecutive]
+          properties:
+            total: { type: integer, description: "Lifetime skipped cycles" }
+            consecutive: { type: integer, description: "Current consecutive skip streak (reset when the guard is acquired for a sweep, before its delete runs)" }
 
     TelemetryCycleStats:
       type: object
