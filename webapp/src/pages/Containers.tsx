@@ -1,7 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronUp, Container, Download, EyeOff, FileCode2, FolderOpen, Loader2, Play, Plus, RotateCw, ScrollText, Square, Tag, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { ArrowUpCircle, CheckCircle2, Container, Download, EyeOff, FileCode2, FolderOpen, Layers, Loader2, Play, Plus, RotateCw, ScrollText, Square, Tag, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConsoleDialog } from '../components/ConsoleDialog';
 import { ContainerLogsView } from '../components/ContainerLogs';
@@ -9,6 +9,7 @@ import { CreateAppCandidate, type AppMode } from './CreateAppPage';
 import { FileBrowserDialog } from '../components/FileBrowserDialog';
 import { ResizableDialog } from '../components/ResizableDialog';
 import { Layout } from '../components/Layout';
+import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
@@ -1803,38 +1804,9 @@ export default function Containers() {
     );
   }
 
-  // Horizontal splitter: container table (top) vs image panel (bottom). The
-  // table gets a fixed share of the page height; collapsing the images below
-  // gives its space back to the table — same pattern as the Storage page.
-  const [imagesOpen, setImagesOpen] = useState(true);
-  const [tablePct, setTablePct] = useState(58);
-  const vSplitRef = useRef<HTMLDivElement>(null);
-  const vDragCleanup = useRef<(() => void) | null>(null);
-
-  useEffect(() => () => { vDragCleanup.current?.(); }, []);
-
-  const startVDrag = (e: ReactMouseEvent) => {
-    e.preventDefault();
-    const el = vSplitRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const move = (ev: globalThis.MouseEvent) => {
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setTablePct(Math.min(85, Math.max(20, pct)));
-    };
-    const up = () => {
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', up);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      vDragCleanup.current = null;
-    };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    vDragCleanup.current = up;
-  };
+  // Containers vs Docker images — the two surfaces render as PageTabs tabs
+  // (same pattern as Storage / Flows / Security). Containers is the default.
+  const [tab, setTab] = useState<'containers' | 'images'>('containers');
 
   // Display tree for expandable rows: app → container(s) → volume mounts.
   // `roots` are the top-level (app) nodes; `childMap` maps a node key to its
@@ -2218,9 +2190,8 @@ export default function Containers() {
 
   return (
     <Layout title="Containers">
-      {/* Full-height column: container / image tables split by a horizontal
-          splitter — collapsing the images gives its space back to the table
-          instead of leaving it empty below. */}
+      {/* Full-height column: the two surfaces (Containers / Images) render as
+          PageTabs tabs — the active table takes the whole remaining height. */}
       <div className="flex h-full min-h-0 flex-col">
         {containersQuery.isLoading && <p className="shrink-0 text-sm text-muted-foreground">Loading containers...</p>}
         {containersQuery.isError && (
@@ -2272,165 +2243,126 @@ export default function Containers() {
           </div>
         )}
 
-        <div ref={vSplitRef} className="flex min-h-0 flex-1 flex-col">
-          {/* Container table (top) — fixed share of the page height while the
-              image panel is open; when collapsed it takes everything left. */}
-          <div
-            className={clsx('min-h-0', !imagesOpen && 'flex-1')}
-            style={{ height: imagesOpen ? `${tablePct}%` : undefined }}
-          >
-            {containersQuery.data && (
-              <DataTable<TreeNode>
-                columns={columns}
-                rows={tree.roots}
-                rowKey={(node) => node.key}
-                storageKey="containers"
-                autoRefresh={{ intervalMs: 30_000, queries: [containersQuery] }}
-                fillHeight
-                searchPlaceholder="Search containers…"
-                selectable
-                bulkActions={[
-                  { label: 'Stop', onClick: containerBulk('containers.stop', 'Stop selected', (r) => RUNNING_STATES.has(r.state), 'No selected apps are running — nothing to stop.') },
-                  { label: 'Start', onClick: containerBulk('containers.start', 'Start selected', (r) => STOPPED_STATES.has(r.state), 'No selected apps are stopped — nothing to start.') },
-                  { label: 'Restart', onClick: containerBulk('containers.restart', 'Restart selected', () => true, '') },
-                  { label: 'Update', onClick: containerBulk('containers.upgrade', 'Update selected', (r) => r.upgradeAvailable === true, 'No selected apps have an update available.') },
-                  {
-                    // Change image — opens the dialog for every selected app whose plugin
-                    // advertises containers.image.set; rows without a known image are skipped.
-                    label: 'Change image',
-                    enabled: (rows) => rows.some((n) => n.row && hasAction(n.row.pluginId, 'containers.image.set')),
-                    onClick: (rows) => {
-                      const apps = rows.filter((n) => n.row && hasAction(n.row.pluginId, 'containers.image.set')).map((n) => n.row!);
-                      if (apps.length === 0) return;
-                      setImageApps(apps);
-                    },
-                  },
-                  {
-                    label: 'Delete',
-                    confirm: (count) => `Permanently delete ${count} app(s) and their docker resources? This is destructive.`,
-                    onClick: containerBulk('containers.delete', 'Delete selected', () => true, ''),
-                  },
-                ]}
-                expandable={{
-                  childrenOf: (node) => tree.childMap.get(node.key) ?? [],
-                  // Bind the per-container action callbacks so expanded child rows
-                  // can offer start/stop/restart/delete for a single member.
-                  renderChild: (child, _parent, ctx) => (
-                    <ChildRow
-                      node={child}
-                      ctx={ctx}
-                      actions={{
-                        hasAction,
-                        run: singleContainer,
-                        canBrowse: canBrowseFs,
-                        browseVolume: (node) => setBrowseVolume(node),
-                        canConsole,
-                        openContainerConsole: (node) => setConsoleNode(node),
-                        readOnly: mode === 'readonly',
-                      }}
-                    />
-                  ),
+        <PageTabs
+          tabs={[
+            { id: 'containers' as const, label: 'Containers', icon: <Container className="h-3.5 w-3.5" />, count: containersQuery.data ? tree.roots.length : null },
+            { id: 'images' as const, label: 'Images', icon: <Layers className="h-3.5 w-3.5" />, count: containersQuery.data ? images.length : null },
+          ]}
+          value={tab}
+          onChange={setTab}
+          actions={
+            tab === 'images' && devicesQuery.data?.some((d) => (d.plugins ?? []).some((p) => hasAction(p.pluginId, 'images.pull'))) ? (
+              /* Pull image — offered when ANY device's plugin advertises the
+                 generic `images.pull` action; pick a target device in the dialog. */
+              <button
+                type="button"
+                onClick={() => {
+                  const d = devicesQuery.data!.find((x) => (x.plugins ?? []).some((p) => hasAction(p.pluginId, 'images.pull')));
+                  if (!d) return;
+                  const p = (d.plugins ?? []).find((pp) => hasAction(pp.pluginId, 'images.pull'));
+                  setPullTarget({ deviceId: d.id, deviceName: d.name, pluginId: p!.pluginId });
                 }}
-                emptyMessage="No containers collected yet — assign a TrueNAS or Docker plugin to a device and wait for the next poll."
-              />
-            )}
-          </div>
+                className={btnSecondaryCls}
+              >
+                <Download size={13} /> Pull image
+              </button>
+            ) : null
+          }
+        />
 
-          {/* Horizontal splitter between the two tables. */}
-          {imagesOpen && (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onMouseDown={startVDrag}
-              className="group relative -my-1 h-3 shrink-0 cursor-row-resize"
-              title="Drag to resize — or collapse the image panel for full container height"
-            >
-              <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-muted transition-colors group-hover:bg-accent-hover" />
-              <div className="absolute left-1/2 top-1/2 flex h-3 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center">
-                <span className="h-1 w-6 rounded-full bg-status-neutral transition-colors group-hover:bg-accent-hover" />
-              </div>
-            </div>
-          )}
-
-          {/* Image panel (bottom) — takes the remaining height. The header stays
-              mounted when collapsed so it can be re-opened. */}
-          <div className={clsx('shrink-0 min-h-0', imagesOpen && 'flex-1')}>
-            <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-card">
-              {/* Header row — the title + chevron toggle collapse; the Pull button
-                  lives beside them (a nested <button> inside a <button> is invalid). */}
-              <div className="flex w-full shrink-0 items-center gap-2 px-4 py-3 text-left">
-                <button
-                  type="button"
-                  onClick={() => setImagesOpen((o) => !o)}
-                  className="flex min-w-0 flex-1 items-center justify-between"
-                  aria-expanded={imagesOpen}
-                >
-                  <span className="flex items-center gap-2 text-sm font-semibold text-secondary">
-                    <Container size={16} className="text-muted-foreground" />
-                    Docker images{containersQuery.data ? ` (${images.length})` : ''}
-                  </span>
-                  {/* Expanded panel → chevron points DOWN (click collapses it);
-                      collapsed → UP (click expands). */}
-                  {imagesOpen ? <ChevronDown size={18} className="text-faint" /> : <ChevronUp size={18} className="text-faint" />}
-                </button>
-                {/* Pull image — offered when ANY device's plugin advertises the
-                    generic `images.pull` action; pick a target device in the dialog. */}
-                {devicesQuery.data?.some((d) => (d.plugins ?? []).some((p) => hasAction(p.pluginId, 'images.pull'))) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const d = devicesQuery.data!.find((x) => (x.plugins ?? []).some((p) => hasAction(p.pluginId, 'images.pull')));
-                      if (!d) return;
-                      const p = (d.plugins ?? []).find((pp) => hasAction(pp.pluginId, 'images.pull'));
-                      setPullTarget({ deviceId: d.id, deviceName: d.name, pluginId: p!.pluginId });
+        <div className="flex min-h-0 flex-1 flex-col">
+          {tab === 'containers' && containersQuery.data && (
+            <DataTable<TreeNode>
+              columns={columns}
+              rows={tree.roots}
+              rowKey={(node) => node.key}
+              storageKey="containers"
+              autoRefresh={{ intervalMs: 30_000, queries: [containersQuery] }}
+              fillHeight
+              searchPlaceholder="Search containers…"
+              selectable
+              bulkActions={[
+                { label: 'Stop', onClick: containerBulk('containers.stop', 'Stop selected', (r) => RUNNING_STATES.has(r.state), 'No selected apps are running — nothing to stop.') },
+                { label: 'Start', onClick: containerBulk('containers.start', 'Start selected', (r) => STOPPED_STATES.has(r.state), 'No selected apps are stopped — nothing to start.') },
+                { label: 'Restart', onClick: containerBulk('containers.restart', 'Restart selected', () => true, '') },
+                { label: 'Update', onClick: containerBulk('containers.upgrade', 'Update selected', (r) => r.upgradeAvailable === true, 'No selected apps have an update available.') },
+                {
+                  // Change image — opens the dialog for every selected app whose plugin
+                  // advertises containers.image.set; rows without a known image are skipped.
+                  label: 'Change image',
+                  enabled: (rows) => rows.some((n) => n.row && hasAction(n.row.pluginId, 'containers.image.set')),
+                  onClick: (rows) => {
+                    const apps = rows.filter((n) => n.row && hasAction(n.row.pluginId, 'containers.image.set')).map((n) => n.row!);
+                    if (apps.length === 0) return;
+                    setImageApps(apps);
+                  },
+                },
+                {
+                  label: 'Delete',
+                  confirm: (count) => `Permanently delete ${count} app(s) and their docker resources? This is destructive.`,
+                  onClick: containerBulk('containers.delete', 'Delete selected', () => true, ''),
+                },
+              ]}
+              expandable={{
+                childrenOf: (node) => tree.childMap.get(node.key) ?? [],
+                // Bind the per-container action callbacks so expanded child rows
+                // can offer start/stop/restart/delete for a single member.
+                renderChild: (child, _parent, ctx) => (
+                  <ChildRow
+                    node={child}
+                    ctx={ctx}
+                    actions={{
+                      hasAction,
+                      run: singleContainer,
+                      canBrowse: canBrowseFs,
+                      browseVolume: (node) => setBrowseVolume(node),
+                      canConsole,
+                      openContainerConsole: (node) => setConsoleNode(node),
+                      readOnly: mode === 'readonly',
                     }}
-                    className={`shrink-0 ${btnSecondaryCls}`}
-                  >
-                    <Download size={13} /> Pull image
-                  </button>
-                )}
-              </div>
-              {imagesOpen && containersQuery.data && (
-                <div className="min-h-0 flex-1 border-t border-border p-3">
-                  <DataTable<DockerImageRow>
-                    columns={imageColumns}
-                    rows={images}
-                    rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
-                    storageKey="containers-images"
-                    autoRefresh={{ intervalMs: 30_000, queries: [containersQuery] }}
-                    fillHeight
-                    searchPlaceholder="Search images…"
-                    selectable
-                    bulkActions={[
-                      {
-                        label: 'Pull',
-                        enabled: (rows) => rows.some((r) => hasAction(r.pluginId, 'images.pull') && !r.dangling),
-                        onClick: (rows) => imageBulkRefs('images.pull', `Pull ${rows.length} image(s)`, rows),
-                      },
-                      {
-                        label: 'Update + restart',
-                        confirm: (count) => `Re-pull ${count} image(s) and RESTART every running container that uses them?`,
-                        enabled: (rows) => rows.some((r) => hasAction(r.pluginId, 'images.update') && !r.dangling),
-                        onClick: (rows) => imageBulkRefs('images.update', `Update ${rows.length} image(s)`, rows, { restart: true }),
-                      },
-                      {
-                        label: 'Prune unused',
-                        confirm: () => 'Remove all dangling images on the selected device(s)? Images in use are never removed.',
-                        enabled: (rows) => rows.some((r) => hasAction(r.pluginId, 'images.prune')),
-                        onClick: (rows) => imageBulkPrune(rows, false),
-                      },
-                      {
-                        label: 'Delete',
-                        confirm: (count) => `Permanently delete ${count} image(s) from the appliance? Images in use by a running app may fail to remove.`,
-                        onClick: imageBulkDelete,
-                      },
-                    ]}
-                    emptyMessage="No image data reported yet — Docker hosts (generic Docker plugin) and TrueNAS SCALE appliances report their images within a poll cycle."
                   />
-                </div>
-              )}
-            </div>
-          </div>
+                ),
+              }}
+              emptyMessage="No containers collected yet — assign a TrueNAS or Docker plugin to a device and wait for the next poll."
+            />
+          )}
+          {tab === 'images' && containersQuery.data && (
+            <DataTable<DockerImageRow>
+              columns={imageColumns}
+              rows={images}
+              rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
+              storageKey="containers-images"
+              autoRefresh={{ intervalMs: 30_000, queries: [containersQuery] }}
+              fillHeight
+              searchPlaceholder="Search images…"
+              selectable
+              bulkActions={[
+                {
+                  label: 'Pull',
+                  enabled: (rows) => rows.some((r) => hasAction(r.pluginId, 'images.pull') && !r.dangling),
+                  onClick: (rows) => imageBulkRefs('images.pull', `Pull ${rows.length} image(s)`, rows),
+                },
+                {
+                  label: 'Update + restart',
+                  confirm: (count) => `Re-pull ${count} image(s) and RESTART every running container that uses them?`,
+                  enabled: (rows) => rows.some((r) => hasAction(r.pluginId, 'images.update') && !r.dangling),
+                  onClick: (rows) => imageBulkRefs('images.update', `Update ${rows.length} image(s)`, rows, { restart: true }),
+                },
+                {
+                  label: 'Prune unused',
+                  confirm: () => 'Remove all dangling images on the selected device(s)? Images in use are never removed.',
+                  enabled: (rows) => rows.some((r) => hasAction(r.pluginId, 'images.prune')),
+                  onClick: (rows) => imageBulkPrune(rows, false),
+                },
+                {
+                  label: 'Delete',
+                  confirm: (count) => `Permanently delete ${count} image(s) from the appliance? Images in use by a running app may fail to remove.`,
+                  onClick: imageBulkDelete,
+                },
+              ]}
+              emptyMessage="No image data reported yet — Docker hosts (generic Docker plugin) and TrueNAS SCALE appliances report their images within a poll cycle."
+            />
+          )}
         </div>
       </div>
 
