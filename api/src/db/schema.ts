@@ -1057,7 +1057,7 @@ export const threatIntelSources = pgTable(
     // download, no egress involved. NULL for URL feeds; url stores '' then.
     content: text('content'),
     // "Name: value" HTTP header sent with the feed download (e.g.
-    // "Authorization: Bearer *** or "X-Api-Key: ***"). NULL = none. Only used by
+    // "Authorization: Bearer <token>" or "X-Api-Key: <key>"). NULL = none. Only used by
     // URL sources — passed through the web-fetch broker to the plugin's origin request.
     authHeader: text('authHeader'),
     // Consecutive fetch failures — reset to 0 on success, +1 per failure. Drives
@@ -3571,11 +3571,19 @@ export const backups = pgTable(
     // File-repo PLUGIN id holding the bytes (capability `fileRepo`). NULL for
     // local-volume backups. Full instance id when multiple instances exist.
     providerId: text('providerId'),
+    // Retention template applied to this backup (NULL = keep forever — same
+    // contract as repo_files.retentionPolicyId).
+    retentionPolicyId: text('retentionPolicyId'),
+    // Automation that created this backup (producer key) — null = manual.
+    automationId: text('automationId'),
+    // Picker-created backups: secret holding the envelope passphrase.
+    secretsPassphraseSecretId: text('secretsPassphraseSecretId'),
     createdAt: text('createdAt').notNull(),
   },
   (table) => {
     return {
       idxBackupsSource: index('idx_backups_source').on(table.source, table.providerId),
+      idxBackupsRetentionPolicy: index('idx_backups_retention_policy').on(table.retentionPolicyId),
     };
   }
 );
@@ -3824,6 +3832,9 @@ export const automationRuns = pgTable(
     context: text('context').notNull().default('{}'),
     status: text('status').notNull().default('succeeded'),
     error: text('error'),
+    // Non-fatal advisory from a firing (e.g. dangling retention policy) —
+    // run still succeeded; shown alongside the result in the Runs view.
+    warning: text('warning'),
     // JSON array of plan ids created by intent actions ([] when none).
     planIds: text('planIds').notNull().default('[]'),
   },
