@@ -15,6 +15,13 @@ import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { btnSecondaryCls } from '../components/styles';
 import { orDash } from '../utils/format';
 import { ProxyHostFormDialog, INTENT_ADD, INTENT_EDIT } from './ProxyHostFormDialog';
+import { PageTabs } from '../components/PageTabs';
+import {
+  DnsFixDialog,
+  OrphanRecordsPanel,
+  INTENT_DNS_ADD,
+  INTENT_DNS_EDIT,
+} from '../components/DnsFixDialog';
 
 /** Canonical intent ids (plugin-sdk) for reverse-proxy host writes. These are
  * the ONLY ids the webapp may reference for this feature — never sniff a
@@ -85,21 +92,42 @@ function dnsTooltip(c: DnsCheckEntry): string {
 }
 
 /** DNS-check chips — one per checked domain, colored by verdict. Absent/empty
- * checks render nothing (the row simply predates zone coverage). */
-function DnsCell({ row }: { row: ReverseProxyHostRow }) {
+ * checks render nothing (the row simply predates zone coverage). Fixable
+ * entries render as BUTTONS that open the DNS-fix dialog (Task 11, ruling G);
+ * every other entry — including 'wildcard', which Review Focus 3 deliberately
+ * leaves without an affordance — stays a plain span with identical text/title. */
+function DnsCell({
+  row,
+  canFix,
+  onFix,
+}: {
+  row: ReverseProxyHostRow;
+  canFix: (c: DnsCheckEntry) => boolean;
+  onFix: (c: DnsCheckEntry) => void;
+}) {
   const checks = row.dnsCheck ?? [];
   if (checks.length === 0) return null;
   return (
     <span className="flex flex-wrap gap-1">
-      {checks.map((c, i) => (
-        <span
-          key={`${c.domain}-${i}`}
-          title={dnsTooltip(c)}
-          className={clsx('inline-flex rounded px-1.5 py-0.5 text-xs', DNS_CHIP_STYLES[c.status])}
-        >
-          {`${c.domain} · ${c.status}`}
-        </span>
-      ))}
+      {checks.map((c, i) => {
+        const chipCls = clsx('inline-flex rounded px-1.5 py-0.5 text-xs', DNS_CHIP_STYLES[c.status]);
+        const label = `${c.domain} · ${c.status}`;
+        return canFix(c) ? (
+          <button
+            key={`${c.domain}-${i}`}
+            type="button"
+            title={dnsTooltip(c)}
+            onClick={() => onFix(c)}
+            className={chipCls}
+          >
+            {label}
+          </button>
+        ) : (
+          <span key={`${c.domain}-${i}`} title={dnsTooltip(c)} className={chipCls}>
+            {label}
+          </span>
+        );
+      })}
     </span>
   );
 }
@@ -179,6 +207,12 @@ export default function ReverseProxy() {
   const [formDialog, setFormDialog] = useState<
     { mode: 'create' } | { mode: 'edit'; row: ReverseProxyHostRow } | null
   >(null);
+  // Task 11: DNS-fix dialog state — the defective dnsCheck entry plus its
+  // owning row (null = closed). The fix ALWAYS targets entry.targetDeviceId
+  // (the zone-serving DNS device), never row.deviceId (the proxy device).
+  const [dnsFix, setDnsFix] = useState<{ entry: DnsCheckEntry; row: ReverseProxyHostRow } | null>(null);
+  // Task 11: sub-view — the hosts table (default) or the orphan-records panel.
+  const [subView, setSubView] = useState<'hosts' | 'orphans'>('hosts');
   const { trackPlan } = usePlanTracking({ invalidateKey: ['reverseProxyHosts'], onNotice: setNotice });
 
   // The inventory is plugin-polled and upserted — refresh at the same
@@ -259,6 +293,20 @@ export default function ReverseProxy() {
 
   const canToggle = (row: ReverseProxyHostRow) => hasAction(row.pluginId, INTENT_TOGGLE);
   const canDelete = (row: ReverseProxyHostRow) => hasAction(row.pluginId, INTENT_DELETE);
+
+  /** Task 11 / ruling B: the DNS-fix affordance exists ONLY for 'no-record'
+   * (→ dnszone.record.add) and 'points-elsewhere' WITH a vendorRecordId
+   * (→ dnszone.record.update), and only once the entry's TARGET plugin
+   * catalog advertises the intent. ok/wildcard/not-in-zones never get one
+   * (Review Focus 3 — the wildcard chip stays a span, a status only). */
+  const canFixDns = (c: DnsCheckEntry): boolean => {
+    if (!c.targetPluginId) return false;
+    if (c.status === 'no-record') return hasAction(c.targetPluginId, INTENT_DNS_ADD);
+    if (c.status === 'points-elsewhere' && c.vendorRecordId) {
+      return hasAction(c.targetPluginId, INTENT_DNS_EDIT);
+    }
+    return false;
+  };
 
   /** One plan-running mutation for a host row — the Firewall runForRows shape
    * minus the staged-apply extras (reverse-proxy writes are not staged). */
@@ -392,7 +440,9 @@ export default function ReverseProxy() {
       key: 'dns',
       width: 250,
       exportValue: (row) => (row.dnsCheck ?? []).map((c) => `${c.domain}: ${c.status}`).join('; '),
-      render: (row) => <DnsCell row={row} />,
+      render: (row) => (
+        <DnsCell row={row} canFix={canFixDns} onFix={(c) => setDnsFix({ entry: c, row })} />
+      ),
     },
     {
       header: 'Certificate',
@@ -507,6 +557,20 @@ export default function ReverseProxy() {
         </div>
       )}
 
+      {/* Task 11: sub-view tabs — the hosts table (default, rendered
+          immediately so the page behaves exactly as before) or the orphan
+          DNS-records panel. */}
+      <PageTabs
+        tabs={[
+          { id: 'hosts', label: 'Proxy hosts' },
+          { id: 'orphans', label: 'Orphan DNS records' },
+        ]}
+        value={subView}
+        onChange={setSubView}
+      />
+
+      {subView === 'hosts' && (
+        <>
       {/* Header row — device + site filters (client-side over the loaded rows). */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -594,6 +658,14 @@ export default function ReverseProxy() {
           emptyMessage="No reverse proxy hosts collected yet — assign an Nginx Proxy Manager plugin to a device and wait for the next poll."
         />
       )}
+        </>
+      )}
+
+      {/* Task 11: informational panel — zone records whose FQDN matches no
+          proxied domain on this page. Mounted solely while its tab is active,
+          so its zone/record queries fetch lazily. rows = the FULL (unfiltered)
+          array: device/site filters are a table concern (ruling F). */}
+      {subView === 'orphans' && <OrphanRecordsPanel rows={rows} />}
 
       {formDialog && (
         <ProxyHostFormDialog
@@ -602,6 +674,15 @@ export default function ReverseProxy() {
           row={formDialog.mode === 'edit' ? formDialog.row : undefined}
           devices={allDevicesQuery.data ?? []}
           onClose={() => setFormDialog(null)}
+        />
+      )}
+
+      {dnsFix && (
+        <DnsFixDialog
+          entry={dnsFix.entry}
+          row={dnsFix.row}
+          devices={allDevicesQuery.data ?? []}
+          onClose={() => setDnsFix(null)}
         />
       )}
 
