@@ -3530,8 +3530,10 @@ async function resolveWindows(
  * Re-reads enabled devices + assignments and (re)builds the scheduling state.
  * New targets get their first deadline staggered across the window via a stable
  * hash — a fleet boot or bulk import never produces a synchronized burst.
+ * Exported for tests (the roster re-seed is where assignment-set changes are
+ * reconciled against the in-memory scheduling/outcome state).
  */
-async function refreshRoster(settings: SystemSettings): Promise<void> {
+export async function refreshRoster(settings: SystemSettings): Promise<void> {
   const startedAt = Date.now();
   // Disabled devices are not polled — their historical data and last metrics
   // stay preserved, and the status column keeps its last derived value.
@@ -3626,7 +3628,20 @@ async function refreshRoster(settings: SystemSettings): Promise<void> {
   }
   const liveDeviceIds = new Set(Array.from(seenKeys).map((k) => k.split('|')[0]));
   for (const deviceId of Array.from(lastOutcomesByDevice.keys())) {
-    if (!liveDeviceIds.has(deviceId)) lastOutcomesByDevice.delete(deviceId);
+    if (!liveDeviceIds.has(deviceId)) {
+      lastOutcomesByDevice.delete(deviceId);
+      continue;
+    }
+    // Prune the outcomes of assignments that no longer exist. The per-device
+    // cleanup above is NOT enough: a removed assignment's last outcome would
+    // otherwise keep contributing to deriveDeviceStatus / deriveDeviceHealthReasons
+    // forever — the device pins to a stale verdict (e.g. 'critical' blamed on an
+    // unassigned plugin) until the API restarts. Prod incident 2026-12-30:
+    // removing the ICMP assignment from a netcup-DNS device never recovered it.
+    const byAssignment = lastOutcomesByDevice.get(deviceId)!;
+    for (const key of Array.from(byAssignment.keys())) {
+      if (!seenKeys.has(key)) byAssignment.delete(key);
+    }
   }
   for (const deviceId of Array.from(lastHealthReasonsJson.keys())) {
     if (!liveDeviceIds.has(deviceId)) lastHealthReasonsJson.delete(deviceId);

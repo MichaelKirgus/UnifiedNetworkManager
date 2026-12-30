@@ -8,6 +8,7 @@ import {
   buildZoneRow,
   buildRecordRows,
   buildCanonicalDnsRows,
+  buildRecordsByTypeRows,
   collectDnsSnapshot,
   healthVerdict,
   type CacheEntry,
@@ -298,5 +299,45 @@ describe('healthVerdict', () => {
   it('fresh or reasonably stale snapshot → ok', () => {
     expect(healthVerdict({ authFailed: false, hasSnapshot: true, snapshotAgeMs: 0 })).toBe('ok');
     expect(healthVerdict({ authFailed: false, hasSnapshot: true, snapshotAgeMs: 3600 * 1000 })).toBe('ok');
+  });
+});
+
+// --- records-by-type rollup (device Metrics column) ---------------------------------
+
+describe('buildRecordsByTypeRows', () => {
+  const rec = (type: string): RecordRowOut => ({
+    domain: 'example.org',
+    id: '1',
+    hostname: '@',
+    type,
+    priority: '0',
+    destination: 'x',
+    state: 'active',
+  });
+
+  it('counts rows per type, sorted by count desc then type asc', () => {
+    const rows = buildRecordsByTypeRows([
+      rec('A'), rec('A'), rec('MX'), rec('MX'), rec('AAAA'), rec('TXT'),
+    ]);
+    expect(rows).toEqual([
+      { type: 'A', count: 2 },
+      { type: 'MX', count: 2 },
+      { type: 'AAAA', count: 1 },
+      { type: 'TXT', count: 1 },
+    ]);
+  });
+
+  it('normalizes case so a/A count together', () => {
+    expect(buildRecordsByTypeRows([rec('a'), rec('A')])).toEqual([{ type: 'A', count: 2 }]);
+  });
+
+  it('empty input → empty rollup', () => {
+    expect(buildRecordsByTypeRows([])).toEqual([]);
+  });
+
+  it('blank/missing type lands in the "?" bucket', () => {
+    expect(buildRecordsByTypeRows([rec(''), rec('  '), rec(undefined as unknown as string)])).toEqual([
+      { type: '?', count: 3 },
+    ]);
   });
 });
