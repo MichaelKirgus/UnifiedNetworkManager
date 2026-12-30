@@ -19435,7 +19435,7 @@ components:
         id: { type: string }
         name: { type: string, nullable: true, description: "Display name (e.g. office-ap-01)" }
         ip: { type: string, description: "IPv4 or IPv6 literal of the NAS device" }
-        bssid: { type: string, nullable: true, description: "Optional radio BSSID as reported by the AP (00:11:22:33:44:55, 00-11-22-33-44-55, 0011.2233.4455 or bare 12-hex) — resolves the NAS name in the auth log when the AP reports Called-Station-Id as BSSID:SSID instead of its address" }
+        bssids: { type: array, items: { type: string }, description: "Radio BSSIDs as reported by the AP (00:11:22:33:44:55, 00-11-22-33-44-55, 0011.2233.4455 or bare 12-hex) — one per radio band on multi-band APs; resolves the NAS name in the auth log when the AP reports Called-Station-Id as BSSID:SSID instead of its address" }
         secretId: { type: string, nullable: true, description: "Reference to secrets.id holding the shared secret; null = not configured" }
         secretLabel: { type: string, nullable: true, description: "Display label of the referenced secret (metadata only)" }
         secretType: { type: string, nullable: true, description: "The secret's type (e.g. apiKeyNoSecret, tunnelPsk)" }
@@ -19447,7 +19447,7 @@ components:
       properties:
         name: { type: string, nullable: true, description: "Optional display name" }
         ip: { type: string, description: "IPv4 or IPv6 literal (unique)" }
-        bssid: { type: string, nullable: true, description: "Optional radio BSSID (MAC-like: colon/dash pairs, Cisco dot notation or bare 12-hex)" }
+        bssids: { type: array, items: { type: string }, description: "Radio BSSIDs (MAC-like: colon/dash pairs, Cisco dot notation or bare 12-hex) — one entry per radio band; normalized duplicates collapse, max 16 entries" }
         secretId: { type: string, nullable: true, description: "Reference to an existing secret holding the shared secret" }
 
     RadiusNasClientUpdateRequest:
@@ -19455,7 +19455,7 @@ components:
       properties:
         name: { type: string, nullable: true, description: "New display name (empty/null clears it)" }
         ip: { type: string, description: "New IPv4 or IPv6 literal (must stay unique)" }
-        bssid: { type: string, nullable: true, description: "New radio BSSID (empty/null clears it)" }
+        bssids: { type: array, items: { type: string }, description: "New radio BSSID list — replaces the whole list (empty array clears)" }
         secretId: { type: string, nullable: true, description: "New secret reference; null clears the credential" }
 
     RadiusUserProfile:

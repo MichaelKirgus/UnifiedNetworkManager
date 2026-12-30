@@ -851,12 +851,25 @@ async function initDbSteps(): Promise<void> {
       name TEXT,
       ip TEXT NOT NULL UNIQUE,
       "secretId" TEXT,
-      bssid TEXT,
+      bssids TEXT,
       "createdAt" TEXT NOT NULL
     )`);
-  // Optional radio BSSID for NAS-name resolution of BSSID:SSID Called-Station-Ids
-  // (additive; existing installs keep their rows). See schema.radiusNasClients.bssid.
-  await pool.query(`ALTER TABLE radius_nas_clients ADD COLUMN IF NOT EXISTS bssid TEXT`);
+  // Multi-BSSID support: one BSSID per radio band (tri-band APs report a
+  // different BSSID per band for the same SSID). Additive migration for
+  // existing single-bssid installs: add the column, backfill the old value
+  // into the JSON array once (only while the legacy column exists), then drop
+  // it — idempotent: after the drop the guard no-ops. See
+  // schema.radiusNasClients.bssids.
+  await pool.query(`ALTER TABLE radius_nas_clients ADD COLUMN IF NOT EXISTS bssids TEXT`);
+  const legacyBssidCol = await pool.query(
+    `SELECT 1 FROM information_schema.columns WHERE table_name = 'radius_nas_clients' AND column_name = 'bssid' LIMIT 1`
+  );
+  if ((legacyBssidCol.rowCount ?? 0) > 0) {
+    await pool.query(
+      `UPDATE radius_nas_clients SET bssids = json_build_array(bssid)::text WHERE bssid IS NOT NULL AND bssids IS NULL`
+    );
+    await pool.query(`ALTER TABLE radius_nas_clients DROP COLUMN IF EXISTS bssid`);
+  }
 
   // Per-user RADIUS reply profiles (VLAN, static IP, session limits) keyed by
   // client cert serial — see schema.radiusUserProfiles. The exec script reads

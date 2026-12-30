@@ -84,6 +84,69 @@ describe('RadiusNasClientDialog — footer submit button must be form-associated
   });
 });
 
+describe('RadiusNasClientDialog — multi-value BSSID input', () => {
+  // The field takes comma/semicolon/newline/whitespace-separated MACs (paste
+  // straight from AP config pages) and parses them into the plan-input array.
+  it('parses separated entries into the bssids array', async () => {
+    const user = userEvent.setup();
+    renderDialog(<RadiusNasClientDialog initial={null} secrets={[]} onClose={() => {}} />);
+    await user.type(screen.getByLabelText(/^\s*ip address/i), '10.0.0.9');
+    const field = screen.getByLabelText(/bssids \/ radio macs/i);
+    await user.click(field);
+    await user.paste('02-12-34-56-78-9A, 02-12-34-56-78-9B\n0212.3456.789C;');
+    await user.click(screen.getByRole('button', { name: /add client/i }));
+    await waitFor(() =>
+      expect(createAndExecuteSystemPlan).toHaveBeenCalledWith(
+        'radius.nas-client.create',
+        expect.objectContaining({
+          bssids: ['02-12-34-56-78-9A', '02-12-34-56-78-9B', '0212.3456.789C'],
+        }),
+        'execute',
+      ),
+    );
+  });
+
+  it('empty input sends an empty array (clears the stored list)', async () => {
+    const user = userEvent.setup();
+    renderDialog(<RadiusNasClientDialog initial={null} secrets={[]} onClose={() => {}} />);
+    await user.type(screen.getByLabelText(/^\s*ip address/i), '10.0.0.9');
+    await user.click(screen.getByRole('button', { name: /add client/i }));
+    await waitFor(() =>
+      expect(createAndExecuteSystemPlan).toHaveBeenCalledWith(
+        'radius.nas-client.create',
+        expect.objectContaining({ bssids: [] }),
+        'execute',
+      ),
+    );
+  });
+
+  it('edit mode seeds the field comma-joined from the row and resubmits the array', async () => {
+    const user = userEvent.setup();
+    const initial = {
+      id: 'n1',
+      name: 'AP_TriBand',
+      ip: '10.99.3.1',
+      bssids: ['02-12-34-56-78-9A', '02-12-34-56-78-9B', '02-12-34-56-78-9C'],
+      createdAt: '2026-12-30T00:00:00.000Z',
+    };
+    renderDialog(<RadiusNasClientDialog initial={initial} secrets={[]} onClose={() => {}} />);
+    expect((screen.getByLabelText(/bssids \/ radio macs/i) as HTMLTextAreaElement).value).toBe(
+      '02-12-34-56-78-9A, 02-12-34-56-78-9B, 02-12-34-56-78-9C'
+    );
+    await user.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() =>
+      expect(createAndExecuteSystemPlan).toHaveBeenCalledWith(
+        'radius.nas-client.update',
+        expect.objectContaining({
+          id: 'n1',
+          bssids: ['02-12-34-56-78-9A', '02-12-34-56-78-9B', '02-12-34-56-78-9C'],
+        }),
+        'execute',
+      ),
+    );
+  });
+});
+
 describe('RadiusUserProfileDialog — same defect, same fix', () => {
   it('the submit button has a form owner', () => {
     renderDialog(<RadiusUserProfileDialog initial={null} wifiCerts={[]} onClose={() => {}} />);

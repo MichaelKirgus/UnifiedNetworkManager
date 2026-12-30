@@ -15,7 +15,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db';
 import * as schema from '../db/schema';
-import { parseNasBssid } from './authEnrich';
+import { parseNasBssids } from './authEnrich';
 
 /** Re-renders the raddb files after a mutation. Best-effort — see module doc. */
 export async function rerenderRadiusConfig(): Promise<void> {
@@ -57,7 +57,12 @@ export async function createNasClient(input: Record<string, unknown>): Promise<{
   }
   const ip = input.ip.trim();
   const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 128) : null;
-  const bssid = parseNasBssid(input.bssid);
+  // The legacy single-`bssid` field was replaced by `bssids` (array) — reject
+  // it loudly so stale plan-step inputs never silently drop the BSSIDs.
+  if ('bssid' in input) {
+    throw new Error('"bssid" was replaced by "bssids" — send an array of MAC-like strings');
+  }
+  const bssids = parseNasBssids(input.bssids);
 
   const secretErr = await validateSecretRef(input.secretId);
   if (secretErr) throw new Error(secretErr);
@@ -71,7 +76,7 @@ export async function createNasClient(input: Record<string, unknown>): Promise<{
     id,
     name,
     ip,
-    bssid,
+    bssids: bssids ? JSON.stringify(bssids) : null,
     secretId: typeof input.secretId === 'string' ? input.secretId.trim() : null,
     createdAt: new Date().toISOString(),
   });
@@ -93,10 +98,15 @@ export async function updateNasClient(id: string, patchInput: Record<string, unk
     else patch.name = patchInput.name.trim().slice(0, 128);
   }
 
-  // bssid — same semantics as name: present means "set it", empty/null clears.
-  // parseNasBssid throws on malformed values (IPs, bare hex, wrong pair counts).
+  // bssids — same semantics as name: present means "set it", empty/null/[]
+  // clears. parseNasBssids throws on malformed values (IPs, bare hex, wrong
+  // pair counts). The legacy single-`bssid` field is rejected loudly.
   if ('bssid' in patchInput) {
-    patch.bssid = parseNasBssid(patchInput.bssid);
+    throw new Error('"bssid" was replaced by "bssids" — send an array of MAC-like strings');
+  }
+  if ('bssids' in patchInput) {
+    const list = parseNasBssids(patchInput.bssids);
+    patch.bssids = list ? JSON.stringify(list) : null;
   }
 
   // ip — optional change; must stay unique.

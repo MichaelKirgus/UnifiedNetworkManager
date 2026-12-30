@@ -3,7 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, like, ne, or, sql } from 'drizzle-o
 import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { PROBE_USERNAME } from '../radius/probe';
-import { enrichAuthRows, EnrichableRow } from '../radius/authEnrich';
+import { enrichAuthRows, parseStoredBssids, EnrichableRow } from '../radius/authEnrich';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { requireAuth, requirePermission } from '../auth/middleware';
 import { hasPaginationParams, parsePagination, envelopePage } from '../utils/pagination';
@@ -37,9 +37,10 @@ export interface RadiusNasClientView {
   id: string;
   name: string | null;
   ip: string;
-  /** Optional radio BSSID — lets enrichment resolve the NAS name when the AP
-   *  reports Called-Station-Id as BSSID:SSID instead of its address. */
-  bssid: string | null;
+  /** Radio BSSIDs — one per radio band on multi-band APs (tri-band: three).
+   *  Enrichment resolves the NAS name when the AP reports Called-Station-Id
+   *  as BSSID:SSID instead of its address. */
+  bssids: string[];
   secretId: string | null;
   /** Display label of the referenced secret (metadata only — never the value). */
   secretLabel: string | null;
@@ -62,7 +63,7 @@ async function toViews(rows: Row[]): Promise<RadiusNasClientView[]> {
     id: r.id,
     name: r.name,
     ip: r.ip,
-    bssid: r.bssid,
+    bssids: parseStoredBssids(r.bssids),
     secretId: r.secretId,
     secretLabel: r.secretId && meta.has(r.secretId) ? (meta.get(r.secretId)?.label ?? null) : null,
     secretType: r.secretId && meta.has(r.secretId) ? (meta.get(r.secretId)?.type ?? null) : null,
