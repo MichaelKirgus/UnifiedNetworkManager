@@ -11,6 +11,7 @@
 jest.mock('uuid', () => ({ v4: () => '00000000-0000-4000-8000-000000000000' }));
 
 jest.mock('../db', () => ({
+  pool: { query: jest.fn() },
   poolTelemetry: { query: jest.fn() },
   db: { query: {} },
 }));
@@ -24,14 +25,15 @@ jest.mock('./trigger', () => ({
   unregisterWorkerTrigger: jest.fn(),
 }));
 
-import { poolTelemetry } from '../db';
+import { pool, poolTelemetry } from '../db';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { LEADER_KEYS } from './leader';
 import { startDnsZoneRetentionWorker, sweepExpiredDnsZoneEvents } from './dnsZoneRetention';
 
-const mockPoolQuery = poolTelemetry.query as jest.Mock;
+const mockPoolQuery = pool.query as jest.Mock;
+const mockTier2Query = poolTelemetry.query as jest.Mock;
 const mockGetSetting = getEffectiveSettingValue as jest.Mock;
 const mockTrackBeat = trackBeat as jest.Mock;
 
@@ -53,6 +55,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   mockGetSetting.mockResolvedValue(undefined); // no setting → house default (30d)
   mockPoolQuery.mockResolvedValue({ rowCount: 0 });
+  mockTier2Query.mockResolvedValue({ rowCount: 0 }); // keep a tier-2 misroute a clean assertion failure, not a crash
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -101,6 +104,27 @@ describe('sweepExpiredDnsZoneEvents', () => {
 
     const del = findEventDeleteCall();
     expectCutoffAbout(String(del![1][0]), 3); // 3d window, NOT 30d
+  });
+
+  it('sweeps the CORE pool — device_dns_zone_events is NOT a tier-2 table', async () => {
+    // The table is created by the CORE additive sync: it is declared in
+    // schema.ts but deliberately absent from TIER2_TABLES (db/telemetrySplit.ts),
+    // the dnsZones ingest writes it via `db`, and the DNS Zones tab reads it
+    // via `db.query`. On a split install (DATABASE_URL_TELEMETRY set) the
+    // tier-2 instance has no such relation — sweeping poolTelemetry failed
+    // every beat with `relation "device_dns_zone_events" does not exist`
+    // (prod, v0.40.x). The DELETE must land on the core pool and ONLY there.
+    mockPoolQuery.mockResolvedValue({ rowCount: 0 });
+    mockTier2Query.mockResolvedValue({ rowCount: 0 });
+
+    await sweepExpiredDnsZoneEvents();
+
+    const del = findEventDeleteCall();
+    expect(del).toBeDefined(); // DELETE landed on pool (core)
+    const tier2Delete = mockTier2Query.mock.calls.find((c) =>
+      String(c[0]).includes('device_dns_zone_events')
+    );
+    expect(tier2Delete).toBeUndefined(); // never tier-2
   });
 });
 
