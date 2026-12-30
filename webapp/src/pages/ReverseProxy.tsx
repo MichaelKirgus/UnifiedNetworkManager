@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, Power, PowerOff, Trash2 } from 'lucide-react';
+import { Loader2, Pencil, Plus, Power, PowerOff, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -14,6 +14,7 @@ import { useReauthAction } from '../hooks/useReauthAction';
 import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { btnSecondaryCls } from '../components/styles';
 import { orDash } from '../utils/format';
+import { ProxyHostFormDialog, INTENT_ADD, INTENT_EDIT } from './ProxyHostFormDialog';
 
 /** Canonical intent ids (plugin-sdk) for reverse-proxy host writes. These are
  * the ONLY ids the webapp may reference for this feature — never sniff a
@@ -174,6 +175,10 @@ export default function ReverseProxy() {
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
   const { runWithReauth, dialog } = useReauthAction();
   const [busyKeys, setBusyKeys] = useState<Record<string, true>>({});
+  // Task 10: create/edit host dialog state (null = closed).
+  const [formDialog, setFormDialog] = useState<
+    { mode: 'create' } | { mode: 'edit'; row: ReverseProxyHostRow } | null
+  >(null);
   const { trackPlan } = usePlanTracking({ invalidateKey: ['reverseProxyHosts'], onNotice: setNotice });
 
   // The inventory is plugin-polled and upserted — refresh at the same
@@ -185,11 +190,38 @@ export default function ReverseProxy() {
   });
   const rows = hostsQuery.data ?? [];
 
-  // Action catalogs for the plugins the loaded rows belong to. The second
-  // argument is only a react-query cache namespace (see the hook), so the
-  // NPM plugin's reverseproxy.host.* actions surface here.
-  const pluginIds = useMemo(() => Array.from(new Set(rows.map((r) => r.pluginId))), [rows]);
-  const { hasAction } = usePluginActionCatalogs(pluginIds, 'reverseProxy');
+  // All devices — feeds the create dialog's target resolution and the
+  // assigned-plugin catalog below (Firewall allDevicesQuery pattern).
+  const allDevicesQuery = useQuery({
+    queryKey: ['devices'],
+    queryFn: () => api.devices(),
+  });
+  const assignedPluginIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          (allDevicesQuery.data ?? []).flatMap((d) => (d.plugins ?? []).map((p) => p.pluginId)),
+        ),
+      ),
+    [allDevicesQuery.data],
+  );
+
+  // Action catalogs for the plugins the loaded rows belong to, UNIONED with
+  // every plugin assigned to any device (row pluginIds are a subset — the
+  // union additionally surfaces host.add for devices that have no rows yet,
+  // which is exactly what the Plus button gates on). The second argument is
+  // only a react-query cache namespace (see the hook), so the NPM plugin's
+  // reverseproxy.host.* actions surface here.
+  const pluginIds = useMemo(
+    () => Array.from(new Set([...rows.map((r) => r.pluginId), ...assignedPluginIds])),
+    [rows, assignedPluginIds],
+  );
+  const { catalogsQuery, hasAction } = usePluginActionCatalogs(pluginIds, 'reverseProxy');
+
+  // Create affordance: hidden while the catalogs load, then visible iff some
+  // ASSIGNED plugin advertises host.add.
+  const canAddHost =
+    !catalogsQuery.isLoading && assignedPluginIds.some((pid) => hasAction(pid, INTENT_ADD));
 
   // Client-side filters over the loaded rows (Firewall precedent).
   const hostDevices = useMemo(() => {
@@ -415,35 +447,53 @@ export default function ReverseProxy() {
       },
     },
     {
-      // Task 9 wires toggle + delete only — the edit affordance lands with
-      // the Task 10 host dialog.
+      // Toggle + delete (Task 9) and the edit affordance (Task 10 dialog),
+      // each gated by the row's plugin action catalog — never by sniffing
+      // the pluginId.
       header: 'Actions',
       key: 'actions',
-      width: 90,
+      width: 120,
       excludeFromExport: true,
       sortable: false,
       render: (row) => {
-        if (isReadOnly || !canDelete(row)) return null;
+        const canEdit = hasAction(row.pluginId, INTENT_EDIT);
+        const showDelete = !isReadOnly && canDelete(row);
+        if (!canEdit && !showDelete) return null;
         const hostName = row.domains[0] || row.vendorHostId;
-        return busyKeys[rowKey(row)] ? (
-          <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-        ) : (
-          <button
-            type="button"
-            title="Delete host"
-            onClick={() => {
-              if (
-                window.confirm(
-                  `Delete host "${hostName}"?\n\nThis removes the host from ${row.deviceName ?? 'this device'} (${row.pluginName ?? row.pluginId}).\nThis cannot be undone.`,
-                )
-              ) {
-                void deleteRow(row);
-              }
-            }}
-            className={btnSecondaryCls}
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
+        if (busyKeys[rowKey(row)]) {
+          return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />;
+        }
+        return (
+          <span className="inline-flex items-center gap-1">
+            {canEdit && (
+              <button
+                type="button"
+                title="Edit host"
+                onClick={() => setFormDialog({ mode: 'edit', row })}
+                className={btnSecondaryCls}
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+            )}
+            {showDelete && (
+              <button
+                type="button"
+                title="Delete host"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Delete host "${hostName}"?\n\nThis removes the host from ${row.deviceName ?? 'this device'} (${row.pluginName ?? row.pluginId}).\nThis cannot be undone.`,
+                    )
+                  ) {
+                    void deleteRow(row);
+                  }
+                }}
+                className={btnSecondaryCls}
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            )}
+          </span>
         );
       },
     },
@@ -494,6 +544,17 @@ export default function ReverseProxy() {
           )}
         </div>
         <div className="flex items-center gap-2">
+          {canAddHost && (
+            <button
+              type="button"
+              title="Add reverse proxy host"
+              onClick={() => setFormDialog({ mode: 'create' })}
+              className={btnSecondaryCls}
+            >
+              <Plus className="h-4 w-4" />
+              Add host
+            </button>
+          )}
           {mode !== 'readonly' && (
             <span className="rounded-full border border-border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-secondary">
               {isPlanMode ? 'Plan mode — nothing executes' : 'Execute mode'}
@@ -531,6 +592,16 @@ export default function ReverseProxy() {
           autoRefresh={{ intervalMs: 30_000, queries: [hostsQuery] }}
           searchPlaceholder="Search reverse proxy hosts…"
           emptyMessage="No reverse proxy hosts collected yet — assign an Nginx Proxy Manager plugin to a device and wait for the next poll."
+        />
+      )}
+
+      {formDialog && (
+        <ProxyHostFormDialog
+          open
+          mode={formDialog.mode}
+          row={formDialog.mode === 'edit' ? formDialog.row : undefined}
+          devices={allDevicesQuery.data ?? []}
+          onClose={() => setFormDialog(null)}
         />
       )}
 
