@@ -109,6 +109,19 @@ const SCANNER_OVERVIEW: WifiOverview = {
       channel: 44,
       signalDbm: -62,
     },
+    {
+      // Second neighbor so quick-search and header sorting are observable
+      // (weaker signal + different band/channel than the first).
+      deviceId: 'dev-lc2',
+      deviceName: 'lc-ap2',
+      managementAddress: '10.0.0.2',
+      bssid: 'AA:BB:CC:DD:EE:02',
+      ssid: 'CafeGuest',
+      band: '2.4',
+      channel: 6,
+      signalDbm: -80,
+      siteName: 'Branch',
+    },
   ],
 };
 
@@ -227,8 +240,8 @@ describe('WiFi page — SSIDs / Spectrum / Neighbors / Managed WLAN tabs', () =>
     expect(await screen.findByText('ScannerNet')).toBeInTheDocument();
     // The SSIDs tab owns the inventory table…
     expect(screen.getByPlaceholderText('Search SSIDs…')).toBeInTheDocument();
-    // …while the neighbor list and the managed tab's content are NOT rendered.
-    expect(screen.queryByText('Neighbor networks')).toBeNull();
+    // …while the neighbor table and the managed tab's content are NOT rendered.
+    expect(screen.queryByText('BakeryWifi')).toBeNull();
     expect(screen.queryByText('Radio profiles')).toBeNull();
   });
 
@@ -244,16 +257,56 @@ describe('WiFi page — SSIDs / Spectrum / Neighbors / Managed WLAN tabs', () =>
     expect(screen.queryByPlaceholderText('Search SSIDs…')).toBeNull();
   });
 
-  it('renders the neighbor list on the Neighbors tab', async () => {
+  it('renders the neighbor table on the Neighbors tab', async () => {
     renderPage();
     const user = userEvent.setup();
     await user.click(screen.getByRole('tab', { name: /Neighbors/ }));
 
-    // The fixture neighbor's SSID renders in the list…
+    // The fixture neighbor's SSID renders in the table…
     expect(await screen.findByText('BakeryWifi')).toBeInTheDocument();
-    // …the empty state is not shown, and the tab badge carries the count.
+    // …the DataTable chrome (quick search) is present, the empty state is not,
+    // and the tab badge carries the count.
+    expect(screen.getByPlaceholderText('Search neighbors…')).toBeInTheDocument();
     expect(screen.queryByText(/No neighbor scan data yet/)).toBeNull();
-    expect(screen.getByRole('tab', { name: /Neighbors/ }).textContent).toContain('1');
+    expect(screen.getByRole('tab', { name: /Neighbors/ }).textContent).toContain('2');
+  });
+
+  it('quick-search filters the neighbor table', async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Neighbors/ }));
+    expect(await screen.findByText('BakeryWifi')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('Search neighbors…'), 'Cafe');
+    expect(screen.getByText('CafeGuest')).toBeInTheDocument();
+    expect(screen.queryByText('BakeryWifi')).toBeNull();
+
+    // Searching by BSSID also matches the hidden-SSID fallback text.
+    await user.clear(screen.getByPlaceholderText('Search neighbors…'));
+    await user.type(screen.getByPlaceholderText('Search neighbors…'), 'DD:EE:01');
+    expect(screen.getByText('BakeryWifi')).toBeInTheDocument();
+    expect(screen.queryByText('CafeGuest')).toBeNull();
+  });
+
+  it('sorts the neighbor table by signal when the header is clicked', async () => {
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /Neighbors/ }));
+    expect(await screen.findByText('BakeryWifi')).toBeInTheDocument();
+
+    const signalRows = () =>
+      screen.getAllByRole('row').slice(1).map((r) => r.textContent ?? '');
+    // Fixture order: BakeryWifi (-62) before CafeGuest (-80). Ascending signal
+    // (first click) puts the weaker CafeGuest (-80 dBm) first. The sort control
+    // is the button INSIDE the header cell (the th itself has no handler); its
+    // accessible name is exactly "Signal" — the drag handle's name is
+    // "Reorder column Signal", so the exact match is unambiguous.
+    await user.click(screen.getByRole('button', { name: 'Signal' }));
+    await waitFor(() => {
+      const rows = signalRows();
+      expect(rows[0]).toContain('CafeGuest');
+      expect(rows[1]).toContain('BakeryWifi');
+    });
   });
 
   it('clears spectrum hover dimming when switching tabs away and back', async () => {
