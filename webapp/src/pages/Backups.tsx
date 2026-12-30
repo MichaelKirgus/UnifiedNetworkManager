@@ -11,6 +11,9 @@ import { setPendingRestoreFile } from '../pendingRestoreFile';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipInfoCls, chipNeutralCls, chipSuccessCls, fieldCls, fieldCompactCls, labelCls } from '../components/styles';
 
+/** Picker option value that reveals the transient passphrase input ("＋ Create new…"). */
+const CREATE_NEW_SECRET_OPTION='__new__';
+
 /**
  * Backups — backup / restore / replication of UNM's own database.
  *
@@ -192,9 +195,16 @@ export default function Backups() {
   const [sections, setSections] = useState<Set<string>>(new Set());
   const [destination, setDestination] = useState<'local' | 'repo'>('local');
   const [providerId, setProviderId] = useState<string>('');
-  const [backupName, setBackupName] = useState('');  // Passphrase for the optional secrets section — encrypts decrypted credentials
-  // into a portable envelope. Never stored; needed again to restore elsewhere.
+  const [backupName, setBackupName] = useState('');
+  // TRANSIENT passphrase for the optional secrets section - the API provisions
+  // a backupPassphrase secret from it (write-only, never returned). Binding a
+  // stored secret in the picker below supersedes it; never send both.
   const [secretsPassphrase, setSecretsPassphrase] = useState<string>('');
+  // Task 11: retention policy + stored-passphrase-secret binding ('' = none).
+  const [retentionPolicyId, setRetentionPolicyId] = useState<string>('');
+  const [passphraseSecretId, setPassphraseSecretId] = useState<string>('');
+  // "＋ Create new…" chosen in the picker - reveals the transient input.
+  const [creatingNewSecret, setCreatingNewSecret] = useState(false);
   // --- Replication state ----------------------------------------------------------
   const [targetDialog, setTargetDialog] = useState<{ open: boolean; existing: ReplicationTarget | null }>({ open: false, existing: null });
   const [syncingId, setSyncingId] = useState<string | null>(null);
@@ -209,7 +219,7 @@ export default function Backups() {
   const invalidateBackups = () => void queryClient.invalidateQueries({ queryKey: ['backups'] });
 
   const createBackup = useMutation({
-    mutationFn: (body: { name?: string; sections: string[]; destination: 'local' | 'repo'; providerId?: string; passphrase?: string }) => api.createBackup(body),
+    mutationFn: (body: { name?: string; sections: string[]; destination: 'local' | 'repo'; providerId?: string; retentionPolicyId?: string; secretsPassphraseSecretId?: string; secretsPassphrase?: string }) => api.createBackup(body),
     onSuccess: () => {
       setBackupName('');
       invalidateBackups();
@@ -250,6 +260,19 @@ export default function Backups() {
     return meta?.presets[preset] ?? [];
   }, [meta, preset, sections]);
   const includesSecrets = effectiveSections.includes('secrets');
+  // Task 11 queries: retention policies + backup-passphrase secrets - same shared
+  // react-query keys as RuleBuilderDialog (one fetch each). The secrets query
+  // waits until the secrets section is selected; a failure (e.g. 403 without
+  // secrets:read) degrades the picker to the bare transient input (D8:
+  // instance:backup-only users keep working).
+  const retentionQuery = useQuery({ queryKey: ['retentionPolicies'], queryFn: api.listRetentionPolicies });
+  const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets, enabled: includesSecrets });
+  // Enabled policies only (a disabled policy keeps any existing binding at the
+  // API - it is just not re-choosable); the picker lists both backup-passphrase
+  // secret types; the picker is active only once /secrets resolves.
+  const retentionPolicies = (retentionQuery.data?.policies ?? []).filter((p) => p.enabled);
+  const backupSecrets = (secretsQuery.data ?? []).filter((s) => s.type === 'backupPassphrase' || s.type === 'automation_backup_passphrase');
+  const pickerActive = secretsQuery.isSuccess;
 
   function toggleSection(key: string) {
     setPreset('custom'); // manual selection overrides the preset
@@ -330,25 +353,74 @@ export default function Backups() {
                   <span className={labelCls}>Name (optional)</span>
                   <input className={`${fieldCompactCls} w-56`} value={backupName} onChange={(e) => setBackupName(e.target.value)} placeholder={`backup-${preset}-…`} />
                 </label>
-                {includesSecrets && (
+                <label className="block text-sm" title="Retention policy bound to the produced backup; enabled policies only. No policy = kept forever.">
+                  <span className={labelCls}>Retention policy</span>
+                  <select className={fieldCompactCls} value={retentionPolicyId} onChange={(e) => setRetentionPolicyId(e.target.value)}>
+                    <option value="">No policy (keep forever)</option>
+                    {retentionPolicies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {`${p.name} (${p.maxAgeDays ? p.maxAgeDays + 'd' : 'no age'} · keep ${p.keepLatestPerDevice ?? '∞'}/producer)`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {includesSecrets && pickerActive && (
                   <label className="block text-sm">
-                    <span className={labelCls}>Credentials passphrase *</span>
+                    <span className={labelCls}>Passphrase secret</span>
+                    <select
+                      className={fieldCompactCls}
+                      value={passphraseSecretId || (creatingNewSecret ? CREATE_NEW_SECRET_OPTION : '')}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v === CREATE_NEW_SECRET_OPTION) {
+                          // "＋ Create new…" - drop any bound secret and reveal the transient input.
+                          setCreatingNewSecret(true);
+                          setPassphraseSecretId('');
+                        } else {
+                          // Binding a stored secret replaces a typed transient - the
+                          // plaintext must not ride along into the body.
+                          setCreatingNewSecret(false);
+                          setPassphraseSecretId(v);
+                          setSecretsPassphrase('');
+                        }
+                      }}
+                    >
+                      <option value="" disabled>Select an existing secret…</option>
+                      {backupSecrets.map((s) => (
+                        <option key={s.id} value={s.id}>{`${s.label} (${s.type})`}</option>
+                      ))}
+                      <option value={CREATE_NEW_SECRET_OPTION}>＋ Create new…</option>
+                    </select>
+                  </label>
+                )}
+                {includesSecrets && (!pickerActive || creatingNewSecret || passphraseSecretId !== '') && (
+                  <label className="block text-sm">
+                    <span className={labelCls}>Credentials passphrase{passphraseSecretId ? '' : ' *'}</span>
                     <input
                       type="password"
                       className={`${fieldCompactCls} w-56`}
                       value={secretsPassphrase}
                       onChange={(e) => setSecretsPassphrase(e.target.value)}
-                      placeholder="Encrypts the credentials in this archive"
+                      placeholder={passphraseSecretId ? 'Set — leave blank to keep' : 'Encrypts the credentials in this archive'}
                     />
                   </label>
                 )}
                 <button
                   type="button"
-                  disabled={createBackup.isPending || effectiveSections.length === 0 || (destination === 'repo' && (!providerId || !onlineProviders.some((p) => p.id === providerId))) || (includesSecrets && secretsPassphrase === '')}
+                  disabled={createBackup.isPending || effectiveSections.length === 0 || (destination === 'repo' && (!providerId || !onlineProviders.some((p) => p.id === providerId))) || (includesSecrets && !passphraseSecretId && secretsPassphrase === '')}
                   onClick={() => {
+                    // Ruling #26: the secrets expression covers ALL modes - a bound secret
+                    // wins; otherwise the typed transient rides as secretsPassphrase (the API
+                    // provisions a backupPassphrase secret from it). The legacy passphrase
+                    // spread is dropped; never send both.
+                    const secretsPart: { secretsPassphraseSecretId?: string; secretsPassphrase?: string } = passphraseSecretId
+                      ? { secretsPassphraseSecretId: passphraseSecretId }
+                      : includesSecrets
+                        ? { secretsPassphrase: secretsPassphrase }
+                        : {};
                     const body = destination === 'repo'
-                      ? { name: backupName.trim() || undefined, sections: effectiveSections, destination: 'repo' as const, providerId, ...(includesSecrets ? { passphrase: secretsPassphrase } : {}) }
-                      : { name: backupName.trim() || undefined, sections: effectiveSections, destination: 'local' as const, ...(includesSecrets ? { passphrase: secretsPassphrase } : {}) };
+                      ? { name: backupName.trim() || undefined, sections: effectiveSections, destination: 'repo' as const, providerId, retentionPolicyId: retentionPolicyId || undefined, ...secretsPart }
+                      : { name: backupName.trim() || undefined, sections: effectiveSections, destination: 'local' as const, retentionPolicyId: retentionPolicyId || undefined, ...secretsPart };
                     createBackup.mutate(body);
                   }}
                   className={btnPrimaryCls}
@@ -358,8 +430,7 @@ export default function Backups() {
                 </button>
                 {includesSecrets && (
                   <p className="w-full text-xs text-faint">
-                    The passphrase encrypts every device credential in this archive (scrypt + AES-256-GCM). It is NOT stored anywhere —
-                    keep it safe: restoring on another instance requires the same passphrase.
+                    Stored as a UNM secret (find it on the Secrets page) — you'll need it to restore the secrets section.
                   </p>
                 )}
               </div>
