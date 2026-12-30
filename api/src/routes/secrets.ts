@@ -14,6 +14,7 @@ import {
   invalidateSecretCache,
   regenerateSecret,
 } from '../secretsProvider';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
 
@@ -353,16 +354,12 @@ router.delete('/:id', requireAuth, async (req, res) => {
 // non-generatable or unknown ids are reported, never fatal. Requires
 // secrets:write (global writers only — personal-area users have no bulk view).
 router.post('/bulk-regenerate', requireAuth, requirePermission('secrets:write'), async (req, res) => {
-  const body = req.body ?? {};
-  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-  if (ids.length === 0) {
-    res.status(400).json({ error: '"ids" must be a non-empty array of secret ids' });
+  const bulk = parseBulkIds(req.body, 'secret', 'regenerate');
+  if (bulk.error) {
+    res.status(400).json({ error: bulk.error });
     return;
   }
-  if (ids.length > 5000) {
-    res.status(400).json({ error: 'At most 5000 ids per bulk regenerate' });
-    return;
-  }
+  const ids = bulk.ids!;
 
   const regenerated: string[] = [];
   const errors: Array<{ id: string; error: string }> = [];
@@ -391,16 +388,12 @@ router.post('/bulk-delete', requireAuth, async (req, res) => {
     return;
   }
 
-  const body = req.body ?? {};
-  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-  if (ids.length === 0) {
-    res.status(400).json({ error: '"ids" must be a non-empty array of secret ids' });
+  const bulk = parseBulkIds(req.body, 'secret', 'delete');
+  if (bulk.error) {
+    res.status(400).json({ error: bulk.error });
     return;
   }
-  if (ids.length > 5000) {
-    res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-    return;
-  }
+  const ids = bulk.ids!;
 
   const deleted: string[] = [];
   const errors: Array<{ id: string; error: string }> = [];

@@ -1,20 +1,27 @@
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { CheckCircle2, EyeOff, Loader2, Monitor, Pencil, Pause, Play, Plus, RotateCw, Square, Terminal, Trash2, Unplug, X, Zap } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { EyeOff, Loader2, Monitor, Pencil, Pause, Play, Plus, RotateCw, Square, Terminal, Trash2, Unplug, X, Zap } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConsoleDialog } from '../components/ConsoleDialog';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
 import { Layout } from '../components/Layout';
-import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
-import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { usePlanFormSubmit } from '../hooks/usePlanFormSubmit';
+import { StateBadge } from '../components/StatusBadge';
 import { DialogShell } from '../components/DialogShell';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, Device, RepoFileEntry, InputSchema, VmDevice, VmNic, VmRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { useTimeFormat } from '../utils/time';
 import type { CreateVmTarget } from './CreateVmPage';
+import { btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
+import { groupByDevice } from '../utils/grouping';
 
 // ---------------------------------------------------------------------------
 // State badge (case-tolerant — live probe states are lowercase libvirt strings)
@@ -28,15 +35,6 @@ const STATE_STYLES: Record<string, string> = {
   ERROR: 'bg-danger text-danger-fg border-danger-border',
 };
 
-function StateBadge({ state }: { state: string }) {
-  const style = STATE_STYLES[state] ?? STATE_STYLES[state.toUpperCase()] ?? 'bg-warning text-warning-fg border-warning-border';
-  return (
-    <span className={clsx('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium', style)}>
-      {state.toLowerCase()}
-    </span>
-  );
-}
-
 /** Normalizes a raw libvirt/virsh state string to the canonical uppercase form. */
 function normalizeVmState(s: string): string {
   const u = s.toUpperCase();
@@ -49,14 +47,22 @@ function normalizeVmState(s: string): string {
 // Uptime cell
 // ---------------------------------------------------------------------------
 
-function UptimeCell({ row }: { row: VmRow }) {
+/** Uptime cell — "running since". Effective RUNNING + a stamp → duration,
+ * otherwise "—". `liveStartedAt` (a fresh probe boot instant derived from the
+ * VM's real QEMU process uptime) wins over the inventory stamp so a restart
+ * shows up in seconds instead of waiting for the next enrichment cycle;
+ * `effectiveState` is the live-over-inventory state used for the gate. */
+function UptimeCell({ row, liveStartedAt, effectiveState }: { row: VmRow; liveStartedAt?: string | null; effectiveState?: string | null }) {
   const { formatDateTime } = useTimeFormat();
-  if (row.state !== 'RUNNING' || !row.startedAt) return <span className="text-faint">—</span>;
-  const since = new Date(row.startedAt).getTime();
+  const state = effectiveState ?? row.state;
+  if (state !== 'RUNNING') return <span className="text-faint">—</span>;
+  const stamp = liveStartedAt ?? row.startedAt;
+  if (!stamp) return <span className="text-faint">—</span>;
+  const since = new Date(stamp).getTime();
   if (Number.isNaN(since)) return <span className="text-faint">—</span>;
   const secs = Math.max(0, (Date.now() - since) / 1000);
   return (
-    <span className="font-mono text-xs text-secondary" title={`Running since ${formatDateTime(row.startedAt)}`}>
+    <span className="font-mono text-xs text-secondary" title={`Running since ${formatDateTime(stamp)}`}>
       {formatDuration(secs)}
     </span>
   );
@@ -132,7 +138,7 @@ function DevicesCell({ row }: { row: VmRow }) {
   return (
     <div className="flex flex-wrap items-center gap-1" title={`${devices.length} device(s) — expand for detail`}>
       {[...counts.entries()].map(([t, n]) => (
-        <span key={t} className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] leading-4 text-secondary">
+        <span key={t} className="rounded border border-border bg-background px-1.5 py-0.5 text-xs leading-4 text-secondary">
           {n > 1 ? `${n}× ` : ''}{t}
         </span>
       ))}
@@ -157,17 +163,17 @@ interface DeviceActionContext {
   readOnly?: boolean;
 }
 
-function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActionContext): ReactNode {
+function nodeCell(key: string, node: VmNode, actions?: DeviceActionContext): ReactNode {
   switch (key) {
     case 'name':
       return (
-        <span className="block truncate font-mono text-xs text-secondary" style={{ paddingLeft: 18 + depth * 14 }} title={node.label ?? node.dtype}>
+        <span className="block truncate font-mono text-xs text-secondary" title={node.label ?? node.dtype}>
           {node.label ?? '—'}
         </span>
       );
     case 'devices': {
       if (!node.detail) return <span className="text-faint">—</span>;
-      return <span className="font-mono text-[11px] text-muted-foreground">{node.detail}</span>;
+      return <span className="font-mono text-xs text-muted-foreground">{node.detail}</span>;
     }
     case 'actions': {
       if (!node.row || !actions) return null;
@@ -188,7 +194,7 @@ function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActi
                 title={blockedByReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : `Edit ${node.dtype?.toLowerCase() ?? 'device'} ${node.label ?? ''}`}
                 disabled={blockedByReadOnly}
                 onClick={() => actions.editDevice(node)}
-                className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+                className={btnIconCls}
               >
                 <Pencil size={13} />
               </button>
@@ -233,59 +239,29 @@ function nodeCell(key: string, node: VmNode, depth: number, actions?: DeviceActi
 function ChildRow({ node, ctx, actions }: { node: VmNode; ctx: ExpandChildContext; actions?: DeviceActionContext }) {
   return (
     <tr className="bg-accent-indigo/40 dark:bg-muted/70">
-      <td className="px-1 py-2 align-middle">
-        <span className="inline-block h-6 w-6" />
-      </td>
       {ctx.selectable && <td className="px-3 py-2" />}
-      {ctx.columns.map((col) => (
+      {ctx.columns.map((col, colIdx) => (
         <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-          {nodeCell(col.key, node, ctx.depth, actions)}
+          {colIdx === 0 ? (
+            <span className="flex items-center gap-1.5">
+              {/* VM children (NICs, disks, ISOs) are leaves — the spacer keeps
+               * their labels aligned with expandable siblings at this level. */}
+              <TreeToggle
+                level={ctx.depth + 1}
+                hasChildren={ctx.hasChildren}
+                expanded={ctx.expanded}
+                onToggle={ctx.onToggle}
+                childCount={ctx.childCount}
+              />
+              <span className="min-w-0">{nodeCell(col.key, node, actions)}</span>
+            </span>
+          ) : (
+            nodeCell(col.key, node, actions)
+          )}
         </td>
       ))}
     </tr>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Containers page)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background; in Plan mode it is saved WITHOUT executing and only its id is
- * returned — callers surface a "saved" notice instead of tracking execution.
- * Throws on failure — callers catch ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
 }
 
 // ---------------------------------------------------------------------------
@@ -389,7 +365,6 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
   const row = target.row;
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [types, setTypes] = useState<VmDeviceTypeDescriptor[]>([]);
   const [dtype, setDtype] = useState('');
   const [values, setValues] = useState<Record<string, unknown>>({});
@@ -403,11 +378,6 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
   const [cdromIsoFiles, setCdromIsoFiles] = useState<{ path: string; name: string; sizeBytes: number | null }[]>([]);
   const [cdromIsoPath, setCdromIsoPath] = useState('');
   const [cdromManualPath, setCdromManualPath] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [reauth, setReauth] = useState(false);
-  // Plan mode: the attach plan was saved without executing.
-  const [saved, setSaved] = useState(false);
-
   // Load the descriptor catalog that drives this whole dialog.
   useEffect(() => {
     let cancelled = false;
@@ -547,88 +517,70 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
     return cdromManualPath.trim().startsWith('/mnt/');
   }, [selectedType, values, cdromIsoPath, cdromManualPath]);
 
-  async function submit() {
-    if (isReadOnly || !selectedType) return; // safety net — the button is disabled
-    const errors: Record<string, string> = validateSchema(selectedType.inputSchema, values);
-    // Conditional requirements SchemaForm can't express on its own.
-    if (choiceField && choiceData && !(values[choiceField] !== undefined && values[choiceField] !== '')) {
-      errors[choiceField] = 'Required';
-    }
-    if (selectedType.dtype === 'DISK' && String(values['mode'] ?? 'existing') === 'new-zvol') {
-      if (!values['dataset']) errors['dataset'] = 'Required';
-      if (typeof values['sizeBytes'] !== 'number') errors['sizeBytes'] = 'Required';
-    }
-    // CD-ROM — the source section's pickers are outside SchemaForm, so their
-    // requirements are checked here.
-    if (selectedType.dtype === 'CDROM' && !cdromCanSubmit) {
-      const s = String(values['source'] ?? 'repo');
-      if (s === 'repo') {
-        if (!values['repoFileId']) errors['repoFileId'] = 'Required';
+  const { saving, error, setError, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode: mode,
+    reauthLabel: `Add device to ${row.name}`,
+    savedTitle: `Add device — ${row.name}`,
+    savedBanner: 'Device attach saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: () => {
+      if (isReadOnly || !selectedType) return null; // safety net — the button is disabled
+      const errors: Record<string, string> = validateSchema(selectedType.inputSchema, values);
+      // Conditional requirements SchemaForm can't express on its own.
+      if (choiceField && choiceData && !(values[choiceField] !== undefined && values[choiceField] !== '')) {
+        errors[choiceField] = 'Required';
+      }
+      if (selectedType.dtype === 'DISK' && String(values['mode'] ?? 'existing') === 'new-zvol') {
         if (!values['dataset']) errors['dataset'] = 'Required';
-      } else if (s === 'dataset') {
-        if (!cdromIsoPath) errors['path'] = 'Select an ISO';
-      } else if (!cdromManualPath.trim().startsWith('/mnt/')) {
-        errors['path'] = 'Must start with /mnt/';
+        if (typeof values['sizeBytes'] !== 'number') errors['sizeBytes'] = 'Required';
       }
-    }
-    setFieldErrors(errors);
-    if (Object.keys(errors).length > 0) return;
-
-    // Only the ACTIVE fields ride along — stale mode-irrelevant values are dropped.
-    const input: Record<string, unknown> = { name: row.name };
-    for (const k of Object.keys(selectedType.inputSchema)) {
-      if (skippedKeys.has(k)) continue;
-      const v = values[k];
-      if (v !== undefined && v !== '') input[k] = v;
-    }
-    // CD-ROM — the source section owns its fields, so build them explicitly.
-    if (selectedType.dtype === 'CDROM') {
-      const s = String(values['source'] ?? 'repo');
-      if (s === 'repo') {
-        input['repoFileId'] = values['repoFileId'];
-        input['dataset'] = values['dataset'];
-      } else if (s === 'dataset') {
-        input['path'] = cdromIsoPath;
-      } else {
-        input['path'] = cdromManualPath.trim();
+      // CD-ROM — the source section's pickers are outside SchemaForm, so their
+      // requirements are checked here.
+      if (selectedType.dtype === 'CDROM' && !cdromCanSubmit) {
+        const s = String(values['source'] ?? 'repo');
+        if (s === 'repo') {
+          if (!values['repoFileId']) errors['repoFileId'] = 'Required';
+          if (!values['dataset']) errors['dataset'] = 'Required';
+        } else if (s === 'dataset') {
+          if (!cdromIsoPath) errors['path'] = 'Select an ISO';
+        } else if (!cdromManualPath.trim().startsWith('/mnt/')) {
+          errors['path'] = 'Must start with /mnt/';
+        }
       }
-    }
+      setFieldErrors(errors);
+      if (Object.keys(errors).length > 0) return null;
 
-    setSaving(true);
-    setError(null);
-    const actionId = `vms.${selectedType.dtype.toLowerCase()}-attach`;
-    const attempt = async () => {
-      await createAndExecutePlan(row.pluginId, actionId, [{ deviceId: row.deviceId, input }], mode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
+      // Only the ACTIVE fields ride along — stale mode-irrelevant values are dropped.
+      const input: Record<string, unknown> = { name: row.name };
+      for (const k of Object.keys(selectedType.inputSchema)) {
+        if (skippedKeys.has(k)) continue;
+        const v = values[k];
+        if (v !== undefined && v !== '') input[k] = v;
+      }
+      // CD-ROM — the source section owns its fields, so build them explicitly.
+      if (selectedType.dtype === 'CDROM') {
+        const s = String(values['source'] ?? 'repo');
+        if (s === 'repo') {
+          input['repoFileId'] = values['repoFileId'];
+          input['dataset'] = values['dataset'];
+        } else if (s === 'dataset') {
+          input['path'] = cdromIsoPath;
+        } else {
+          input['path'] = cdromManualPath.trim();
+        }
+      }
+
+      return {
+        pluginId: row.pluginId,
+        actionId: `vms.${selectedType.dtype.toLowerCase()}-attach`,
+        deviceId: row.deviceId,
+        input,
+      };
+    },
+  });
 
   // Plan mode: the plan was saved without executing — offer to close.
-  if (saved) {
-    return (
-      <DialogShell
-        title={`Add device — ${row.name}`}
-        onClose={onClose}
-        maxWidth="max-w-md"
-        footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
-        }
-      >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Device attach saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -645,7 +597,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
               disabled={!selectedType || saving || isReadOnly || needsStopped}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : selectedType ? `Attach ${selectedType.label}` : 'Attach'}
@@ -656,10 +608,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar." />
           )}
           {loading && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading attachable device types…</p>
@@ -687,7 +636,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       onClick={() => pickType(t)}
                       className={clsx(
                         'rounded-md border px-2.5 py-1 text-xs font-medium',
-                        t.dtype === dtype ? 'border-primary bg-primary text-primary-fg' : 'border-border bg-background text-secondary hover:bg-muted',
+                        t.dtype === dtype ? 'border-primary bg-primary text-white' : 'border-border bg-background text-secondary hover:bg-muted',
                         (blocked || isReadOnly) && 'cursor-not-allowed opacity-40',
                       )}
                     >
@@ -728,7 +677,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       }
                       setValues(next); setFieldErrors({});
                     }}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    className={fieldCls}
                   >
                     <option value="">Select a device…</option>
                     {choiceData.list.map((c) => (
@@ -746,7 +695,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                   <div>
                     <label className="mb-1 block text-xs font-medium text-secondary">ISO source</label>
                     <select value={String(values['source'] ?? 'repo')} onChange={(e) => { setValues({ ...values, source: e.target.value }); setCdromIsoPath(''); setCdromManualPath(''); setFieldErrors({}); }}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                      className={fieldCls}>
                       <option value="repo">From UNM file repo (Files page)</option>
                       <option value="dataset">Existing ISO on the appliance</option>
                       <option value="path">Manual path (/mnt/…)</option>
@@ -758,7 +707,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">File from repo</label>
                         <select value={typeof values['repoFileId'] === 'string' ? (values['repoFileId'] as string) : ''} onChange={(e) => { setValues({ ...values, repoFileId: e.target.value || undefined }); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a file…</option>
                           {cdromRepoFiles.map((f) => (
                             <option key={f.id} value={f.id}>{f.name} ({formatBytes(f.sizeBytes)})</option>
@@ -772,7 +721,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Target dataset</label>
                         <select value={typeof values['dataset'] === 'string' ? (values['dataset'] as string) : ''} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -789,7 +738,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Dataset</label>
                         <select value={cdromDataset} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -799,7 +748,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">ISO</label>
                         <select value={cdromIsoPath} onChange={(e) => { setCdromIsoPath(e.target.value); setFieldErrors({}); }} disabled={!cdromDataset}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50">
+                          className={fieldCls}>
                           <option value="">Select an ISO…</option>
                           {cdromIsoFiles.map((f) => (
                             <option key={f.path} value={f.path}>{f.name}{f.sizeBytes != null ? ` (${formatBytes(f.sizeBytes)})` : ''}</option>
@@ -814,7 +763,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
                     <div>
                       <label className="mb-1 block text-xs font-medium text-secondary">ISO path</label>
                       <input type="text" value={cdromManualPath} onChange={(e) => { setCdromManualPath(e.target.value); setFieldErrors({}); }} placeholder="/mnt/POOL/VM/debian.iso"
-                        className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                        className={`${fieldCls} font-mono`} />
                       {fieldErrors['path'] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors['path']}</p>}
                     </div>
                   )}
@@ -830,18 +779,7 @@ function AttachDeviceDialog({ target, stopped, onClose }: { target: NicAttachTar
         </div>
       </DialogShell>
 
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Add device to ${row.name}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await submit(); } catch { /* dialog stays open */ }
-            }}
-          />
-        </div>
-      )}
+      {reauthDialog}
     </>
   );
 }
@@ -861,7 +799,6 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
   const row = target.row;
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [descriptor, setDescriptor] = useState<VmDeviceTypeDescriptor | null>(null);
   const [values, setValues] = useState<Record<string, unknown>>({});
   /** The values vms.device-get reported — the diff baseline for submit. */
@@ -874,11 +811,6 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
   const [cdromDatasets, setCdromDatasets] = useState<{ name: string; mountpoint: string }[]>([]);
   const [cdromIsoFiles, setCdromIsoFiles] = useState<{ path: string; name: string; sizeBytes: number | null }[]>([]);
   const [cdromIsoPath, setCdromIsoPath] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [reauth, setReauth] = useState(false);
-  // Plan mode: the edit plan was saved without executing.
-  const [saved, setSaved] = useState(false);
-
   // Load the descriptor for this dtype + the device's current values (prefill).
   useEffect(() => {
     let cancelled = false;
@@ -1000,74 +932,57 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
 
   const needsStopped = descriptor?.requiresStopped === true && !stopped;
 
-  async function submit() {
-    if (isReadOnly || !descriptor) return; // safety net — the button is disabled
-    const errors: Record<string, string> = validateSchema(editSchema, values);
-    if (isCdrom && !cdromCanSubmit) {
-      const s = String(values['source'] ?? 'path');
-      if (s === 'repo') {
-        if (!values['repoFileId']) errors['repoFileId'] = 'Required';
-        if (!values['dataset']) errors['dataset'] = 'Required';
-      } else if (s === 'dataset') {
-        if (!cdromIsoPath) errors['path'] = 'Select an ISO';
-      } else if (!String(values['path'] ?? '').trim().startsWith('/mnt/')) {
-        errors['path'] = 'Must start with /mnt/';
+  const { saving, error, setError, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode: mode,
+    reauthLabel: `Edit device on ${row.name}`,
+    savedTitle: `Edit device — ${row.name}`,
+    savedBanner: 'Device edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: () => {
+      if (isReadOnly || !descriptor) return null; // safety net — the button is disabled
+      const errors: Record<string, string> = validateSchema(editSchema, values);
+      if (isCdrom && !cdromCanSubmit) {
+        const s = String(values['source'] ?? 'path');
+        if (s === 'repo') {
+          if (!values['repoFileId']) errors['repoFileId'] = 'Required';
+          if (!values['dataset']) errors['dataset'] = 'Required';
+        } else if (s === 'dataset') {
+          if (!cdromIsoPath) errors['path'] = 'Select an ISO';
+        } else if (!String(values['path'] ?? '').trim().startsWith('/mnt/')) {
+          errors['path'] = 'Must start with /mnt/';
+        }
       }
-    }
-    setFieldErrors(errors);
-    if (Object.keys(errors).length > 0) return;
+      setFieldErrors(errors);
+      if (Object.keys(errors).length > 0) return null;
 
-    // Build the fields payload — only what actually changed.
-    const fields: Record<string, unknown> = {};
-    for (const k of changedKeys) {
-      if (skippedKeys.has(k)) continue; // picker/section-owned — handled below
-      fields[k] = values[k];
-    }
-    if (isCdrom) {
-      const s = String(values['source'] ?? 'path');
-      if (s === 'repo') { fields['repoFileId'] = values['repoFileId']; fields['dataset'] = values['dataset']; }
-      else if (s === 'dataset') { fields['path'] = cdromIsoPath; }
-      else { fields['path'] = String(values['path'] ?? '').trim(); }
-    } else if (descriptor.choicesActionId === 'vms.nic-choices') {
-      // The NIC picker owns nicAttach — include it only when it actually changed.
-      const v = values['nicAttach'];
-      if (typeof v === 'string' && v !== '' && String(v) !== String(originals['nicAttach'] ?? '')) fields['nicAttach'] = v;
-    }
+      // Build the fields payload — only what actually changed.
+      const fields: Record<string, unknown> = {};
+      for (const k of changedKeys) {
+        if (skippedKeys.has(k)) continue; // picker/section-owned — handled below
+        fields[k] = values[k];
+      }
+      if (isCdrom) {
+        const s = String(values['source'] ?? 'path');
+        if (s === 'repo') { fields['repoFileId'] = values['repoFileId']; fields['dataset'] = values['dataset']; }
+        else if (s === 'dataset') { fields['path'] = cdromIsoPath; }
+        else { fields['path'] = String(values['path'] ?? '').trim(); }
+      } else if (descriptor.choicesActionId === 'vms.nic-choices') {
+        // The NIC picker owns nicAttach — include it only when it actually changed.
+        const v = values['nicAttach'];
+        if (typeof v === 'string' && v !== '' && String(v) !== String(originals['nicAttach'] ?? '')) fields['nicAttach'] = v;
+      }
 
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(row.pluginId, 'vms.device-update', [{ deviceId: row.deviceId, input: { name: row.name, deviceId: target.devId, fields } }], mode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
+      return {
+        pluginId: row.pluginId,
+        actionId: 'vms.device-update',
+        deviceId: row.deviceId,
+        input: { name: row.name, deviceId: target.devId, fields },
+      };
+    },
+  });
 
   // Plan mode: the plan was saved without executing — offer to close.
-  if (saved) {
-    return (
-      <DialogShell
-        title={`Edit device — ${row.name}`}
-        onClose={onClose}
-        maxWidth="max-w-md"
-        footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
-        }
-      >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Device edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  if (saved) return savedDialog;
 
   return (
     <>
@@ -1084,7 +999,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
               disabled={!descriptor?.editInputSchema || saving || isReadOnly || needsStopped || changedKeys.length === 0 || (isCdrom && !cdromCanSubmit)}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : `Edit ${descriptor?.label ?? 'device'}`}
@@ -1095,10 +1010,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar." />
           )}
           {loading && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading current device values…</p>
@@ -1129,7 +1041,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                   <select
                     value={typeof values['nicAttach'] === 'string' ? (values['nicAttach'] as string) : ''}
                     onChange={(e) => { setValues({ ...values, nicAttach: e.target.value || undefined }); setFieldErrors({}); }}
-                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    className={fieldCls}
                   >
                     <option value="">Select an interface…</option>
                     {choiceData.list.map((c) => (
@@ -1145,7 +1057,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                   <div>
                     <label className="mb-1 block text-xs font-medium text-secondary">ISO source</label>
                     <select value={String(values['source'] ?? 'path')} onChange={(e) => { setValues({ ...values, source: e.target.value }); setCdromIsoPath(''); setFieldErrors({}); }}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                      className={fieldCls}>
                       <option value="path">Existing ISO on the appliance</option>
                       <option value="repo">From UNM file repo (Files page)</option>
                       <option value="dataset">Pick from a dataset</option>
@@ -1156,7 +1068,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                     <div>
                       <label className="mb-1 block text-xs font-medium text-secondary">ISO path</label>
                       <input type="text" value={typeof values['path'] === 'string' ? (values['path'] as string) : ''} onChange={(e) => { setValues({ ...values, path: e.target.value }); setFieldErrors({}); }} placeholder="/mnt/POOL/VM/debian.iso"
-                        className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint" />
+                        className={`${fieldCls} font-mono`} />
                       {fieldErrors['path'] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors['path']}</p>}
                     </div>
                   )}
@@ -1166,7 +1078,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">File from repo</label>
                         <select value={typeof values['repoFileId'] === 'string' ? (values['repoFileId'] as string) : ''} onChange={(e) => { setValues({ ...values, repoFileId: e.target.value || undefined }); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a file…</option>
                           {cdromRepoFiles.map((f) => (
                             <option key={f.id} value={f.id}>{f.name} ({formatBytes(f.sizeBytes)})</option>
@@ -1177,7 +1089,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Target dataset</label>
                         <select value={typeof values['dataset'] === 'string' ? (values['dataset'] as string) : ''} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -1193,7 +1105,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">Dataset</label>
                         <select value={cdromDataset} onChange={(e) => { setValues({ ...values, dataset: e.target.value || undefined }); setCdromIsoPath(''); setFieldErrors({}); }}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground">
+                          className={fieldCls}>
                           <option value="">Select a dataset…</option>
                           {cdromDatasets.map((d) => (
                             <option key={d.name} value={d.name}>{d.name}</option>
@@ -1203,7 +1115,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
                       <div>
                         <label className="mb-1 block text-xs font-medium text-secondary">ISO</label>
                         <select value={cdromIsoPath} onChange={(e) => { setCdromIsoPath(e.target.value); setFieldErrors({}); }} disabled={!cdromDataset}
-                          className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground disabled:opacity-50">
+                          className={fieldCls}>
                           <option value="">Select an ISO…</option>
                           {cdromIsoFiles.map((f) => (
                             <option key={f.path} value={f.path}>{f.name}{f.sizeBytes != null ? ` (${formatBytes(f.sizeBytes)})` : ''}</option>
@@ -1229,18 +1141,7 @@ function EditDeviceDialog({ target, stopped, onClose }: { target: DeviceEditTarg
         </div>
       </DialogShell>
 
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Edit device on ${row.name}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await submit(); } catch { /* dialog stays open */ }
-            }}
-          />
-        </div>
-      )}
+      {reauthDialog}
     </>
   );
 }
@@ -1278,16 +1179,11 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
   const isReadOnly = mode === 'readonly';
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [fields, setFields] = useState<VmEditField[]>([]);
   const [values, setValues] = useState<Record<string, unknown>>({});
   /** The values vms.vm-get reported — the diff baseline for submit. */
   const [originals, setOriginals] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
-  const [reauth, setReauth] = useState(false);
-  // Plan mode: the edit plan was saved without executing.
-  const [saved, setSaved] = useState(false);
 
   // Load the field catalog + the VM's current values (prefill).
   useEffect(() => {
@@ -1344,79 +1240,62 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
   // Appliance rule — strict vCPU pinning needs a cpuset covering every vCPU.
   const pinVcpusBroken = values['pinVcpus'] === true && String(values['cpuset'] ?? '') === '';
 
-  async function submit() {
-    if (isReadOnly || needsStopped) return; // safety net — the button is disabled
-    const errors: Record<string, string> = {};
-    for (const f of fields) {
-      const v = values[f.key];
-      if (f.clearable) {
-        // '' clears the setting — a real value, nothing to validate. Non-empty
-        // values still get their type validation.
-        if (v === '') continue;
+  const { saving, error, setError, saved, reauth, submit, savedDialog, reauthDialog } = usePlanFormSubmit({
+    onClose,
+    execMode: mode,
+    reauthLabel: `Edit VM ${row.name}`,
+    savedTitle: `Edit VM — ${row.name}`,
+    savedBanner: 'VM edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).',
+    buildRequest: () => {
+      if (isReadOnly || needsStopped) return null; // safety net — the button is disabled
+      const errors: Record<string, string> = {};
+      for (const f of fields) {
+        const v = values[f.key];
+        if (f.clearable) {
+          // '' clears the setting — a real value, nothing to validate. Non-empty
+          // values still get their type validation.
+          if (v === '') continue;
+          if (f.type === 'number') {
+            const n = typeof v === 'string' ? Number(v) : v;
+            if (typeof n !== 'number' || !Number.isFinite(n)) errors[f.key] = 'Must be a number';
+            else if (f.min !== undefined && n < f.min) errors[f.key] = `Must be >= ${f.min}`;
+          } else if (typeof v === 'string' && f.pattern) {
+            try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Invalid format — e.g. "0", "1" or "0-3"`; } catch { /* ignore */ }
+          }
+          continue;
+        }
+        if (v === undefined || v === null || v === '') {
+          if (f.required) errors[f.key] = 'Required';
+          continue;
+        }
         if (f.type === 'number') {
+          // Clearable numbers: '' is a real value (clears the setting), not "empty".
+          if (f.clearable && v === '') continue;
           const n = typeof v === 'string' ? Number(v) : v;
           if (typeof n !== 'number' || !Number.isFinite(n)) errors[f.key] = 'Must be a number';
           else if (f.min !== undefined && n < f.min) errors[f.key] = `Must be >= ${f.min}`;
+          else if (f.max !== undefined && n > f.max) errors[f.key] = `Must be <= ${f.max}`;
         } else if (typeof v === 'string' && f.pattern) {
-          try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Invalid format — e.g. "0", "1" or "0-3"`; } catch { /* ignore */ }
+          try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Does not match pattern ${f.pattern}`; } catch { /* ignore */ }
         }
-        continue;
       }
-      if (v === undefined || v === null || v === '') {
-        if (f.required) errors[f.key] = 'Required';
-        continue;
-      }
-      if (f.type === 'number') {
-        // Clearable numbers: '' is a real value (clears the setting), not "empty".
-        if (f.clearable && v === '') continue;
-        const n = typeof v === 'string' ? Number(v) : v;
-        if (typeof n !== 'number' || !Number.isFinite(n)) errors[f.key] = 'Must be a number';
-        else if (f.min !== undefined && n < f.min) errors[f.key] = `Must be >= ${f.min}`;
-        else if (f.max !== undefined && n > f.max) errors[f.key] = `Must be <= ${f.max}`;
-      } else if (typeof v === 'string' && f.pattern) {
-        try { if (!new RegExp(f.pattern).test(v)) errors[f.key] = `Does not match pattern ${f.pattern}`; } catch { /* ignore */ }
-      }
-    }
-    setFieldErrors(errors);
-    if (Object.keys(errors).length > 0) return;
+      setFieldErrors(errors);
+      if (Object.keys(errors).length > 0) return null;
 
-    const fieldsPayload: Record<string, unknown> = {};
-    for (const k of changedKeys) fieldsPayload[k] = values[k];
+      const fieldsPayload: Record<string, unknown> = {};
+      for (const k of changedKeys) fieldsPayload[k] = values[k];
 
-    setSaving(true);
-    setError(null);
-    const attempt = async () => {
-      await createAndExecutePlan(row.pluginId, 'vms.vm-update', [{ deviceId: row.deviceId, input: { name: row.name, fields: fieldsPayload } }], mode);
-      if (isPlanMode) { setSaved(true); return; }
-      onClose();
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
-      else setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
-    }
-  }
+      return {
+        pluginId: row.pluginId,
+        actionId: 'vms.vm-update',
+        deviceId: row.deviceId,
+        input: { name: row.name, fields: fieldsPayload },
+      };
+    },
+  });
 
   // Plan mode: the plan was saved without executing — offer to close.
-  if (saved) {
-    return (
-      <DialogShell
-        title={`Edit VM — ${row.name}`}
-        onClose={onClose}
-        maxWidth="max-w-md"
-        footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">Close</button>
-        }
-      >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          VM edit saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
-      </DialogShell>
-    );
-  }
+  if (saved) return savedDialog;
 
   /** Renders ONE catalog field (same styling as SchemaForm) — clearable strings keep '' as a real value. */
   function renderField(f: VmEditField) {
@@ -1431,7 +1310,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         {f.description && <p className="mb-1 text-xs text-faint">{f.description}</p>}
         {f.enum && f.enum.length > 0 ? (
           <select value={v === undefined || v === null ? '' : String(v)} onChange={(e) => set(e.target.value === '' ? undefined : e.target.value)}
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring">
             <option value="" disabled>— select —</option>
             {f.enum.map((opt) => (<option key={String(opt)} value={String(opt)}>{String(opt)}</option>))}
           </select>
@@ -1444,11 +1323,11 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
         ) : f.type === 'number' ? (
           <input type="number" step="any" inputMode="decimal" value={v === undefined || v === null ? '' : String(v)}
             onChange={(e) => set(e.target.value === '' ? (f.clearable ? '' : undefined) : Number(e.target.value))}
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring" />
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring" />
         ) : (
           <input type="text" value={v === undefined || v === null ? '' : String(v)}
             onChange={(e) => set(f.clearable ? e.target.value : (e.target.value === '' ? undefined : e.target.value))}
-            className={`w-full rounded-md border border-border px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring ${f.key === 'nodeset' || f.key === 'cpuset' ? 'font-mono' : ''}`} />
+            className={`w-full rounded-md border border-strong px-2.5 py-1.5 text-sm focus:border-focus-ring focus:ring-1 focus:ring-focus-ring ${f.key === 'nodeset' || f.key === 'cpuset' ? 'font-mono' : ''}`} />
         )}
         {fieldErrors[f.key] && <p className="mt-1 text-xs text-danger-fg">{fieldErrors[f.key]}</p>}
       </div>
@@ -1470,7 +1349,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
               disabled={saving || isReadOnly || needsStopped || pinVcpusBroken || changedKeys.length === 0}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : needsStopped ? 'Stop the VM first (renaming requires it)' : pinVcpusBroken ? 'Set a cpuset for Pin vCPUs, or untick it' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : 'Edit VM'}
@@ -1481,10 +1360,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar." />
           )}
           {loading && (
             <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" /> Loading current VM settings…</p>
@@ -1520,18 +1396,7 @@ function EditVmDialog({ row, stopped, onClose }: { row: VmRow; stopped: boolean;
 
       </DialogShell>
 
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Edit VM ${row.name}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await submit(); } catch { /* dialog stays open */ }
-            }}
-          />
-        </div>
-      )}
+      {reauthDialog}
     </>
   );
 }
@@ -1554,7 +1419,6 @@ export default function Vms() {
     queryFn: () => api.vms(),
     refetchInterval: 30_000,
   });
-  const queryClient = useQueryClient();
 
   // --- Action catalogs (drive per-row action availability GENERICALLY) -------
   // A button only renders when the row's plugin advertises that action id — so
@@ -1564,21 +1428,7 @@ export default function Vms() {
     () => Array.from(new Set((vmsQuery.data?.vms ?? []).map((r) => r.pluginId))),
     [vmsQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds);
 
   // --- Live VM probe (3s cadence, 'vmStates' + 'vmStats' keys via virsh) ------
   // Fresh plugins report real libvirt states; the State badge flips in ~3 s
@@ -1624,16 +1474,30 @@ export default function Vms() {
   // stats: guest name → live CPU stat }. A failed poll keeps serving the last
   // good snapshot (react-query retains data).
   const liveVmStatesByDevice = useMemo(() => {
-    const m = new Map<string, { at: number; states: Record<string, string>; stats: Record<string, { cpuPct?: number; vcpus?: number }> }>();
+    const m = new Map<string, { at: number; states: Record<string, string>; startedAts: Record<string, string>; stats: Record<string, { cpuPct?: number; vcpus?: number }> }>();
     probeTargets.forEach((t, i) => {
       const res = probeResults[i];
       if (!res?.data) return;
       const rawStates = res.data.probe.metrics['vmStates'];
       if (!rawStates || typeof rawStates !== 'object') return;
+      const at = Date.parse(res.data.probe.collectedAt) || Date.now();
       const states: Record<string, string> = {};
+      // Live uptime (seconds) from the batched `ps etimes` probe — derive the
+      // boot instant from the probe's collectedAt so the Uptime column renders
+      // it exactly like an inventory stamp (a restart shows up in ~3 s instead
+      // of after the 15-minute enrichment wave). Older plugins serve no
+      // uptimeSeconds — the map simply stays empty and the inventory stamp
+      // keeps being used.
+      const startedAts: Record<string, string> = {};
       for (const [name, entry] of Object.entries(rawStates as Record<string, unknown>)) {
-        const s = typeof entry === 'string' ? entry : (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).status === 'string') ? String((entry as Record<string, unknown>).status) : '';
+        const o = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : undefined;
+        const s = typeof entry === 'string' ? entry : o && typeof o['status'] === 'string' ? String(o['status']) : '';
         if (s) states[name] = normalizeVmState(s);
+        const up = o?.['uptimeSeconds'];
+        if (typeof up === 'number' && Number.isFinite(up) && up >= 0) {
+          const bootMs = at - up * 1000;
+          if (Number.isFinite(bootMs)) startedAts[name] = new Date(bootMs).toISOString();
+        }
       }
       // vmStats is optional — older plugins don't serve it; the CPU% column
       // simply stays "—" until a fresh plugin version is deployed.
@@ -1649,7 +1513,7 @@ export default function Vms() {
           };
         }
       }
-      m.set(`${t.deviceId}|${t.pluginId}`, { at: Date.parse(res.data.probe.collectedAt) || Date.now(), states, stats });
+      m.set(`${t.deviceId}|${t.pluginId}`, { at, states, startedAts, stats });
     });
     return m;
   }, [probeTargets, probeResults]);
@@ -1659,6 +1523,14 @@ export default function Vms() {
     const e = liveVmStatesByDevice.get(`${deviceId}|${pluginId}`);
     if (!e || Date.now() - e.at > 30_000) return null;
     return e.states[name] ?? null;
+  }
+
+  /** Fresh (≤30 s) live boot instant for one VM — null when the probe has no
+   * recent data or the plugin serves no live uptime (older versions). */
+  function freshLiveStartedAt(deviceId: string, pluginId: string, name: string): string | null {
+    const e = liveVmStatesByDevice.get(`${deviceId}|${pluginId}`);
+    if (!e || Date.now() - e.at > 30_000) return null;
+    return e.startedAts[name] ?? null;
   }
 
   /** Fresh (≤30 s) live CPU stat for one VM — null when the probe has no recent data. */
@@ -1683,42 +1555,15 @@ export default function Vms() {
   // Plans created by this page are tracked ONLY for data freshness: when one
   // settles the touched devices are force-refreshed once (vm.query re-runs) so
   // states update immediately. Execution status lives in the top-bar plans icon.
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   /** Dismissible status banner (info / error only). */
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
-  /** Plan id → the devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['vms'] });
-        if (p.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: `A VM plan finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['vms'],
+    onNotice: setNotice,
+    errorMessage: 'A VM plan finished with errors — check the Plans page.',
+  });
 
   // --- Single-VM row action ----------------------------------------------------
   async function singleVm(row: VmRow, actionId: string, label: string) {
@@ -1731,12 +1576,9 @@ export default function Vms() {
       }
       trackPlan(planId, [row.deviceId]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk VM action (selection bar) -------------------------------------------
@@ -1762,12 +1604,9 @@ export default function Vms() {
           setNotice({ kind: 'ok', text: `${label}: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
         }
       };
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-        else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(label, attempt, (err) =>
+        setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     };
   }
 
@@ -1820,12 +1659,9 @@ export default function Vms() {
       trackPlan(planId, [row.deviceId]);
     };
     (async () => {
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label: `Detach device — ${row.name}`, retry: attempt });
-        else setNotice({ kind: 'error', text: `Detach device failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(`Detach device — ${row.name}`, attempt, (err) =>
+        setNotice({ kind: 'error', text: `Detach device failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     })();
   }
 
@@ -1844,12 +1680,9 @@ export default function Vms() {
       trackPlan(planId, [row.deviceId]);
     };
     (async () => {
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label: `Detach NIC ${mac} — ${row.name}`, retry: attempt });
-        else setNotice({ kind: 'error', text: `Detach NIC failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(`Detach NIC ${mac} — ${row.name}`, attempt, (err) =>
+        setNotice({ kind: 'error', text: `Detach NIC failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     })();
   }
 
@@ -1890,7 +1723,7 @@ export default function Vms() {
           <div className="flex flex-col gap-0.5">
             <span className="font-medium text-foreground">{node.row.name}</span>
             {typeof desc === 'string' && desc !== '' && (
-              <span className="truncate text-[11px] text-faint" title={desc}>{desc}</span>
+              <span className="truncate text-xs text-faint" title={desc}>{desc}</span>
             )}
           </div>
         );
@@ -1912,7 +1745,7 @@ export default function Vms() {
       key: 'state',
       width: 120,
       exportValue: (node) => node.row?.state ?? '',
-      render: (node) => (node.row ? <StateBadge state={effectiveState(node.row)} /> : null),
+      render: (node) => (node.row ? <StateBadge state={effectiveState(node.row)} styles={STATE_STYLES} /> : null),
     },
     {
       header: 'vCPUs',
@@ -2004,9 +1837,28 @@ export default function Vms() {
       header: 'Uptime',
       key: 'startedAt',
       width: 120,
-      exportValue: (node) => node.row?.startedAt ?? '',
-      sortAccessor: (node) => (node.row?.startedAt ? new Date(node.row.startedAt).getTime() : null),
-      render: (node) => (node.row ? <UptimeCell row={node.row} /> : null),
+      // Effective stamp = the fresh live probe boot instant (real QEMU uptime
+      // from the fast transition probe) when available, else the inventory
+      // value — so a restart shows up in seconds.
+      exportValue: (node) => {
+        const r = node.row;
+        if (!r) return '';
+        return freshLiveStartedAt(r.deviceId, r.pluginId, r.name) ?? r.startedAt ?? '';
+      },
+      sortAccessor: (node) => {
+        const r = node.row;
+        if (!r) return null;
+        const eff = freshLiveStartedAt(r.deviceId, r.pluginId, r.name) ?? r.startedAt;
+        return eff ? new Date(eff).getTime() : null;
+      },
+      render: (node) =>
+        node.row ? (
+          <UptimeCell
+            row={node.row}
+            liveStartedAt={freshLiveStartedAt(node.row.deviceId, node.row.pluginId, node.row.name)}
+            effectiveState={effectiveState(node.row)}
+          />
+        ) : null,
     },
     {
       header: 'Devices',
@@ -2055,7 +1907,7 @@ export default function Vms() {
                 disabled={!serialEligible}
                 onClick={() => setSerialConsoleRow(r)}
                 className={clsx(
-                  'rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground',
+                  btnIconCls,
                   !serialEligible && 'cursor-not-allowed opacity-30',
                 )}
               >
@@ -2159,7 +2011,7 @@ export default function Vms() {
           <button
             type="button"
             onClick={() => navigate('/vms/create-vm?from=/vms')}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Monitor size={14} />
             Create VM
@@ -2293,16 +2145,7 @@ export default function Vms() {
         )}
 
         {/* 2FA revalidation (plan create/execute returned 401) */}
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              setReauth(null);
-              await reauth.retry();
-            }}
-          />
-        )}
+        {dialog}
       </div>
     </Layout>
   );

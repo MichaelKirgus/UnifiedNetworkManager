@@ -35,6 +35,18 @@ jest.mock('../systemSettings', () => ({ getEffectiveValues: jest.fn() }));
 // the real (DB-backed) notifications module.
 jest.mock('../notifications', () => ({ emitNotification: jest.fn() }));
 
+// Suppression gate (plan Task 5): keep the REAL pure matcher, stub the two
+// DB-backed reads so the gate's rule list is the test input. Default: no
+// rules → the gate is transparent to every pre-existing test below.
+jest.mock('../securitySuppressions', () => {
+  const actual = jest.requireActual('../securitySuppressions');
+  return {
+    ...actual,
+    getActiveSuppressions: jest.fn(async () => []),
+    resolveDeviceTags: jest.fn(async () => []),
+  };
+});
+
 import {
   beat,
   beaconVerdict,
@@ -42,7 +54,9 @@ import {
   getFlowSecurityStats,
   resetFlowSecurityBaseline,
   runSeenSetBackfill,
+  upsertFinding,
 } from './flowSecurity';
+import { getActiveSuppressions, resolveDeviceTags, type SuppressionRule } from '../securitySuppressions';
 import { pool } from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
@@ -193,9 +207,14 @@ const SQL = {
   beaconDetector: (sql: string) => sql.includes('GROUP BY 1, 2, 3'),
   egressCandidates: (sql: string) => sql.includes('HAVING SUM("estBytes")'),
   egressBaselineJoin: (sql: string) => sql.includes('unnest($1::inet[], $2::inet[])') && sql.includes('flow_agg_1h'),
-  upsertExisting: (sql: string) => sql.includes('SELECT id, severity FROM flow_security_findings'),
+  upsertExisting: (sql: string) => sql.includes('SELECT id, severity'),
   upsertInsert: (sql: string) => sql.includes('INSERT INTO flow_security_findings'),
   deviceName: (sql: string) => sql.includes('SELECT name FROM devices'),
+  // Hostname-enrichment reads (shared notificationHostnames util): documented
+  // hosts first, then the live inventory. The rDNS stage issues no SQL of its
+  // own when rdnsEnabled is off (the settings mock below omits it).
+  notifDocumentedHosts: (sql: string) => sql.includes('documented_host_ips'),
+  notifHosts: (sql: string) => sql.includes('FROM hosts'),
 };
 
 interface PoolAnswer {
@@ -636,6 +655,10 @@ describe('beat — baseline gate and detection (exported for unit testing)', () 
       { match: SQL.prune },
       { match: SQL.backfillState, rows: [{ cursorBucket: new Date(cursorBefore).toISOString(), completedAt: new Date(cursorBefore).toISOString() }] },
       { match: SQL.newDstDetector, rows: [{ srcIp: '10.0.0.5', dstIp: '9.9.9.9', est_bytes: '5000', country: 'US', hostname: 'laptop', device_id: null }] },
+      // Hostname enrichment for the finding's IPs — nothing resolves here, so
+      // the notification falls back to seeded/bare labels (covered separately).
+      { match: SQL.notifDocumentedHosts, rows: [] },
+      { match: SQL.notifHosts, rows: [] },
       { match: SQL.distinctDst5m, rows: [{ dstIp: '9.9.9.9' }] }, // baseline-extend tier-2 read
       { match: SQL.upsertExisting, rows: [] }, // finding is new
       { match: SQL.upsertInsert },
@@ -695,5 +718,300 @@ describe('beat — baseline gate and detection (exported for unit testing)', () 
     // Only the finding sweeps run — no baseline load, no backfill, no detectors.
     expect(calls).toHaveLength(2);
     expect(mockPool.connect).not.toHaveBeenCalled();
+  });
+
+  // ── Hostname enrichment: documented_hosts > hosts > rDNS (rdns off here) ──
+
+  /** Shared beat scaffolding for the enrichment tests: one new-destination pair. */
+  async function runNewDstBeat(opts: { documented?: Array<Record<string, unknown>>; hosts?: Array<Record<string, unknown>> }) {
+    const cursorBefore = getFlowSecurityStats().cursorBucketMs;
+    jest.useFakeTimers();
+    jest.setSystemTime(cursorBefore + 25 * 60 * 1000); // newestProcessable = cursorBefore + 3 buckets
+    mockSettings.mockResolvedValue({ flowSecurityEnabled: true, flowSecuritySeenSetTimeoutMs: DEF_TIMEOUT_MS });
+    const { client } = makeBaselineClient({ seenRows: [] });
+    mockPool.connect.mockResolvedValue(client);
+    const calls = answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.autoResolve },
+      { match: SQL.prune },
+      { match: SQL.backfillState, rows: [{ cursorBucket: new Date(cursorBefore).toISOString(), completedAt: new Date(cursorBefore).toISOString() }] },
+      { match: SQL.newDstDetector, rows: [{ srcIp: '10.0.0.5', dstIp: '9.9.9.9', est_bytes: '5000', country: 'US', hostname: 'laptop', dst_hostname: null, device_id: null }] },
+      { match: SQL.notifDocumentedHosts, rows: opts.documented ?? [] },
+      { match: SQL.notifHosts, rows: opts.hosts ?? [] },
+      { match: SQL.distinctDst5m, rows: [{ dstIp: '9.9.9.9' }] },
+      { match: SQL.upsertExisting, rows: [] }, // finding is new
+      { match: SQL.upsertInsert },
+      { match: SQL.portScanDetector, rows: [] },
+      { match: SQL.beaconDetector, rows: [] },
+      { match: SQL.egressCandidates, rows: [] },
+      { match: SQL.egressBaselineJoin, rows: [] },
+      { match: SQL.extendSeen, rows: [{ dstIp: '9.9.9.9' }] },
+    ]);
+    await resetFlowSecurityBaseline();
+    await beat();
+    return calls;
+  }
+
+  it('embeds the documented-host name in the notification message and finding context', async () => {
+    const calls = await runNewDstBeat({
+      documented: [{ address: '9.9.9.9', dnsNames: '["printer-01.lab"]', friendlyName: null }],
+    });
+
+    expect(mockEmitNotification).toHaveBeenCalledTimes(1);
+    const emitted = mockEmitNotification.mock.calls[0][0];
+    // Subject side keeps its seeded name; the destination gains the curated one.
+    expect(emitted.title).toBe('New internet destination from laptop');
+    // The message text (the only thing the Notifications UI renders) carries the name.
+    expect(emitted.message).toContain('to internet destination 9.9.9.9 (printer-01.lab)');
+    // The finding context carries the resolved name + source tag…
+    expect(emitted.context).toMatchObject({ dstHostname: 'printer-01.lab', dstHostnameSource: 'documented-host' });
+    // …and so does the persisted finding row.
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(JSON.stringify(insert?.params)).toContain('printer-01.lab');
+    // Dedupe key is unchanged by enrichment.
+    expect(emitted.dedupeKey).toBe('flow-security:new-destination:10.0.0.5:9.9.9.9');
+  });
+
+  it('prefers the live-inventory hostname over the flow-seeded one', async () => {
+    await runNewDstBeat({ hosts: [{ ip: '10.0.0.5', hostname: 'finance-pc1' }] });
+
+    const emitted = mockEmitNotification.mock.calls[0][0];
+    expect(emitted.title).toBe('New internet destination from finance-pc1');
+    expect(emitted.context).toMatchObject({ srcHostname: 'finance-pc1', srcHostnameSource: 'hosts' });
+  });
+
+  it('falls back to bare IPs when nothing resolves — no undefined/null/empty-paren text', async () => {
+    await runNewDstBeat({}); // both enrichment lookups empty
+
+    const emitted = mockEmitNotification.mock.calls[0][0];
+    expect(emitted.message).toContain('9.9.9.9');
+    expect(emitted.message).not.toContain('(undefined)');
+    expect(emitted.message).not.toContain('(null)');
+    expect(emitted.message).not.toContain('()');
+    // The flow-seeded source name survives enrichment untouched.
+    expect(emitted.title).toBe('New internet destination from laptop');
+  });
+  it('keeps learning suppressed destinations into the seen-set baseline (the gate never touches baseline writes)', async () => {
+    const cursorBefore = getFlowSecurityStats().cursorBucketMs;
+    jest.useFakeTimers();
+    jest.setSystemTime(cursorBefore + 25 * 60 * 1000);
+    mockSettings.mockResolvedValue({ flowSecurityEnabled: true, flowSecuritySeenSetTimeoutMs: DEF_TIMEOUT_MS });
+    const { client } = makeBaselineClient({ seenRows: [] });
+    mockPool.connect.mockResolvedValue(client);
+    // An ACTIVE rule matches the detector's srcIp — the finding will be stamped…
+    const mockGetActive = getActiveSuppressions as jest.Mock;
+    mockGetActive.mockResolvedValue([{
+      id: 'r-tor', name: 'Tor relays', enabled: true, deviceId: null, deviceTag: null,
+      srcIp: '10.0.0.5', srcCidr: null, dstIp: null, dstCidr: null, hostname: null,
+      kinds: ['new-destination'], includeIocHits: false, note: '',
+      createdAt: '2026-12-28T00:00:00.000Z', updatedAt: '2026-12-28T00:00:00.000Z',
+    }]);
+    const calls = answerPool([
+      { match: SQL.backfillReset },
+      { match: SQL.autoResolve },
+      { match: SQL.prune },
+      { match: SQL.backfillState, rows: [{ cursorBucket: new Date(cursorBefore).toISOString(), completedAt: new Date(cursorBefore).toISOString() }] },
+      { match: SQL.newDstDetector, rows: [{ srcIp: '10.0.0.5', dstIp: '9.9.9.9', est_bytes: '5000', country: 'US', hostname: 'laptop', device_id: null }] },
+      { match: SQL.notifDocumentedHosts, rows: [] },
+      { match: SQL.notifHosts, rows: [] },
+      { match: SQL.distinctDst5m, rows: [{ dstIp: '9.9.9.9' }] }, // baseline-extend tier-2 read
+      { match: SQL.upsertExisting, rows: [] }, // finding is new
+      { match: SQL.upsertInsert },
+      { match: SQL.portScanDetector, rows: [] },
+      { match: SQL.beaconDetector, rows: [] },
+      { match: SQL.egressCandidates, rows: [] },
+      { match: SQL.egressBaselineJoin, rows: [] },
+      { match: SQL.extendSeen, rows: [{ dstIp: '9.9.9.9' }] },
+    ]);
+    await resetFlowSecurityBaseline();
+
+    await beat();
+
+    // …but the baseline STILL learns the destination (seen-set writes are ungated)…
+    const extend = calls.filter((c) => SQL.extendSeen(c.sql));
+    expect(extend).toHaveLength(1);
+    expect(getFlowSecurityStats().seenDstCount).toBe(1);
+    // …the finding row is stamped with the rule…
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.sql).toContain('"suppressedBy"');
+    expect(insert?.params).toContain('r-tor');
+    // …and no notification fires for a suppressed finding.
+    expect(mockEmitNotification).not.toHaveBeenCalled();
+    mockGetActive.mockResolvedValue([]); // restore the default for later tests
+  });
+});
+
+// ── Task 5: the suppression gate inside upsertFinding ─────────────────────
+// The gate runs before any SQL: load rules (60s cache, module-mocked above),
+// resolve device tags only when a rule uses them, then stamp every INSERT /
+// UPDATE with "suppressedBy" and return match ? false : isNew so a suppressed
+// finding never raises its notification.
+describe('upsertFinding suppression gate', () => {
+  const mockGetActive = getActiveSuppressions as jest.Mock;
+  const mockResolveTags = resolveDeviceTags as jest.Mock;
+
+  const beacon = {
+    kind: 'beacon' as const,
+    srcIp: '10.116.2.3',
+    dstIp: null,
+    severity: 'warning' as const,
+    detail: 'regular intervals to 10.116.2.3',
+    context: {},
+    deviceId: null,
+  };
+
+  function suppRule(over: Partial<SuppressionRule> = {}): SuppressionRule {
+    return {
+      id: 'r1',
+      name: 'Tor relays',
+      enabled: true,
+      deviceId: null,
+      deviceTag: null,
+      srcIp: null,
+      srcCidr: null,
+      dstIp: null,
+      dstCidr: null,
+      hostname: null,
+      kinds: [],
+      includeIocHits: false,
+      note: '',
+      createdAt: '2026-12-28T00:00:00.000Z',
+      updatedAt: '2026-12-28T00:00:00.000Z',
+      ...over,
+    };
+  }
+
+  beforeEach(() => {
+    mockGetActive.mockClear();
+    mockResolveTags.mockClear();
+    mockGetActive.mockResolvedValue([]);
+    mockResolveTags.mockResolvedValue([]);
+  });
+
+  it('NEW matching finding: INSERT carries the stamp and returns false (no notification)', async () => {
+    mockGetActive.mockResolvedValue([suppRule({ id: 'r-tor', kinds: ['beacon'], srcCidr: '10.116.2.0/24' })]);
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    const isNew = await upsertFinding(beacon);
+    expect(isNew).toBe(false);
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.sql).toContain('"suppressedBy"');
+    expect(insert?.params).toContain('r-tor');
+  });
+
+  it('existing open row: UPDATE refreshes the stamp and returns false', async () => {
+    mockGetActive.mockResolvedValue([suppRule({ id: 'r-tor', kinds: ['beacon'], srcCidr: '10.116.2.0/24' })]);
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [{ id: 'f1', severity: 'warning', suppressedBy: null }] },
+      { match: (sql) => sql.includes('UPDATE flow_security_findings'), rows: [] },
+    ]);
+    const isNew = await upsertFinding(beacon);
+    expect(isNew).toBe(false);
+    const update = calls.find((c) => c.sql.includes('UPDATE flow_security_findings'));
+    expect(update?.sql).toContain('"suppressedBy" = $5');
+    expect(update?.params?.[4]).toBe('r-tor');
+    expect(update?.params?.[5]).toBe('f1');
+  });
+
+  it('previously stamped row, rule gone: UPDATE clears the stamp and returns true (un-suppressed recurrence notifies once)', async () => {
+    mockGetActive.mockResolvedValue([]);
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [{ id: 'f1', severity: 'warning', suppressedBy: 'r-old' }] },
+      { match: (sql) => sql.includes('UPDATE flow_security_findings'), rows: [] },
+    ]);
+    const isNew = await upsertFinding(beacon);
+    expect(isNew).toBe(true);
+    const update = calls.find((c) => c.sql.includes('UPDATE flow_security_findings'));
+    expect(update?.params?.[4]).toBeNull();
+  });
+
+  it('IOC kind stays visible unless the rule opts in (includeIocHits)', async () => {
+    mockGetActive.mockResolvedValue([suppRule({ id: 'r-ioc', kinds: ['ioc-hit'], srcCidr: '10.116.2.0/24', includeIocHits: false })]);
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    const isNew = await upsertFinding({ ...beacon, kind: 'ioc-hit' });
+    expect(isNew).toBe(true);
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.params).not.toContain('r-ioc');
+  });
+
+  it('includeIocHits:true lets a rule suppress IOC kinds', async () => {
+    mockGetActive.mockResolvedValue([suppRule({ id: 'r-ioc', kinds: ['ioc-hit'], srcCidr: '10.116.2.0/24', includeIocHits: true })]);
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    const isNew = await upsertFinding({ ...beacon, kind: 'ioc-hit' });
+    expect(isNew).toBe(false);
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.params).toContain('r-ioc');
+  });
+
+  it('dedupeKey (log-rule) path stamps too', async () => {
+    mockGetActive.mockResolvedValue([suppRule({ id: 'r-zabbix', kinds: ['log-rule'], srcCidr: '10.117.2.0/24' })]);
+    const calls = answerPool([
+      { match: (sql) => sql.includes('WHERE "dedupeKey" = $1'), rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    const isNew = await upsertFinding({ ...beacon, kind: 'log-rule', srcIp: '10.117.2.5', dedupeKey: 'rule42:sudo-exec' });
+    expect(isNew).toBe(false);
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.sql).toContain('"dedupeKey"');
+    expect(insert?.params).toContain('r-zabbix');
+    expect(insert?.params).toContain('rule42:sudo-exec');
+  });
+
+  it('no rules: INSERT still carries the column (NULL) and behaves exactly as before', async () => {
+    mockGetActive.mockResolvedValue([]);
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    const isNew = await upsertFinding(beacon);
+    expect(isNew).toBe(true);
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.sql).toContain('"suppressedBy"');
+    expect(insert?.params?.[9]).toBeNull(); // stamp position in the IP-path INSERT
+  });
+
+  it('deviceTag rules resolve device tags (only when a rule uses them)', async () => {
+    mockGetActive.mockResolvedValue([suppRule({ id: 'r-tag', kinds: ['beacon'], deviceTag: 'tor' })]);
+    mockResolveTags.mockResolvedValue(['tor', 'edge']);
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    const isNew = await upsertFinding({ ...beacon, deviceId: 'd1' });
+    expect(isNew).toBe(false);
+    expect(mockResolveTags).toHaveBeenCalledWith('d1');
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.params).toContain('r-tag');
+  });
+
+  it('skips tag resolution when no rule uses deviceTag', async () => {
+    mockGetActive.mockResolvedValue([suppRule({ id: 'r-ip', kinds: ['beacon'], srcCidr: '10.116.2.0/24' })]);
+    answerPool([
+      { match: SQL.upsertExisting, rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    await upsertFinding({ ...beacon, deviceId: 'd1' });
+    expect(mockResolveTags).not.toHaveBeenCalled();
+  });
+
+  it('fail-open: a rules-load error leaves the finding visible and unstamped', async () => {
+    mockGetActive.mockRejectedValue(new Error('relation "security_suppressions" does not exist'));
+    silenceConsole();
+    const calls = answerPool([
+      { match: SQL.upsertExisting, rows: [] },
+      { match: SQL.upsertInsert, rows: [] },
+    ]);
+    const isNew = await upsertFinding(beacon);
+    expect(isNew).toBe(true);
+    const insert = calls.find((c) => SQL.upsertInsert(c.sql));
+    expect(insert?.params?.[9]).toBeNull();
   });
 });

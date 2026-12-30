@@ -37,6 +37,12 @@ const STATUS_STYLES: Record<string, string> = {
   faulted: 'bg-danger text-danger-fg border-danger-border',
   unavail: 'bg-danger text-danger-fg border-danger-border',
   unknown: 'bg-muted text-secondary border-border',
+  // Application health states (app-observability worker, Plan 2) — the
+  // applications.status column stores UPPERCASE values.
+  HEALTHY: 'bg-success text-success-fg border-success-border',
+  UNHEALTHY: 'bg-danger text-danger-fg border-danger-border',
+  UNKNOWN: 'bg-muted text-secondary border-border',
+  STALE: 'bg-warning text-warning-fg border-warning-border',
 };
 
 /**
@@ -65,6 +71,25 @@ export function StatusBadge({ status, title }: { status: string; title?: string 
       )}
     >
       {status}
+    </span>
+  );
+}
+
+/**
+ * Workload state pill (Containers / Vms). Shares the rounded-pill chrome with
+ * StatusBadge but takes a SEPARATE `styles` map per caller instead of merging
+ * into STATUS_STYLES: the two pages' state maps genuinely diverge — Containers'
+ * STOPPED/EXITED/CREATED carry `dark:text-foreground/85` while Vms' STOPPED
+ * does not, and only Vms has SUSPENDED — so one extended map cannot reproduce
+ * both byte-for-byte. Lookup is case-tolerant (inventory states are UPPERCASE,
+ * live probe states are lowercase) and unknown states fall back to the warning
+ * style; the label is rendered lower-cased.
+ */
+export function StateBadge({ state, styles }: { state: string; styles: Record<string, string> }) {
+  const style = styles[state] ?? styles[state.toUpperCase()] ?? 'bg-warning text-warning-fg border-warning-border';
+  return (
+    <span className={clsx('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium', style)}>
+      {state.toLowerCase()}
     </span>
   );
 }

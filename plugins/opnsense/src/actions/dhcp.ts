@@ -1,6 +1,7 @@
 import * as dhcp from '../client/dhcp';
 import { post } from '../client/http';
-import { ActionDescriptor } from './types';
+import { ActionContext, ActionDescriptor } from './types';
+import { confirmAbsent, confirmByMatch, confirmNoMatch, rowsOf, sameUuidSet, snapshotUuids } from './verify';
 
 /**
  * DHCP actions — DUAL BACKEND. Each action dispatches to the appliance's active
@@ -35,6 +36,48 @@ function withResultCheck(res: { ok: boolean; status: number; data: unknown }): {
   return { success: true, applied: false, details: d };
 }
 
+// --- Post-write verification (config re-read) --------------------------------
+// Identifying-field matchers + search thunks for the dual-backend DHCP families.
+// Invariants match firewall.ts (PR #374): a failed read is never "absent", every
+// poll is bounded, `verified: true` only after an affirmative re-read.
+
+/** Identifying-field matcher for a static mapping/reservation row, tolerant of
+ *  both backend conventions (dnsmasq mac/ipaddr vs Kea hw_address/ip_address). */
+function mappingMatches(row: Record<string, unknown>, mac: string, ip: string): boolean {
+  const rowMac = String(row['mac'] ?? row['hw_address'] ?? '');
+  const rowIp = String(row['ipaddr'] ?? row['ip_address'] ?? row['ip'] ?? '');
+  return rowMac === String(mac) && rowIp === String(ip);
+}
+
+/** Static-mapping search thunk for the active backend. */
+function mappingSearch(ctx: ActionContext) {
+  return () => dhcp.searchStaticMappings(ctx.client, ctx.dhcpBackend);
+}
+
+/** Kea-subnet search thunk. */
+function subnetSearch(ctx: ActionContext) {
+  return () => dhcp.searchKeaSubnets(ctx.client);
+}
+
+/** Kea subnet identifier string, tolerant of id-vs-subnet(CIDR) keying. */
+function subnetKey(row: Record<string, unknown>): string {
+  return String(row['subnet'] ?? row['id'] ?? '');
+}
+
+/** Union of staged static-mapping + (Kea) subnet uuids — the set dhcp.reconfigure
+ *  must leave intact. null when either read fails (NOT "empty"). */
+async function dhcpStagedUuids(ctx: ActionContext): Promise<string[] | null> {
+  const mappings = await dhcp.searchStaticMappings(ctx.client, ctx.dhcpBackend);
+  if (!mappings.ok) return null;
+  const uuids = snapshotUuids(rowsOf(mappings));
+  if (ctx.dhcpBackend === 'kea') {
+    const subnets = await dhcp.searchKeaSubnets(ctx.client);
+    if (!subnets.ok) return null;
+    return [...uuids, ...snapshotUuids(rowsOf(subnets))];
+  }
+  return uuids;
+}
+
 export const dhcpActions: ActionDescriptor[] = [
   {
     id: 'dhcp.staticMapping.add',
@@ -62,7 +105,13 @@ export const dhcpActions: ActionDescriptor[] = [
         ip: String(input.ip),
         hostname: typeof input.hostname === 'string' ? input.hostname : undefined,
       });
-      return withResultCheck(res);
+      const checked = withResultCheck(res);
+      if (!checked.success) return checked;
+      const wait = await confirmByMatch(mappingSearch(ctx), (row) => mappingMatches(row, String(input.mac), String(input.ip)));
+      if (!wait.ok) {
+        return { success: false, applied: false, details: { ...checked.details }, error: 'Verification failed — static mapping not confirmed after re-read' };
+      }
+      return { ...checked, verified: true };
     },
   },
   {
@@ -85,7 +134,15 @@ export const dhcpActions: ActionDescriptor[] = [
         ip: String(input.ip),
         hostname: typeof input.hostname === 'string' ? input.hostname : undefined,
       });
-      return withResultCheck(res);
+      const checked = withResultCheck(res);
+      if (!checked.success) return checked;
+      // Kea updates in place (uuid kept); dnsmasq del+add (uuid changes). Verify by
+      // the new identifying fields, which is correct for both.
+      const wait = await confirmByMatch(mappingSearch(ctx), (row) => mappingMatches(row, String(input.mac), String(input.ip)));
+      if (!wait.ok) {
+        return { success: false, applied: false, details: { ...checked.details }, error: 'Verification failed — updated static mapping not confirmed after re-read' };
+      }
+      return { ...checked, verified: true };
     },
   },
   {
@@ -98,7 +155,13 @@ export const dhcpActions: ActionDescriptor[] = [
     inputSchema: { uuid: { type: 'string', required: true } },
     execute: async (ctx, input) => {
       const res = await dhcp.deleteStaticMapping(ctx.client, ctx.dhcpBackend, String(input.uuid));
-      return withResultCheck(res);
+      const checked = withResultCheck(res);
+      if (!checked.success) return checked;
+      const wait = await confirmAbsent(mappingSearch(ctx), String(input.uuid));
+      if (!wait.ok) {
+        return { success: false, applied: false, details: { ...checked.details }, error: 'Verification failed — static mapping still present after delete' };
+      }
+      return { ...checked, verified: true };
     },
   },
   {
@@ -131,6 +194,8 @@ export const dhcpActions: ActionDescriptor[] = [
       const end = String(input.rangeEnd);
       if (ctx.dhcpBackend === 'dnsmasq') {
         // Same endpoint networkIntents.ts uses for the optional dhcpPool step.
+        // No search op exists for dnsmasq ranges, so this branch cannot be re-read
+        // — it reports success without `verified` (the plan marks it unverified).
         const res = await post(ctx.client, '/api/dnsmasq/settings/add_range', { item: { interface: String(input.interface), start_addr: start, end_addr: end } });
         return withResultCheck(res);
       }
@@ -138,7 +203,14 @@ export const dhcpActions: ActionDescriptor[] = [
       // dhcp.reconfigure step activates it. Field names follow the OPNsense Kea
       // controller's config blob; a rejected item fails the step with the appliance's error.
       const res = await dhcp.addKeaSubnet(ctx.client, { subnet: String(input.cidr), pools: [{ pool: `${start}-${end}` }] });
-      return withResultCheck(res);
+      const checked = withResultCheck(res);
+      if (!checked.success) return checked;
+      const cidr = String(input.cidr);
+      const wait = await confirmByMatch(subnetSearch(ctx), (row) => subnetKey(row) === cidr);
+      if (!wait.ok) {
+        return { success: false, applied: false, details: { ...checked.details }, error: 'Verification failed — Kea subnet not confirmed after re-read' };
+      }
+      return { ...checked, verified: true };
     },
   },
   {
@@ -154,11 +226,18 @@ export const dhcpActions: ActionDescriptor[] = [
     execute: async (ctx, input) => {
       const ref = String(input.refId);
       if (ctx.dhcpBackend === 'dnsmasq') {
+        // No search op exists for dnsmasq ranges — this branch cannot be re-read.
         const res = await post(ctx.client, `/api/dnsmasq/settings/del_range/${encodeURIComponent(ref)}`, {});
         return withResultCheck(res);
       }
       const res = await dhcp.deleteKeaSubnet(ctx.client, ref);
-      return withResultCheck(res);
+      const checked = withResultCheck(res);
+      if (!checked.success) return checked;
+      const wait = await confirmNoMatch(subnetSearch(ctx), (row) => subnetKey(row) === ref || String(row['id'] ?? '') === ref);
+      if (!wait.ok) {
+        return { success: false, applied: false, details: { ...checked.details }, error: 'Verification failed — Kea subnet still present after delete' };
+      }
+      return { ...checked, verified: true };
     },
   },
   {
@@ -169,9 +248,23 @@ export const dhcpActions: ActionDescriptor[] = [
     deviceCount: 1,
     inputSchema: {},
     execute: async (ctx) => {
+      // Apply-class: SOFT verification. Confirm the staged mapping+subnet set is
+      // intact across the reconfigure (pre/post uuid-set integrity); a changed set
+      // or an unreadable read degrades to verified:false (success preserved).
+      const before = await dhcpStagedUuids(ctx);
       const res = await dhcp.reconfigureDhcp(ctx.client, ctx.dhcpBackend);
       const checked = withResultCheck(res);
-      return { ...checked, applied: checked.success };
+      const after = await dhcpStagedUuids(ctx);
+      const verified = checked.success && before !== null && after !== null && sameUuidSet(before, after);
+      return {
+        ...checked,
+        applied: checked.success,
+        verified,
+        details: {
+          ...checked.details,
+          verification: verified ? 'staged DHCP set survived reconfigure' : 'could not confirm staged DHCP set after reconfigure',
+        },
+      };
     },
   },
 ];

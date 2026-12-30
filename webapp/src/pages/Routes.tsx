@@ -6,6 +6,7 @@ import { StatusBadge } from '../components/StatusBadge';
 import { IpGroupChips } from '../components/IpGroups';
 import { api, RouteRow, GatewayGroupRow } from '../api/client';
 import { useTimeFormat } from '../utils/time';
+import { orDash } from '../utils/format';
 
 /** Small colored pill for the route protocol. */
 const PROTOCOL_STYLES: Record<RouteRow['protocol'], string> = {
@@ -23,11 +24,6 @@ function ProtocolBadge({ protocol }: { protocol: RouteRow['protocol'] }) {
       {protocol}
     </span>
   );
-}
-
-/** "—" for empty/unknown values (the API stores '' for unknown gateways). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** Member health text color keyed on the appliance's rollup label. */
@@ -74,7 +70,7 @@ export default function Routes() {
           <div className="flex flex-col gap-0.5">
             <span className="font-mono text-xs">{orDash(row.gateway)}</span>
             {gwStatus && gwStatus !== 'unknown' && (
-              <span className={`text-[11px] ${gwStatus === 'online' ? 'text-success-fg' : 'text-danger-fg'}`}>
+              <span className={`text-xs ${gwStatus === 'online' ? 'text-success-fg' : 'text-danger-fg'}`}>
                 gateway {gwStatus}
                 {latency !== null ? ` · ${Math.round(latency)} ms` : ''}
               </span>

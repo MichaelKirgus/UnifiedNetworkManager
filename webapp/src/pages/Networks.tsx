@@ -12,6 +12,7 @@ import { api, NetworkRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { ipInCidr } from '../utils/ip';
+import { btnPrimaryCls, chipNeutralCls } from '../components/styles';
 
 /** Fixed window for the traffic column — matches what the header advertises. */
 const TRAFFIC_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -136,7 +137,7 @@ export default function Networks() {
       width: 90,
       render: (row) =>
         row.vlanId !== null && row.vlanId !== undefined ? (
-          <span className="inline-flex rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">
+          <span className={`inline-flex ${chipNeutralCls}`}>
             {row.vlanId}
           </span>
         ) : (
@@ -263,7 +264,7 @@ export default function Networks() {
           <button
             type="button"
             onClick={() => navigate('/networks/rollout', { state: { from: '/networks' } })}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Globe className="h-4 w-4" /> Roll out network
           </button>

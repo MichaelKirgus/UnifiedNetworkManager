@@ -1,10 +1,14 @@
 import { Fragment, MouseEvent as ReactMouseEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import clsx from 'clsx';
-import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
-import { useTablePrefs } from './useTablePrefs';
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, arrayMove, horizontalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Filter, GripVertical, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { mergeColumnOrder, orderColumnsByPref, useTablePrefs } from './useTablePrefs';
 import { LoadingBar } from './LoadingBar';
 import { ALL_PAGES } from './useServerTable';
 import { useTablePageSizeOptions } from '../hooks/useTablePageSizes';
+import { btnSecondaryCls } from './styles';
 
 /** Context handed to `expandable.renderChild` for one child row. The page uses
  * this to build a FULL `<tr>` (one cell per visible column) so expanded children
@@ -18,12 +22,18 @@ export interface ExpandChildContext {
   expanded: boolean;
   /** Toggles the child's own expanded state — only meaningful when hasChildren. */
   onToggle?: () => void;
+  /** Number of THIS child's direct children — feeds the TreeToggle label. */
+  childCount: number;
   /** True when the table has a leading checkbox column (selectable). Child rows
-   * must render an EMPTY selection cell after their chevron to stay aligned with
-   * the header and parent rows — children themselves are not selectable. */
+   * must render a selection cell before their first data cell (empty for
+   * non-selectable children, a real checkbox where the page makes children
+   * selectable — e.g. Updates) to stay aligned with the header and parent rows. */
   selectable?: boolean;
   /** The currently visible columns (same order/widths as the header) so the
-   * page can render one aligned `<td>` per column for each child row. */
+   * page can render one aligned `<td>` per column for each child row. The FIRST
+   * cell must host the tree node — `<TreeToggle level={ctx.depth + 1} …>` beside
+   * the cell content — so chevrons staircase with depth instead of sharing one
+   * dedicated column. */
   columns: DataTableColumn<never>[];
 }
 
@@ -105,20 +115,23 @@ interface DataTableProps<T> {
    * data row (e.g. per-plugin self-metrics on the Plugins page). */
   renderRowDetail?: (row: T) => ReactNode;
   /** Optional expandable rows (e.g. ZFS datasets nested hierarchically under
-   * their pool on the Storage page). When set, a leading chevron column appears;
-   * rows whose `childrenOf` returns a non-empty array are toggleable and render
-   * each child via `renderChild`. Children can be nested recursively — a child
-   * that itself has children gets its own chevron. Expansion state is
-   * session-only (not persisted) and children are excluded from search/export
-   * like renderRowDetail. */
+   * their pool on the Storage page). Rows whose `childrenOf` returns a
+   * non-empty array are toggleable and render each child via `renderChild`.
+   * Children can be nested recursively — a child that itself has children gets
+   * its own chevron. The tree lives in the FIRST visible column: every row's
+   * first cell leads with a <TreeToggle> (chevron or spacer) indented one step
+   * per level, so chevrons staircase beside their own labels instead of sharing
+   * a dedicated leading column. Expansion state is session-only (not persisted)
+   * and children are excluded from search/export like renderRowDetail. */
   expandable?: {
     /** Child rows for one parent; empty array = not expandable. */
     childrenOf: (row: T) => T[];
-    /** Renders ONE child as a full `<tr>` under the expanded parent — a leading
-     * cell for its own chevron plus one cell per visible column (see
-     * `ctx.columns`) so it stays aligned with the header. The `ctx` carries
-     * nesting depth and, when the child itself has children, an `onToggle`
-     * so the page can draw a working chevron for recursive expansion. */
+    /** Renders ONE child as a full `<tr>` under the expanded parent — one cell
+     * per visible column (see `ctx.columns`) so it stays aligned with the
+     * header. The FIRST cell must host the tree node: `<TreeToggle
+     * level={ctx.depth + 1} …>` beside the cell content, so the chevron
+     * staircases with depth (see the fixture in
+     * datatable-expand-tree.component.test.tsx). */
     renderChild: (child: T, parent: T, ctx: ExpandChildContext) => ReactNode;
   };  /** Fill the parent's height (parent must have a definite height, e.g. the
    * WiFi table pane behind the splitter). Without it the card grows with its
@@ -187,10 +200,54 @@ const MIN_COL_WIDTH = 80;
 const MAX_COL_WIDTH = 640;
 const DEFAULT_COL_WIDTH = 160;
 const SELECT_COL_WIDTH = 40;
-const EXPAND_COL_WIDTH = 36;
+/** One indent step of the expandable tree, in px — applied per nesting level to
+ * the tree node inside the first visible column's cell. */
+const TREE_INDENT_PX = 16;
 
 function clampWidth(w: number): number {
   return Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, w));
+}
+
+/** The tree node of one row: a chevron button (when the row has children) or a
+ * same-width spacer (leaf rows keep sibling labels aligned), indented `level`
+ * steps from the cell's left edge.
+ *
+ * There is NO dedicated chevron column: DataTable renders this inside the FIRST
+ * visible column's cell for parent rows (level 0), and pages render it the same
+ * way in the first cell of their `renderChild` row (level `ctx.depth + 1`).
+ * Every chevron therefore sits directly beside its own label and the levels
+ * staircase like a file tree, instead of all chevrons sharing one column while
+ * the text drifts right. */
+export function TreeToggle({ level, hasChildren, expanded, onToggle, childCount, expandTitle, collapseTitle }: {
+  /** 0 = top-level row, 1 = direct child, 2 = grandchild, … */
+  level: number;
+  hasChildren: boolean;
+  expanded: boolean;
+  onToggle?: () => void;
+  /** Child count for the default aria-label/title. */
+  childCount?: number;
+  /** Page-specific tooltip wording (defaults: "Show N items" / "Collapse"). */
+  expandTitle?: string;
+  collapseTitle?: string;
+}) {
+  const n = childCount ?? 0;
+  const indent = { marginLeft: level * TREE_INDENT_PX };
+  if (!hasChildren) {
+    return <span aria-hidden="true" className="inline-block h-6 w-6 shrink-0 align-middle" style={indent} />;
+  }
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={expanded}
+      aria-label={expanded ? 'Collapse row' : `Expand row — ${n} item${n === 1 ? '' : 's'}`}
+      title={expanded ? (collapseTitle ?? 'Collapse') : (expandTitle ?? `Show ${n} item${n === 1 ? '' : 's'}`)}
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
+      style={indent}
+    >
+      {expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
+    </button>
+  );
 }
 
 function isEmptyValue(v: unknown): boolean {
@@ -301,6 +358,82 @@ function subscribeDataTableCount(listener: () => void): () => void {
 }
 function getDataTableCount(): number {
   return dataTableMounts;
+}
+
+/** One data-column header cell: drag handle (column reorder) + sort button +
+ * resize grip. Its own component so `useSortable` can run once per column —
+ * hooks cannot be called inside the render loop. */
+interface ColumnHeaderProps {
+  col: { header: string; key: string; sortable?: boolean };
+  /** Last visible column — its resize grip sits INSIDE the cell (see below). */
+  isLast: boolean;
+  sortable: boolean;
+  activeDir: 'asc' | 'desc' | null;
+  onSortClick: () => void;
+  onResizeStart: (e: ReactMouseEvent<HTMLSpanElement>, key: string) => void;
+}
+
+function ColumnHeader({ col, isLast, sortable, activeDir, onSortClick, onResizeStart }: ColumnHeaderProps) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: col.key });
+  return (
+    <th
+      ref={setNodeRef}
+      scope="col"
+      aria-sort={sortable ? (activeDir === 'asc' ? 'ascending' : activeDir === 'desc' ? 'descending' : 'none') : undefined}
+      // sticky pins the header to the top of the scroll container;
+      // opaque bg is required so rows don't show through. The
+      // border-b replaces the old table-level divide-y (which would
+      // scroll away under the pinned header).
+      // While a column drag is in flight dnd-kit puts an inline transform on
+      // the cell; the z-index bump lifts it over its sticky neighbours.
+      style={transform ? { transform: CSS.Transform.toString(transform), transition, zIndex: 30 } : undefined}
+      className={clsx(
+        'group sticky top-0 z-10 select-none border-b border-r border-border bg-background px-4 py-2 text-left font-semibold text-secondary last:border-r-0',
+        isDragging && 'opacity-50'
+      )}
+    >
+      {/* Column drag handle — left edge, revealed on hover / keyboard focus /
+          drag. On its own handle (like the nav customizer) so it never
+          competes with the sort click or the resize grip. */}
+      <button
+        type="button"
+        {...attributes}
+        {...listeners}
+        title={`Drag to reorder the "${col.header}" column`}
+        aria-label={`Reorder column ${col.header}`}
+        className={clsx(
+          'absolute left-0 top-0 flex h-full w-4 cursor-grab items-center justify-center text-faint transition-opacity hover:bg-muted focus-visible:opacity-100 active:cursor-grabbing',
+          isDragging ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+        )}
+      >
+        <GripVertical className="h-3.5 w-3.5" />
+      </button>
+      {sortable ? (
+        <button type="button" onClick={onSortClick} className="group flex w-full items-center gap-1.5 text-left">
+          <span className="truncate">{col.header}</span>
+          <span aria-hidden="true" className={clsx('text-xs leading-none', activeDir ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
+            {activeDir === 'asc' ? '▲' : activeDir === 'desc' ? '▼' : '↕'}
+          </span>
+        </button>
+      ) : (
+        <span className="block truncate">{col.header}</span>
+      )}
+      {/* Resize grip on the right edge of the header cell. On the LAST
+          column it sits INSIDE the cell (right-0) — straddling the edge
+          (-right-1) would push 4px past the table's border-box and keep
+          a horizontal scrollbar visible at all times. */}
+      <span
+        role="separator"
+        aria-orientation="vertical"
+        title="Drag to resize column"
+        onMouseDown={(e) => onResizeStart(e, col.key)}
+        className={clsx(
+          'absolute top-0 h-full w-2 cursor-col-resize rounded hover:bg-status-neutral/70 active:bg-faint',
+          isLast ? 'right-0' : '-right-1'
+        )}
+      />
+    </th>
+  );
 }
 
 export function DataTable<T>({
@@ -497,18 +630,44 @@ export function DataTable<T>({
     if (next && autoRefresh) for (const q of autoRefresh.queries) void q.refetch?.();
   }
 
+  // Column drag & drop sensors — same setup as the nav customizer: pointer with
+  // a small activation distance (the handle is the only drag surface anyway, so
+  // a stray press never starts a drag) + keyboard.
+  const columnSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor)
+  );
+
+  // Column order: the user-dragged order (persisted prefs) first; columns the
+  // page defines that the saved order doesn't mention append in page order —
+  // so pages adding columns later don't disturb saved layouts.
+  const orderedColumns = useMemo(() => orderColumnsByPref(columns, prefs.columnOrder), [columns, prefs.columnOrder]);
+
   // Columns a page marks `hiddenByDefault` stay hidden until the user has
   // explicitly customized visibility (or reset to defaults) — so new
   // default-hidden columns also apply for users with pre-existing saved prefs.
   const visibleColumns = useMemo(
     () =>
-      columns.filter((c) => {
+      orderedColumns.filter((c) => {
         if (prefs.hiddenKeys.includes(c.key)) return false;
         if (!prefs.visibilityTouched && c.hiddenByDefault) return false;
         return true;
       }),
-    [columns, prefs.hiddenKeys, prefs.visibilityTouched]
+    [orderedColumns, prefs.hiddenKeys, prefs.visibilityTouched]
   );
+
+  /** Commit a finished column drag: the VISIBLE columns take their new relative
+   * order; hidden columns keep their slots in the persisted full order. */
+  function handleColumnDragEnd(event: DragEndEvent) {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const visibleKeys = visibleColumns.map((c) => c.key);
+    const oldIndex = visibleKeys.indexOf(String(active.id));
+    const newIndex = visibleKeys.indexOf(String(over.id));
+    if (oldIndex === -1 || newIndex === -1) return;
+    const nextVisible = arrayMove(visibleKeys, oldIndex, newIndex);
+    setPrefs((p) => ({ ...p, columnOrder: mergeColumnOrder(orderedColumns.map((c) => c.key), nextVisible) }));
+  }
 
   // Server-pagination mode: the API already applied search/filters/sort — render
   // the page AS-IS and skip the whole client-side pipeline below.
@@ -704,6 +863,7 @@ export function DataTable<T>({
         depth,
         hasChildren,
         expanded: childExpanded,
+        childCount: childKids.length,
         onToggle: hasChildren ? () => setExpandedKeys((prev) => {
           const next = new Set(prev);
           if (next.has(ckey)) next.delete(ckey); else next.add(ckey);
@@ -783,7 +943,7 @@ export function DataTable<T>({
             onChange={(e) => updateSearch(e.target.value)}
             placeholder={searchPlaceholder}
             aria-label="Quick search rows"
-            className="w-full rounded-md border border-border py-1 pl-7 pr-2 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+            className="w-full rounded-md border border-strong py-1 pl-7 pr-2 text-xs text-secondary focus:border-focus-ring focus:outline-none"
           />
         </div>
         )}
@@ -807,7 +967,7 @@ export function DataTable<T>({
           <Filter className="h-3.5 w-3.5" />
           Filter
           {(activeFilterCols.length + activeServerFilterCols.length) > 0 && (
-            <span className="rounded-full bg-primary-hover px-1.5 text-[10px] font-semibold leading-4 text-white">{activeFilterCols.length + activeServerFilterCols.length}</span>
+            <span className="rounded-full bg-primary-hover px-1.5 text-xs font-semibold leading-4 text-white">{activeFilterCols.length + activeServerFilterCols.length}</span>
           )}
         </button>
         )}
@@ -842,7 +1002,7 @@ export function DataTable<T>({
           aria-expanded={menuOpen}
           aria-label="Toggle visible columns"
           title="Columns"
-          className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+          className={btnSecondaryCls}
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />
           Columns
@@ -854,7 +1014,7 @@ export function DataTable<T>({
               aria-haspopup="true"
               aria-expanded={exportOpen}
               title="Export the current view as CSV or JSON"
-              className="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+              className={btnSecondaryCls}
             >
               <Download className="h-3.5 w-3.5" />
               Export
@@ -864,7 +1024,7 @@ export function DataTable<T>({
               // abspos child of a flex row is vertically CENTERED on it and gets
               // clipped by anything with overflow hidden.
               <div className="absolute right-0 top-full z-20 mt-1 w-44 rounded-md border border-border bg-card p-1 shadow-lg">
-                <p className="px-1.5 pb-1 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-faint">
+                <p className="px-1.5 pb-1 pt-0.5 text-xs font-semibold uppercase tracking-wide text-faint">
                   Export {viewRows.length} row{viewRows.length === 1 ? '' : 's'} ({serverMode ? 'this page only' : 'current view'})
                 </p>
                 <button type="button" onClick={() => handleExport('csv')} className="block w-full rounded px-1.5 py-1 text-left text-sm text-secondary hover:bg-background">
@@ -880,8 +1040,8 @@ export function DataTable<T>({
         {menuOpen && (
           // top-full: open below the toolbar (see export menu note above).
           <div className="absolute right-3 top-full z-20 mt-1 w-52 rounded-md border border-border bg-card p-2 shadow-lg">
-            <p className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Visible columns</p>
-            {columns.map((col) => {
+            <p className="mb-1 px-1 text-xs font-semibold uppercase tracking-wide text-faint">Visible columns</p>
+            {orderedColumns.map((col) => {
               // Effective state — a `hiddenByDefault` column reads as unchecked
               // even before the user has customized anything.
               const hidden = isColHidden(prefs, col.key);
@@ -1006,12 +1166,16 @@ export function DataTable<T>({
         // inside it, so they stay visible while the body scrolls. Dimmed (not
         // hidden) while a server refetch is in flight.
         <div className={clsx('min-h-0 flex-1 overflow-auto transition-opacity duration-150', isFetching && 'opacity-60')}>
+        {/* Column drag & drop: sortable data-column headers; the select
+            column stays fixed. DndContext/SortableContext render no DOM nodes,
+            so the table structure is unchanged. */}
+        <DndContext sensors={columnSensors} collisionDetection={closestCenter} onDragEnd={handleColumnDragEnd}>
+        <SortableContext items={visibleColumns.map((c) => c.key)} strategy={horizontalListSortingStrategy}>
         <table className="min-w-full table-fixed text-sm">
           {/* Only columns with an explicit width (resized or declared) are pinned;
               the rest share the remaining space, so the table fits its container
               and no horizontal scrollbar appears unless the user resizes wider. */}
           <colgroup>
-            {expandable && <col key="__expand" style={{ width: EXPAND_COL_WIDTH }} />}
             {selectable && <col key="__select" style={{ width: SELECT_COL_WIDTH }} />}
             {visibleColumns.map((col) => {
               const w = explicitWidth(col.key);
@@ -1020,13 +1184,13 @@ export function DataTable<T>({
           </colgroup>
           <thead className="bg-background">
             <tr>
-                {expandable && (
-                  // sticky like the data-column headers — without it these two
-                  // cells scroll away vertically while the rest of the header row stays pinned.
-                  <th scope="col" aria-label="Expand" className="sticky top-0 z-10 border-b border-r border-border bg-background px-1 py-2" />
-                )}
                 {selectable && (
-                  <th scope="col" className="sticky top-0 z-10 border-b border-r border-border bg-background px-3 py-2">
+                  // text-left is REQUIRED: browsers center <th> content by default
+                  // (Tailwind preflight does not reset text-align), which would
+                  // center this checkbox while the row checkboxes below stay
+                  // left-aligned — the offset grows whenever the select column
+                  // is stretched (table-fixed redistributes slack to widths).
+                  <th scope="col" className="sticky top-0 z-10 border-b border-r border-border bg-background px-3 py-2 text-left">
                     <input
                       ref={selectAllRef}
                       type="checkbox"
@@ -1037,7 +1201,7 @@ export function DataTable<T>({
                     />
                   </th>
                 )}
-              {visibleColumns.map((col) => {
+              {visibleColumns.map((col, colIdx) => {
                 // Client mode: always sortable (unless the page opts out). Server
                 // mode: only when the parent wired onSortChange — otherwise sorting
                 // one page client-side would be misleading.
@@ -1047,59 +1211,29 @@ export function DataTable<T>({
                   ? (serverPagination?.sort?.key === col.key ? serverPagination.sort.dir : null)
                   : (sortKey === col.key && prefs.sort ? prefs.sort.dir : null);
                 return (
-                  <th
+                  <ColumnHeader
                     key={col.key}
-                    scope="col"
-                    aria-sort={sortable ? (active === 'asc' ? 'ascending' : active === 'desc' ? 'descending' : 'none') : undefined}
-                    // sticky pins the header to the top of the scroll container;
-                    // opaque bg is required so rows don't show through. The
-                    // border-b replaces the old table-level divide-y (which would
-                    // scroll away under the pinned header).
-                    className="sticky top-0 z-10 select-none border-b border-r border-border bg-background px-4 py-2 text-left font-semibold text-secondary last:border-r-0"
-                  >
-                    {sortable ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (serverMode && serverPagination?.onSortChange) {
-                            // Same 3-state cycle as client mode: none → asc → desc → off.
-                            const cur = serverPagination.sort;
-                            serverPagination.onSortChange(
-                              !cur || cur.key !== col.key
-                                ? { key: col.key, dir: 'asc' }
-                                : cur.dir === 'asc'
-                                  ? { key: col.key, dir: 'desc' }
-                                  : null
-                            );
-                          } else {
-                            cycleSort(col.key);
-                          }
-                        }}
-                        className="group flex w-full items-center gap-1.5 text-left"
-                      >
-                        <span className="truncate">{col.header}</span>
-                        <span aria-hidden="true" className={clsx('text-[10px] leading-none', active ? 'text-secondary' : 'text-transparent group-hover:text-faint')}>
-                          {active === 'asc' ? '▲' : active === 'desc' ? '▼' : '↕'}
-                        </span>
-                      </button>
-                    ) : (
-                      <span className="block truncate">{col.header}</span>
-                    )}
-                    {/* Resize grip on the right edge of the header cell. On the LAST
-                        column it sits INSIDE the cell (right-0) — straddling the edge
-                        (-right-1) would push 4px past the table's border-box and keep
-                        a horizontal scrollbar visible at all times. */}
-                    <span
-                      role="separator"
-                      aria-orientation="vertical"
-                      title="Drag to resize column"
-                      onMouseDown={(e) => startResize(e, col.key)}
-                      className={clsx(
-                        'absolute top-0 h-full w-2 cursor-col-resize rounded hover:bg-status-neutral/70 active:bg-faint',
-                        col === visibleColumns[visibleColumns.length - 1] ? 'right-0' : '-right-1'
-                      )}
-                    />
-                  </th>
+                    col={col}
+                    isLast={colIdx === visibleColumns.length - 1}
+                    sortable={sortable}
+                    activeDir={active}
+                    onSortClick={() => {
+                      if (serverMode && serverPagination?.onSortChange) {
+                        // Same 3-state cycle as client mode: none → asc → desc → off.
+                        const cur = serverPagination.sort;
+                        serverPagination.onSortChange(
+                          !cur || cur.key !== col.key
+                            ? { key: col.key, dir: 'asc' }
+                            : cur.dir === 'asc'
+                              ? { key: col.key, dir: 'desc' }
+                              : null
+                        );
+                      } else {
+                        cycleSort(col.key);
+                      }
+                    }}
+                    onResizeStart={startResize}
+                  />
                 );
               })}
             </tr>
@@ -1108,7 +1242,6 @@ export function DataTable<T>({
                   {/* top-[37px] = header row height (py-2 + 20px line-height +
                       1px border) — keeps the filter inputs pinned directly
                       under the header with no gap or overlap. */}
-                  {expandable && <td className="sticky top-[37px] z-10 border-b border-r border-border bg-card" />}
                   {selectable && <td className="sticky top-[37px] z-10 border-b border-r border-border bg-card" />}
                   {visibleColumns.map((col) => (
                     <td key={col.key} className="sticky top-[37px] z-10 border-b border-r border-border bg-card px-2 py-1 last:border-r-0">
@@ -1119,7 +1252,7 @@ export function DataTable<T>({
                           onChange={(e) => setColFilters((f) => ({ ...f, [col.key]: e.target.value }))}
                           placeholder={`Filter ${col.header.toLowerCase()}`}
                           aria-label={`Filter by ${col.header}`}
-                          className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                          className="w-full rounded border border-strong px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                         />
                       ) : (
                         <span />
@@ -1143,7 +1276,7 @@ export function DataTable<T>({
                           onChange={(e) => updateServerFilter(col.key, e.target.value)}
                           placeholder={`Filter ${col.header.toLowerCase()}`}
                           aria-label={`Filter by ${col.header} (applied on the server)`}
-                          className="w-full rounded border border-border px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                          className="w-full rounded border border-strong px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                         />
                       ) : (
                         <span />
@@ -1173,28 +1306,6 @@ export function DataTable<T>({
                     onClick={onRowClick ? () => onRowClick(row) : undefined}
                     onMouseEnter={() => onRowHover?.(row)}
                   >
-                    {expandable && (
-                      <td className="px-1 py-2">
-                        {children.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => setExpandedKeys((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(key)) next.delete(key); else next.add(key);
-                              return next;
-                            })}
-                            aria-expanded={expanded}
-                            aria-label={expanded ? 'Collapse row' : `Expand row — ${children.length} item${children.length === 1 ? '' : 's'}`}
-                            title={expanded ? 'Collapse' : `Show ${children.length} item${children.length === 1 ? '' : 's'}`}
-                            className="flex h-6 w-6 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
-                          >
-                            {expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                          </button>
-                        ) : (
-                          <span className="inline-block h-6 w-6" />
-                        )}
-                      </td>
-                    )}
                     {selectable && (
                       <td className="px-3 py-2">
                         <input
@@ -1206,11 +1317,37 @@ export function DataTable<T>({
                         />
                       </td>
                     )}
-                    {visibleColumns.map((col) => (
-                      <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-                        {col.render ? col.render(row) : String((row as Record<string, unknown>)[col.key] ?? '')}
-                      </td>
-                    ))}
+                    {visibleColumns.map((col, colIdx) => {
+                      const content = col.render ? col.render(row) : String((row as Record<string, unknown>)[col.key] ?? '');
+                      // Tree-style expansion: the FIRST visible column's cell
+                      // leads with the row's tree node (chevron or spacer), so
+                      // it staircases with depth — no dedicated chevron column.
+                      if (expandable && colIdx === 0) {
+                        return (
+                          <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
+                            <span className="flex items-center gap-1.5">
+                              <TreeToggle
+                                level={0}
+                                hasChildren={children.length > 0}
+                                expanded={expanded}
+                                onToggle={() => setExpandedKeys((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(key)) next.delete(key); else next.add(key);
+                                  return next;
+                                })}
+                                childCount={children.length}
+                              />
+                              <span className="min-w-0">{content}</span>
+                            </span>
+                          </td>
+                        );
+                      }
+                      return (
+                        <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
+                          {content}
+                        </td>
+                      );
+                    })}
                   </tr>
                   {/* Expanded children — each is a full <tr> built from the same
                       visible columns (see renderChildRows), so it stays aligned
@@ -1220,7 +1357,7 @@ export function DataTable<T>({
                   {/* Full-width detail row directly under the data row. */}
                   {detail !== null && detail !== undefined && (
                     <tr className="bg-background/70">
-                      <td colSpan={visibleColumns.length + (selectable ? 1 : 0) + (expandable ? 1 : 0)} className="px-4 py-2 text-xs text-secondary">
+                      <td colSpan={visibleColumns.length + (selectable ? 1 : 0)} className="px-4 py-2 text-xs text-secondary">
                         {detail}
                       </td>
                     </tr>
@@ -1230,6 +1367,8 @@ export function DataTable<T>({
             })}
           </tbody>
         </table>
+        </SortableContext>
+        </DndContext>
         </div>
       )}
 
@@ -1252,7 +1391,7 @@ export function DataTable<T>({
                   value={serverPagination.pageSize}
                   onChange={(e) => serverPagination.onPageSizeChange?.(Number(e.target.value))}
                   aria-label="Rows per page"
-                  className="rounded-md border border-border bg-background px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
+                  className="rounded-md border border-strong bg-transparent px-1.5 py-0.5 text-xs text-secondary focus:border-focus-ring focus:outline-none"
                 >
                   {(serverPagination.pageSizeOptions ?? [...tablePageSizeOptions, ALL_PAGES]).map((n) => (
                     <option key={n} value={n}>{n === 0 ? 'All' : n}</option>

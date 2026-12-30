@@ -1,0 +1,393 @@
+/**
+ * UnifiedNetworkManager plugin — netcup DNS (legacy CCP API), read-only phase 1.
+ *
+ * Ingests DNS zones + records for the configured domains from netcup's legacy
+ * CCP web-service endpoint and surfaces them as device metrics
+ * (`netcup.dns.zones`, `netcup.dns.records`), rendered by the generic device
+ * page — no webapp code needed.
+ *
+ * Politeness contract (agreed with the user):
+ *   - The telemetry worker beats /monitoring every ~30 s, but netcup is only
+ *     hit when the in-plugin TTL cache expires (`collectIntervalSec`, default
+ *     15 min). Zone data is near-static inventory; it does not deserve the
+ *     cadence that live VM state does.
+ *   - The zone SERIAL is the change token: `infoDnsZone` is cheap and returns
+ *     the SOA serial netcup bumps on every record change. Serial unchanged →
+ *     the cached records are reused (no `infoDnsRecords` call).
+ *   - Steady state for 2 domains: login + 2×infoDnsZone + logout = 5 calls per
+ *     poll ≈ one call every ~3 minutes.
+ *   - Transient netcup failure → the last-good snapshot is served (health stays
+ *     green; a netcup hiccup must not flip the device critical). Auth failure →
+ *     critical even with a snapshot (the secret needs attention).
+ *
+ * Credentials ride the EXISTING `apiKey` secret type (no new secret type):
+ *   credentials.apiKey    → netcup API-KEY
+ *   credentials.apiSecret → netcup API-PASSWORT
+ * The customer number is an option (a plaintext identifier, not a secret).
+ *
+ * Wire format + error classification: see src/client/netcupDnsClient.ts.
+ * Cache / serial-skip / failure policy: see src/monitoring.ts (pure, tested).
+ */
+
+import {
+  Health,
+  MetricDescriptor,
+  PluginOptionDescriptor,
+  clampInt,
+  createPluginLogger,
+  createPluginServer,
+  errorDescriptor,
+  isTransientTransportError,
+  readSettings,
+  resolvePluginIdentity,
+  validateInput,
+} from '@unm/plugin-sdk';
+import { registry as dnsActionRegistry, errMsg as dnsErrMsg, type NetcupDnsActionContext } from './actions';
+import path from 'node:path';
+import { createNetcupDnsClient, NetcupDnsApiError } from './client/netcupDnsClient';
+import { NETCUP_DNS_DEVICE_SUPPORT } from './deviceSupport';
+import {
+  collectDnsSnapshot,
+  healthVerdict,
+  buildCanonicalDnsRows,
+  type CacheEntry,
+  type SnapshotCache,
+} from './monitoring';
+
+// --- Identity -----------------------------------------------------------------
+const identity = resolvePluginIdentity({
+  uuid: '00000000-0000-4000-8000-00000000001a',
+  name: 'Netcup DNS Plugin',
+  version: '0.2.0',
+  vendors: ['netcup'],
+  capabilities: ['monitoring', 'configuration'],
+});
+
+// --- Options --------------------------------------------------------------------
+const DEFAULT_BASE_URL = 'https://ccp.netcup.net/run/webservice/servers/endpoint.php?JSON';
+
+const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
+  {
+    key: 'domains',
+    label: 'Domains (comma-separated)',
+    type: 'string' as const,
+    default: '',
+    description:
+      'Fully-qualified domain names whose DNS zones should be ingested, e.g. "example.org,example.de". ' +
+      'The legacy netcup CCP API cannot enumerate zones, so domains must be listed explicitly.',
+  },
+  {
+    key: 'customerNumber',
+    label: 'Customer number (Kundennummer)',
+    type: 'string' as const,
+    default: '',
+    description: 'Your netcup customer number (found in the CCP, e.g. 12345). An identifier, not a secret.',
+  },
+  {
+    key: 'collectIntervalSec',
+    label: 'Collection interval (seconds)',
+    type: 'integer' as const,
+    default: 900,
+    min: 60,
+    max: 86400,
+    description:
+      'How often netcup is actually polled. /monitoring answers every ~30 s from an in-process cache; ' +
+      'the legacy CCP endpoint is only hit when this interval expires (default 15 min — zone data is near-static).',
+  },
+  {
+    key: 'timeoutMs',
+    label: 'Request timeout (ms)',
+    type: 'integer' as const,
+    default: 9000,
+    min: 1000,
+    max: 9000,
+    description: 'Per-request timeout against the netcup CCP endpoint. Never exceeds the 10 s polling budget.',
+  },
+  {
+    key: 'baseUrl',
+    label: 'API base URL',
+    type: 'string' as const,
+    default: DEFAULT_BASE_URL,
+    description:
+      'Legacy CCP endpoint. The device managementAddress wins when set (a bare host like ccp.netcup.net is ' +
+      'fine — https:// and the endpoint path are added automatically); this option is the fallback.',
+  },
+  {
+    key: 'logToApi',
+    label: 'Send logs to UNM',
+    type: 'boolean' as const,
+    default: true,
+    description:
+      'Ship structured log entries (poll failures, skipped domains) to the UNM API for the device Logs view. ' +
+      'Disable to keep logging container-local only.',
+  },
+];
+
+// --- Metric descriptors -----------------------------------------------------------
+// Table metrics in ARRAY form (docker `gpus` precedent): value = [{...}],
+// columns = row keys. The webapp renders these on the device page — no
+// per-plugin UI code.
+const METRIC_DESCRIPTORS: MetricDescriptor[] = [
+  {
+    key: 'netcup.dns.zones',
+    label: 'DNS Zones',
+    type: 'string',
+    visualization: 'table',
+    columns: ['domain', 'serial', 'ttl', 'refresh', 'retry', 'expire', 'dnssec'],
+    group: 'DNS',
+  },
+  {
+    key: 'netcup.dns.records',
+    label: 'DNS Records',
+    type: 'string',
+    visualization: 'table',
+    columns: ['domain', 'id', 'hostname', 'type', 'priority', 'destination', 'state'],
+    group: 'DNS',
+  },
+];
+
+// --- Pre-wired server ---------------------------------------------------------------
+const server = createPluginServer({
+  identity,
+  logTag: 'netcup-dns-plugin',
+  assetsDir: path.join(__dirname, '../..'),
+  discovery: {
+    // The built-in `apiKey` secret type: apiKey = netcup API-KEY,
+    // apiSecret = netcup API-PASSWORT (both encrypted at rest by the API).
+    requiredSecretType: 'apiKey',
+    metrics: METRIC_DESCRIPTORS,
+    options: PLUGIN_OPTIONS,
+    // Plan-gated record writes (dnszone.record.* canonical intents) — the
+    // registry validates the permission naming at construction (prefix
+    // 'dnszone': shared 'dnszone:write', per-action delete permission).
+    actions: dnsActionRegistry.listCatalog(),
+    modules: dnsActionRegistry.listModules(),
+    deviceSupport: NETCUP_DNS_DEVICE_SUPPORT,
+  },
+});
+const app = server.app;
+
+const logger = createPluginLogger(identity);
+
+// --- Per-device snapshot cache --------------------------------------------------------
+// Keyed by `deviceId|baseUrl`. The cache is what keeps netcup traffic at one
+// poll per `collectIntervalSec` despite the ~30 s telemetry beat.
+const snapshotCache: SnapshotCache = new Map<string, CacheEntry>();
+
+// --- Target resolution ------------------------------------------------------------------
+/**
+ * The device managementAddress wins (per-device identity, and what the contract
+ * kit targets); the baseUrl option is the fallback; the CCP default is last.
+ * A bare host (ccp.netcup.net) gets the legacy endpoint path appended; a full
+ * http(s) URL is used as-is.
+ */
+function normalizeBaseUrl(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s) return DEFAULT_BASE_URL;
+  if (/^https?:\/\//i.test(s)) return s.replace(/\/+$/, '');
+  if (/^[\w.-]+(:\d+)?$/.test(s)) return `https://${s}/run/webservice/servers/endpoint.php?JSON`;
+  return DEFAULT_BASE_URL; // garbage → safe default, never a crash
+}
+
+function parseDomains(raw: unknown): string[] {
+  if (typeof raw !== 'string') return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const d = part.trim().toLowerCase();
+    if (d && !seen.has(d)) {
+      seen.add(d);
+      out.push(d);
+    }
+  }
+  return out;
+}
+
+// --- POST /monitoring ----------------------------------------------------------------------
+app.post('/monitoring', async (req, res) => {
+  const body = req.body ?? {};
+  const deviceId = typeof body.deviceId === 'string' ? body.deviceId : 'unknown';
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi !== false);
+
+  const domains = parseDomains(settings['domains']);
+  const customerNumber = typeof settings['customerNumber'] === 'string' ? (settings['customerNumber'] as string).trim() : '';
+  const intervalSec = clampInt(settings['collectIntervalSec'], 60, 86400, 900);
+  const timeoutMs = clampInt(settings['timeoutMs'], 1000, 9000, 9000);
+  const baseUrl = normalizeBaseUrl(
+    typeof body.managementAddress === 'string' && body.managementAddress.trim() !== ''
+      ? body.managementAddress
+      : settings['baseUrl'],
+  );
+
+  const cred = (body.credentials ?? {}) as Record<string, unknown>;
+  const apiKey = typeof cred['apiKey'] === 'string' ? (cred['apiKey'] as string) : '';
+  const apiSecret = typeof cred['apiSecret'] === 'string' ? (cred['apiSecret'] as string) : '';
+
+  const fail = (health: Health, error: string) => {
+    res.status(200).json({
+      deviceId,
+      collectedAt: new Date().toISOString(),
+      health,
+      metrics: { 'system.error': error },
+      metricDescriptors: [errorDescriptor()],
+      error,
+    });
+  };
+
+  if (domains.length === 0) {
+    return fail('critical', 'No domains configured — set the "domains" option (comma-separated FQDNs).');
+  }
+  if (!customerNumber || !apiKey || !apiSecret) {
+    return fail('critical', 'Missing credentials — bind an "apiKey" secret (API key + API password) and set the customer number.');
+  }
+
+  try {
+    const client = createNetcupDnsClient({ baseUrl, customerNumber, apiKey, apiSecret, timeoutMs });
+    const result = await collectDnsSnapshot({
+      client,
+      domains,
+      // Cache key = device + target: a snapshot belongs to one endpoint — if
+      // the managementAddress/baseUrl changes, the old snapshot must not be
+      // served for the new target (and a dead target gets a cache miss, so its
+      // failure is reported honestly instead of masked by a cached hit).
+      cacheKey: `${deviceId}|${baseUrl}`,
+      cache: snapshotCache,
+      intervalSec,
+      nowMs: Date.now(),
+    });
+
+    if (result.skippedDomains.length > 0) {
+      logger.warn(`Domains not present in this netcup account (skipped): ${result.skippedDomains.join(', ')}`, { deviceId });
+    }
+    if (result.stale) {
+      logger.warn(`Serving last-good DNS snapshot (collection failed; age ${Math.round((result.snapshotAgeMs ?? 0) / 1000)}s)`, { deviceId });
+    }
+
+    // Present-but-empty is authoritative: zones/records keys are ALWAYS emitted
+    // (an account with no records must wipe stale rows, not keep them alive).
+    // The canonical `dnsZones`/`dnsRecords` keys feed the core telemetry ingest
+    // (device_dns_zones / device_dns_records — the DNS page Zones tab); the
+    // vendor display tables above stay for the device page (decision 5).
+    const canonical = buildCanonicalDnsRows(result.zones, result.records);
+    const metrics: Record<string, unknown> = {
+      'netcup.dns.zones': result.zones,
+      'netcup.dns.records': result.records,
+      dnsZones: canonical.dnsZones,
+      dnsRecords: canonical.dnsRecords,
+    };
+    const health = healthVerdict({
+      authFailed: false,
+      hasSnapshot: true,
+      snapshotAgeMs: result.snapshotAgeMs,
+    });
+
+    res.status(200).json({
+      deviceId,
+      collectedAt: new Date().toISOString(),
+      health,
+      metrics,
+      metricDescriptors: METRIC_DESCRIPTORS,
+      activeSettings: {
+        domains,
+        customerNumber,
+        collectIntervalSec: intervalSec,
+        timeoutMs,
+        baseUrl,
+      },
+    });
+  } catch (err) {
+    const kind = err instanceof NetcupDnsApiError ? err.kind : 'transient';
+    const message = (err as Error)?.message ?? 'unknown error';
+    logger.error(`DNS monitoring poll for ${deviceId} failed (${kind}): ${message}`, { deviceId, context: { baseUrl } });
+    return fail(
+      'critical',
+      kind === 'auth'
+        ? `netcup authentication failed — check the API key/password and customer number: ${message}`
+        : `netcup DNS collection failed: ${message}`,
+    );
+  }
+});
+
+// --- POST /config ------------------------------------------------------------------------
+// Plan-gated record writes (dnszone.record.add/update/delete). Mirrors the
+// netcup-scp /config shape: unknown action → 400; invalid input / execute
+// failure → 200 { success:false, result }. execute() never throws — the
+// registry wraps it; only construction failures land in the catch below.
+app.post('/config', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const deviceId = typeof body['deviceId'] === 'string' ? body['deviceId'] : 'unknown';
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi !== false);
+
+  const actionId = typeof body['actionId'] === 'string' ? body['actionId'] : undefined;
+  const input = (body['input'] && typeof body['input'] === 'object' ? body['input'] : {}) as Record<string, unknown>;
+  if (!actionId) {
+    res.status(400).json({ success: false, result: { error: 'Missing actionId' } });
+    return;
+  }
+
+  const action = dnsActionRegistry.getAction(actionId);
+  if (!action) {
+    res.status(400).json({ success: false, result: { error: `Unknown action "${actionId}"` } });
+    return;
+  }
+
+  // Endpoint + credentials resolve exactly like /monitoring: the request body
+  // wins (the plan path carries the resolved device + bound secret), settings
+  // are the fallback. The customer number is an option (identifier, not secret).
+  const baseUrl = normalizeBaseUrl(
+    typeof body['managementAddress'] === 'string' && body['managementAddress'].trim() !== ''
+      ? body['managementAddress']
+      : settings['baseUrl'],
+  );
+  const customerNumber =
+    typeof body['customerNumber'] === 'string' && body['customerNumber'].trim() !== ''
+      ? body['customerNumber'].trim()
+      : typeof settings['customerNumber'] === 'string'
+        ? (settings['customerNumber'] as string).trim()
+        : '';
+  const cred = (body['credentials'] ?? {}) as Record<string, unknown>;
+  const apiKey = typeof cred['apiKey'] === 'string' ? cred['apiKey'] : '';
+  const apiSecret = typeof cred['apiSecret'] === 'string' ? cred['apiSecret'] : '';
+  if (!baseUrl || !customerNumber || !apiKey || !apiSecret) {
+    res.status(200).json({
+      success: false,
+      result: { error: 'Missing credentials — bind an "apiKey" secret (API key + API password) and set the customer number.' },
+    });
+    return;
+  }
+
+  const issues = validateInput(action.inputSchema, input);
+  if (issues.length > 0) {
+    res.status(200).json({
+      success: false,
+      result: { error: `Invalid input for ${actionId}: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}` },
+    });
+    return;
+  }
+
+  try {
+    const client = createNetcupDnsClient({
+      baseUrl,
+      customerNumber,
+      apiKey,
+      apiSecret,
+      timeoutMs: clampInt(settings['timeoutMs'], 1000, 9000, 9000),
+    });
+    const ctx: NetcupDnsActionContext = { client, settings, domains: parseDomains(settings['domains']) };
+    const result = await action.execute(ctx, input);
+    logger.info(`configuration action ${actionId} for ${deviceId}: ${result.success ? 'ok' : 'failed'} (applied=${String(result.applied ?? false)}, verified=${String(result.verified ?? false)})`);
+    res.status(200).json({ success: result.success, result });
+  } catch (err) {
+    logger.error(`configuration action ${actionId} for ${deviceId} threw: ${dnsErrMsg(err)}`);
+    const retryable = !(err instanceof NetcupDnsApiError) && isTransientTransportError(err);
+    res.status(200).json({ success: false, result: { error: dnsErrMsg(err), ...(retryable ? { retryable: true } : {}) } });
+  }
+});
+
+server.listen().catch((err) => {
+  console.error('[netcup-dns-plugin] fatal startup error:', err);
+  process.exit(1);
+});

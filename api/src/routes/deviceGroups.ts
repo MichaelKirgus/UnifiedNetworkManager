@@ -15,6 +15,7 @@ import { db, pool } from '../db';
 import type { Device } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { invalidateDeviceAccessCache } from '../deviceAccess';
 
 const router = Router();
 
@@ -83,7 +84,7 @@ function memberRow(m: Device) {
   return { id: m.id, name: m.name, vendor: m.vendor, status: m.status, managementAddress: m.managementAddress };
 }
 
-function serializeGroup(row: { id: string; name: string; description: string | null; siteId: string | null; sourceDeviceId: string | null; createdAt: string; updatedAt: string }, opts: { siteName?: string | null; memberCount?: number; sourceDeviceName?: string | null }) {
+function serializeGroup(row: { id: string; name: string; description: string | null; siteId: string | null; sourceDeviceId: string | null; createdAt: string; updatedAt: string }, opts: { siteName?: string | null; memberCount?: number; sourceDeviceName?: string | null; members?: Device[] }) {
   return {
     id: row.id,
     name: row.name,
@@ -93,6 +94,11 @@ function serializeGroup(row: { id: string; name: string; description: string | n
     sourceDeviceId: row.sourceDeviceId ?? null,
     sourceDeviceName: opts.sourceDeviceName ?? null,
     memberCount: opts.memberCount ?? 0,
+    // Member rows ride along whenever the caller has them (list + detail +
+    // member updates). The webapp manage-members panel seeds its selection
+    // from the LIST payload's `members` — omitting them silently empties the
+    // panel, and saving from there ungroups every member.
+    ...(opts.members ? { members: opts.members.map((m) => memberRow(m)) } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -110,6 +116,7 @@ router.get('/device-groups', requireAuth, requirePermission('groups:read'), asyn
       siteName: g.siteId ? siteNames.get(g.siteId) ?? null : null,
       memberCount: members.length,
       sourceDeviceName: source?.name ?? null,
+      members,
     }));
   }
   out.sort((a, b) => a.name.localeCompare(b.name));
@@ -173,14 +180,12 @@ router.get('/device-groups/:id', requireAuth, requirePermission('groups:read'), 
   const members = await groupMembers(id);
   const siteNames = await siteNameLookup([group]);
   const sourceDevice = group.sourceDeviceId ? await db.query.devices.findFirst({ where: eq(schema.devices.id, group.sourceDeviceId) }) : null;
-  res.status(200).json({
-    ...serializeGroup(group, {
-      siteName: group.siteId ? siteNames.get(group.siteId) ?? null : null,
-      memberCount: members.length,
-      sourceDeviceName: sourceDevice?.name ?? null,
-    }),
-    members: members.map((m) => memberRow(m)),
-  });
+  res.status(200).json(serializeGroup(group, {
+    siteName: group.siteId ? siteNames.get(group.siteId) ?? null : null,
+    memberCount: members.length,
+    sourceDeviceName: sourceDevice?.name ?? null,
+    members,
+  }));
 });
 
 // PATCH /device-groups/:id — partial update.
@@ -237,14 +242,12 @@ router.patch('/device-groups/:id', requireAuth, requirePermission('groups:write'
   const members = await groupMembers(id);
   const source = updated.sourceDeviceId ? members.find((m) => m.id === updated.sourceDeviceId) ?? null : null;
   const siteNames = await siteNameLookup([updated]);
-  res.status(200).json({
-    ...serializeGroup(updated, {
-      siteName: updated.siteId ? siteNames.get(updated.siteId) ?? null : null,
-      memberCount: members.length,
-      sourceDeviceName: source?.name ?? null,
-    }),
-    members: members.map((m) => memberRow(m)),
-  });
+  res.status(200).json(serializeGroup(updated, {
+    siteName: updated.siteId ? siteNames.get(updated.siteId) ?? null : null,
+    memberCount: members.length,
+    sourceDeviceName: source?.name ?? null,
+    members,
+  }));
 });
 
 // PUT /device-groups/:id/members — replace the group's membership set.
@@ -284,6 +287,10 @@ router.put('/device-groups/:id/members', requireAuth, requirePermission('groups:
     }
   }
 
+  // Membership moved — drop the device-access snapshot + per-user caches so
+  // group-scoped callers see the change immediately (devices.ts precedent).
+  invalidateDeviceAccessCache();
+
   const members = await groupMembers(id);
   // If the elected source member left the group, clear the election.
   let updated = group;
@@ -295,14 +302,12 @@ router.put('/device-groups/:id/members', requireAuth, requirePermission('groups:
   }
   const siteNames = await siteNameLookup([updated]);
   const sourceDevice = updated.sourceDeviceId ? members.find((m) => m.id === updated.sourceDeviceId) ?? null : null;
-  res.status(200).json({
-    ...serializeGroup(updated, {
-      siteName: updated.siteId ? siteNames.get(updated.siteId) ?? null : null,
-      memberCount: members.length,
-      sourceDeviceName: sourceDevice?.name ?? null,
-    }),
-    members: members.map((m) => memberRow(m)),
-  });
+  res.status(200).json(serializeGroup(updated, {
+    siteName: updated.siteId ? siteNames.get(updated.siteId) ?? null : null,
+    memberCount: members.length,
+    sourceDeviceName: sourceDevice?.name ?? null,
+    members,
+  }));
 });
 
 // DELETE /device-groups/:id — refuse while any device still references the group.

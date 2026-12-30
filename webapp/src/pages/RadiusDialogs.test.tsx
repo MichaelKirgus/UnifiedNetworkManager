@@ -52,7 +52,9 @@ describe('RadiusNasClientDialog — footer submit button must be form-associated
   it('clicking Add client submits the form (execute mode)', async () => {
     const user = userEvent.setup();
     renderDialog(<RadiusNasClientDialog initial={null} secrets={[]} onClose={() => {}} />);
-    await user.type(screen.getByLabelText(/ip address/i), '192.168.1.50');
+    // Anchored: the BSSID field's help text also mentions "IP address", so an
+    // unanchored /ip address/i would match two labels (intent: the IP field).
+    await user.type(screen.getByLabelText(/^\s*ip address/i), '192.168.1.50');
     await user.click(screen.getByRole('button', { name: /add client/i }));
     await waitFor(() =>
       expect(createAndExecuteSystemPlan).toHaveBeenCalledWith(
@@ -69,7 +71,7 @@ describe('RadiusNasClientDialog — footer submit button must be form-associated
     renderDialog(<RadiusNasClientDialog initial={null} secrets={[]} onClose={() => {}} />);
     const button = screen.getByRole('button', { name: /save as plan/i }) as HTMLButtonElement;
     expect(button.form).not.toBeNull();
-    await user.type(screen.getByLabelText(/ip address/i), '10.0.0.9');
+    await user.type(screen.getByLabelText(/^\s*ip address/i), '10.0.0.9');
     await user.click(button);
     await waitFor(() =>
       expect(createAndExecuteSystemPlan).toHaveBeenCalledWith(

@@ -23,9 +23,10 @@
  *     <Component>.SetConfig). Take a fresh backup first.
  */
 
-import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, type FileRepoClient } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT, RETENTION_POLICY_INPUT, type FileRepoClient } from '@unm/plugin-sdk';
 import { gen1Get, gen1Post, rpc, type ShellyAuth, type ShellyClientOptions } from './client';
 import type { DeviceProfile } from './detect';
+import type { Gen1Status } from './monitoring';
 import { fetchConfig, restoreConfig } from './configBackup';
 
 /** Executor context bound per device by the plugin's /config route. */
@@ -150,6 +151,35 @@ const rebootAction: ActionDescriptor<ShellyActionContext> = {
   },
 };
 
+/**
+ * Re-read a relay's live state so a set can be VERIFIED, not assumed. Returns
+ * the observed `on` value, or `undefined` when the state could not be read
+ * (device briefly unreachable, field absent) — callers must never read that as
+ * a mismatch. This mirrors the exact parsing src/monitoring.ts already uses for
+ * relay metrics, so verification reads state the same way the fleet poller does:
+ *   Gen1  : GET /status → `relays` (id-keyed) or `relay` (positional), `.ison`
+ *   Gen2+ : Switch.Get {id} → `{ on }` (stable across classic + modern namespaces)
+ */
+async function readRelayState(ctx: ShellyActionContext, relayId: number): Promise<boolean | undefined> {
+  if (ctx.profile.gen === 1) {
+    const r = await gen1Get<Gen1Status>(ctx.client, '/status', ctx.auth);
+    if (!r.ok || !r.data) return undefined;
+    const s = r.data;
+    const rec = Array.isArray(s.relays)
+      ? s.relays.find((x) => x && x.id === relayId)
+      : Array.isArray(s.relay)
+        ? s.relay[relayId]
+        : undefined;
+    return typeof rec?.ison === 'boolean' ? rec.ison : undefined;
+  }
+  const r = await rpc(ctx.client, [{ method: 'Switch.Get', params: { id: relayId } }], ctx.auth);
+  if (!r.ok) return undefined;
+  const res = r.results[0];
+  if (!res?.ok) return undefined;
+  const v = (res.result as Record<string, unknown> | undefined)?.on;
+  return typeof v === 'boolean' ? v : undefined;
+}
+
 /** Sets a relay's state — the wall-switch / inline-relay use case. */
 const setRelayAction: ActionDescriptor<ShellyActionContext> = {
   id: 'shelly.setRelay',
@@ -186,7 +216,24 @@ const setRelayAction: ActionDescriptor<ShellyActionContext> = {
         return { success: false, details: { error: `Switch.Set failed: ${res?.error?.message ?? 'unknown error'}` } };
       }
     }
-    return { success: true, applied: true, details: { note: `Relay ${relayId} set to ${on ? 'ON' : 'OFF'}.` } };
+    // Verification read-back: re-read the relay's live state and confirm it
+    // matches the requested target. A relay set the device silently drops (or
+    // reverts) must NOT report verified — that is the point of read-back.
+    const observed = await readRelayState(ctx, relayId);
+    if (observed === undefined) {
+      // Set dispatched but the state could not be re-read (device briefly
+      // unreachable, field absent). Report success WITHOUT claiming
+      // verification — the executor marks the step `unverified` rather than
+      // fabricating a result or reading an unreadable re-read as a mismatch.
+      return { success: true, applied: true, details: { note: `Relay ${relayId} set to ${on ? 'ON' : 'OFF'}; state not re-read (unverified).` } };
+    }
+    if (observed !== on) {
+      return {
+        success: false,
+        error: `Verification failed — relay ${relayId} reads ${observed ? 'ON' : 'OFF'} after set (expected ${on ? 'ON' : 'OFF'})`,
+      };
+    }
+    return { success: true, applied: true, verified: true, details: { note: `Relay ${relayId} set to ${on ? 'ON' : 'OFF'}.` } };
   },
 };
 
@@ -204,8 +251,17 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
   riskLevel: 'read' as const,
   deviceCount: 1,
   timeoutMs: 90_000,
-  inputSchema: {},
-  async execute(ctx: ShellyActionContext): Promise<ActionResult> {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
+  },
+  async execute(ctx: ShellyActionContext, input: Record<string, unknown>): Promise<ActionResult> {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     const source = ctx.profile.gen === 1 ? 'gen1-rest-settings' : 'gen2-rpc-shelly-get-config';
     const fetched = await fetchConfig(ctx.client, ctx.auth, ctx.profile);
     if (!fetched.ok) {
@@ -219,7 +275,7 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
       ext: 'json',
     });
     try {
-      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup' }, 120_000);
+      const entry = await fileRepo().upload(Buffer.from(text, 'utf8'), { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
       void fileRepo().recordUse(entry.id, {
         deviceId: ctx.deviceId ?? undefined,
         note: `config backup of ${ctx.managementAddress ?? 'device'} (${source})`,
@@ -230,6 +286,8 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
         details: {
           fileName,
           repoFileId: entry.id,
+          repoProviderId: entry.providerId ?? null,
+          repoRetentionPolicyId: entry.retentionPolicyId ?? null,
           sizeBytes,
           source,
           generatedAt: new Date().toISOString(),
@@ -237,6 +295,17 @@ const configBackupAction: ActionDescriptor<ShellyActionContext> = {
         },
       };
     } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
       // The repo is a convenience — a failed store must not fail the backup the
       // way a device error would, but it must be honest: report the failure
       // rather than base64 the config (which holds WiFi/MQTT credentials) into

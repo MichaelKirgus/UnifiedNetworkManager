@@ -90,7 +90,7 @@ export function reconfigureAliases(client: AxiosInstance): Promise<OpnsenseApiRe
 // --- NAT rule sets --------------------------------------------------------------
 // All four share the same CRUD shape; a small generic keeps this DRY.
 
-interface NatOps {
+export interface NatOps {
   search: (client: AxiosInstance, query?: Record<string, unknown>) => Promise<OpnsenseApiResult>;
   get: (client: AxiosInstance, uuid: string) => Promise<OpnsenseApiResult>;
   add: (client: AxiosInstance, rule: Record<string, unknown>) => Promise<OpnsenseApiResult<{ uuid?: string }>>;

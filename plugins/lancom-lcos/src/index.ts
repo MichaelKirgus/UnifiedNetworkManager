@@ -91,7 +91,14 @@ const identity = resolvePluginIdentity({
   // was removed: per-SSID operating state is runtime-only, not expressible in the
   // config document. SSID name changes remain unsupported — broadcast names are
   // stored nowhere in the LCF (verified exhaustively), only in the status MIB.
-  version: '0.4.0',
+  // 0.5.0 — WLC WLAN configuration surface (SSID phase 0): new read action
+  // wlan.wlc.read pulls the eight /Setup/WLAN-Management configuration tables
+  // (Network/Radio/Channel/Common/Encryption/RADIUS profiles, Accesspoints,
+  // Config-Assignment-Groups) over ONE batched interactive-CLI session and
+  // returns the typed SSID/radio/assignment payload the core SSID import
+  // mapper consumes. First jest harness for this plugin: ts-jest + parser
+  // goldens driven by the real-device WLC fixtures (test/fixtures/wlc/).
+  version: '0.5.0',
   vendors: ['lancom'],
   // All four capabilities: monitoring (SNMP walks), inventory (networks/hosts),
   // configuration (SNMP SET actions) + planning (multi-device fan-out). Plus an

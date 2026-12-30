@@ -1,5 +1,6 @@
 import * as ipsec from '../client/ipsec';
-import { ActionDescriptor } from './types';
+import { ActionContext, ActionDescriptor } from './types';
+import { confirmAbsent, confirmByMatch, sameUuidSet, snapshotUuids } from './verify';
 
 /**
  * IPsec (swanctl) actions. Pre-shared keys are provisioned by the secrets
@@ -15,6 +16,20 @@ function dataOf(res: { ok: boolean; data: unknown }): Record<string, unknown> | 
 function rowsOf(res: { ok: boolean; data: unknown }): Record<string, unknown>[] {
   const d = dataOf(res);
   return Array.isArray(d?.['rows']) ? (d!['rows'] as Record<string, unknown>[]) : [];
+}
+
+// --- Post-write verification (config re-read) --------------------------------
+// Invariants match firewall.ts (PR #374). Connections are matched by NAME only —
+// the preshared key is secret material and is never compared or echoed. Mutate
+// misses hard-fail; apply (reconfigure) degrades softly to verified:false.
+
+function connectionSearch(ctx: ActionContext) {
+  return () => ipsec.searchConnections(ctx.client);
+}
+
+async function connectionUuids(ctx: ActionContext): Promise<string[] | null> {
+  const res = await ipsec.searchConnections(ctx.client);
+  return res.ok ? snapshotUuids(rowsOf(res)) : null;
 }
 
 export const ipsecActions: ActionDescriptor[] = [
@@ -60,7 +75,14 @@ export const ipsecActions: ActionDescriptor[] = [
         presharedKey: cred.psk,
       };
       const res = await ipsec.addConnection(ctx.client, conn);
-      return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
+      const details = dataOf(res) ?? {};
+      if (!res.ok) return { success: false, applied: false, details };
+      const connName = String(conn.name);
+      const wait = await confirmByMatch(connectionSearch(ctx), (row) => String(row['name'] ?? '') === connName);
+      if (!wait.ok) {
+        return { success: false, applied: false, details, error: 'Verification failed — IPsec connection not confirmed after re-read' };
+      }
+      return { success: true, applied: false, details, verified: true };
     },
   },
   {
@@ -73,7 +95,13 @@ export const ipsecActions: ActionDescriptor[] = [
     inputSchema: { uuid: { type: 'string', required: true } },
     execute: async (ctx, input) => {
       const res = await ipsec.deleteConnection(ctx.client, String(input.uuid));
-      return { success: res.ok, applied: false, details: dataOf(res) ?? {} };
+      const details = dataOf(res) ?? {};
+      if (!res.ok) return { success: false, applied: false, details };
+      const wait = await confirmAbsent(connectionSearch(ctx), String(input.uuid));
+      if (!wait.ok) {
+        return { success: false, applied: false, details, error: 'Verification failed — IPsec connection still present after delete' };
+      }
+      return { success: true, applied: false, details, verified: true };
     },
   },
   {
@@ -84,8 +112,18 @@ export const ipsecActions: ActionDescriptor[] = [
     deviceCount: 1,
     inputSchema: {},
     execute: async (ctx) => {
+      // Apply-class: SOFT verification — confirm the staged connection set survives.
+      const before = await connectionUuids(ctx);
       const res = await ipsec.reconfigureService(ctx.client);
-      return { success: res.ok, applied: res.ok, details: dataOf(res) ?? {} };
+      const details = dataOf(res) ?? {};
+      const after = await connectionUuids(ctx);
+      const verified = res.ok && before !== null && after !== null && sameUuidSet(before, after);
+      return {
+        success: res.ok,
+        applied: res.ok,
+        details: { ...details, verification: verified ? 'connection set survived reconfigure' : 'could not confirm connection set after reconfigure' },
+        verified,
+      };
     },
   },
 ];

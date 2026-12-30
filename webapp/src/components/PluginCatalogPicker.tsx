@@ -92,7 +92,7 @@ export function PluginCatalogPicker({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search plugins by name or description…"
-          className="w-full rounded-md border border-border bg-background py-1.5 pl-7 pr-2 text-sm focus:border-focus-ring"
+          className="w-full rounded-md border border-strong bg-transparent py-1.5 pl-7 pr-2 text-sm focus:border-focus-ring"
         />
       </div>
 
@@ -126,7 +126,7 @@ export function PluginCatalogPicker({
       )}
 
       {/* Card grid — same look as the TrueNAS app-catalog template gallery */}
-      <p className="text-[11px] text-faint">
+      <p className="text-xs text-faint">
         {visible.length} of {assignable.length} plugins
       </p>
       {visible.length === 0 ? (
@@ -152,7 +152,7 @@ export function PluginCatalogPicker({
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-1.5">
                     <span className="truncate text-sm font-medium text-secondary">{p.name}</span>
-                    <span className="shrink-0 font-mono text-[10px] text-faint">v{p.version}</span>
+                    <span className="shrink-0 font-mono text-xs text-faint">v{p.version}</span>
                   </span>
                   {p.description ? (
                     <span className="mt-0.5 line-clamp-2 block text-xs leading-snug text-muted-foreground">{p.description}</span>

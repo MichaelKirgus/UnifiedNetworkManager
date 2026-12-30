@@ -43,6 +43,18 @@ export const INTENT_DNS_DELETE = 'dns.delete' as const;
 export const INTENT_DNS_RENAME = 'dns.rename' as const;
 
 /**
+ * Canonical id for ADDING a record to a vendor-managed DNS zone. Part of the
+ * `dnszone.*` family — external zones (netcup legacy CCP, CloudDNS, ...) — and
+ * NOT the `dns.set`/`dns.delete`/`dns.rename` internal static-entry model
+ * (name -> IP). The implementing plugin maps it onto the vendor's record API.
+ */
+export const INTENT_DNSZONE_RECORD_ADD = 'dnszone.record.add' as const;
+/** Canonical id for UPDATING an existing zone record (partial update: absent fields are not written). */
+export const INTENT_DNSZONE_RECORD_UPDATE = 'dnszone.record.update' as const;
+/** Canonical id for DELETING a zone record (destructive — implementers declare a per-action permission). */
+export const INTENT_DNSZONE_RECORD_DELETE = 'dnszone.record.delete' as const;
+
+/**
  * Canonical intent ids for container image management — the cross-vendor
  * abstraction behind UNM's Containers page: point one or more containers at a
  * different image (a tag bump like `app:v1.4.2` → `app:v1.4.3`, or a whole new
@@ -82,6 +94,18 @@ export const INTENT_FIREWALL_RULE_DELETE = 'firewall.rule.delete' as const;
 /** Apply staged firewall changes (OPNsense); immediate vendors treat it as a no-op (or don't advertise it). */
 export const INTENT_FIREWALL_APPLY = 'firewall.apply' as const;
 
+// ---------------------------------------------------------------------------
+// LLM gateways — LiteLLM (phase 1: deployment toggle + connection test)
+// ---------------------------------------------------------------------------
+/**
+ * Canonical id for enabling/disabling an existing LLM deployment (block/unblock).
+ * LiteLLM maps this to POST /model/block | /model/unblock — the deployment is
+ * removed from router selection; it does NOT mark the backend unreachable.
+ */
+export const INTENT_LLM_DEPLOYMENT_TOGGLE = 'llm.deployment.toggle' as const;
+/** Canonical id for a proxy-originated backend connectivity test (POST /health/test_connection). */
+export const INTENT_LLM_TEST_CONNECTION = 'llm.test_connection' as const;
+
 /** All canonical intent ids, in rollout order. */
 export const CANONICAL_INTENTS: readonly string[] = [
   INTENT_NETWORK_CREATE,
@@ -89,12 +113,17 @@ export const CANONICAL_INTENTS: readonly string[] = [
   INTENT_DNS_SET,
   INTENT_DNS_DELETE,
   INTENT_DNS_RENAME,
+  INTENT_DNSZONE_RECORD_ADD,
+  INTENT_DNSZONE_RECORD_UPDATE,
+  INTENT_DNSZONE_RECORD_DELETE,
   INTENT_CONTAINERS_IMAGE_SET,
   INTENT_FIREWALL_RULE_ADD,
   INTENT_FIREWALL_RULE_UPDATE,
   INTENT_FIREWALL_RULE_TOGGLE,
   INTENT_FIREWALL_RULE_DELETE,
   INTENT_FIREWALL_APPLY,
+  INTENT_LLM_DEPLOYMENT_TOGGLE,
+  INTENT_LLM_TEST_CONNECTION,
 ];
 
 // ---------------------------------------------------------------------------
@@ -392,6 +421,58 @@ export const DNS_RENAME_SCHEMA: InputSchema = {
 };
 
 // ---------------------------------------------------------------------------
+// dnszone.record.* — record management for vendor-managed DNS zones
+// ---------------------------------------------------------------------------
+
+/**
+ * Canonical input schema for `dnszone.record.add`. Records are CONTENT-ADDRESSED:
+ * `(domain, hostname, type)` locates a record, `destination` disambiguates when
+ * several records share that triple. Pass `hostname` exactly as the vendor read
+ * path returns it for existing records (read/write identity consistency — e.g.
+ * whether the vendor stores FQDNs with a trailing dot).
+ */
+export const DNSZONE_RECORD_ADD_SCHEMA: InputSchema = {
+  domain: { type: 'string', required: true, minLength: 1, maxLength: 255, description: 'Zone (apex domain) that owns the record, e.g. "example.org".' },
+  hostname: { type: 'string', required: true, minLength: 1, maxLength: 255, description: 'Record host — pass the value the vendor read path returns for existing records verbatim.' },
+  type: { type: 'string', required: true, minLength: 1, maxLength: 16, description: 'Record type (A, AAAA, CNAME, MX, TXT, PTR, SPF, SRV, ...) — free string, vendor record types vary.' },
+  destination: { type: 'string', required: true, minLength: 1, maxLength: 2048, description: 'Record value (rdata).' },
+  priority: { type: 'number', required: false, min: 0, max: 65535, description: 'Record priority (MX/SRV). Omit for types without a priority.' },
+  ttl: { type: 'number', required: false, min: 0, description: 'Record TTL in seconds. Omit to inherit the zone default.' },
+};
+
+/**
+ * Canonical input schema for `dnszone.record.update` — a PARTIAL update: only
+ * fields present in the input are written; absent fields keep their current
+ * value (the absent-fields-not-written rule — no silent defaults). Identity:
+ * `vendorRecordId` when the caller holds it; else `(domain, hostname, type)` +
+ * `oldDestination` to disambiguate among same-type records; still ambiguous ->
+ * the plugin MUST refuse with the candidate list rather than guess.
+ */
+export const DNSZONE_RECORD_UPDATE_SCHEMA: InputSchema = {
+  domain: { type: 'string', required: true, minLength: 1, maxLength: 255, description: 'Zone that owns the record.' },
+  hostname: { type: 'string', required: true, minLength: 1, maxLength: 255, description: 'Record host (as the vendor read path returns it).' },
+  type: { type: 'string', required: true, minLength: 1, maxLength: 16, description: 'Record type.' },
+  vendorRecordId: { type: 'string', required: false, maxLength: 64, description: 'Optional — vendor record id when known (from the read path); preferred identity.' },
+  oldDestination: { type: 'string', required: false, maxLength: 2048, description: 'Optional — the current value; disambiguates when several records share (hostname, type).' },
+  destination: { type: 'string', required: false, minLength: 1, maxLength: 2048, description: 'New value (rdata). Omit to leave the value unchanged.' },
+  priority: { type: 'number', required: false, min: 0, max: 65535, description: 'New priority. Omit to leave it unchanged.' },
+  ttl: { type: 'number', required: false, min: 0, description: 'New TTL in seconds. Omit to leave it unchanged.' },
+};
+
+/**
+ * Canonical input schema for `dnszone.record.delete` — destructive. When several
+ * records match `(domain, hostname, type)`, `destination` disambiguates; still
+ * ambiguous -> refuse with the candidate list rather than guess.
+ */
+export const DNSZONE_RECORD_DELETE_SCHEMA: InputSchema = {
+  domain: { type: 'string', required: true, minLength: 1, maxLength: 255, description: 'Zone that owns the record.' },
+  hostname: { type: 'string', required: true, minLength: 1, maxLength: 255, description: 'Record host (as the vendor read path returns it).' },
+  type: { type: 'string', required: true, minLength: 1, maxLength: 16, description: 'Record type.' },
+  vendorRecordId: { type: 'string', required: false, maxLength: 64, description: 'Optional — vendor record id when known; preferred identity.' },
+  destination: { type: 'string', required: false, maxLength: 2048, description: 'Optional — disambiguates when several records share (hostname, type).' },
+};
+
+// ---------------------------------------------------------------------------
 // containers.image.set — "point these containers at a different image"
 // ---------------------------------------------------------------------------
 
@@ -486,6 +567,21 @@ export const FIREWALL_RULE_DELETE_SCHEMA: InputSchema = {
 /** Canonical input schema for `firewall.apply` (activate staged changes; immediate vendors ignore it). */
 export const FIREWALL_APPLY_SCHEMA: InputSchema = {};
 
+// ---------------------------------------------------------------------------
+// LLM gateways — LiteLLM (phase 1: deployment toggle + connection test)
+// (intent ids are declared with the other canonical ids above)
+// ---------------------------------------------------------------------------
+/** Canonical input schema for `llm.deployment.toggle`. */
+export const LLM_DEPLOYMENT_TOGGLE_SCHEMA: InputSchema = {
+  vendorRuleId: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'Gateway deployment identity from the read model' },
+  enabled: { type: 'boolean', required: true, description: 'New enabled state (false = block, true = unblock)' },
+};
+
+/** Canonical input schema for `llm.test_connection`. */
+export const LLM_TEST_CONNECTION_SCHEMA: InputSchema = {
+  model: { type: 'string', required: true, minLength: 1, maxLength: 256, description: 'Gateway model/deployment name to probe from the proxy' },
+};
+
 /** Canonical intent → input schema lookup (the superset contract). */
 export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_NETWORK_CREATE]: NETWORK_CREATE_SCHEMA,
@@ -493,12 +589,17 @@ export const CANONICAL_INTENT_SCHEMAS: Record<string, InputSchema> = {
   [INTENT_DNS_SET]: DNS_SET_SCHEMA,
   [INTENT_DNS_DELETE]: DNS_DELETE_SCHEMA,
   [INTENT_DNS_RENAME]: DNS_RENAME_SCHEMA,
+  [INTENT_DNSZONE_RECORD_ADD]: DNSZONE_RECORD_ADD_SCHEMA,
+  [INTENT_DNSZONE_RECORD_UPDATE]: DNSZONE_RECORD_UPDATE_SCHEMA,
+  [INTENT_DNSZONE_RECORD_DELETE]: DNSZONE_RECORD_DELETE_SCHEMA,
   [INTENT_CONTAINERS_IMAGE_SET]: CONTAINER_IMAGE_SET_SCHEMA,
   [INTENT_FIREWALL_RULE_ADD]: FIREWALL_RULE_ADD_SCHEMA,
   [INTENT_FIREWALL_RULE_UPDATE]: FIREWALL_RULE_UPDATE_SCHEMA,
   [INTENT_FIREWALL_RULE_TOGGLE]: FIREWALL_RULE_TOGGLE_SCHEMA,
   [INTENT_FIREWALL_RULE_DELETE]: FIREWALL_RULE_DELETE_SCHEMA,
   [INTENT_FIREWALL_APPLY]: FIREWALL_APPLY_SCHEMA,
+  [INTENT_LLM_DEPLOYMENT_TOGGLE]: LLM_DEPLOYMENT_TOGGLE_SCHEMA,
+  [INTENT_LLM_TEST_CONNECTION]: LLM_TEST_CONNECTION_SCHEMA,
 };
 
 // ---------------------------------------------------------------------------

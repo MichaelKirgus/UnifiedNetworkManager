@@ -11,8 +11,15 @@ import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { verifyTotp } from './totp';
-import { getUserByUsername, getUserById, getWebauthnCredentials, updateWebauthnCredentialCounter } from './apiClient';
+import {
+  getUserByUsername,
+  getUserById,
+  getWebauthnCredentialById,
+  getWebauthnCredentials,
+  updateWebauthnCredentialCounter,
+} from './apiClient';
 import { verifyAssertion } from './webauthn';
+import { bindNonce, consumeNonce } from './nonceStore';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-000000000001';
 export const PLUGIN_NAME = 'Basic Auth (Local Users + TOTP)';
@@ -86,6 +93,10 @@ interface ChallengeEntry {
   // requested). The verify endpoint rejects any response whose challenge does
   // not match — replay protection across the two-step flow.
   webauthnNonce?: string;
+  // True when a WebAuthn assertion was proven for this challenge before it was
+  // issued (usernameless passkey login). Lets /auth/2fa/verify report `webauthn`
+  // in amr when the passkey factor is already established for the session.
+  webauthnProven?: boolean;
 }
 const challenges = new Map<string, ChallengeEntry>();
 
@@ -322,8 +333,10 @@ app.post('/auth/2fa/verify', requirePluginKey, async (req, res) => {
       username: user.username,
       roles,
       permissions,
-      // A valid TOTP code was just verified above — always claim `totp`.
-      amr: ['totp'],
+      // A valid TOTP code was just verified above — always claim `totp`. When
+      // the challenge already carried a proven WebAuthn assertion, the session
+      // is multi-factor: claim `webauthn` alongside it.
+      amr: entry.webauthnProven ? ['webauthn', 'totp'] : ['totp'],
     },
   });
 });
@@ -341,6 +354,21 @@ app.post('/auth/webauthn/assertion-options', requirePluginKey, async (req, res) 
   purgeExpiredChallenges();
   const entry = typeof challengeToken === 'string' ? challenges.get(challengeToken) : undefined;
   if (!entry || typeof nonce !== 'string' || !nonce) {
+    res.status(401).json({ error: 'Invalid or expired 2FA challenge/token' });
+    return;
+  }
+
+  // webauthnProven challenges are consumable ONLY by /auth/passkey/login/complete
+  // and /auth/2fa/verify — never by this step-2 WebAuthn path. Without this
+  // guard, a policy change within the challenge TTL (requiredMethods narrowed
+  // so step 2 no longer 403s) would let the holder complete step-2 here and
+  // mint amr ['pwd','webauthn'] though no password was ever presented — a
+  // violation of Invariant 6 (passkey-minted sessions never claim amr:'pwd').
+  // The token is NOT deleted: its legitimate completions stay available.
+  // Generic 401, same shape as the invalid-token case (Invariant 4 — no
+  // user enumeration).
+  if (entry.webauthnProven) {
+    logger.warn('Step-2 WebAuthn assertion-options requested for a webauthn-proven challenge token');
     res.status(401).json({ error: 'Invalid or expired 2FA challenge/token' });
     return;
   }
@@ -463,6 +491,175 @@ app.post('/auth/webauthn/verify', requirePluginKey, async (req, res) => {
       amr: ['pwd', 'webauthn'],
     },
   });
+});
+
+// --- Usernameless passkey login (called by the API broker; public rate
+// limiting lives on the API's /auth router, these routes are plugin-key only).
+//
+// Flow: the API generates usernameless assertion options with a raw nonce,
+// calls bind-nonce to arm it, the browser presents the assertion, verify burns
+// the nonce + proves the assertion + issues a challenge token, and complete
+// exchanges that token for the identity (amr ['webauthn'] — never 'pwd').
+
+/**
+ * Bind a raw nonce for the usernameless flow. Called by the API broker right
+ * after it generated the assertion options (the nonce doubles as the WebAuthn
+ * challenge). Non-empty string required; rebinding replaces the entry.
+ */
+app.post('/auth/passkey/login/bind-nonce', requirePluginKey, async (req, res) => {
+  const { nonce } = req.body ?? {};
+  logger.setEnabled(readSettings(req, PLUGIN_OPTIONS).logToApi === true);
+
+  if (typeof nonce !== 'string' || !nonce) {
+    res.status(400).json({ error: 'nonce is required' });
+    return;
+  }
+  bindNonce(nonce);
+  res.status(200).json({});
+});
+
+/**
+ * Verify a usernameless passkey assertion. The 8-step order below is
+ * LOAD-BEARING (security invariants) — do not reorder:
+ *
+ * 1. Burn-on-attempt (invariant #3): consumeNonce() runs BEFORE any other
+ *    validation or signature checking, so a captured assertion+nonce is dead
+ *    after one presentation regardless of outcome.
+ * 2. Stale-payload guard (Review Focus #1): response.id missing/non-string →
+ *    generic 401, never a crash/500.
+ * 3-5. Unknown credential, bad signature and wrong user all return the SAME
+ *    generic 401 (invariant #4 — no user enumeration).
+ * 6. Counter bump is best-effort. 7-8. A verified assertion mints a
+ *    challenge token flagged webauthnProven.
+ */
+app.post('/auth/passkey/login/verify', requirePluginKey, async (req, res) => {
+  const { response, nonce } = req.body ?? {};
+  logger.setEnabled(readSettings(req, PLUGIN_OPTIONS).logToApi === true);
+
+  // 1. Burn the nonce FIRST — this order IS the security property. A
+  //    missing/unknown/expired nonce lands here too and is consumed anyway.
+  if (!consumeNonce(nonce)) {
+    logger.warn('Passkey login verify with an unknown, expired or already-burned nonce');
+    res.status(401).json({ error: 'Passkey login challenge expired — please retry' });
+    return;
+  }
+
+  // 2. The assertion must carry a credential id; stale F1 bundles without one
+  //    are rejected here cleanly (generic 401, never a 500).
+  const credentialId = (response as { id?: unknown } | null | undefined)?.id;
+  if (typeof credentialId !== 'string' || !credentialId) {
+    logger.warn('Passkey login verify with a malformed assertion (missing credential id)');
+    res.status(401).json({ error: 'Passkey verification failed' });
+    return;
+  }
+
+  // 3. Resolve the credential (usernameless: the assertion carries only the id).
+  let cred;
+  try {
+    cred = await getWebauthnCredentialById(credentialId);
+  } catch (err) {
+    logger.error(`Credential lookup failed during passkey login: ${(err as Error).message}`);
+    res.status(502).json({ error: 'Identity backend unavailable' });
+    return;
+  }
+  if (!cred) {
+    logger.warn('Passkey login verify with an unknown credential id');
+    res.status(401).json({ error: 'Passkey verification failed' });
+    return;
+  }
+
+  // 4. Resolve the owning user.
+  let user;
+  try {
+    user = await getUserById(cred.userId);
+  } catch (err) {
+    logger.error(`User lookup failed during passkey login: ${(err as Error).message}`);
+    res.status(502).json({ error: 'Identity backend unavailable' });
+    return;
+  }
+  if (!user) {
+    logger.warn('Passkey login verify: credential owner no longer exists');
+    res.status(401).json({ error: 'Passkey verification failed' });
+    return;
+  }
+
+  // 5. Verify the signature — UV is REQUIRED here (the passkey IS the
+  //    credential, unlike the 2FA step where it stacks on a password).
+  //    expectedChallenge is the nonce: the API bound it into options.challenge.
+  let verified;
+  try {
+    verified = await verifyAssertion({
+      response,
+      expectedChallenge: nonce,
+      credential: cred,
+      requireUserVerification: true,
+    });
+  } catch (err) {
+    logger.warn(`Passkey login assertion rejected: ${(err as Error).message}`);
+    res.status(401).json({ error: 'Passkey verification failed' });
+    return;
+  }
+
+  // 6. Bump the counter (best-effort — a failure here must not block login).
+  try {
+    await updateWebauthnCredentialCounter(verified.credentialDbId, verified.newCounter);
+  } catch (err) {
+    logger.error(`Failed to bump passkey counter after successful passkey login: ${(err as Error).message}`);
+  }
+
+  // 7-8. Mint the completion challenge, flagged webauthnProven so a later TOTP
+  // step on this challenge reports amr ['webauthn','totp'].
+  const challengeToken = uuidv4();
+  challenges.set(challengeToken, { userId: user.id, expiresAt: Date.now() + CHALLENGE_TTL_MS, webauthnProven: true });
+  res.status(200).json({ challengeToken, userId: user.id, username: user.username });
+});
+
+/**
+ * Complete a usernameless passkey login. Mirrors /auth/login/complete MINUS
+ * the second-factor re-check: the WebAuthn assertion was already proven by
+ * /auth/passkey/login/verify, which is what minted this challenge token.
+ * Flow binding: the challengeToken MUST have been minted by
+ * /auth/passkey/login/verify (challenge entry carries webauthnProven: true).
+ * Tokens minted by other flows (/auth/login password-only, /auth/revalidate)
+ * are rejected with the same 401 as missing/expired tokens — this route must
+ * never issue an amr: ['webauthn'] identity without a proven assertion.
+ * The response amr is ['webauthn'] — never 'pwd' (Review Focus #7): no
+ * password was presented on this path.
+ */
+app.post('/auth/passkey/login/complete', requirePluginKey, async (req, res) => {
+  const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+  logger.setEnabled(readSettings(req, PLUGIN_OPTIONS).logToApi === true);
+
+  purgeExpiredChallenges();
+  const entry = challenges.get(challengeToken);
+  // Reject entries NOT minted by /auth/passkey/login/verify: same 401 shape
+  // as missing/expired, so foreign tokens (password-only, revalidate) leak
+  // nothing and cannot forge an amr: ['webauthn'] identity.
+  if (!entry || entry.expiresAt <= Date.now() || !entry.webauthnProven) {
+    logger.warn('Passkey login completion with an invalid or expired challenge token');
+    res.status(401).json({ error: 'Invalid or expired 2FA challenge/token' });
+    return;
+  }
+
+  let user;
+  try {
+    user = await getUserById(entry.userId);
+  } catch (err) {
+    logger.error(`User lookup failed during passkey login completion: ${(err as Error).message}`);
+    res.status(502).json({ error: 'Identity backend unavailable' });
+    return;
+  }
+  if (!user) {
+    challenges.delete(challengeToken);
+    res.status(401).json({ error: 'Invalid or expired 2FA challenge/token' });
+    return;
+  }
+
+  challenges.delete(challengeToken);
+  const roles = JSON.parse(user.roles) as string[];
+  const permissions = JSON.parse(user.permissions) as string[];
+
+  res.status(200).json({ identity: { userId: user.id, username: user.username, roles, permissions, amr: ['webauthn'] } });
 });
 
 // listen() binds the conventional plugin port (4080 by default) and starts

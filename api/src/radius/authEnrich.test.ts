@@ -13,8 +13,10 @@ jest.mock('../db', () => ({ pool: { query: jest.fn() } }));
 import { pool } from '../db';
 import {
   normalizeClientMac,
+  parseNasBssid,
   enrichmentSummary,
   buildRejectNotification,
+  buildRejectBurstNotification,
   enrichAuthRows,
   type AuthMatch,
 } from './authEnrich';
@@ -77,7 +79,7 @@ it('normalizeClientMac: dash form converted', () => {
 });
 
 it('normalizeClientMac: SSID suffix stripped', () => {
-  expect(normalizeClientMac('aa:bb:cc:dd:ee:ff:KIRGUSNET')).toBe('aa:bb:cc:dd:ee:ff');
+  expect(normalizeClientMac('aa:bb:cc:dd:ee:ff:SAMPLENET')).toBe('aa:bb:cc:dd:ee:ff');
 });
 
 it('normalizeClientMac: garbage/null rejected', () => {
@@ -85,6 +87,22 @@ it('normalizeClientMac: garbage/null rejected', () => {
   expect(normalizeClientMac(null)).toBeNull();
   expect(normalizeClientMac(undefined)).toBeNull();
   expect(normalizeClientMac('aa:bb:cc:dd:ee')).toBeNull();
+});
+
+it('normalizeClientMac: Cisco dot notation regrouped to colon pairs', () => {
+  expect(normalizeClientMac('0212.3456.789a')).toBe('02:12:34:56:78:9a');
+  expect(normalizeClientMac('0212.3456.789A:SampleNET')).toBe('02:12:34:56:78:9a');
+});
+
+it('normalizeClientMac: bare 12-hex regrouped when bounded', () => {
+  expect(normalizeClientMac('aabbccddeeff')).toBe('aa:bb:cc:dd:ee:ff');
+  expect(normalizeClientMac('aabbccddeeff:SSID')).toBe('aa:bb:cc:dd:ee:ff');
+});
+
+it('normalizeClientMac: unbounded hex runs are not MACs', () => {
+  expect(normalizeClientMac('aabbccddeeff01')).toBeNull(); // 14-hex run
+  expect(normalizeClientMac('aabbccddeeffx')).toBeNull();  // hex-adjacent letter
+  expect(normalizeClientMac('0011.2233')).toBeNull();      // dot notation needs three groups
 });
 
 // 5-15, 19: enrichAuthRows
@@ -308,4 +326,139 @@ it('buildRejectNotification: slave variant', () => {
 it('enrichAuthRows: empty array', async () => {
   const rows = await enrichAuthRows([]);
   expect(rows).toEqual([]);
+});
+
+// --- NAS BSSID resolution ---------------------------------------------------
+// APs that report Called-Station-Id as BSSID:SSID (or a bare BSSID) instead of
+// their address — prod shape: "02-12-34-56-78-9A:SampleNET". Both sides run
+// through normalizeClientMac, so separator/case differences never matter.
+
+const NAS_BSSID_A = { name: 'AP_Wohnzimmer', ip: '10.99.1.2', bssid: '02-12-34-56-78-9A' };
+const NAS_BSSID_B = { name: 'AP_Alex', ip: '10.99.2.1', bssid: '02:98:76:54:32:1a' };
+
+it('parseNasBssid: accepts MAC-like forms, trims, clears empty to null', () => {
+  expect(parseNasBssid('02-12-34-56-78-9A')).toBe('02-12-34-56-78-9A');
+  expect(parseNasBssid('  02:12:34:56:78:9a  ')).toBe('02:12:34:56:78:9a');
+  expect(parseNasBssid(null)).toBeNull();
+  expect(parseNasBssid(undefined)).toBeNull();
+  expect(parseNasBssid('')).toBeNull();
+  expect(parseNasBssid('   ')).toBeNull();
+});
+
+it('parseNasBssid: rejects IPs, unbounded hex runs and non-strings', () => {
+  expect(() => parseNasBssid('10.99.1.2')).toThrow(/bssid/i);
+  expect(() => parseNasBssid('00-11-22-33-44')).toThrow(/bssid/i); // five pairs only
+  expect(() => parseNasBssid('aabbccddeeff01')).toThrow(/bssid/i); // 14-hex run
+  expect(() => parseNasBssid('hello')).toThrow(/bssid/i);
+  expect(() => parseNasBssid(42)).toThrow(/bssid/i);
+});
+
+it('parseNasBssid: accepts every report shape — colon, dash, dot, bare (as entered)', () => {
+  expect(parseNasBssid('02:12:34:56:78:9a')).toBe('02:12:34:56:78:9a');
+  expect(parseNasBssid('02-12-34-56-78-9A')).toBe('02-12-34-56-78-9A');
+  expect(parseNasBssid('0212.3456.789a')).toBe('0212.3456.789a');
+  expect(parseNasBssid('02123456789A')).toBe('02123456789A');
+});
+
+it('parseNasBssid: error message lists every accepted shape', () => {
+  expect(() => parseNasBssid('hello')).toThrow(/0011\.2233\.4455/);
+  expect(() => parseNasBssid('hello')).toThrow(/001122334455/);
+});
+
+it('nasName resolves by BSSID:SSID and bare BSSID, separator/case-insensitive', async () => {
+  routeOver({ 'radius_nas_clients': [NAS_BSSID_A, NAS_BSSID_B] });
+  const rows = await enrichAuthRows([
+    { calledStationId: '02-12-34-56-78-9A:SampleNET' }, // prod shape: dash BSSID + SSID
+    { calledStationId: '02:98:76:54:32:1A:SampleNET' }, // colon BSSID + SSID
+    { calledStationId: '02-12-34-56-78-9a' }, // bare BSSID, lower case
+    { calledStationId: '10.99.1.2' }, // ip matching still wins for address-shaped ids
+    { calledStationId: 'FF:FF:FF:FF:FF:FF:Other' }, // unknown BSSID
+  ]);
+  expect(rows[0].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[1].nasName).toBe('AP_Alex');
+  expect(rows[2].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[3].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[4].nasName).toBeNull();
+});
+
+it('nasName resolves cross-style: dot-notation and bare-hex ids vs dash/colon configured bssid', async () => {
+  routeOver({ 'radius_nas_clients': [NAS_BSSID_A, NAS_BSSID_B] });
+  const rows = await enrichAuthRows([
+    { calledStationId: '0212.3456.789A:SampleNET' }, // dot notation -> dash-configured
+    { calledStationId: '02123456789a' },             // bare hex, lower case -> dash-configured
+    { calledStationId: '0298.7654.321a:SampleNET' }, // dot notation -> colon-configured
+  ]);
+  expect(rows[0].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[1].nasName).toBe('AP_Wohnzimmer');
+  expect(rows[2].nasName).toBe('AP_Alex');
+});
+
+it('nasName: nameless NAS rows are skipped; bssid-less rows keep ip/name matching', async () => {
+  routeOver({
+    'radius_nas_clients': [
+      { name: null, ip: '10.99.1.9', bssid: '00-11-22-33-44-55' },
+      { name: 'Lobby-AP', ip: '10.99.0.1', bssid: null },
+    ],
+  });
+  const rows = await enrichAuthRows([
+    { calledStationId: '00:11:22:33:44:55:WiFi' }, // bssid set but name null -> nothing to show
+    { calledStationId: '10.99.0.1' }, // ip match on a bssid-less row
+  ]);
+  expect(rows[0].nasName).toBeNull();
+  expect(rows[1].nasName).toBe('Lobby-AP');
+});
+
+// 20-22: buildRejectBurstNotification — the AGGREGATED "same client keeps
+// failing" alert (radiusRejectBurstThreshold/WindowMinutes settings). Text
+// contract: title names the client, message carries count + window + first/
+// last reject + NAS, and states the resolve condition.
+const BURST_BASE = {
+  rejects: 7,
+  windowMinutes: 60,
+  firstRejectAt: '2026-12-17T08:00:00.000Z',
+  lastRejectAt: '2026-12-17T09:30:00.000Z',
+  calledStationId: '10.99.0.1',
+  callingStationId: 'aa:bb:cc:dd:ee:01',
+  username: 'kiris-laptop',
+};
+
+it('buildRejectBurstNotification: enriched client (MAC-keyed burst)', () => {
+  const n = buildRejectBurstNotification({ ...BURST_BASE, clientKey: 'mac:aa:bb:cc:dd:ee:01', enrichment: DOC_MATCH });
+  expect(n.title).toBe('Repeated RADIUS login failures: kiris-laptop');
+  expect(n.message).toBe(
+    'Client aa:bb:cc:dd:ee:01 → "kiris-laptop" [documented host, Office] was REJECTED 7 times in the last 60 minutes ' +
+      '(first 2026-12-17T08:00:00.000Z, last 2026-12-17T09:30:00.000Z) from NAS 10.99.0.1 "Lobby-AP". ' +
+      'Resolves when the client authenticates successfully or the burst falls out of the window.'
+  );
+});
+
+it('buildRejectBurstNotification: unknown client (no inventory match, no NAS)', () => {
+  const n = buildRejectBurstNotification({
+    ...BURST_BASE,
+    clientKey: 'mac:aa:bb:cc:dd:ee:01',
+    calledStationId: null,
+    enrichment: NO_MATCH,
+  });
+  expect(n.title).toBe('Repeated RADIUS login failures: aa:bb:cc:dd:ee:01');
+  expect(n.message).toBe(
+    'Client aa:bb:cc:dd:ee:01 was REJECTED 7 times in the last 60 minutes ' +
+      '(first 2026-12-17T08:00:00.000Z, last 2026-12-17T09:30:00.000Z). ' +
+      'Resolves when the client authenticates successfully or the burst falls out of the window.'
+  );
+  expect(n.message).not.toContain('→');
+  expect(n.message).not.toContain('from NAS');
+});
+
+it('buildRejectBurstNotification: username-keyed burst (no MAC on the rows)', () => {
+  const n = buildRejectBurstNotification({
+    ...BURST_BASE,
+    clientKey: 'user:balthasar',
+    calledStationId: null,
+    callingStationId: null,
+    username: 'balthasar',
+    enrichment: NO_MATCH,
+  });
+  expect(n.title).toBe('Repeated RADIUS login failures: balthasar');
+  expect(n.message).toContain('Client balthasar was REJECTED 7 times in the last 60 minutes');
+  expect(n.message).not.toContain('from NAS');
 });

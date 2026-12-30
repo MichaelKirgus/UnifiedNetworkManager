@@ -3,7 +3,7 @@
  *
  * `crypto.randomUUID()` is only exposed by browsers on secure origins (HTTPS or
  * localhost). UNM is commonly served over plain HTTP on a LAN IP
- * (e.g. http://10.37.1.4:8080) — there the function is undefined and any
+ * (e.g. http://10.99.7.4:8080) — there the function is undefined and any
  * component calling it crashes on mount (blank form + console TypeError).
  * The ids produced here are React keys / row identifiers, not security tokens,
  * so a Math.random fallback is acceptable when randomUUID is unavailable.

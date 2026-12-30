@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
-const HOST = '10.25.0.20'; // vRouter — test device only!
+const HOST = '10.99.0.20'; // vRouter — test device only!
 const SSH_SECRET_ID = process.env.LCOS_SSH_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 
 const sdkRequire = createRequire(path.resolve(process.cwd(), 'packages', 'plugin-sdk', 'package.json'));
@@ -142,15 +142,15 @@ async function main(): Promise<void> {
 
   const BARE = '00deadbeef02'; // distinct from the write-cycle probe's MAC
   const POOL = 'NET_MANAGEMENT';
-  const IP1 = '10.25.0.94';
-  const IP2 = '10.25.0.96';
+  const IP1 = '10.99.0.94';
+  const IP2 = '10.99.0.96';
 
   const log: string[] = [];
 
   console.log('### setup: pool + reservation ###');
   let out = await runCommand(creds, [
     'cd /Setup/DHCP/Network-list',
-    `add ${POOL} 10.25.0.90 10.25.0.99 255.255.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 Yes No 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 "" No No No 0 0 No`,
+    `add ${POOL} 10.99.0.90 10.99.0.99 255.255.0.0 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 Yes No 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0 "" No No No 0 0 No`,
     'cd /Setup/DHCP/Hosts',
     `add ${BARE} ${POOL} ${IP1} "" ""`,
     'dir -a .',
@@ -200,7 +200,7 @@ async function main(): Promise<void> {
   log.push('CLEANUP:\n' + outClean);
   console.log(outClean.split('\n').slice(-14).join('\n'));
 
-  fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc01_set_probe.txt', log.join('\n\n===== session =====\n\n'));
+  fs.writeFileSync('/tmp/lcos-dhcp-probe/wlc-demo_set_probe.txt', log.join('\n\n===== session =====\n\n'));
 }
 
 main().catch((e) => {

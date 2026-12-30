@@ -168,13 +168,13 @@ async function main(): Promise<void> {
     return false;
   }
 
-  console.log(`\n== LCOS dual v4+v6 intents @ WLC01 (${TEST_NAME}) ==`);
+  console.log(`\n== LCOS dual v4+v6 intents @ WLC_DEMO (${TEST_NAME}) ==`);
 
   // --- 0. Precondition: the test name must not exist ---------------------------
   await refresh();
   const pre = (await (await authed('GET', `/dns?deviceId=${DEVICE_ID}`)).json()) as Array<{ name: string; ips: string[] }>;
   if (pre.some((x) => x.name === TEST_NAME)) {
-    console.error(`  !! ${TEST_NAME} already exists on WLC01 — cleaning up first`);
+    console.error(`  !! ${TEST_NAME} already exists on WLC_DEMO — cleaning up first`);
     await runAction('dns.delete', { name: TEST_NAME });
     await refresh();
   }

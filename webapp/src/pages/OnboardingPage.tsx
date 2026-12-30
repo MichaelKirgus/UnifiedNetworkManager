@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import QRCode from 'react-qr-code';
-import { ArchiveRestore, ArrowRight, CalendarClock, CheckCircle2, KeyRound, Loader2, Server, ShieldCheck, Sparkles, Upload, Wand2 } from 'lucide-react';
+import { ArchiveRestore, ArrowRight, CheckCircle2, KeyRound, Loader2, Server, ShieldCheck, Sparkles, Upload, Wand2 } from 'lucide-react';
 import { WizardLayout } from '../components/Wizard';
 import { PasskeyManager } from '../components/PasskeyManager';
 import { TimePreferencesCard } from '../components/TimePreferencesCard';
 import { useTimeFormat } from '../utils/time';
 import { api, BackupEntry, BackupManifest, SectionMergeReport, TotpEnrollment } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, fieldCls } from '../components/styles';
 
 /**
  * First-run setup wizard for the initial admin account.
@@ -27,7 +28,6 @@ const STEPS = [
   { label: 'Security' },
   { label: 'Instance & display' },
   { label: 'Restore data' },
-  { label: 'Auto backup' },
   { label: 'First device' },
   { label: 'Done' },
 ];
@@ -65,13 +65,6 @@ export default function OnboardingPage() {
   const [selectedSections, setSelectedSections] = useState<Set<string>>(new Set());
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreReport, setRestoreReport] = useState<SectionMergeReport[] | null>(null);
-
-  // Step 4 — optional scheduled auto-backup.
-  const [autoEnabled, setAutoEnabled] = useState(false);
-  const [autoInterval, setAutoInterval] = useState(1440);
-  const [autoPreset, setAutoPreset] = useState('config');
-  const [autoDestination, setAutoDestination] = useState<'local' | 'repo'>('local');
-  const [autoProviderId, setAutoProviderId] = useState('');
 
   // Non-admins should not be here — bounce to the app.
   useEffect(() => {
@@ -123,7 +116,6 @@ export default function OnboardingPage() {
 
   // Step 3 — restore data (optional).
   const backupsQuery = useQuery({ queryKey: ['backups'], queryFn: api.listBackups });
-  const providersQuery = useQuery({ queryKey: ['fileRepoProviders'], queryFn: api.repoFileProviders });
 
   const stageUpload = useMutation({
     mutationFn: (file: File) => api.uploadBackupForRestore(file),
@@ -157,23 +149,6 @@ export default function OnboardingPage() {
       if (pendingId) void api.discardPendingRestore(pendingId).catch(() => {});
     };
   }, [stagedUpload]);
-
-  // Step 4 — auto-backup settings (one key per updateSetting call, chained).
-  const saveAutoBackup = useMutation({
-    mutationFn: async () => {
-      await api.updateSetting('autoBackupEnabled', autoEnabled);
-      if (autoEnabled) {
-        await api.updateSetting('autoBackupIntervalMinutes', autoInterval);
-        await api.updateSetting('autoBackupPreset', autoPreset);
-        await api.updateSetting('autoBackupDestination', autoDestination);
-        await api.updateSetting('autoBackupProviderId', autoDestination === 'repo' ? autoProviderId : '');
-      }
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['settings'] });
-      setStep(4);
-    },
-  });
 
   const completeOnboarding = useMutation({
     mutationFn: () => api.onboardingComplete(),
@@ -263,7 +238,7 @@ export default function OnboardingPage() {
             ) : (
               <>
                 {pwError && (
-                  <div className="mt-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{pwError}</div>
+                  <div className={`mt-3 text-danger-fg ${bannerDangerCls}`}>{pwError}</div>
                 )}
 
                 <form className="mt-4 space-y-3" onSubmit={handlePasswordSubmit}>
@@ -271,7 +246,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">Current password</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
                       autoComplete="current-password"
@@ -282,7 +257,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">New password (min 8 chars)</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       autoComplete="new-password"
@@ -292,7 +267,7 @@ export default function OnboardingPage() {
                     <label className="mb-1 block text-sm font-medium text-secondary">Confirm new password</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={confirmNew}
                       onChange={(e) => setConfirmNew(e.target.value)}
                       autoComplete="new-password"
@@ -301,7 +276,7 @@ export default function OnboardingPage() {
                   <button
                     type="submit"
                     disabled={changePassword.isPending || !currentPassword || newPassword.length < 8 || newPassword !== confirmNew}
-                    className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     {changePassword.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                     Set password
@@ -333,7 +308,7 @@ export default function OnboardingPage() {
                     type="button"
                     disabled={enrollTotp.isPending}
                     onClick={() => enrollTotp.mutate()}
-                    className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     {enrollTotp.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                     Enroll authenticator app (TOTP) — show QR code
@@ -359,7 +334,7 @@ export default function OnboardingPage() {
                           type="button"
                           disabled={confirmTotp.isPending || totpCode.length !== 6}
                           onClick={() => confirmTotp.mutate()}
-                          className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                          className={btnPrimaryCls}
                         >
                           {confirmTotp.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                           Confirm code
@@ -370,7 +345,7 @@ export default function OnboardingPage() {
                 )}
 
                 {totpError && (
-                  <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{totpError}</div>
+                  <div className={`text-danger-fg ${bannerDangerCls}`}>{totpError}</div>
                 )}
 
                 {/* Passkey path */}
@@ -388,7 +363,7 @@ export default function OnboardingPage() {
             type="button"
             disabled={!securityComplete || completeOnboarding.isPending}
             onClick={() => setStep(1)}
-            className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             Continue <ArrowRight className="h-4 w-4" />
           </button>
@@ -413,7 +388,7 @@ export default function OnboardingPage() {
                 <input
                   type="text"
                   maxLength={64}
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                   value={instanceName}
                   onChange={(e) => {
                     setInstanceName(e.target.value);
@@ -425,7 +400,7 @@ export default function OnboardingPage() {
                 <button
                   type="submit"
                   disabled={saveName.isPending || !instanceName.trim()}
-                  className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   {saveName.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   Save & continue
@@ -443,7 +418,7 @@ export default function OnboardingPage() {
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover"
+                className={btnPrimaryCls}
               >
                 Continue <ArrowRight className="h-4 w-4" />
               </button>
@@ -500,7 +475,7 @@ export default function OnboardingPage() {
               <button
                 type="button"
                 onClick={() => setStep(3)}
-                className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 Continue <ArrowRight className="h-4 w-4" />
               </button>
@@ -547,7 +522,7 @@ export default function OnboardingPage() {
                       type="button"
                       disabled={stageUpload.isPending || !hasBackupPermission}
                       onClick={() => fileInputRef.current?.click()}
-                      className="flex items-center gap-2 rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50"
+                      className={btnSecondaryCls}
                     >
                       <Upload className="h-4 w-4" />
                       {stageUpload.isPending ? 'Reading archive…' : 'Choose a .unmbak.gz file'}
@@ -620,11 +595,11 @@ export default function OnboardingPage() {
                             className="accent-[var(--color-primary)]"
                           />
                           <span className="font-medium text-secondary">{b.name}</span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-faint">{b.scope}</span>
+                          <span className={chipNeutralCls}>{b.scope}</span>
                           <span className="text-xs tabular-nums text-faint">{(Number(b.sizeBytes) / 1024).toFixed(0)} KiB</span>
                           <span className="text-xs text-faint">{formatDateTime(b.createdAt)}</span>
                           {b.source === 'repo' && b.providerName ? (
-                            <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-faint">{b.providerName}</span>
+                            <span className={chipNeutralCls}>{b.providerName}</span>
                           ) : null}
                         </label>
                       );
@@ -634,7 +609,7 @@ export default function OnboardingPage() {
               )}
 
               {restoreError && (
-                <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{restoreError}</div>
+                <div className={`text-danger-fg ${bannerDangerCls}`}>{restoreError}</div>
               )}
 
               <div className="flex items-center gap-4">
@@ -644,7 +619,7 @@ export default function OnboardingPage() {
                     applyRestore.isPending || !hasBackupPermission || restoreSource === 'none' || selectedSections.size === 0
                   }
                   onClick={() => applyRestore.mutate()}
-                  className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   {applyRestore.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   Apply restore
@@ -662,110 +637,6 @@ export default function OnboardingPage() {
       {step === 3 && (
         <div className="rounded-md border border-border bg-card p-4 shadow-sm">
           <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
-            <CalendarClock className="h-4 w-4 text-primary" /> Scheduled auto-backups
-          </h2>
-          <p className="mt-1 text-sm text-secondary">
-            Optionally let UNM create a backup automatically on an interval — stored on the local volume or in a file-repo
-            instance. You can change this any time from Settings.
-          </p>
-
-          <label className="mt-4 flex cursor-pointer items-center gap-2 text-sm font-medium text-secondary">
-            <input
-              type="checkbox"
-              checked={autoEnabled}
-              onChange={(e) => setAutoEnabled(e.target.checked)}
-              className="accent-[var(--color-primary)]"
-            />
-            Enable scheduled backups
-          </label>
-
-          {autoEnabled && (
-            <div className="mt-4 grid grid-cols-1 gap-6 sm:grid-cols-3">
-              {/* Interval */}
-              <div className="space-y-2">
-                <span className="block text-sm font-semibold text-secondary">Interval</span>
-                <select
-                  value={autoInterval}
-                  onChange={(e) => setAutoInterval(Number(e.target.value))}
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
-                >
-                  <option value={60}>Every hour</option>
-                  <option value={360}>Every 6 hours</option>
-                  <option value={720}>Every 12 hours</option>
-                  <option value={1440}>Daily</option>
-                  <option value={4320}>Weekly</option>
-                </select>
-              </div>
-
-              {/* Preset */}
-              <div className="space-y-1.5">
-                <span className="block text-sm font-semibold text-secondary">What to back up</span>
-                {([
-                  { value: 'config', label: 'Config', hint: 'Identity, settings & devices' },
-                  { value: 'planned', label: 'Planned', hint: 'Documented networks/hosts + plans' },
-                  { value: 'all', label: 'All', hint: 'Everything incl. live inventory' },
-                ] as const).map((opt) => (
-                  <label key={opt.value} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors ${autoPreset === opt.value ? 'border-primary bg-muted' : 'border-border hover:bg-muted/50'}`}>
-                    <input type="radio" name="auto-preset" checked={autoPreset === opt.value} onChange={() => setAutoPreset(opt.value)} className="accent-[var(--color-primary)]" />
-                    <span className="font-medium text-secondary">{opt.label}</span>
-                    <span className="text-xs text-faint">{opt.hint}</span>
-                  </label>
-                ))}
-              </div>
-
-              {/* Destination */}
-              <div className="space-y-2">
-                <span className="block text-sm font-semibold text-secondary">Destination</span>
-                {([
-                  { value: 'local', label: 'Local volume (unm-backups)' },
-                  { value: 'repo', label: 'File-repo instance' },
-                ] as const).map((opt) => (
-                  <label key={opt.value} className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm transition-colors ${autoDestination === opt.value ? 'border-primary bg-muted' : 'border-border hover:bg-muted/50'}`}>
-                    <input type="radio" name="auto-destination" checked={autoDestination === opt.value} onChange={() => setAutoDestination(opt.value)} className="accent-[var(--color-primary)]" />
-                    <span className="font-medium text-secondary">{opt.label}</span>
-                  </label>
-                ))}
-                {autoDestination === 'repo' && (
-                  (providersQuery.data?.providers ?? []).filter((p) => p.online).length > 0 ? (
-                    <select
-                      value={autoProviderId}
-                      onChange={(e) => setAutoProviderId(e.target.value)}
-                      className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
-                    >
-                      <option value="">Choose an instance…</option>
-                      {(providersQuery.data?.providers ?? []).filter((p) => p.online).map((p) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <p className="text-xs text-faint">No online file-repo instance is registered — pick the local volume or register one first.</p>
-                  )
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="mt-5 flex items-center gap-4">
-            <button
-              type="button"
-              disabled={saveAutoBackup.isPending || (autoEnabled && autoDestination === 'repo' && !autoProviderId)}
-              onClick={() => saveAutoBackup.mutate()}
-              className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
-            >
-              {saveAutoBackup.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Save &amp; continue
-            </button>
-            <button type="button" onClick={() => setStep(4)} className="text-sm text-secondary underline-offset-2 hover:underline">
-              Skip →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* ---------------------------------------------------------- Step 5 */}
-      {step === 4 && (
-        <div className="rounded-md border border-border bg-card p-4 shadow-sm">
-          <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
             <Server className="h-4 w-4 text-primary" /> Register your first device
           </h2>
           <p className="mt-1 text-sm text-secondary">
@@ -777,23 +648,30 @@ export default function OnboardingPage() {
               type="button"
               onClick={() => finishAndExit('/devices?new=1')}
               disabled={completeOnboarding.isPending}
-              className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Server className="h-4 w-4" /> Register a device now
             </button>
-            <button type="button" onClick={() => setStep(5)} className="text-sm text-secondary underline-offset-2 hover:underline">
+            <button type="button" onClick={() => setStep(4)} className="text-sm text-secondary underline-offset-2 hover:underline">
               Set up later →
             </button>
           </div>
         </div>
       )}
 
-      {/* ---------------------------------------------------------- Step 6 */}
-      {step === 5 && (
+      {/* ---------------------------------------------------------- Step 5 */}
+      {step === 4 && (
         <div className="space-y-5">
           <div className="rounded-md border border-success-border bg-success/10 p-4 text-sm text-success">
             <CheckCircle2 className="mb-1 h-5 w-5" /> You&apos;re all set. Your account is secured and your instance is ready to manage devices.
           </div>
+          <p className="text-sm text-secondary">
+            Scheduled backups: UNM no longer backs itself up on a built-in schedule — create one under{' '}
+            <button type="button" onClick={() => navigate('/automations')} className="underline underline-offset-2 hover:text-foreground">
+              Automations
+            </button>{' '}
+            (Actions &amp; Schedules) with an internal backup action to run automatic backups.
+          </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {[
               { label: 'Devices', desc: 'Register & monitor appliances', to: '/devices' },
@@ -815,7 +693,7 @@ export default function OnboardingPage() {
             type="button"
             onClick={() => finishAndExit('/')}
             disabled={completeOnboarding.isPending}
-            className="flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {completeOnboarding.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
             Go to dashboard <ArrowRight className="h-4 w-4" />

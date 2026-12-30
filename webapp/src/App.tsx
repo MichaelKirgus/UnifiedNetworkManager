@@ -1,5 +1,5 @@
 import { useNavigate, useLocation, Navigate, Route, Routes } from 'react-router-dom';
-import { ReactNode } from 'react';
+import { ReactNode, useEffect } from 'react';
 import Login from './pages/Login';
 import Devices from './pages/Devices';
 import DeviceDetail from './pages/DeviceDetail';
@@ -10,7 +10,6 @@ import PlanDetail from './pages/PlanDetail';
 import Automations from './pages/Automations';
 import Plugins from './pages/Plugins';
 import Sites from './pages/Sites';
-import Groups from './pages/Groups';
 import Layers from './pages/Layers';
 import Networks from './pages/Networks';
 import NetworkRolloutPage from './pages/NetworkRolloutPage';
@@ -25,6 +24,7 @@ import DocumentedNetworkImportPage from './pages/DocumentedNetworkImportPage';
 import Tunnels from './pages/Tunnels';
 import Services from './pages/Services';
 import Mail from './pages/Mail';
+import Llm from './pages/Llm';
 import Firewall from './pages/Firewall';
 import FirewallEvents from './pages/FirewallEvents';
 import Certificates from './pages/Certificates';
@@ -39,6 +39,8 @@ import Storage from './pages/Storage';
 import Shares from './pages/Shares';
 import Containers from './pages/Containers';
 import CreateAppPage from './pages/CreateAppPage';
+import Applications from './pages/Applications';
+import ApplicationDetail from './pages/ApplicationDetail';
 import Time from './pages/Time';
 import ContainerLogsPage from './pages/ContainerLogsPage';
 import ConsolePage from './pages/ConsolePage';
@@ -62,7 +64,7 @@ import MyAccount from './pages/MyAccount';
 import OnboardingPage from './pages/OnboardingPage';
 import { OnboardingRedirect } from './components/OnboardingRedirect';
 import { useInstanceTitle } from './hooks/useInstanceTitle';
-import { can } from './auth/permissions';
+import { can, refreshStoredPermissions } from './auth/permissions';
 
 /**
  * Read permission each page requires. Single source of truth for the route
@@ -70,7 +72,10 @@ import { can } from './auth/permissions';
  * sidebar's `requiresPermission` entries (components/Sidebar.tsx).
  */
 const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> = [
-  { path: '/devices', permission: 'devices:read' },
+  // The Devices page also hosts the device-groups tab (the standalone Groups
+  // page was merged in) — groups:read alone suffices; such users land on the
+  // groups tab and are limited to it.
+  { path: '/devices', permission: ['devices:read', 'groups:read'] },
   { path: '/networks', permission: 'networks:read' },
   // Full-page rollout wizard — same read perm as the Networks page it lives on.
   { path: '/networks/rollout', permission: 'networks:read' },
@@ -94,6 +99,9 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/services', permission: 'services:read' },
   // Cross-device mail inventory — domains, mailboxes and aliases (mailcow).
   { path: '/mail', permission: 'mail:read' },
+  // Cross-device LLM gateway inventory (LiteLLM). Phase-1 read gate is
+  // devices:read; phase 2 moves this to a dedicated llm:read.
+  { path: '/llm', permission: 'devices:read' },
   { path: '/firewall', permission: 'firewall:read' },
   // Firewall event log (blocked/allowed traffic) — same read perm as the rules page.
   { path: '/firewall-events', permission: 'firewall:read' },
@@ -117,6 +125,8 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/containers', permission: 'containers:read' },
   // Full-page "Create app" wizard — same read perm as the Containers page it lives on.
   { path: '/containers/create-app', permission: 'containers:read' },
+  // Applications — durable app/workload identity layer (read API + page).
+  { path: '/applications', permission: 'apps:read' },
   // Cross-device clock overview — each device's local time + drift vs UNM.
   { path: '/time', permission: 'time:read' },
   { path: '/vms', permission: 'vms:read' },
@@ -142,7 +152,6 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   // on auth:policies:write (the page renders read-only without it).
   { path: '/credential-policies' },
   { path: '/sites', permission: 'sites:read' },
-  { path: '/groups', permission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { path: '/secrets', permission: ['secrets:read', 'secrets:self-write'] },
   { path: '/plans', permission: 'plans:read' },
@@ -185,6 +194,24 @@ export default function App() {
   // Reflect the instance display name in the browser tab title on every page.
   useInstanceTitle();
 
+  // Fine-grained RBAC (Task 6): keep the stored permission list live — refresh
+  // from /auth/me every 60 s and whenever the window regains focus, so role or
+  // grant changes made elsewhere take effect without a re-login. Errors are
+  // swallowed inside refreshStoredPermissions (gating keeps the last known list).
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void refreshStoredPermissions();
+    }, 60_000);
+    const onFocus = () => {
+      void refreshStoredPermissions();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
   return (
     <>
       {/* One-shot redirect of the initial admin into the setup wizard. */}
@@ -193,7 +220,7 @@ export default function App() {
         <Route path="/login" element={<Login />} />
         {/* First-run setup wizard — self-gated on username + onboardedAt inside. */}
         <Route path="/onboarding" element={<Page><OnboardingPage /></Page>} />
-        <Route path="/devices" element={<Page permission="devices:read"><Devices /></Page>} />
+        <Route path="/devices" element={<Page permission={['devices:read', 'groups:read']}><Devices /></Page>} />
       <Route path="/secrets" element={<Page permission={['secrets:read', 'secrets:self-write']}><Secrets /></Page>} />
       {/* Device detail is part of the Devices page (same read permission). */}
       <Route path="/devices/:deviceId" element={<Page permission="devices:read"><DeviceDetail /></Page>} />
@@ -204,7 +231,9 @@ export default function App() {
       <Route path="/automations" element={<Page permission="automations:read"><Automations /></Page>} />
       <Route path="/plugins" element={<Page permission="plugins:read"><Plugins /></Page>} />
       <Route path="/sites" element={<Page permission="sites:read"><Sites /></Page>} />
-      <Route path="/groups" element={<Page permission="groups:read"><Groups /></Page>} />
+      {/* The standalone Groups page was merged into the Devices page as a tab —
+          keep the old URL working (bookmarks, deep links). */}
+      <Route path="/groups" element={<Navigate to="/devices?tab=groups" replace />} />
       <Route path="/networks" element={<Page permission="networks:read"><Networks /></Page>} />
       {/* Full-page rollout wizard (replaces the old dialog) — same read perm as /networks. */}
       <Route path="/networks/rollout" element={<Page permission="networks:read"><NetworkRolloutPage /></Page>} />
@@ -226,6 +255,8 @@ export default function App() {
       {/* Cross-device service inventory (OPNsense rc, TrueNAS middleware, Linux inits). */}
       <Route path="/services" element={<Page permission="services:read"><Services /></Page>} />
       <Route path="/mail" element={<Page permission="mail:read"><Mail /></Page>} />
+      {/* Cross-device LLM gateway inventory (LiteLLM) — proxy health, deployments, keys, model groups. */}
+      <Route path="/llm" element={<Page permission="devices:read"><Llm /></Page>} />
       <Route path="/firewall" element={<Page permission="firewall:read"><Firewall /></Page>} />
       {/* Firewall event log — which traffic is allowed and which is blocked. */}
       <Route path="/firewall-events" element={<Page permission="firewall:read"><FirewallEvents /></Page>} />
@@ -248,6 +279,11 @@ export default function App() {
       <Route path="/containers" element={<Page permission="containers:read"><Containers /></Page>} />
       {/* Full-page create-app wizard (replaces the old dialog) — same read perm as /containers. */}
       <Route path="/containers/create-app" element={<Page permission="containers:read"><CreateAppPage /></Page>} />
+      {/* Durable application identities (app-observability foundation) — list +
+          detail view with the health panel (Plan 2 Task 9); log access lands in
+          Plan 3. */}
+      <Route path="/applications" element={<Page permission="apps:read"><Applications /></Page>} />
+      <Route path="/applications/:id" element={<Page permission="apps:read"><ApplicationDetail /></Page>} />
       <Route path="/time" element={<Page permission="time:read"><Time /></Page>} />
       {/* Standalone SSH console window — popped out of the ConsoleDialog; needs devices:write
           because minting a console ticket is gated on it server-side. */}

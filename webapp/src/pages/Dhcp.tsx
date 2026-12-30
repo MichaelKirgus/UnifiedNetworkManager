@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Loader2, Network, Pencil, Plus, Trash2, Wifi } from 'lucide-react';
@@ -6,10 +6,14 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { DialogShell } from '../components/DialogShell';
-import { ReauthDialog } from '../components/ReauthDialog';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, CatalogEntry, DhcpNetworkRow, DhcpReservationRow, HostRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { PageTabs } from '../components/PageTabs';
+import { bannerInfoCls, btnSecondaryCls, fieldCls, fieldErrorCls } from '../components/styles';
+import { useTimeFormat } from '../utils/time';
 
 // ---------------------------------------------------------------------------
 // Validation patterns (mirror the plugins' action input schemas)
@@ -169,34 +173,6 @@ export function resolveNetworkDelete(actions: CatalogEntry[] | undefined): {
 }
 
 // ---------------------------------------------------------------------------
-// Plan helpers (same contract as the DNS / Services pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin from explicit steps. In Execute mode it is also
- * executed in the background; in Plan mode it is saved WITHOUT executing and only
- * its id is returned — callers surface a "saved" notice instead of tracking execution. */
-async function createAndExecutePlan(
-  pluginId: string,
-  firstStep: PlanStep,
-  extraSteps: PlanStep[],
-  mode: ExecutionMode,
-): Promise<string> {
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: firstStep.actionId,
-      inputs: firstStep.input,
-      devices: [{ deviceId: firstStep.deviceId }],
-    });
-    if (extraSteps.length > 0) {
-      await api.addPlanStepsBulk(plan.id, extraSteps.map((s) => ({ deviceId: s.deviceId, actionId: s.actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-// ---------------------------------------------------------------------------
 // Dialogs
 // ---------------------------------------------------------------------------
 
@@ -275,7 +251,7 @@ function AddReservationDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -293,7 +269,7 @@ function AddReservationDialog({
       {devices.length > 1 && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Device</label>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className={`${fieldCls} mb-3`}>
             {devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
             ))}
@@ -304,7 +280,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">MAC address</label>
           <input value={mac} onChange={(e) => setMac(e.target.value)} autoFocus placeholder="aa:bb:cc:dd:ee:ff" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', mac !== '' && !macOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', mac !== '' && !macOk ? fieldErrorCls : fieldCls)} />
           {mac !== '' && !macOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid MAC address</p>}
         </>
       )}
@@ -312,7 +288,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Fixed IP</label>
           <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.0.50" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', ip !== '' && !ipOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', ip !== '' && !ipOk ? fieldErrorCls : fieldCls)} />
           {ip !== '' && !ipOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -321,7 +297,7 @@ function AddReservationDialog({
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Network{deviceNetworks.length === 0 ? ' / interface' : ''}</label>
           {deviceNetworks.length > 0 ? (
             <>
-              <select value={networkKey} onChange={(e) => setNetworkKey(e.target.value)} disabled={busy} className="mb-2 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+              <select value={networkKey} onChange={(e) => setNetworkKey(e.target.value)} disabled={busy} className={`${fieldCls} mb-2`}>
                 <option value="">Other… (type the interface)</option>
                 {deviceNetworks.map((n) => (
                   <option key={`${n.name}|${n.rangeStart}`} value={`${n.name}|${n.rangeStart}`}>
@@ -331,12 +307,12 @@ function AddReservationDialog({
               </select>
               {networkKey === '' && (
                 <input value={freeIface} onChange={(e) => setFreeIface(e.target.value)} placeholder="lan" disabled={busy}
-                  className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+                  className={`${fieldCls} mb-3 font-mono`} />
               )}
             </>
           ) : (
             <input value={freeIface} onChange={(e) => setFreeIface(e.target.value)} placeholder="lan" disabled={busy}
-              className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+              className={`${fieldCls} mb-3 font-mono`} />
           )}
         </>
       )}
@@ -344,7 +320,7 @@ function AddReservationDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Hostname (optional)</label>
           <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="printer" disabled={busy}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm" />
+            className={fieldCls} />
         </>
       )}
     </DialogShell>
@@ -391,7 +367,7 @@ function EditReservationDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -408,15 +384,15 @@ function EditReservationDialog({
       </p>
       <label className="mb-1 block text-xs font-medium text-muted-foreground">MAC address</label>
       <input value={mac} onChange={(e) => setMac(e.target.value)} autoFocus placeholder="aa:bb:cc:dd:ee:ff" disabled={busy}
-        className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', mac !== '' && !macOk ? 'border-danger-border' : 'border-border')} />
+        className={clsx('mb-3 font-mono', mac !== '' && !macOk ? fieldErrorCls : fieldCls)} />
       {mac !== '' && !macOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid MAC address</p>}
       <label className="mb-1 block text-xs font-medium text-muted-foreground">Fixed IP</label>
       <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="10.0.0.50" disabled={busy}
-        className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', ip !== '' && !ipOk ? 'border-danger-border' : 'border-border')} />
+        className={clsx('mb-3 font-mono', ip !== '' && !ipOk ? fieldErrorCls : fieldCls)} />
       {ip !== '' && !ipOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
       <label className="mb-1 block text-xs font-medium text-muted-foreground">Hostname (optional)</label>
       <input value={hostname} onChange={(e) => setHostname(e.target.value)} placeholder="printer" disabled={busy}
-        className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm" />
+        className={fieldCls} />
     </DialogShell>
   );
 }
@@ -483,7 +459,7 @@ function AddNetworkDialog({
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">Cancel</button>
+          <button type="button" onClick={onClose} disabled={busy} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={submit}
@@ -501,7 +477,7 @@ function AddNetworkDialog({
       {devices.length > 1 && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Device</label>
-          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm">
+          <select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} disabled={busy} className={`${fieldCls} mb-3`}>
             {devices.map((d) => (
               <option key={d.deviceId} value={d.deviceId}>{d.label}</option>
             ))}
@@ -512,14 +488,14 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Interface</label>
           <input value={iface} onChange={(e) => setIface(e.target.value)} placeholder="bridge1 / lan" disabled={busy}
-            className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} mb-3 font-mono`} />
         </>
       )}
       {fields.includes('cidr') && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Subnet CIDR (optional — the range is derived from it)</label>
           <input value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.0.0.0/24" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !cidrOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !cidrOk ? fieldErrorCls : fieldCls)} />
           {!cidrOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid CIDR</p>}
         </>
       )}
@@ -527,7 +503,7 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Range start{rangeRequired ? '' : ' (optional when a CIDR is set)'}</label>
           <input value={rangeStart} onChange={(e) => setRangeStart(e.target.value)} placeholder="10.0.0.2" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !startOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !startOk ? fieldErrorCls : fieldCls)} />
           {!startOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -535,7 +511,7 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Range end{rangeRequired ? '' : ' (optional when a CIDR is set)'}</label>
           <input value={rangeEnd} onChange={(e) => setRangeEnd(e.target.value)} placeholder="10.0.0.254" disabled={busy}
-            className={clsx('mb-3 w-full rounded-md border bg-background px-2 py-1.5 font-mono text-sm', !endOk ? 'border-danger-border' : 'border-border')} />
+            className={clsx('mb-3 font-mono', !endOk ? fieldErrorCls : fieldCls)} />
           {!endOk && <p className="-mt-2 mb-3 text-xs text-danger-fg">Not a valid IPv4 address</p>}
         </>
       )}
@@ -543,14 +519,14 @@ function AddNetworkDialog({
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">Lease time (optional)</label>
           <input value={leaseTime} onChange={(e) => setLeaseTime(e.target.value)} placeholder="30m / 2h" disabled={busy}
-            className="mb-3 w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} mb-3 font-mono`} />
         </>
       )}
       {fields.includes('dnsServers') && (
         <>
           <label className="mb-1 block text-xs font-medium text-muted-foreground">DNS servers (optional, comma-separated)</label>
           <input value={dnsServers} onChange={(e) => setDnsServers(e.target.value)} placeholder="1.1.1.1, 9.9.9.9" disabled={busy}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-sm" />
+            className={`${fieldCls} font-mono`} />
         </>
       )}
     </DialogShell>
@@ -562,6 +538,7 @@ function AddNetworkDialog({
 // ---------------------------------------------------------------------------
 
 export default function Dhcp() {
+  const { formatDateTime, formatDate } = useTimeFormat();
   const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
@@ -603,24 +580,11 @@ export default function Dhcp() {
     for (const d of devicesQuery.data ?? []) for (const p of d.plugins ?? []) ids.add(p.pluginId);
     return [...ids];
   }, [dhcpQuery.data, devicesQuery.data]);
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'dhcp', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function actionsOf(pluginId: string): CatalogEntry[] | undefined {
-    return catalogsQuery.data?.[pluginId];
-  }
+  const { catalogsQuery, actionsOf } = usePluginActionCatalogs(catalogPluginIds, 'dhcp');
 
   // --- Action feedback + plan tracking ---------------------------------------
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   // Add-reservation dialog state — either the header button (all devices) or a
   // per-network-row button (device fixed + interface prefilled from that row).
   const [addingReservation, setAddingReservation] = useState<{ prefill?: Partial<{ mac: string; ip: string; hostname: string; interface: string }>; fixedDevice?: { deviceId: string; pluginId: string } } | null>(null);
@@ -702,60 +666,40 @@ export default function Dhcp() {
   }, [hostsQuery.data, dhcpQuery.data, reservedMacs]);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the tables catch up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
+  const { trackPlan, isTracking } = usePlanTracking({
+    invalidateKey: ['dhcp'],
+    onNotice: setNotice,
+    // The hosts/reservation-source tables back the editor — refresh on settle too.
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['hosts', 'dhcp-source'] }); },
+  });
 
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['dhcp'] });
-        void queryClient.invalidateQueries({ queryKey: ['hosts', 'dhcp-source'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
-
-  const busy = Object.keys(pendingPlans).length > 0;
+  const busy = isTracking;
 
   /** Builds + executes (or saves) a plan from explicit steps. */
   async function runSteps(pluginId: string, steps: PlanStep[], label: string): Promise<void> {
     if (steps.length === 0) return;
     const attempt = async () => {
       if (isReadOnly) { setNotice({ kind: 'info', text: READONLY_MESSAGE }); return; }
-      const planId = await createAndExecutePlan(pluginId, steps[0], steps.slice(1), mode);
+      // Shared helper: the first step carries its own actionId as the plan
+      // intent; any further steps ride along as extraSteps (each with its own
+      // actionId) in ONE addPlanStepsBulk round-trip — same payloads the
+      // page-local copy built before the consolidation.
+      const planId = await createAndExecutePlan(
+        pluginId,
+        steps[0].actionId,
+        [{ deviceId: steps[0].deviceId, input: steps[0].input }],
+        mode,
+        steps.slice(1),
+      );
       if (isPlanMode) {
         setNotice({ kind: 'ok', text: `${label}: saved as a plan — not executed. Open the Plans center to run it later.` });
         return;
       }
       trackPlan(planId, [...new Set(steps.map((s) => s.deviceId))], [label]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Reservation actions ----------------------------------------------------
@@ -1001,11 +945,11 @@ export default function Dhcp() {
         return (
           <span className="flex flex-wrap items-center gap-1">
             {row.status && (
-              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide', row.status === 'bound' ? 'bg-success/20 text-success-fg' : 'bg-muted text-secondary')}>{row.status}</span>
+              <span className={clsx('rounded px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide', row.status === 'bound' ? 'bg-success/20 text-success-fg' : 'bg-muted text-secondary')}>{row.status}</span>
             )}
             {live && (
-              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${new Date(live.expiry).toLocaleString()}` : 'Active DHCP lease'}>
-                leased{live.expiry ? ` · exp ${new Date(live.expiry).toLocaleDateString()}` : ''}
+              <span className="rounded bg-info/20 px-1.5 py-0.5 font-mono text-xs uppercase tracking-wide text-info-fg" title={live.expiry ? `Lease expires ${formatDateTime(live.expiry)}` : 'Active DHCP lease'}>
+                leased{live.expiry ? ` · exp ${formatDate(live.expiry)}` : ''}
               </span>
             )}
           </span>
@@ -1079,7 +1023,7 @@ export default function Dhcp() {
       key: 'expiry',
       width: 160,
       exportValue: (r) => r.host.expiry ?? '',
-      render: (r) => (r.host.expiry ? <span className="font-mono text-sm">{new Date(r.host.expiry).toLocaleString()}</span> : <span className="text-faint">—</span>),
+      render: (r) => (r.host.expiry ? <span className="font-mono text-sm">{formatDateTime(r.host.expiry)}</span> : <span className="text-faint">—</span>),
     },
     {
       header: 'Serving network',
@@ -1142,7 +1086,7 @@ export default function Dhcp() {
       )}
 
       {busy && (
-        <div className="mb-3 flex items-center gap-2 rounded-md border border-info-border bg-info px-3 py-2 text-sm text-info-fg">
+        <div className={`mb-3 text-info-fg ${bannerInfoCls}`}>
           <Loader2 className="h-4 w-4 animate-spin" />
           Waiting for plan execution to settle — the tables refresh automatically.
         </div>
@@ -1255,17 +1199,7 @@ export default function Dhcp() {
       )}
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
     </Layout>
   );
 }

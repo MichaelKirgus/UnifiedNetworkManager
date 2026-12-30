@@ -42,6 +42,8 @@ import {
   CertificateRow,
   buildDeviceTimeInfo,
   collectGpuRows,
+  capOutput,
+  parseDockerInspect,
   isUpdateAvailable,
   type GpuRow,
   type SshCredentials,
@@ -64,8 +66,10 @@ import {
   collectProbeStats,
   collectProbeVmStates,
   collectProbeVmStats,
+  collectVmUptimeViaSsh,
   ensureEnrichment,
   ensureVmEnrichment,
+  extractRunningVmPids,
   getEnrichment,
   getVmEnrichment,
   monitoringInFlight,
@@ -80,6 +84,7 @@ import {
   type ProbeVmState,
   type ProbeVmStat,
   type ServiceNetDetail,
+  unionExposedPorts,
   buildVirshPreamble,
 } from './enrichment';
 import { ensureBom, getBomRows } from './bom';
@@ -89,6 +94,7 @@ import { collectServices } from './services';
 import { buildTruenasState } from './state';
 import { buildPlan, PlanningError } from './plan';
 import { collectShares, collectShareSessions, isMethodMissing, withSessionCounts } from './shares';
+import { buildDatasetQueryParams, collectDatasetInventory } from './datasetQuery';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-000000000009';
 export const PLUGIN_NAME = 'TrueNAS Plugin';
@@ -344,9 +350,41 @@ const identity = resolvePluginIdentity({
   // tracker. Gated by the new `collectContainerPackages` option (default ON);
   // OFF = no SSH probe traffic + previously collected container package rows
   // are cleared.
-  version: '0.31.0',
+  // 0.32.0 — workload access (app observability, capability 'workloadAccess'):
+  // POST /workload/resolve (`docker inspect <locator>` over the bound SSH slot
+  // → the shared SDK parseDockerInspect mapper) and POST /workload/exec
+  // (READ-ONLY `docker exec <locator> <argv…>`, shell-quoted, non-TTY,
+  // per-stream tail-cap 64 KB, caller timeoutMs default 10 s).
+  // 0.33.0 — Plan 3 (app log tier-2): POST /workload/logs (`docker logs --tail
+  // N [--since ts]`, merged streams, 256 KB tail-cap) and POST /workload/files
+  // (rotation-aware stat+read inside the container namespace via docker exec
+  // `sh -c`; inode reported for cursor bookkeeping). No app image is modified:
+  // SSH/volume-side observation only.
+  // 0.34.0 — Dataset-inventory robustness (TrueNAS 26.2+/27.x): pool.dataset.query
+  // now requests an explicit property subset (query-options.extra.properties) and
+  // opts out of user properties, so the middleware fetches exactly what the
+  // Storage page consumes instead of the ~25-property default set (which on 27.x
+  // also drags in the per-row ZFS-tiering hook). A failed dataset query no longer
+  // wipes stored rows: the plugin reports metrics['storage.datasetInventoryError']
+  // + a healthReason, and the API keeps dataset/zvol rows (pools stay
+  // authoritative) until a poll succeeds. Timeouts surface without an in-poll
+  // retry (30 s ceiling); fast failures retry once with a 10 s budget. Logic +
+  // unit tests live in src/datasetQuery.ts.
+  // 0.34.1 — VM uptime fast path: probe key `vmStates` entries now carry
+  // `uptimeSeconds` — the REAL per-VM uptime from ONE batched `ps -o pid=,etimes=`
+  // over the RUNNING QEMU pids of the same vm.query (the TrueNAS API exposes no
+  // VM uptime; the process start time IS the boot time — same trick as
+  // containerStates' startedAt). The VMs page derives the boot instant from it,
+  // so a restart flips the Uptime column in ~3 s instead of waiting for the
+  // 15-minute enrichment wave. Absent without an ssh slot / when nothing runs.
+  version: '0.34.1',
   vendors: ['truenas'],
-  capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions'],
+  capabilities: ['monitoring', 'configuration', 'planning', 'deviceState', 'ssh', 'probe', 'filesystem', 'sshConsole', 'updates', 'quickActions', 'workloadAccess'],
+  // Workload-access descriptor: resolve + exec + logs + files served over the
+  // appliance's bound SSH slot (read paths — no plan/2FA; exec is READ-ONLY by
+  // contract, gated by the API's appExecHealthEnabled setting; files reads are
+  // confined to the container's own mount namespace by docker exec).
+  workloadAccess: { resolve: true, logs: true, files: true, exec: true },
 });
 
 // Instance-scoped state store (SDK, DB-backed) — file-tail cursors + throttle
@@ -475,6 +513,7 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
     key: 'logSources',
     label: 'Log file sources (one per line)',
     type: 'string' as const,
+    multiline: true,
     default: '',
     description:
       'Plain log files on the appliance to tail rotation-aware and push into UNM\'s security-events pipeline — for logs that never reach stdout or the journal. One source per line: <absolute-path-or-glob> [label] [level]. Globs (* and recursive **) are expanded over SSH, so subdirs scale: /var/log/apps/**/*.log app-logs, /var/log/middlewared.log middleware error. Compressed archives (.gz/.xz/…) and binary files are skipped automatically — broad patterns like /var/log/*.log are safe; large files only ever contribute their newest lines or capped byte ranges per read. Empty = disabled.',
@@ -591,6 +630,10 @@ const assertPinned = createPinningGuard();
 
 /** TEMP DEBUG (log-once): hosts+methods whose storage-extra outcome was already logged. */
 const storageDebugLogged = new Set<string>();
+// Last-seen dataset-inventory error per host — drives TRANSITION-only logging
+// to the API log store (see the collectInventory block): a persistently
+// failing pool.dataset.query logs once per distinct error, not once per poll.
+const datasetErrState = new Map<string, string>();
 
 function getClient(
   host: string,
@@ -1569,9 +1612,11 @@ interface ContainerRow {
    *  over its own transition tracking when present. */
   startedAt?: string | null;
   /** Structured details — stored in the API's `extra` JSON column:
-   *  networks[] {name, driver?, subnets?}, ips[], ports[], containerCount,
-   *  containers[] (per-service detail incl. mac/ip/startedAt when SSH-bound,
-   *  volumes[] from compose config), app-level volumeMounts[], customApp?. */
+   *  networks[] {name, driver?, subnets?}, ips[], ports[] (published),
+   *  exposedPorts[] (container-side image EXPOSE; health `{port}` fallback),
+   *  containerCount, containers[] (per-service detail incl. mac/ip/startedAt
+   *  when SSH-bound, volumes[] from compose config, exposedPorts[] when
+   *  known), app-level volumeMounts[], customApp?. */
   extra?: Record<string, unknown>;
 }
 
@@ -1648,10 +1693,13 @@ function buildContainerRows(
     // available (real MAC + live IP beat the compose static config).
     const containers: {
       service?: string; image?: string | null; state?: string; mac?: string; ip?: string;
-      startedAt?: string; volumes?: ContainerVolume[];
+      startedAt?: string; volumes?: ContainerVolume[]; exposedPorts?: number[];
       cpuPct?: number; memUsedBytes?: number; memLimitBytes?: number;
       netRxRate?: number; netTxRate?: number; blkReadRate?: number; blkWriteRate?: number;
     }[] = [];
+    /** Per-source EXPOSE lists (SSH inspect, compose declaration) — fed to the
+     *  app-level union below together with the used_ports container sides. */
+    const exposedSources: (number[] | undefined)[] = [];
     for (const d of details) {
       const cid = pickString(d, ['id']);
       const svcName = pickString(d, ['service_name']) ?? '';
@@ -1665,6 +1713,11 @@ function buildContainerRows(
       }
       // Compose detail for this service (hostname + static IPs + declared volumes).
       const svc = svcDetails.find((s) => s.hostname === svcName || s.hostname === name);
+      // Container-side EXPOSE ports: SSH inspect observation ∪ compose
+      // declaration (both describe the image's listen ports). Feeds the
+      // per-service entry AND the app-level union below.
+      const entryExposed = unionExposedPorts([info?.exposedPorts, svc?.exposedPorts]);
+      exposedSources.push(info?.exposedPorts, svc?.exposedPorts);
       let mac: string | undefined;
       let ip: string | undefined;
       if (info && info.nets.length > 0) {
@@ -1683,6 +1736,7 @@ function buildContainerRows(
         ...(ip ? { ip } : {}),
         ...(info?.startedAt && info.state === 'running' ? { startedAt: info.startedAt } : {}),
         ...(svc && svc.volumes.length > 0 ? { volumes: svc.volumes } : {}),
+        ...(entryExposed.length > 0 ? { exposedPorts: entryExposed } : {}),
         // Live CPU/RAM + average I/O rates (absent until the first SSH cycle).
         ...(stat?.cpuPct !== undefined ? { cpuPct: stat.cpuPct } : {}),
         ...(stat?.memUsedBytes !== undefined ? { memUsedBytes: stat.memUsedBytes } : {}),
@@ -1724,14 +1778,19 @@ function buildContainerRows(
       return meta ? { name: n, driver: meta.driver, subnets: meta.subnets.length > 0 ? meta.subnets : undefined } : { name: n };
     });
 
-    // Published host ports (app-level used_ports; entries are numbers or "host:container" strings).
+    // Published host ports (app-level used_ports; entries are numbers or
+    // "host:container" strings — the container side feeds the EXPOSE union).
     const ports: number[] = [];
+    const usedPortsExposed: number[] = [];
     if (Array.isArray(aw['used_ports'])) {
       for (const p of aw['used_ports']) {
         if (typeof p === 'number') ports.push(p);
         else if (typeof p === 'string') {
-          const m = p.match(/^(\d+)(?::)/);
-          if (m) ports.push(Number(m[1]));
+          const m = p.match(/^(\d+):(\d+)/);
+          if (m) {
+            ports.push(Number(m[1]));
+            usedPortsExposed.push(Number(m[2]));
+          }
         }
       }
     }
@@ -1759,6 +1818,10 @@ function buildContainerRows(
         networks,
         ips: Array.from(ips).sort(),
         ports: ports.sort((x, y) => x - y),
+        // Container-side image-EXPOSE ports — the health/metrics `{port}`
+        // fallback when `ports` (published) is empty. Union of SSH inspect
+        // observations, compose declarations, and used_ports container sides.
+        exposedPorts: unionExposedPorts([...exposedSources, usedPortsExposed]),
         containerCount: details.length,
         ...(containers.length > 0 ? { containers } : {}),
         ...(appStats ? { stats: appStats } : {}),
@@ -1985,6 +2048,11 @@ interface VmRow {
   vcpus?: number | null;
   memoryMiB?: number | null;
   archType?: string | null;
+  /** Live uptime in seconds from ONE batched `ps etimes` over the QEMU pids
+   * (SSH enrichment wave; null without an SSH slot or for non-RUNNING VMs).
+   * The telemetry worker derives the VMs-page startedAt boot instant from it —
+   * the TrueNAS public API exposes no VM uptime of its own. */
+  uptimeSeconds?: number | null;
   extra?: Record<string, unknown>;
 }
 
@@ -2072,7 +2140,7 @@ function formatVmDevice(dev: { dtype: string; attrs: Record<string, unknown> }, 
 /** Maps raw vm.query entries to UNM VM rows. EVERY attached device (NICs with
  * their MACs, disks, displays, CD-ROMs, PCIe passthrough…) rides in `extra.devices`
  * — the webapp renders each as a child row under the collapsed parent. */
-function buildVmRows(vms: Record<string, unknown>[]): VmRow[] {
+function buildVmRows(vms: Record<string, unknown>[], uptimeByVmName?: Map<string, number>): VmRow[] {
   const rows: VmRow[] = [];
   for (const v of vms) {
     if (!v || typeof v !== 'object') continue;
@@ -2109,6 +2177,10 @@ function buildVmRows(vms: Record<string, unknown>[]): VmRow[] {
       vcpus: vcpus ?? null,
       memoryMiB: pickNumber(v, ['memory']), // TrueNAS reports MiB
       archType: pickString(v, ['arch_type']) ?? pickString(v, ['machine_type']) ?? null,
+      // Real VM uptime from the SSH enrichment wave (`ps etimes` over the QEMU
+      // pid — the TrueNAS API has no VM uptime field). null without a slot or
+      // when the wave has no data for this VM yet.
+      uptimeSeconds: state === 'RUNNING' ? uptimeByVmName?.get(name) ?? null : null,
       extra: {
         devices,
         ...(cores !== undefined ? { cores } : {}),
@@ -2260,12 +2332,16 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     // all releases), disk.query (physical disks incl. USB/NVMe), boot.get_disks
     // (boot-pool members; 25.10+/26) with system.datastore as the legacy
     // fallback for older releases.
-    // pool.dataset.query reads EVERY dataset's full property set — on slow or
-    // degraded appliances it can exceed the default per-call timeout and time
-    // out, silently dropping ALL of that device's datasets from the Storage
-    // page (pools with no children). Give it a dedicated 20 s budget; the API
-    // worker's /monitoring timeout (30 s) covers it.
-    collectInventory ? client.call<Record<string, unknown>[]>('pool.dataset.query', [], creds, 20_000) : Promise.resolve(undefined),
+    // pool.dataset.query goes through collectDatasetInventory (src/datasetQuery.ts):
+    // an explicit property subset + user-props opt-out keeps the per-dataset fetch
+    // cheap on 26.2+/27.x (where the ~25-property default fetch also drags in the
+    // per-row ZFS-tiering hook), and failures come back as { rows: [], error }
+    // instead of a rejected slot. The error is surfaced as
+    // metrics['storage.datasetInventoryError'] in the collectInventory block
+    // below; the API keeps stored dataset rows alive while it is set (the
+    // delete-on-absent guard in workers/telemetry.ts). A timeout is NOT retried
+    // inside the poll (30 s ceiling); fast failures get one 10 s retry.
+    collectInventory ? collectDatasetInventory(client, creds) : Promise.resolve(undefined),
     collectInventory ? client.call<Record<string, unknown>[]>('disk.query', [], creds) : Promise.resolve(undefined),
     collectInventory ? client.call<Record<string, unknown>>('system.datastore', [], creds) : Promise.resolve(undefined),
     collectInventory ? client.call<string[]>('boot.get_disks', [], creds) : Promise.resolve(undefined),
@@ -2374,7 +2450,9 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   // failures never count toward health. Log each method's outcome ONCE so a
   // wrong/renamed RPC surfaces in container logs without spamming every poll.
   for (const [label, r] of [
-    ['pool.dataset.query', datasetsRes],
+    // pool.dataset.query is NOT in this loop — collectDatasetInventory never
+    // rejects; its failure channel is logged/surfaced in the collectInventory
+    // block (metrics signal + healthReason + transition logging).
     ['disk.query', disksRes],
     ['system.datastore', datastoreRes],
     ['boot.get_disks', bootDisksRes],
@@ -2390,7 +2468,7 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     if (!collectGpus && label === 'device.get_gpus') continue;
     // device.get_gpus is gated on collectInventory too (AND collectGpus) — skip it
     // here for the same reason as the other inventory RPCs.
-    if (!collectInventory && ['interface.query', 'system.dmidecode_info', 'staticroute.query', 'pool.dataset.query', 'disk.query', 'system.datastore', 'boot.get_disks', 'device.get_gpus'].includes(label)) continue;
+    if (!collectInventory && ['interface.query', 'system.dmidecode_info', 'staticroute.query', 'disk.query', 'system.datastore', 'boot.get_disks', 'device.get_gpus'].includes(label)) continue;
     if (storageDebugLogged.has(`${host}|${label}`)) continue;
     storageDebugLogged.add(`${host}|${label}`);
     if (r.status === 'rejected') {
@@ -2491,11 +2569,36 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       freeBytes: r.freeBytes ?? null,
       status: r.status.toLowerCase(),
     }));
-    if (datasetsRes.status === 'fulfilled' && Array.isArray(datasetsRes.value)) {
-      for (const d of datasetsRes.value as Record<string, unknown>[]) {
+    const dsResult = datasetsRes.status === 'fulfilled' ? datasetsRes.value : undefined;
+    if (dsResult && Array.isArray(dsResult.rows)) {
+      for (const d of dsResult.rows) {
         const row = parseDataset(d);
         if (row) fsRows.push(row);
       }
+    }
+    // Dataset-inventory failure channel (0.34.0): when pool.dataset.query
+    // failed, this payload carries pools + boot rows but NO dataset rows.
+    // Without a signal the API's delete-on-absent would read that absence as
+    // "datasets were removed" and wipe the whole tree (observed on TrueNAS
+    // 27.0.1: DATA01/* vanished while pools and boot environments survived).
+    // The signal is persisted in the snapshot metrics, logged on state
+    // transitions, and added to healthReasons — stored rows stay untouched
+    // until a poll succeeds (they still age out via the 24 h stale sweep if
+    // collection never recovers).
+    if (dsResult?.error) {
+      const dsErr = dsResult.error;
+      metrics['storage.datasetInventoryError'] = `pool.dataset.query failed — ${dsErr}`.slice(0, 300);
+      healthReasons.push({ severity: 'warning', message: `Dataset inventory incomplete — ${dsErr}`.slice(0, 160) });
+      if (!storageDebugLogged.has(`${host}|pool.dataset.query`)) {
+        storageDebugLogged.add(`${host}|pool.dataset.query`);
+        console.warn(`[storage-debug] pool.dataset.query failed: ${dsErr}`);
+      }
+      if (datasetErrState.get(host) !== dsErr) {
+        datasetErrState.set(host, dsErr);
+        logger.warn(`Dataset inventory incomplete — pool.dataset.query failed: ${dsErr}`, { deviceId, context: { host } });
+      }
+    } else {
+      datasetErrState.delete(host);
     }
     // Boot pool + boot environments — the OS pool is invisible to the generic
     // storage RPCs by design (pool.query excludes it; pool.dataset.query filters
@@ -2603,9 +2706,8 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
 
   if (collectInventory) {
     try {
-      const datasetRows = datasetsRes.status === 'fulfilled' && Array.isArray(datasetsRes.value)
-        ? (datasetsRes.value as Record<string, unknown>[])
-        : [];
+      const dsValue = datasetsRes.status === 'fulfilled' ? datasetsRes.value : undefined;
+      const datasetRows = dsValue && Array.isArray(dsValue.rows) ? dsValue.rows : [];
       // Stamp each SMB/NFS share with its live session count from the snapshot
       // above (SMB by share name, NFS by exported path) — best-effort enrichment.
       metrics['shares'] = withSessionCounts(await collectShares(client, creds, datasetRows), shareSessionRows);
@@ -2956,8 +3058,8 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   } else if (collectInventory && vmsRes.status === 'fulfilled' && Array.isArray(vmsRes.value)) {
     const rawVms = vmsRes.value as Record<string, unknown>[];
 
-    // Schedule the background SSH enrichment for live guest IPs — /monitoring
-    // never blocks on it; reads whatever cached state exists right now.
+    // Schedule the background SSH enrichment for live guest IPs and uptimes —
+    // /monitoring never blocks on it; reads whatever cached state exists now.
     ensureVmEnrichment({
       host,
       sshCreds: resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true }),
@@ -2965,8 +3067,9 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       log: (level, message) => (level === 'warn' ? logger.warn(message, { deviceId }) : logger.info(message, { deviceId })),
     });
 
-    const vmIps = getVmEnrichment(host)?.ipsByMac ?? new Map<string, string>();
-    metrics['vms'] = buildVmRows(rawVms);
+    const vmEnrich = getVmEnrichment(host);
+    const vmIps = vmEnrich?.ipsByMac ?? new Map<string, string>();
+    metrics['vms'] = buildVmRows(rawVms, vmEnrich?.uptimeByVmName);
 
     // Host inventory (source 'vm'): one row per VM NIC with a REAL MAC. TrueNAS
     // assigns every VM NIC a real 00:a0:98:* MAC at creation time — no SSH
@@ -3510,7 +3613,12 @@ app.post('/state', stateHandler(async (body: StateRequestBody, req) => {
 //   - 'vmStates': the live state of ALL VM guests from one cheap `virsh list`
 //     over SSH — real libvirt states ('running', 'shut off', …), so the VMs
 //     page can watch specific guests through a start/stop transition. Same
-//     `names` selection + empty-map semantics as containerStates.
+//     `names` selection + empty-map semantics as containerStates. Object
+//     entries also carry `uptimeSeconds` — the REAL VM uptime from one batched
+//     `ps -o pid=,etimes=` over the RUNNING QEMU pids of the same vm.query
+//     (the API exposes no VM uptime; same trick as containerStates' startedAt)
+//     — so a restart flips the Uptime column in ~3 s instead of waiting for
+//     the 15-minute enrichment wave. Absent when SSH/ps has no data.
 //   - 'vmStats': per-VM LIVE CPU utilization from ONE `virsh domstats` over SSH
 //     — libvirt exposes no ready-made percent, only cumulative cpu.time (ns)
 //     plus vcpu.current, so the plugin derives Δcpu.time / (Δwall × vcpus)
@@ -3554,7 +3662,10 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
   // live: `virsh list` shows uuids), so BOTH vm probe keys need a uuid→name map
   // to make the webapp's per-VM lookups match. One cheap vm.query when either
   // key is wanted; on failure the collectors fall back to raw domain names.
+  // The SAME call's RUNNING status.pids feed the live-uptime fast path (one
+  // batched `ps etimes` — no extra API call).
   let uuidToName: Map<string, string> | undefined;
+  let pidToName: Map<number, string> | undefined;
   if (wanted.has('vmStates') || wanted.has('vmStats')) {
     try {
       const apiKeyUsername = typeof settings.apiKeyUsername === 'string' ? (settings.apiKeyUsername as string).trim() : '';
@@ -3569,13 +3680,14 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
           const n = pickString(v, ['name']);
           if (u && n) uuidToName.set(u.toLowerCase(), n);
         }
+        pidToName = extractRunningVmPids(rawVms ?? []);
       }
     } catch (e) {
       logFn('warn', `vm.query for probe name mapping failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
-  const [stats, states, startedAt, vmStates, vmStats, deviceTime] = await Promise.all([
+  const [stats, states, startedAt, vmStates, vmStats, vmUptime, deviceTime] = await Promise.all([
     wanted.has('containerStats') ? collectProbeStats(host, sshCreds, logFn) : Promise.resolve(null),
     wanted.has('containerStates') ? collectProbeStates(host, sshCreds, logFn, nameSel) : Promise.resolve(null),
     // Real start times — ONLY for the selected names (the webapp's fast
@@ -3587,6 +3699,13 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
     // vmStats needs NO names selection — the CPU percent is only meaningful
     // for everything at once (one domstats pass covers all domains anyway).
     wanted.has('vmStats') ? collectProbeVmStats(host, sshCreds, logFn, uuidToName) : Promise.resolve(null),
+    // Live VM uptime fast path — ONE batched `ps etimes` over the RUNNING pids
+    // from the SAME vm.query above (no extra API call). Rides on 'vmStates';
+    // null simply means the entries carry no uptimeSeconds (webapp falls back
+    // to the inventory stamp).
+    wanted.has('vmStates') && pidToName && pidToName.size > 0
+      ? collectVmUptimeViaSsh(host, sshCreds, pidToName, logFn)
+      : Promise.resolve(null),
     // 'deviceTime' — the appliance's CURRENT local wall clock via one cheap SSH
     // `date -Iseconds` (ISO-8601 WITH a UTC offset → an absolute instant without
     // needing the IANA zone). Powers live drift analysis on the Time page.
@@ -3622,7 +3741,14 @@ app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
     // Same semantics as containerStates — null → 502, empty map is valid.
     if (!vmStates) throw new Error('SSH virsh list probe returned no data');
     const flat: Record<string, ProbeVmState> = {};
-    for (const [name, s] of vmStates) flat[name] = s;
+    for (const [name, s] of vmStates) {
+      const st: ProbeVmState = { ...s };
+      // Live uptime from the batched ps pass (real QEMU process etimes) —
+      // absent when the ps pass failed or nothing is running.
+      const u = vmUptime?.get(name);
+      if (u !== undefined) st.uptimeSeconds = u;
+      flat[name] = st;
+    }
     metrics['vmStates'] = flat;
   }
   if (wanted.has('vmStats')) {
@@ -3675,9 +3801,11 @@ async function resolveDatasetMountpoint(
   creds: TruenasCredentials,
   name: string
 ): Promise<string | null> {
-  // No server-side filter — reuse the exact call shape the monitoring poll already
-  // uses successfully (filter formats are version-sensitive), then match by name.
-  const rows = await client.call<Record<string, unknown>[]>('pool.dataset.query', [], creds, 20_000);
+  // Same restricted-property call shape as the monitoring poll (datasetQuery.ts)
+  // — no server-side filter (filter formats are version-sensitive), match by
+  // name. This resolver only reads mountpoint (+ identity name/type); the
+  // shared subset includes all three.
+  const rows = await client.call<Record<string, unknown>[]>('pool.dataset.query', buildDatasetQueryParams(), creds, 20_000);
   if (!Array.isArray(rows) || rows.length === 0) return null;
   const d = rows.find((r) => pickString(r, ['name']) === name) ?? null;
   if (!d) return null;
@@ -3843,6 +3971,318 @@ app.post('/plan', async (req, res) => {
     const message = errMsg(err);
     logger.error(`Planning ${planReq.intent.actionId} failed unexpectedly: ${message}`, { context: { actionId: planReq.intent.actionId, deviceCount: planReq.devices.length } });
     res.status(500).json({ error: message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /workload/resolve + POST /workload/exec — workload access (capability
+// 'workloadAccess', app observability). Served over the appliance's bound SSH
+// slot (the same pooled session enrichment/BOM use — sequential execs, no
+// PTY): resolve = `docker inspect <locator>` → the shared SDK parseDockerInspect
+// mapper; exec = READ-ONLY `docker exec <locator> <argv…>` (shell-quoted args,
+// non-TTY), each stream tail-capped. The API's deviceWorkload broker forwards
+// here with fresh credentials; these are READ paths (no plan/2FA). Unknown
+// container → 404; bad body/locator → 400; SSH/pin/daemon failure → 502.
+// ---------------------------------------------------------------------------
+
+/** Budget for `docker inspect` (one JSON document — fast even on a loaded box). */
+const WORKLOAD_RESOLVE_TIMEOUT_MS = 10_000;
+/** Output ceiling per exec stream — tail-preserving via the SDK capOutput. */
+const WORKLOAD_EXEC_CAP_BYTES = 64 * 1024;
+/** Default + ceiling for the caller's timeoutMs (the broker's budget is 15 s). */
+const WORKLOAD_EXEC_DEFAULT_TIMEOUT_MS = 10_000;
+const WORKLOAD_EXEC_MAX_TIMEOUT_MS = 30_000;
+/** Total command-length ceiling (defense in depth — the broker caps too). */
+const WORKLOAD_EXEC_MAX_COMMAND_CHARS = 4096;
+/** Docker container-name charset ([a-zA-Z0-9][a-zA-Z0-9_.-]*) — anything else
+ *  is refused before it ever reaches a shell (injection-safe by construction). */
+const CONTAINER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+
+/** Single-quote an argv element for the appliance shell (POSIX-safe: embedded
+ *  quotes close, escape, reopen). */
+function shQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A `docker inspect`/`exec` failure is a 404 only when the daemon says the
+ *  object/container doesn't exist — anything else is a real failure (502). */
+function workloadNotFound(errText: string): boolean {
+  return /no such (object|container)/i.test(errText);
+}
+
+app.post('/workload/resolve', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  // Only the bound ssh slot counts — the primary username/password must NOT be reused.
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  // Register the configured SSH port for this host (plugin option, default 22).
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    // Certificate pinning — the request transmits SSH credentials; verify first.
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+    const r = await client.exec(`docker inspect ${locator}`, sshCreds, WORKLOAD_RESOLVE_TIMEOUT_MS);
+    if (r.code !== 0) {
+      const errText = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+      res.status(workloadNotFound(errText) ? 404 : 502).json({
+        error: (r.stderr ?? '').trim() || (r.stdout ?? '').trim() || `docker inspect exited ${r.code}`,
+      });
+      return;
+    }
+    // `docker inspect` prints a JSON ARRAY (even for one container); the Engine
+    // API's /containers/{name}/json returns the single object — unwrap here so
+    // the shared SDK mapper sees the same document shape from both paths.
+    let doc: unknown;
+    try {
+      doc = JSON.parse(r.stdout);
+    } catch {
+      res.status(502).json({ error: 'Malformed docker inspect output (not JSON)' });
+      return;
+    }
+    res.json(parseDockerInspect(Array.isArray(doc) ? doc[0] : doc));
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post('/workload/exec', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  const command = Array.isArray(body.command)
+    ? body.command.filter((c): c is string => typeof c === 'string' && c.length > 0)
+    : [];
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  if (command.length === 0) {
+    res.status(400).json({ error: 'command (non-empty argv) is required' });
+    return;
+  }
+  if (command.join(' ').length > WORKLOAD_EXEC_MAX_COMMAND_CHARS) {
+    res.status(400).json({ error: `command exceeds the ${WORKLOAD_EXEC_MAX_COMMAND_CHARS}-char ceiling` });
+    return;
+  }
+  const timeoutRaw = typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
+    ? Math.floor(body.timeoutMs)
+    : WORKLOAD_EXEC_DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.min(WORKLOAD_EXEC_MAX_TIMEOUT_MS, Math.max(1_000, timeoutRaw));
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+    // READ-ONLY probe: argv (each element shell-quoted), non-TTY — no PTY
+    // artifacts, clean exit code + both streams.
+    const cmd = `docker exec ${locator} ${command.map(shQuote).join(' ')}`;
+    const r = await client.exec(cmd, sshCreds, timeoutMs);
+    const errText = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+    if (workloadNotFound(errText)) {
+      res.status(404).json({ error: (r.stderr ?? '').trim() || `No such container: ${locator}` });
+      return;
+    }
+    // A non-zero exit that is NOT "no such container" is a valid probe result
+    // (the health engine judges by exit code + output — e.g. a stopped
+    // container's "is not running" or a failing `nginx -t`).
+    const outCap = capOutput(r.stdout ?? '', WORKLOAD_EXEC_CAP_BYTES);
+    const errCap = capOutput(r.stderr ?? '', WORKLOAD_EXEC_CAP_BYTES);
+    res.json({ exitCode: r.code, stdout: outCap.text, stderr: errCap.text, truncated: outCap.truncated || errCap.truncated });
+  } catch (e) {
+    // SSH/transport/pin failures (including exec timeouts — the SDK retries a
+    // timed-out exec once, then throws) are upstream failures → 502.
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /workload/logs + POST /workload/files — Plan 3 (app log tier-2). Same
+// contract as generic-ssh's workload routes (the SSH twin): logs = bounded
+// `docker logs --tail N [--since ts]` over the bound SSH slot (merged streams,
+// 256 KB tail-cap); files = rotation-aware stat+read INSIDE the container's
+// mount namespace via `docker exec <locator> sh -c '…'` (busybox-safe ls/wc/
+// tail/head; inode reported for the collector's cursor bookkeeping; an inode
+// mismatch restarts from byte 0). Unknown container/file → 404; bad
+// body/locator/path → 400; SSH/pin/daemon failure → 502. READ paths — no
+// plan/2FA; no app image modified.
+// ---------------------------------------------------------------------------
+
+/** Logs tail defaults/ceiling (lines) + merged-payload byte ceiling + budget
+ *  (kept under the broker's 15 s transport timeout). */
+const WORKLOAD_LOGS_DEFAULT_TAIL = 200;
+const WORKLOAD_LOGS_MAX_TAIL = 1000;
+const WORKLOAD_LOGS_CAP_BYTES = 256 * 1024;
+const WORKLOAD_LOGS_TIMEOUT_MS = 10_000;
+/** File-read defaults: window size (default/ceiling) + per-command budget. */
+const WORKLOAD_FILES_DEFAULT_MAX_BYTES = 256 * 1024;
+const WORKLOAD_FILES_MAX_BYTES = 1024 * 1024;
+const WORKLOAD_FILES_TIMEOUT_MS = 10_000;
+/** Absolute, control-char-free file path inside the container's mount
+ *  namespace (the SSH slot's allowlist — spec §8 "container-namespace paths").
+ *  docker exec confines the read to the container's own filesystem, so an
+ *  absolute path here can never escape to the host. */
+const FILE_PATH_RE = /^\/[^\x00-\x1f]*$/;
+
+app.post('/workload/logs', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  const tailRaw = typeof body.tail === 'number' && Number.isFinite(body.tail)
+    ? Math.floor(body.tail)
+    : WORKLOAD_LOGS_DEFAULT_TAIL;
+  const tail = Math.min(WORKLOAD_LOGS_MAX_TAIL, Math.max(1, tailRaw));
+  // The broker's sinceMs is an epoch-ms cursor from app_log_cursors; docker
+  // logs --since takes an absolute unix-seconds timestamp.
+  const sinceSeconds = typeof body.sinceMs === 'number' && Number.isFinite(body.sinceMs)
+    ? Math.max(0, Math.floor(body.sinceMs / 1000))
+    : undefined;
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+    const cmd = `docker logs --tail ${tail}${sinceSeconds !== undefined ? ` --since ${sinceSeconds}` : ''} ${locator}`;
+    const r = await client.exec(cmd, sshCreds, WORKLOAD_LOGS_TIMEOUT_MS);
+    const errText = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+    if (workloadNotFound(errText)) {
+      res.status(404).json({ error: (r.stderr ?? '').trim() || `No such container: ${locator}` });
+      return;
+    }
+    if (r.code !== 0) {
+      res.status(502).json({ error: (r.stderr ?? '').trim() || `docker logs exited ${r.code}` });
+      return;
+    }
+    // Merge both streams (the SDK contract is a single lines[] array), then
+    // tail-cap the merged payload.
+    const stdout = r.stdout ?? '';
+    const stderr = r.stderr ?? '';
+    const needsSeparator = stdout.length > 0 && !stdout.endsWith('\n');
+    const combined = stderr ? stdout + (needsSeparator ? '\n' : '') + stderr : stdout;
+    const capped = capOutput(combined, WORKLOAD_LOGS_CAP_BYTES);
+    const lines = capped.text.split('\n').filter((line) => line.length > 0);
+    res.json({ lines, truncated: capped.truncated });
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.post('/workload/files', async (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const locator = typeof body.locator === 'string' ? body.locator.trim() : '';
+  const path = typeof body.path === 'string' ? body.path.trim() : '';
+  if (!locator || !CONTAINER_NAME_RE.test(locator)) {
+    res.status(400).json({ error: 'locator must be a valid container name ([a-zA-Z0-9][a-zA-Z0-9_.-]*)' });
+    return;
+  }
+  if (!path || !FILE_PATH_RE.test(path)) {
+    res.status(400).json({ error: 'path must be an absolute path inside the container namespace' });
+    return;
+  }
+  const maxBytesRaw = typeof body.maxBytes === 'number' && Number.isFinite(body.maxBytes)
+    ? Math.floor(body.maxBytes)
+    : WORKLOAD_FILES_DEFAULT_MAX_BYTES;
+  const maxBytes = Math.min(WORKLOAD_FILES_MAX_BYTES, Math.max(1, maxBytesRaw));
+  const offset = typeof body.offset === 'number' && Number.isFinite(body.offset)
+    ? Math.max(0, Math.floor(body.offset))
+    : 0;
+  const callerInode = typeof body.inode === 'number' && Number.isFinite(body.inode)
+    ? Math.floor(body.inode)
+    : undefined;
+
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  const host = applianceHost(body.managementAddress);
+  if (!host) { res.status(400).json({ error: 'Missing managementAddress' }); return; }
+  const sshCreds = resolveSshCredentials(body.credentials as Record<string, unknown> | undefined, { slotOnly: true });
+  if (!sshCreds) { res.status(400).json({ error: 'No SSH credential bound — workload access unavailable' }); return; }
+  setHostSshPort(host, sshPortOf(settings));
+
+  try {
+    await assertPinned(req, host, transportOf(settings), portsOf(settings));
+    const client = await sshPool.get(host, hostSshPort(host), sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, hostSshPort(host)) });
+
+    // 1. Stat: inode + size in one exec (ls -di + wc -c — both busybox-safe).
+    //    Inside `sh -c` the path is single-quoted by shQuote; the outer script
+    //    is quoted as one docker-exec argv element.
+    const statScript = `ls -di ${shQuote(path)} | cut -d" " -f1; wc -c < ${shQuote(path)}`;
+    const stat = await client.exec(
+      `docker exec ${locator} sh -c ${shQuote(statScript)}`,
+      sshCreds,
+      WORKLOAD_FILES_TIMEOUT_MS,
+    );
+    const statErr = `${stat.stderr ?? ''}\n${stat.stdout ?? ''}`;
+    if (workloadNotFound(statErr) || /no such file/i.test(stat.stderr ?? '')) {
+      res.status(404).json({ error: (stat.stderr ?? '').trim() || `No such file: ${path}` });
+      return;
+    }
+    if (stat.code !== 0) {
+      res.status(502).json({ error: (stat.stderr ?? '').trim() || `stat exited ${stat.code}` });
+      return;
+    }
+    const statLines = (stat.stdout ?? '').split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+    const inode = Number.parseInt(statLines[0] ?? '', 10);
+    const size = Number.parseInt(statLines[1] ?? '', 10);
+    if (!Number.isFinite(inode) || !Number.isFinite(size)) {
+      res.status(502).json({ error: 'Malformed stat output (expected inode and size lines)' });
+      return;
+    }
+
+    // 2. Rotation: the caller's inode no longer matches → the file was
+    //    rotated/replaced; restart from byte 0 and report the new inode so the
+    //    collector resets its cursor.
+    const effectiveOffset = callerInode !== undefined && callerInode !== inode ? 0 : offset;
+
+    // 3. Read the window: tail -c is 1-based; head -c bounds the payload.
+    const readScript = `tail -c +${effectiveOffset + 1} ${shQuote(path)} | head -c ${maxBytes}`;
+    const read = await client.exec(
+      `docker exec ${locator} sh -c ${shQuote(readScript)}`,
+      sshCreds,
+      WORKLOAD_FILES_TIMEOUT_MS,
+    );
+    const readErr = `${read.stderr ?? ''}\n${read.stdout ?? ''}`;
+    if (workloadNotFound(readErr) || /no such file/i.test(read.stderr ?? '')) {
+      res.status(404).json({ error: (read.stderr ?? '').trim() || `No such file: ${path}` });
+      return;
+    }
+    if (read.code !== 0) {
+      res.status(502).json({ error: (read.stderr ?? '').trim() || `read exited ${read.code}` });
+      return;
+    }
+    const content = read.stdout ?? '';
+    // truncated when the file has more bytes beyond the read window (size is
+    // the stat-time size; growth between stat and read only makes this
+    // conservative). nextOffset is content-based — no gaps, no duplicates.
+    const truncated = size > effectiveOffset + content.length;
+    res.json({ content, truncated, inode, size, nextOffset: effectiveOffset + content.length });
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : String(e) });
   }
 });
 

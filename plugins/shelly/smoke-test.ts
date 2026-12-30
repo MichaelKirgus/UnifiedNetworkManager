@@ -234,7 +234,7 @@ async function main(): Promise<void> {
   check('ramFreeBytes 45000 / ramTotalBytes 87300', g1['shelly.ramFreeBytes'] === 45000 && g1['shelly.ramTotalBytes'] === 87300, [g1['shelly.ramFreeBytes'], g1['shelly.ramTotalBytes']]);
   check('fsFreeBytes 200000', g1['shelly.fsFreeBytes'] === 200000, g1['shelly.fsFreeBytes']);
   check('wifiRssiDbm -62', g1['shelly.wifiRssiDbm'] === -62, g1['shelly.wifiRssiDbm']);
-  check('wifiSsid reported', g1['shelly.wifiSsid'] === 'KirgusNET_IoT', g1['shelly.wifiSsid']);
+  check('wifiSsid reported', g1['shelly.wifiSsid'] === 'SampleNET_IoT', g1['shelly.wifiSsid']);
   check('wifiStaIp reported', g1['shelly.wifiStaIp'] === '192.168.7.50', g1['shelly.wifiStaIp']);
   check('fwUpdateAvailable = 1 (update pending)', g1['shelly.fwUpdateAvailable'] === 1, g1['shelly.fwUpdateAvailable']);
   check('relay0On = 1', g1['shelly.relay0On'] === 1, g1['shelly.relay0On']);
@@ -395,12 +395,12 @@ async function main(): Promise<void> {
   check('backup file name follows the convention', /config-backup/.test(String(c.data.result?.details?.fileName ?? '')), c.data.result?.details?.fileName);
   check('backup reports the source + size', c.data.result?.details?.source === 'gen1-rest-settings' && Number(c.data.result?.details?.sizeBytes ?? 0) > 0, c.data.result?.details);
   const gen1BackupJson = readBackupJson(gen1BackupId);
-  check('backup payload contains the device settings', gen1BackupJson?.wifi_sta?.ssid === 'KirgusNET_IoT', gen1BackupJson);
+  check('backup payload contains the device settings', gen1BackupJson?.wifi_sta?.ssid === 'SampleNET_IoT', gen1BackupJson);
   check('device used GET /settings for the backup', gen1.state.settingsGetCalls >= 1, gen1.state.settingsGetCalls);
 
   c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${GEN1_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: gen1BackupId! } });
   check('gen1 restore accepted (full POST /settings)', c.data.success === true, c.data);
-  check('device saw the settings write', gen1.state.settingsPosts.length === 1 && gen1.state.settingsPosts[0]?.wifi_sta?.ssid === 'KirgusNET_IoT', gen1.state.settingsPosts);
+  check('device saw the settings write', gen1.state.settingsPosts.length === 1 && gen1.state.settingsPosts[0]?.wifi_sta?.ssid === 'SampleNET_IoT', gen1.state.settingsPosts);
   c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${GEN1_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: 'nonexistent-id' } });
   check('restore with a missing repo file fails honestly', c.data.success === false, c.data);
 
@@ -409,7 +409,7 @@ async function main(): Promise<void> {
   check('classic backup stored', c.data.success === true && typeof c.data.result?.details?.repoFileId === 'string', c.data);
   const classicBackupId = c.data.result?.details?.repoFileId as string | undefined;
   const classicBackupJson = readBackupJson(classicBackupId);
-  check('backup payload contains sys + wifi (cfg_rev stripped)', classicBackupJson?.sys?.name === 'Shelly Plus Wave Mock' && classicBackupJson?.sys?.cfg_rev === undefined && classicBackupJson?.wifi?.ssid === 'KirgusNET_IoT', classicBackupJson);
+  check('backup payload contains sys + wifi (cfg_rev stripped)', classicBackupJson?.sys?.name === 'Shelly Plus Wave Mock' && classicBackupJson?.sys?.cfg_rev === undefined && classicBackupJson?.wifi?.ssid === 'SampleNET_IoT', classicBackupJson);
   check('device ran Shelly.GetConfig', classic.state.getConfigCalls >= 1, classic.state.getConfigCalls);
   c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${CLASSIC_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: classicBackupId! } });
   check('classic restore accepted', c.data.success === true, c.data);
@@ -421,7 +421,7 @@ async function main(): Promise<void> {
   check('modern backup stored', c.data.success === true && typeof c.data.result?.details?.repoFileId === 'string', c.data);
   const modernBackupId = c.data.result?.details?.repoFileId as string | undefined;
   const modernBackupJson = readBackupJson(modernBackupId);
-  check('backup payload contains sys + wifi', modernBackupJson?.sys?.name === 'Shelly Pro 4 Gen4 Mock' && modernBackupJson?.wifi?.ssid === 'KirgusNET_IoT', modernBackupJson);
+  check('backup payload contains sys + wifi', modernBackupJson?.sys?.name === 'Shelly Pro 4 Gen4 Mock' && modernBackupJson?.wifi?.ssid === 'SampleNET_IoT', modernBackupJson);
   c = await post('/config', { deviceId: 'smoke-device', managementAddress: `localhost:${MODERN_PORT}`, actionId: 'shelly.config.restore', input: { repoFileId: modernBackupId! } });
   check('modern restore accepted', c.data.success === true, c.data);
   check('modern per-component Wifi.SetConfig called (namespace casing)', modern.state.setConfigCalls.some((x: any) => x.method === 'Wifi.SetConfig'), modern.state.setConfigCalls.map((x: any) => x.method));

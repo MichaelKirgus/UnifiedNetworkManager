@@ -10,7 +10,9 @@ import { mergeNetworkRows, type MergedNetwork } from './networks';
 // Shared CIDR/IP-range parsing (the entries themselves are family-aware; the
 // matching below is CIDR-aware — hostInRanges only understands bare IPs).
 import { parseRanges, type RangeEntry } from './documentedHosts';
-import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
+import { readStringArray, parseStringArrayField, mergeTagLists, sortAddresses } from '../utils/stringArrays';
+import { parseBulkIds } from '../utils/bulkIds';
+import { resolveSiteAndLayer } from '../utils/placement';
 
 const router = Router();
 
@@ -51,18 +53,8 @@ function normalizeCidr(value: string): string | null {
   return canonical;
 }
 
-// readStringArray / parseStringArrayField come from utils/stringArrays (shared).
-
-/** Case-insensitive union of tag lists — first occurrence's casing wins. */
-function mergeTagLists(...lists: string[][]): string[] {
-  const out: string[] = [];
-  for (const list of lists) {
-    for (const t of list) {
-      if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
-    }
-  }
-  return out;
-}
+// readStringArray / parseStringArrayField / mergeTagLists / sortAddresses come
+// from utils/stringArrays (shared).
 
 /** Parses a VLAN id (integer ≥ 0); null when absent/empty, -1 when invalid. */
 function parseVlanId(value: unknown): number | null | -1 {
@@ -70,15 +62,6 @@ function parseVlanId(value: unknown): number | null | -1 {
   const n = typeof value === 'number' ? value : Number(String(value).trim());
   if (!Number.isInteger(n) || n < 0 || n > 4095) return -1;
   return n;
-}
-
-/** Sorts addresses/subnets IPv4-first, then lexicographically (repo convention). */
-function sortAddresses(addrs: string[]): string[] {
-  return [...addrs].sort((a, b) => {
-    const av = a.includes(':') ? 1 : 0;
-    const bv = b.includes(':') ? 1 : 0;
-    return av !== bv ? av - bv : a.localeCompare(b);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -515,20 +498,12 @@ async function validateNetworkInput(body: NetworkInput): Promise<{ ok: true; val
   if (typeof body.isActive === 'boolean') isActive = body.isActive;
 
   // Site / layer references — must exist when provided.
-  let siteId: string | null = null;
-  if (body.siteId !== undefined && body.siteId !== null) {
-    if (typeof body.siteId !== 'string' || !body.siteId) return { ok: false, error: '"siteId" must be a non-empty string or null' };
-    const site = await db.query.sites.findFirst({ where: eq(schema.sites.id, body.siteId) });
-    if (!site) return { ok: false, error: `Unknown siteId "${body.siteId}"` };
-    siteId = site.id;
-  }
-  let layerId: string | null = null;
-  if (body.layerId !== undefined && body.layerId !== null) {
-    if (typeof body.layerId !== 'string' || !body.layerId) return { ok: false, error: '"layerId" must be a non-empty string or null' };
-    const layer = await db.query.networkLayers.findFirst({ where: eq(schema.networkLayers.id, body.layerId) });
-    if (!layer) return { ok: false, error: `Unknown layerId "${body.layerId}"` };
-    layerId = layer.id;
-  }
+  const siteRef = await resolveSiteAndLayer(body, 'siteId');
+  if (siteRef.error) return { ok: false, error: siteRef.error };
+  const siteId = siteRef.id ?? null;
+  const layerRef = await resolveSiteAndLayer(body, 'layerId');
+  if (layerRef.error) return { ok: false, error: layerRef.error };
+  const layerId = layerRef.id ?? null;
 
   // Free-form tags (same data basis as devices.tags). Absent/undefined keeps
   // the current value on a PATCH; an explicit [] clears them.
@@ -775,16 +750,12 @@ router.delete('/documented-networks/:id', requireAuth, requirePermission('docume
 // fatal. At most 5000 ids per call (same contract as the update bulk).
 router.post('/documented-networks/bulk-delete', requireAuth, requirePermission('documented-networks:write'), async (req: Request, res: Response) => {
   try {
-    const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of documented network ids' });
+    const bulk = parseBulkIds(req.body, 'documented network', 'delete');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     const unique = Array.from(new Set(ids));
     const existing = await db.query.documentedNetworks.findMany({ where: inArray(schema.documentedNetworks.id, unique) });
@@ -810,15 +781,12 @@ router.post('/documented-networks/bulk-delete', requireAuth, requirePermission('
 router.post('/documented-networks/bulk', requireAuth, requirePermission('documented-networks:write'), async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {};
-    const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-    if (ids.length === 0) {
-      res.status(400).json({ error: '"ids" must be a non-empty array of documented network ids' });
+    const bulk = parseBulkIds(body, 'documented network', 'update');
+    if (bulk.error) {
+      res.status(400).json({ error: bulk.error });
       return;
     }
-    if (ids.length > 5000) {
-      res.status(400).json({ error: 'At most 5000 ids per bulk update' });
-      return;
-    }
+    const ids = bulk.ids!;
 
     // Optional fields — each omitted = no-op on that field. siteId/layerId must
     // reference an existing registry entry (or null to clear the placement).

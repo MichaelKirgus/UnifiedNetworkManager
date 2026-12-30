@@ -46,18 +46,14 @@
  */
 
 import { Client as Ssh2Client } from 'ssh2';
-import type { ConnectConfig } from 'ssh2';
 import {
   SshError,
   SshAuthError,
   SshHostKeyError,
   SshTimeoutError,
-  computeFingerprint,
-  normalizeFingerprint,
-  fingerprintMatches,
-  normalizePrivateKey,
 } from './sshPrimitives';
 import type { SshCredentials, ExecResult, SshFingerprint } from './sshPrimitives';
+import { buildHostVerifier, buildConnectConfig } from './sshConnect';
 
 // The /ssh entry re-exports the full SSH surface: the pure primitives
 // (./sshPrimitives) plus the ssh2-dependent client/pool below, SFTP, terminal,
@@ -147,7 +143,6 @@ export class SshClient {
     // A per-call budget may exceed the client's default (e.g. a long upgrade on
     // a pooled session created by a short ping) — honor it for THIS handshake.
     const connectTimeoutMs = timeoutMs ?? o.timeoutMs;
-    const pinned = normalizeFingerprint(o.hostKeyFingerprint);
 
     // Host-key verification. ssh2's hostVerifier receives the RAW SSH wire-format
     // blob of the server host key (string(type) || key material) — exactly what
@@ -155,46 +150,20 @@ export class SshClient {
     // the same value `ssh-keygen -lf` prints. We either enforce the pin or surface
     // the fingerprint via onHostKey for logging/pinning. A full verifier override
     // (hostKeyVerifier — UNM certificate pinning) takes precedence over the pin.
-    const hostVerifier = o.hostKeyVerifier ?? ((key: unknown, cb: (ok: boolean) => void): void => {
-      try {
-        if (!Buffer.isBuffer(key)) {
-          cb(true); // unexpected shape — accept (nothing to compare against)
-          return;
-        }
-        const fp = computeFingerprint(key);
-        if (pinned && !fingerprintMatches(pinned, fp)) {
-          this.hostKeyMismatch = new SshHostKeyError(
-            `Host key mismatch for ${o.host}:${o.port} — expected ${pinned}, observed ${fp}`,
-            fp
-          );
-          cb(false); // reject the handshake; connect() surfaces SshHostKeyError
-          return;
-        }
-        o.onHostKey?.(fp);
-        cb(true);
-      } catch {
-        cb(true); // verifier must never throw into ssh2's internals
-      }
-    });
-
-    const config: ConnectConfig = {
+    const hostVerifier = o.hostKeyVerifier ?? buildHostVerifier({
       host: o.host,
       port: o.port,
-      username: creds.username,
-      readyTimeout: Math.max(3000, connectTimeoutMs),
-      // Keep the session alive across idle poll gaps so NAT/firewalls don't
-      // drop it and force a re-auth on the next cycle.
-      keepaliveInterval: 30_000,
-      keepaliveCountMax: 3,
-      // No agent / known-hosts files — credentials come exclusively from the
-      // UNM secrets pipeline (ssh2 only consults agents when explicitly configured).
-      // normalizePrivateKey re-encodes ed25519 PKCS#8 → OpenSSH format, which is
-      // the ONLY ed25519 form ssh2's parser accepts.
-      ...(creds.privateKey ? { privateKey: normalizePrivateKey(creds.privateKey, creds.passphrase) as Buffer | string } : {}),
-      ...(creds.passphrase ? { passphrase: creds.passphrase } : {}),
-      ...(creds.password ? { password: creds.password } : {}),
+      hostKeyFingerprint: o.hostKeyFingerprint,
+      onHostKey: o.onHostKey,
+      onHostKeyMismatch: (err) => { this.hostKeyMismatch = err; },
+    });
+
+    const config = buildConnectConfig(creds, {
+      host: o.host,
+      port: o.port,
+      timeoutMs: connectTimeoutMs,
       hostVerifier,
-    };
+    });
 
     // Publish the in-flight handshake BEFORE creating the client: a concurrent
     // caller that arrives mid-handshake must share this promise, not start its

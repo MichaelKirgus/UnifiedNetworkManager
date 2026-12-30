@@ -5,7 +5,8 @@ import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceScopeEditor } from '../components/DeviceScopeEditor';
 import { api, Role, DeviceScope } from '../api/client';
-import { can } from '../auth/permissions';
+import { can, findOrphanPermissions, groupPermissionCatalog } from '../auth/permissions';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls } from '../components/styles';
 
 const emptyRole = { name: '', description: '' };
 
@@ -102,10 +103,11 @@ export default function Roles() {
       sortable: false as const,
       render: (row) => {
         const s = row.deviceScope ?? {};
-        if (!s.siteIds?.length && !s.tags?.length && !s.deviceIds?.length) return <span className="text-faint">—</span>;
+        if (!s.siteIds?.length && !s.tags?.length && !s.deviceIds?.length && !s.groupIds?.length)
+          return <span className="text-faint">—</span>;
         return (
           <span
-            title={`Limited to ${s.siteIds?.length ?? 0} site(s), ${s.tags?.length ?? 0} tag(s), ${s.deviceIds?.length ?? 0} device(s).`}
+            title={`Limited to ${s.siteIds?.length ?? 0} site(s), ${s.tags?.length ?? 0} tag(s), ${s.deviceIds?.length ?? 0} device(s), ${s.groupIds?.length ?? 0} group(s).`}
             className="inline-flex items-center gap-1 rounded-full bg-info px-2 py-0.5 text-xs font-medium text-info-fg"
           >
             <Globe className="h-3 w-3" />
@@ -128,7 +130,7 @@ export default function Roles() {
                   type="button"
                   aria-label={`Edit ${row.name}`}
                   title="Edit role"
-                  className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                  className={btnIconCls}
                   onClick={() => openEdit(row)}
                 >
                   <Pencil className="h-4 w-4" />
@@ -160,7 +162,7 @@ export default function Roles() {
           <button
             type="button"
             onClick={() => setShowForm(true)}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+            className={btnPrimaryCls}
           >
             <Plus className="h-4 w-4" /> New role
           </button>
@@ -169,7 +171,7 @@ export default function Roles() {
     >
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* Inline create/edit panel */}
@@ -177,7 +179,7 @@ export default function Roles() {
         <div className="mb-4 rounded-md border border-border bg-card p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-semibold text-foreground">{editingName ? `Edit role — ${editingName}` : 'New role'}</h2>
-            <button type="button" aria-label="Close form" onClick={resetForm} className="rounded p-1 text-faint hover:bg-muted">
+            <button type="button" aria-label="Close form" onClick={resetForm} className={btnIconCls}>
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -214,22 +216,43 @@ export default function Roles() {
                 <p className="mb-2 text-xs text-faint">
                   Users with this role get these permissions in addition to their explicit grants (applied at next login).
                 </p>
-                <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
-                  {catalog.permissions.map((p) => (
-                    <label key={p.id} title={p.description} className="flex items-start gap-2 py-1 text-sm text-secondary">
-                      <input
-                        type="checkbox"
-                        className="mt-0.5"
-                        checked={draftPermissions.includes(p.id)}
-                        onChange={() =>
-                          setDraftPermissions((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))
-                        }
-                      />
-                      <span>
-                        {p.id}
-                        <span className="block text-xs font-normal text-faint">{p.description}</span>
+                <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                  {groupPermissionCatalog(catalog.permissions).map((section) => (
+                    <div key={section.name}>
+                      <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">{section.name}</p>
+                      <div className="space-y-1">
+                        {section.permissions.map((p) => (
+                          <label key={p.id} title={p.description} className="flex items-start gap-2 py-1 text-sm text-secondary">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={draftPermissions.includes(p.id)}
+                              onChange={() =>
+                                setDraftPermissions((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))
+                              }
+                            />
+                            <span>
+                              {p.id}
+                              <span className="block text-xs font-normal text-faint">{p.description}</span>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {/* Orphan surfacing (Review Focus #1/#8): stored ids no installed
+                      plugin declares anymore render as disabled chips, never silent. */}
+                  {findOrphanPermissions(draftPermissions, catalog.permissions).map((id) => (
+                    <div key={id} className="py-1 text-sm text-faint">
+                      <span
+                        aria-disabled="true"
+                        title="Not declared by any installed plugin"
+                        className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-faint opacity-60"
+                      >
+                        {id}
                       </span>
-                    </label>
+                      <span className="ml-2 text-xs text-faint">Not declared by any installed plugin</span>
+                    </div>
                   ))}
                 </div>
               </fieldset>
@@ -243,7 +266,7 @@ export default function Roles() {
                 <button
                   type="submit"
                   disabled={createRole.isPending || updateRole.isPending}
-                  className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   {editingName ? 'Save changes' : 'Create role'}
                 </button>

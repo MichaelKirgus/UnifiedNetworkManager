@@ -155,6 +155,16 @@ export const CAPABILITIES = [
   // slots (e.g. 'ssh') — a diagnostics run needs the same device access as an
   // interactive session, nothing new. See diagnostics.ts.
   'diagnostics',
+  // Host workload access (app observability): the plugin can resolve a
+  // containerized workload's IPs/ports/volume mounts and (optionally) run
+  // READ-ONLY probes inside its network/mount context — /workload/resolve,
+  // /workload/logs, /workload/files, /workload/exec. Containers only in v1;
+  // observation is volume/host/sidecar-side only — app images are never
+  // modified. Network-first: read-only observation served directly over
+  // plugin HTTP (no plan/2FA); the only command-running primitive (exec) is
+  // READ-ONLY by contract and gated by the API's appExecHealthEnabled
+  // setting. See workload.ts for the descriptor + contract types.
+  'workloadAccess',
 ] as const;
 export type PluginCapability = (typeof CAPABILITIES)[number];
 
@@ -291,6 +301,13 @@ export interface StringOption extends PluginOptionBase {
   pattern?: string;
   minLength?: number;
   maxLength?: number;
+  /**
+   * Render as a multi-line textarea instead of a single-line input. Use for
+   * "one per line" values (e.g. log source lists): <input type="text"> cannot
+   * hold newlines — the HTML value-sanitization algorithm strips them — so
+   * without this hint multi-line values are impossible to enter in the UI.
+   */
+  multiline?: boolean;
 }
 
 export interface IntegerOption extends PluginOptionBase {
@@ -414,6 +431,13 @@ export interface InputSchemaProperty {
   items?: InputSchemaProperty;
   /** For type 'object': nested property schemas. */
   properties?: Record<string, InputSchemaProperty>;
+  /**
+   * Webapp renders this property as a dynamic picker sourced from a live
+   * endpoint: 'fileRepoProviders' → GET /files/providers (values are provider
+   * ids); 'retentionPolicies' → GET /files/retention-policies (values are
+   * policy ids). '' / absent = system default in both cases.
+   */
+  dynamicOptions?: 'fileRepoProviders' | 'retentionPolicies';
 }
 
 /** The action's input contract: a map of property name → schema. */
@@ -431,6 +455,13 @@ export interface CatalogEntry {
   deviceCount: number | 'N';
   /** Per-action timeout override (ms) for long-running ops. */
   timeoutMs?: number;
+  /**
+   * Permission id the API's plans gate requires to author/execute this action
+   * (checked against the caller's effective permissions, on top of the plans
+   * baseline). Plugins declare it HERE — the API core stays vendor-agnostic and
+   * enforces whatever the persisted catalog says. Absent = no extra permission.
+   */
+  requiredPermission?: string;
   /** Only executable on Business Edition (OPNsense-specific flag). */
   beOnly?: boolean;
   /**
@@ -745,12 +776,33 @@ export type ConsoleControlMessage =
 // Plugins accept both via `actionId ?? action`, `input ?? payload`.
 // ---------------------------------------------------------------------------
 
+/** Reference to the application instance a request originated from. */
+export interface ApplicationRef {
+  /** Stable application id (matches the application registry). */
+  id: string;
+  /** Human-readable application name. */
+  name?: string;
+  /** Application locator slug, when one exists. */
+  locator?: string;
+  /** Known IP addresses of the application instance. */
+  ips?: string[];
+  /** Known ports of the application instance. */
+  ports?: string[];
+}
+
 /** Body of POST /config (both shapes). */
 export interface ConfigRequestBody {
   deviceId?: string;
   managementAddress: string;
   ipAddresses?: DeviceAddress[];
   credentials: StepCredentials;
+  /**
+   * Instance context for per-application dispatch: present when the request
+   * was triggered by a bound application instance. Absent = device-scoped
+   * dispatch (unchanged behavior). Plugins that don't read this field are
+   * unaffected — additive field, old plugins ignore it.
+   */
+  application?: ApplicationRef;
   /** Shape B (preferred): registry action id + validated input. */
   actionId?: string;
   input?: Record<string, unknown>;

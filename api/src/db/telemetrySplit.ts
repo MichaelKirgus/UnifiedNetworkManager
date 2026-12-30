@@ -1,5 +1,5 @@
 /**
- * Telemetry-split configuration (point 4 of the UNM01 DB-resilience work).
+ * Telemetry-split configuration (point 4 of the UNM-SRV01 DB-resilience work).
  *
  * DATABASE_URL_TELEMETRY is the single switch that moves the high-volume
  * time-series tables (telemetry, security/firewall/DNS events, host/plugin

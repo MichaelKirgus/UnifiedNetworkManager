@@ -38,6 +38,8 @@ import {
   PluginOptionDescriptor,
   QuickAction,
   clampInt,
+  configActionHandler,
+  ConfigActionSoftError,
   createPluginLogger,
   createPluginServer,
   errorDescriptor,
@@ -45,10 +47,8 @@ import {
   buildWebUiUrl,
   readSettings,
   resolvePluginIdentity,
-  validateInput,
-  isTransientTransportError,
 } from '@unm/plugin-sdk';
-import type { ActionResult, AutomationTemplate } from '@unm/plugin-sdk';
+import type { AutomationTemplate } from '@unm/plugin-sdk';
 import type { ShellyClientOptions } from './client';
 import { authSessionFor, ShellyCredentials } from './auth';
 import { detectDevice, DeviceProfile } from './detect';
@@ -378,79 +378,48 @@ app.post('/plan', async (req, res) => {
 
 // ---------------------------------------------------------------------------
 // POST /config — executes ONE action step (the unit of work the API's plan
-// executor dispatches). The plugin owns ALL logic: detection, input validation
-// against the action schema + execution. The API only propagates.
+// executor dispatches). The SDK configActionHandler owns the shared route shape
+// (body parsing, 400 guards, schema validation, 200 envelopes, the transient-
+// error retryable flag); this plugin supplies the action registry, the live-
+// device-detecting context builder and the log-line formatter. The API only
+// propagates.
 // ---------------------------------------------------------------------------
-app.post('/config', async (req, res) => {
-  const body = req.body ?? {};
-  const deviceId = typeof body.deviceId === 'string' ? body.deviceId : null;
-  const managementAddress = typeof body.managementAddress === 'string' ? body.managementAddress : '';
+app.post(
+  '/config',
+  configActionHandler<ShellyActionContext>({
+    registry: shellyActions,
+    settingsOptions: PLUGIN_OPTIONS,
+    logger,
+    // Keep the log line byte-identical to the hand-rolled route: the structured
+    // context key is `address` (the helper default is `host`).
+    formatErrorLog: ({ actionId, managementAddress, message }) => ({
+      message: `Config action ${actionId} failed for ${managementAddress}: ${message}`,
+      context: { address: managementAddress, actionId },
+    }),
+    buildContext: async (info) => {
+      // Credentials: the assignment's decrypted fields (top-level for a bound
+      // primary secret, namespaced under slots.<name> for declared slots).
+      const creds = loginCreds((info.body.credentials && typeof info.body.credentials === 'object' ? info.body.credentials : {}) as Record<string, unknown>);
+      const client = clientOf(info.managementAddress, info.settings);
+      const auth = authSessionFor(info.managementAddress, creds);
 
-  // Registry shape preferred; legacy `{action, payload}` maps onto it.
-  const actionId: string | undefined = typeof body.actionId === 'string' ? body.actionId : (typeof body.action === 'string' ? body.action : undefined);
-  const input: Record<string, unknown> =
-    body.input && typeof body.input === 'object'
-      ? (body.input as Record<string, unknown>)
-      : body.payload && typeof body.payload === 'object'
-        ? (body.payload as Record<string, unknown>)
-        : {};
+      // Actions validate against the live device at execution time — detect first.
+      let profile: DeviceProfile;
+      try {
+        profile = await detectDevice(client, auth);
+      } catch (err) {
+        // Detection failure is a soft, deterministic 200 — not a retryable
+        // transport error. logMessage reproduces the hand-rolled route's log line.
+        throw new ConfigActionSoftError(
+          `Could not detect Shelly generation — ${(err as Error).message}`,
+          { logMessage: `Config action ${info.actionId} failed for ${info.managementAddress}: detection failed: ${(err as Error).message}` }
+        );
+      }
 
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
-
-  if (!actionId) {
-    res.status(400).json({ success: false, result: { error: 'Missing actionId (or legacy "action")' } });
-    return;
-  }
-  if (!managementAddress.trim()) {
-    res.status(400).json({ success: false, result: { error: 'Missing managementAddress' } });
-    return;
-  }
-
-  const action = shellyActions.getAction(actionId);
-  if (!action) {
-    res.status(400).json({ success: false, result: { error: `Unknown action "${actionId}"` } });
-    return;
-  }
-
-  // Credentials: the assignment's decrypted fields (top-level for a bound
-  // primary secret, namespaced under slots.<name> for declared slots).
-  const creds = loginCreds((body.credentials && typeof body.credentials === 'object' ? body.credentials : {}) as Record<string, unknown>);
-  const client = clientOf(managementAddress, settings);
-  const auth = authSessionFor(managementAddress, creds);
-
-  // Actions validate against the live device at execution time — detect first.
-  let profile: DeviceProfile;
-  try {
-    profile = await detectDevice(client, auth);
-  } catch (err) {
-    logger.error(`Config action ${actionId} failed for ${managementAddress}: detection failed: ${(err as Error).message}`, { deviceId, context: { address: managementAddress, actionId } });
-    res.status(200).json({ success: false, result: { error: `Could not detect Shelly generation — ${(err as Error).message}` } });
-    return;
-  }
-
-  const ctx: ShellyActionContext = { client, profile, auth, deviceId, managementAddress };
-
-  try {
-    // Validate input against the action's declared schema — the plugin is the
-    // authority on what it accepts; the API only checks that the id exists.
-    const issues = validateInput(action.inputSchema, input);
-    if (issues.length > 0) {
-      res.status(200).json({ success: false, result: { error: `Invalid input for ${actionId}: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}` } });
-      return;
-    }
-
-    const result: ActionResult = await action.execute(ctx, input);
-    res.status(200).json({ success: result.success, result: { ...result } });
-  } catch (err) {
-    logger.error(`Config action ${actionId} failed for ${managementAddress}: ${(err as Error).message}`, { deviceId, context: { address: managementAddress, actionId } });
-    // Transport-level failures (device down / not ready yet) are transient — the
-    // plan executor re-dispatches them per the plan's retry policy. HTTP-level
-    // outcomes already come back as ok:false results above and stay hard.
-    const retryable = isTransientTransportError(err);
-    res.status(200).json({ success: false, result: { error: (err as Error).message, ...(retryable ? { retryable: true } : {}) } });
-  }
-});
+      return { client, profile, auth, deviceId: info.deviceId, managementAddress: info.managementAddress };
+    },
+  })
+);
 
 // POST /quick-action — resolve a kind:'url' quick action into the management web-UI URL.
 app.post('/quick-action', quickActionHandler(async (body, req) => {

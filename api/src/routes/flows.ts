@@ -8,6 +8,16 @@ import { lookupGeoIp } from '../utils/geoIp';
 import { getFlowIngestStats } from '../workers/flows';
 import { getDnsSecurityStats } from '../workers/dnsSecurity';
 import { getFlowSecurityStats, resetFlowSecurityBaseline, FLOW_SECURITY_KINDS } from '../workers/flowSecurity';
+import {
+  createSuppression,
+  deleteSuppression,
+  listSuppressions,
+  reloadSuppressions,
+  reconcileSuppressions,
+  updateSuppression,
+  validateSuppressionInput,
+  type SuppressionRuleInput,
+} from '../securitySuppressions';
 import { getEffectiveValues, getEffectiveSettingValue, invalidateSystemSettingsCache } from '../systemSettings';
 import { getRepoFile, openRepoFile } from '../fileRepo';
 import { readMapBasemapStatus } from '../workers/mapBasemap';
@@ -47,6 +57,15 @@ function resolveWindow(q: Record<string, unknown>): { fromMs: number; toMs: numb
   const MAX_RANGE_MS = 400 * 86_400_000; // hard cap — the hourly table's retention ceiling
   if (toMs - fromMs > MAX_RANGE_MS) fromMs = toMs - MAX_RANGE_MS;
   return { fromMs, toMs };
+}
+
+/**
+ * Aggregate table for a resolved window: the 5-minute table serves ranges up
+ * to its 31-day retention window; anything wider falls back to the hourly
+ * table. Every flows endpoint picks its table this way.
+ */
+export function pickFlowTable(fromMs: number, toMs: number): 'flow_agg_5m' | 'flow_agg_1h' {
+  return toMs - fromMs <= 31 * 86_400_000 ? 'flow_agg_5m' : 'flow_agg_1h';
 }
 
 function parseLimit(v: unknown, fallback: number, max: number): number {
@@ -112,8 +131,7 @@ router.get('/flows/top-talkers', requireAuth, requirePermission('flows:read'), c
 
   try {
     // Prefer the finer tier when it plausibly covers the whole window.
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Site filter: either endpoint may belong to the site (a talker is
     // interesting when it talks TO or FROM this site).
@@ -268,8 +286,7 @@ router.get('/flows/internet', requireAuth, requirePermission('flows:read'), cach
   const deviceId = typeof q.deviceId === 'string' && q.deviceId ? q.deviceId : null;
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     let deviceClause = '';
@@ -351,8 +368,7 @@ router.get('/flows/pairs', requireAuth, requirePermission('flows:read'), cachedF
   const limit = parseLimit(q.limit, 20, 100);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Site filter: a pair is interesting when EITHER endpoint belongs to the site.
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
@@ -443,8 +459,7 @@ router.get('/flows/devices', requireAuth, requirePermission('flows:read'), cache
   const { fromMs, toMs } = resolveWindow(q);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Site filter: a device is interesting when EITHER endpoint belongs to the site.
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
@@ -576,8 +591,7 @@ router.get('/flows/ports', requireAuth, requirePermission('flows:read'), cachedF
   const ip = typeof q.ip === 'string' && q.ip ? q.ip : null;
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     // Shared params (window + site filter) — both direction queries reference
     // them. The ip drilldown param is pushed into a PER-QUERY array: one shared
@@ -682,8 +696,7 @@ export async function flowsIpHistoryHandler(req: Request, res: Response): Promis
   const limit = parseLimit(q.limit, 100, 500);
   // Same tier convention as every other flows route: the 5m table serves
   // ranges up to its retention; anything older falls back to the hourly tier.
-  const use5m = toMs - fromMs <= 31 * 86_400_000;
-  const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+  const table = pickFlowTable(fromMs, toMs);
 
   const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString(), ip];
   const ipIdx = params.length; // $3 — always the queried IP
@@ -875,8 +888,7 @@ router.get('/flows/networks', requireAuth, requirePermission('flows:read'), cach
   const limit = parseLimit(q.limit, 20, 100);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     const site = await resolveSiteFilter(params, q, true);
@@ -973,8 +985,7 @@ router.get('/flows/inventory', requireAuth, requirePermission('flows:read'), cac
   const { fromMs, toMs } = resolveWindow(q);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     const site = await resolveSiteFilter(params, q, true);
@@ -1234,6 +1245,9 @@ router.get('/flows/security', requireAuth, requirePermission('flows:read'), asyn
   const limit = parseLimit(q.limit, 50, 200);
   const kind = typeof q.kind === 'string' && (FLOW_SECURITY_KINDS as readonly string[]).includes(q.kind) ? q.kind : null;
   const status = q.status === 'resolved' || q.status === 'all' ? String(q.status) : 'open';
+  // Suppression visibility (design 2026-12-28): default excludes rows hidden
+  // by a rule; `include` shows everything; `only` shows just the suppressed.
+  const suppressed = q.suppressed === 'include' || q.suppressed === 'only' ? String(q.suppressed) : 'exclude';
 
   try {
     const params: unknown[] = [];
@@ -1246,10 +1260,12 @@ router.get('/flows/security', requireAuth, requirePermission('flows:read'), asyn
       params.push(status);
       clauses.push(`status = $${params.length}`);
     }
+    if (suppressed === 'exclude') clauses.push('"suppressedBy" IS NULL');
+    else if (suppressed === 'only') clauses.push('"suppressedBy" IS NOT NULL');
     const where = clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '';
     const resRows = await pool.query(
       `SELECT id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId",
-              "firstSeenAt", "lastSeenAt", occurrences, status
+              "firstSeenAt", "lastSeenAt", occurrences, status, "suppressedBy"
        FROM flow_security_findings${where}
        ORDER BY "lastSeenAt" DESC LIMIT $${params.length + 1}`,
       [...params, limit]
@@ -1275,6 +1291,7 @@ router.get('/flows/security', requireAuth, requirePermission('flows:read'), asyn
         lastSeenAt: String(r.lastSeenAt),
         occurrences: Number(r.occurrences ?? 1),
         status: String(r.status),
+        suppressedBy: typeof r.suppressedBy === 'string' ? r.suppressedBy : null,
       })),
       worker: {
         enabled: (await getEffectiveSettingValue('flowSecurityEnabled')) === true,
@@ -1312,6 +1329,77 @@ router.post('/flows/security/baseline/reset', requireAuth, requirePermission('sy
     res.status(200).json(result);
   } catch (error) {
     console.error('Error resetting flow security baseline:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ── Security-finding suppressions (design 2026-12-28) ─────────────────────
+// Rules declare known-good devices (Tor relays, snowflake proxies, zabbix
+// agents…) fine so their findings stop alerting. Every mutation reloads the
+// worker rule cache and THEN reconciles all open findings in the same
+// request — that is what makes the "Suppress…" bridge hide its originating
+// row immediately (reconcile reads the cache, so reload comes first).
+
+router.get('/flows/security/suppressions', requireAuth, requirePermission('flows:read'), async (_req: Request, res: Response) => {
+  try {
+    const suppressions = await listSuppressions();
+    res.status(200).json({ suppressions });
+  } catch (error) {
+    console.error('Error listing security suppressions:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.post('/flows/security/suppressions', requireAuth, requirePermission('flows:write'), async (req: Request, res: Response) => {
+  const validation = validateSuppressionInput(req.body as SuppressionRuleInput);
+  if (!validation.ok) {
+    res.status(400).json({ error: validation.error });
+    return;
+  }
+  try {
+    const suppression = await createSuppression(validation.rule);
+    await reloadSuppressions();
+    await reconcileSuppressions();
+    res.status(201).json({ suppression });
+  } catch (error) {
+    console.error('Error creating security suppression:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.put('/flows/security/suppressions/:id', requireAuth, requirePermission('flows:write'), async (req: Request, res: Response) => {
+  const validation = validateSuppressionInput(req.body as SuppressionRuleInput);
+  if (!validation.ok) {
+    res.status(400).json({ error: validation.error });
+    return;
+  }
+  try {
+    const suppression = await updateSuppression(String(req.params.id), validation.rule);
+    if (!suppression) {
+      res.status(404).json({ error: 'suppression not found' });
+      return;
+    }
+    await reloadSuppressions();
+    await reconcileSuppressions();
+    res.status(200).json({ suppression });
+  } catch (error) {
+    console.error('Error updating security suppression:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.delete('/flows/security/suppressions/:id', requireAuth, requirePermission('flows:write'), async (req: Request, res: Response) => {
+  try {
+    const deleted = await deleteSuppression(String(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: 'suppression not found' });
+      return;
+    }
+    await reloadSuppressions();
+    await reconcileSuppressions();
+    res.status(200).json({ deleted: true });
+  } catch (error) {
+    console.error('Error deleting security suppression:', error);
     res.status(500).json({ error: 'Internal server error' });
   }
 });
@@ -1356,8 +1444,7 @@ router.get('/flows/map', requireAuth, requirePermission('flows:read'), cachedFlo
   const { fromMs, toMs } = resolveWindow(q);
 
   try {
-    const use5m = toMs - fromMs <= 31 * 86_400_000;
-    const table = use5m ? 'flow_agg_5m' : 'flow_agg_1h';
+    const table = pickFlowTable(fromMs, toMs);
 
     const params: unknown[] = [new Date(fromMs).toISOString(), new Date(toMs).toISOString()];
     // Map view: traffic INVOLVING the site (either endpoint), like /flows/pairs.

@@ -26,6 +26,7 @@ import {
   PluginOptionDescriptor,
   QuickAction,
   clampInt,
+  configActionHandler,
   createPluginLogger,
   createPluginServer,
   errorDescriptor,
@@ -33,10 +34,8 @@ import {
   buildWebUiUrl,
   readSettings,
   resolvePluginIdentity,
-  validateInput,
-  isTransientTransportError,
 } from '@unm/plugin-sdk';
-import type { ActionResult, AutomationTemplate } from '@unm/plugin-sdk';
+import type { AutomationTemplate } from '@unm/plugin-sdk';
 import { WledClientOptions, getCfg, getInfo, WledCfg, WledInfo } from './client';
 import { getWledUpdateRows } from './updates';
 import { wledActions, WledActionContext } from './actions';
@@ -54,7 +53,12 @@ const identity = resolvePluginIdentity({
   // 0.3.0 — config backup: new read-level wled.config.backup action (full
   // /json/cfg snapshot as base64 in the step result), auto-prepended best-effort
   // before every firmware flash; schedulable on its own for periodic backups.
-  version: '0.4.0',
+  // 0.5.0 — WLED 16.1 security compatibility: revert sends Origin evidence and
+  // verifies the response body (16.1.0 silently no-ops evidence-less GETs);
+  // firmware upload unlocks the settings PIN via POST /json/cfg first (WLED
+  // never reads a PIN from the /update form); revert arch gate corrected to
+  // ESP32 — WLED's rollback is ARDUINO_ARCH_ESP32-only (was inverted).
+  version: '0.5.0',
   vendors: ['wled'],
   // monitoring: /json/info metrics every poll.
   // updates: GitHub release feed (via UNM's web-fetch broker) → Updates page rows.
@@ -425,70 +429,35 @@ app.post('/plan', async (req, res) => {
 
 // ---------------------------------------------------------------------------
 // POST /config — executes ONE action step (the unit of work the API's plan
-// executor dispatches). The plugin owns ALL logic: input validation against the
-// action schema + execution. The API only propagates.
+// executor dispatches). The SDK configActionHandler owns the shared route shape
+// (body parsing, 400 guards, schema validation, 200 envelopes, the transient-
+// error retryable flag); this plugin supplies the action registry, the context
+// builder and the log-line formatter. The API only propagates.
 // ---------------------------------------------------------------------------
-app.post('/config', async (req, res) => {
-  const body = req.body ?? {};
-  const deviceId = typeof body.deviceId === 'string' ? body.deviceId : null;
-  const managementAddress = typeof body.managementAddress === 'string' ? body.managementAddress : '';
-
-  // Registry shape preferred; legacy `{action, payload}` maps onto it.
-  const actionId: string | undefined = typeof body.actionId === 'string' ? body.actionId : (typeof body.action === 'string' ? body.action : undefined);
-  const input: Record<string, unknown> =
-    body.input && typeof body.input === 'object'
-      ? (body.input as Record<string, unknown>)
-      : body.payload && typeof body.payload === 'object'
-        ? (body.payload as Record<string, unknown>)
-        : {};
-
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
-
-  if (!actionId) {
-    res.status(400).json({ success: false, result: { error: 'Missing actionId (or legacy "action")' } });
-    return;
-  }
-  if (!managementAddress.trim()) {
-    res.status(400).json({ success: false, result: { error: 'Missing managementAddress' } });
-    return;
-  }
-
-  const action = wledActions.getAction(actionId);
-  if (!action) {
-    res.status(400).json({ success: false, result: { error: `Unknown action "${actionId}"` } });
-    return;
-  }
-
-  // Credentials: the assignment's decrypted fields (top-level for a bound
-  // primary secret, namespaced under slots.<name> for declared slots).
-  const creds = (body.credentials && typeof body.credentials === 'object' ? body.credentials : {}) as Record<string, unknown>;
-  const ctx: WledActionContext = {
-    client: clientOf(managementAddress, settings),
-    deviceId: typeof body.deviceId === 'string' ? (body.deviceId as string) : undefined,
-    pin: pinFromCredentials(creds),
-  };
-
-  try {
-    // Validate input against the action's declared schema — the plugin is the
-    // authority on what it accepts; the API only checks that the id exists.
-    const issues = validateInput(action.inputSchema, input);
-    if (issues.length > 0) {
-      res.status(200).json({ success: false, result: { error: `Invalid input for ${actionId}: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ')}` } });
-      return;
-    }
-
-    const result: ActionResult = await action.execute(ctx, input);
-    res.status(200).json({ success: result.success, result: { ...result } });
-  } catch (err) {
-    logger.error(`Config action ${actionId} failed for ${managementAddress}: ${(err as Error).message}`, { deviceId, context: { address: managementAddress, actionId } });
-    // Transport-level failures (device down / not ready yet) are transient — the
-    // plan executor re-dispatches them per the plan's retry policy. HTTP-level
-    // outcomes already come back as ok:false results above and stay hard.
-    const retryable = isTransientTransportError(err);
-    res.status(200).json({ success: false, result: { error: (err as Error).message, ...(retryable ? { retryable: true } : {}) } });
-  }
-});
+app.post(
+  '/config',
+  configActionHandler<WledActionContext>({
+    registry: wledActions,
+    settingsOptions: PLUGIN_OPTIONS,
+    logger,
+    // Keep the log line byte-identical to the hand-rolled route: the structured
+    // context key is `address` (the helper default is `host`).
+    formatErrorLog: ({ actionId, managementAddress, message }) => ({
+      message: `Config action ${actionId} failed for ${managementAddress}: ${message}`,
+      context: { address: managementAddress, actionId },
+    }),
+    buildContext: (info) => {
+      // Credentials: the assignment's decrypted fields (top-level for a bound
+      // primary secret, namespaced under slots.<name> for declared slots).
+      const creds = (info.body.credentials && typeof info.body.credentials === 'object' ? info.body.credentials : {}) as Record<string, unknown>;
+      return {
+        client: clientOf(info.managementAddress, info.settings),
+        deviceId: info.deviceId ?? undefined,
+        pin: pinFromCredentials(creds),
+      };
+    },
+  })
+);
 
 // POST /quick-action — resolve a kind:'url' quick action into the management web-UI URL.
 app.post('/quick-action', quickActionHandler(async (body, req) => {

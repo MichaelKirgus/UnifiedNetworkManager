@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import {db, Device, Plugin, Telemetry, dbTelemetry} from '../db';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
 import { allowedDeviceIds, invalidateDeviceAccessCache } from '../deviceAccess';
-import { cachedResponse, devicesListCache, scopeKey, settingTtlMs } from '../responseCache';
+import { cachedResponse, devicesListCache, devicesListCacheBust, scopeKey, settingTtlMs } from '../responseCache';
 import { mintConsoleTicket } from '../consoleTickets';
 import { DeviceConsoleError, resolveConsoleTarget } from '../deviceConsole';
 import { asc, eq, and, desc, inArray } from 'drizzle-orm';
@@ -26,6 +26,7 @@ import {
   listAssignmentViewsForDevices,
   removeAssignment,
   reorderAssignments,
+  resolvePrimaryAssignment,
   setPrimary,
   updateAssignment,
 } from '../devicePlugins';
@@ -38,6 +39,8 @@ import {
 import {
   IpError,
   addDeviceIp,
+  buildDeviceAddressViews,
+  findAddressClash,
   listDeviceAddresses,
   listDeviceIpsForMany,
   removeDeviceIp,
@@ -46,8 +49,15 @@ import { parseExtraCredentials } from '../types/credentialSlots';
 import { isValidAddress, addressError } from '../utils/address';
 import { readStringArray, parseStringArrayField } from '../utils/stringArrays';
 import { forceRefreshDevices } from '../workers/telemetry';
+import { parseBulkIds } from '../utils/bulkIds';
 
 const router = Router();
+
+// Any device write (create/edit/delete/clone/bulk/IPs/plugins/refresh/…) busts
+// the GET /devices response cache, so the UI's invalidate-refetch after a
+// mutation lands on fresh data instead of a ≤TTL-old entry (2026-12-19 fix).
+// Pinned by routes/devices.cacheBust.test.ts — keep this BEFORE any route.
+router.use(devicesListCacheBust);
 
 // readStringArray / parseStringArrayField come from utils/stringArrays (shared).
 
@@ -345,10 +355,10 @@ router.get('/devices', requireAuth, requirePermission('devices:read'), async (re
       const plugins = enrichment.viewsByDevice.get(device.id) ?? [];
       const perPluginTelemetry = plugins.map((p) => enrichment.latestTelemetry.get(`${device.id}|${p.pluginId}`));
       const summaryMetrics = perPluginTelemetry.flatMap((t) => summaryMetricsFor(t));
-      const ips: { address: string; isPrimary: boolean }[] = [
-        { address: device.managementAddress, isPrimary: true },
-        ...(ipsByDevice.get(device.id) ?? []).map((ip) => ({ address: ip.address, isPrimary: false })),
-      ];
+      // Address view built by the SAME owner the detail endpoint uses, so the
+      // list payload carries the secondary row ids the webapp edit-form diff
+      // depends on (missing ids => every secondary looks new on save => 409).
+      const ips = buildDeviceAddressViews(device.managementAddress, ipsByDevice.get(device.id) ?? []);
       // Firmware/serial come from the latest telemetry, primary plugin first.
       const primaryPluginId = plugins.find((p) => p.isPrimary)?.pluginId ?? plugins[0]?.pluginId;
       const orderedTelemetry = [...perPluginTelemetry].sort(
@@ -674,6 +684,26 @@ router.patch('/devices/:id', requireAuth, requirePermission('devices:write'), as
     return;
   }
 
+  // Re-addressing must never land on an existing secondary IP. addDeviceIp
+  // guards the primary at add time, but PATCH used to let the primary move
+  // onto a registered secondary — creating a duplicate the address broker
+  // then rejects, and the syslog attribution index mis-attributes. Reject
+  // with 409 so the duplicate is removed explicitly. Only fires when the
+  // address actually CHANGES: a no-op re-save of an already-clashing row
+  // (legacy data) must not block unrelated edits.
+  if (updates.managementAddress && updates.managementAddress !== existing.managementAddress) {
+    const secondaries = await db.query.deviceIps.findMany({
+      where: (rows) => eq(rows.deviceId, deviceId),
+    });
+    const clash = findAddressClash(secondaries, updates.managementAddress);
+    if (clash) {
+      res.status(409).json({
+        error: `"managementAddress": ${clash.address} is already registered as a secondary IP of this device — remove that address first, or choose a different management address`,
+      });
+      return;
+    }
+  }
+
   await db.update(schema.devices).set(updates).where(eq(schema.devices.id, deviceId));
 
   // tags/siteId changes shift which scoped callers may see this device.
@@ -877,16 +907,12 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
 // is still referenced by plan steps, NOTHING is deleted and every blocker is
 // reported — so a bulk delete can never leave a half-deleted selection behind.
 router.post('/devices/bulk-delete', requireAuth, requirePermission('devices:write'), async (req, res) => {
-  const body = req.body ?? {};
-  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).filter((x): x is string => typeof x === 'string' && !!x) : [];
-  if (ids.length === 0) {
-    res.status(400).json({ error: '"ids" must be a non-empty array of device ids' });
+  const bulk = parseBulkIds(req.body, 'device', 'delete');
+  if (bulk.error) {
+    res.status(400).json({ error: bulk.error });
     return;
   }
-  if (ids.length > 5000) {
-    res.status(400).json({ error: 'At most 5000 ids per bulk delete' });
-    return;
-  }
+  const ids = bulk.ids!;
 
   try {
     const unique = Array.from(new Set(ids));
@@ -1243,15 +1269,10 @@ router.get('/devices/:id/state', requireAuth, requirePermission('devices:read'),
 
   try {
     // No explicit plugin → the device's primary assignment.
-    let effectivePluginId = pluginId;
+    const effectivePluginId = await resolvePrimaryAssignment(deviceId, pluginId);
     if (!effectivePluginId) {
-      const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-      const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-      if (!primary) {
-        res.status(400).json({ error: 'Device has no plugin assignment' });
-        return;
-      }
-      effectivePluginId = primary.pluginId;
+      res.status(400).json({ error: 'Device has no plugin assignment' });
+      return;
     }
 
     const result = await fetchDeviceState(deviceId, effectivePluginId);
@@ -1285,15 +1306,10 @@ router.get('/devices/:id/probe', requireAuth, requirePermission('devices:read'),
 
   try {
     // No explicit plugin → the device's primary assignment.
-    let effectivePluginId = pluginId;
+    const effectivePluginId = await resolvePrimaryAssignment(deviceId, pluginId);
     if (!effectivePluginId) {
-      const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-      const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-      if (!primary) {
-        res.status(400).json({ error: 'Device has no plugin assignment' });
-        return;
-      }
-      effectivePluginId = primary.pluginId;
+      res.status(400).json({ error: 'Device has no plugin assignment' });
+      return;
     }
 
     const result = await fetchDeviceProbe(deviceId, effectivePluginId, keys, names.length > 0 ? names : undefined);
@@ -1374,15 +1390,10 @@ router.post('/devices/:id/filesystem', requireAuth, requirePermission('devices:w
   const body = (req.body ?? {}) as Record<string, unknown>;
 
   // No explicit plugin → the device's primary assignment.
-  let pluginId = typeof body.pluginId === 'string' ? body.pluginId : '';
+  const pluginId = await resolvePrimaryAssignment(deviceId, typeof body.pluginId === 'string' ? body.pluginId : '');
   if (!pluginId) {
-    const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
-    const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
-    if (!primary) {
-      res.status(400).json({ error: 'Device has no plugin assignment' });
-      return;
-    }
-    pluginId = primary.pluginId;
+    res.status(400).json({ error: 'Device has no plugin assignment' });
+    return;
   }
 
   const op = typeof body.op === 'string' ? (body.op as FilesystemOp) : '';

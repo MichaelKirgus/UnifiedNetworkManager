@@ -30,7 +30,7 @@ setApiMtlsIdentity({
 });
 setPluginTransports([{ endpoint: 'http://secrets-provider-plugin:4080', tlsLive: true }]);
 
-const AP = process.env.LX_AP ?? '10.25.1.2'; // AP_Wohnzimmer (LX-6500)
+const AP = process.env.LX_AP ?? '10.99.1.2'; // AP_Wohnzimmer (LX-6500)
 const SECRET_ID = process.env.LX_WEB_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 const UPX_PATH = process.env.UPX_PATH ?? ''; // e.g. /tmp/fw.upx (docker cp'd in)
 const DUMMY = process.env.DUMMY === '1';

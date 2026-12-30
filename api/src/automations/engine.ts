@@ -19,7 +19,7 @@ import type {
   ScheduleSpec,
   TriggerBlock,
 } from './types';
-import { DEVICE_STATUSES, FLOW_CLASSES, FLOW_DIRECTIONS, FLOW_SECURITY_FINDING_KINDS, LOG_LEVELS, METRIC_COMPARATORS, NOTIFICATION_SEVERITIES, BACKUP_PRESETS } from './types';
+import { DEVICE_STATUSES, FLOW_CLASSES, FLOW_DIRECTIONS, FLOW_SECURITY_FINDING_KINDS, LOG_LEVELS, METRIC_COMPARATORS, NOTIFICATION_SEVERITIES, BACKUP_PRESETS, BACKUP_SECTION_KEYS } from './types';
 
 // ── Draft validation ─────────────────────────────────────────────────────────
 
@@ -106,7 +106,7 @@ function validateTrigger(t: TriggerBlock, where: string): string[] {
       break;
     }
     case 'log': {
-      if (t.source !== 'plugin' && t.source !== 'firewall' && t.source !== 'security') e.push(`${where}: source must be "plugin", "firewall" or "security"`);
+      if (t.source !== 'plugin' && t.source !== 'firewall' && t.source !== 'security' && t.source !== 'app') e.push(`${where}: source must be "plugin", "firewall", "security" or "app"`);
       if (!t.pattern || typeof t.pattern !== 'string') e.push(`${where}: pattern is required`);
       else if (!isValidRegex(t.pattern)) e.push(`${where}: invalid regex "${t.pattern}"`);
       if (t.levels && !Array.isArray(t.levels)) e.push(`${where}: levels must be an array`);
@@ -212,7 +212,17 @@ function validateAction(a: ActionBlock, where: string): string[] {
     case 'internal': {
       if (a.kind === 'backup') {
         if (a.preset !== undefined && !BACKUP_PRESETS.includes(a.preset)) e.push(`${where}: preset must be one of ${BACKUP_PRESETS.join(', ')}`);
-        if (a.sections !== undefined && (!Array.isArray(a.sections) || a.sections.length === 0)) e.push(`${where}: sections must be a non-empty array`);
+        if (a.sections !== undefined) {
+          if (!Array.isArray(a.sections) || a.sections.length === 0) e.push(`${where}: sections must be a non-empty array`);
+          else {
+            const unknown = a.sections.filter((s) => typeof s !== 'string' || !(BACKUP_SECTION_KEYS as readonly string[]).includes(s));
+            if (unknown.length > 0) e.push(`${where}: unknown backup section "${unknown[0]}"`);
+            else if (a.sections.includes('secrets') && !(typeof a.secretsPassphraseSecretId === 'string' && a.secretsPassphraseSecretId.trim())) e.push(`${where}: secrets section requires a passphrase (set one in the builder)`);
+          }
+        }
+        if (a.destination === 'repo' && !(typeof a.providerId === 'string' && a.providerId.trim())) e.push(`${where}: destination "repo" requires a providerId`);
+        if (a.nameTemplate !== undefined && (typeof a.nameTemplate !== 'string' || a.nameTemplate.length > 256)) e.push(`${where}: nameTemplate must be at most 256 characters`);
+        if (a.retentionPolicyId !== undefined && a.retentionPolicyId !== null && (typeof a.retentionPolicyId !== 'string' || !a.retentionPolicyId.trim())) e.push(`${where}: retentionPolicyId must be a non-empty string or null`);
       } else if (a.kind === 'replicationSync') {
         if (!a.targetId || typeof a.targetId !== 'string') e.push(`${where}: targetId is required for replicationSync`);
       } else if (a.kind === 'retentionSweep') {
@@ -550,7 +560,7 @@ export function renderTemplate(template: string, vars: Record<string, string | n
 }
 
 /** Builds the flat token map for a firing from its context. */
-export function templateVarsFor(automationName: string, ctx: { triggerType: TriggerBlock['type']; device?: { name: string; address?: string | null } | null; metricKey?: string | null; metricValue?: number | string | boolean | null; logMessage?: string | null; flowIp?: string | null; flowBytes?: number | null; updateKind?: string | null; updateName?: string | null; updateCurrentVersion?: string | null; updateLatestVersion?: string | null; findingKind?: string | null; findingSrcIp?: string | null; findingDstIp?: string | null; findingSeverity?: string | null; findingDetail?: string | null; firedAtIso: string }): Record<string, string> {
+export function templateVarsFor(automationName: string, ctx: { triggerType: TriggerBlock['type']; device?: { name: string; address?: string | null } | null; metricKey?: string | null; metricValue?: number | string | boolean | null; logMessage?: string | null; logApplication?: string | null; applicationName?: string | null; flowIp?: string | null; flowBytes?: number | null; updateKind?: string | null; updateName?: string | null; updateCurrentVersion?: string | null; updateLatestVersion?: string | null; findingKind?: string | null; findingSrcIp?: string | null; findingDstIp?: string | null; findingSeverity?: string | null; findingDetail?: string | null; firedAtIso: string }): Record<string, string> {
   const vars: Record<string, string> = {
     'automation.name': automationName,
     'trigger.type': ctx.triggerType,
@@ -564,7 +574,9 @@ export function templateVarsFor(automationName: string, ctx: { triggerType: Trig
     vars['metric.key'] = String(ctx.metricKey);
     if (ctx.metricValue !== undefined && ctx.metricValue !== null) vars['metric.value'] = String(ctx.metricValue);
   }
+  if (ctx.applicationName) vars['metric.application'] = ctx.applicationName;
   if (ctx.logMessage) vars['log.message'] = ctx.logMessage;
+  if (ctx.logApplication) vars['log.application'] = ctx.logApplication;
   if (ctx.flowIp) {
     vars['flow.ip'] = ctx.flowIp;
     if (ctx.flowBytes !== undefined && ctx.flowBytes !== null) vars['flow.bytes'] = String(ctx.flowBytes);

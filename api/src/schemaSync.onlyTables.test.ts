@@ -21,17 +21,17 @@ const SAMPLE_SQL = [
 
 interface MockPool {
   query: jest.Mock;
-  queries: string[];
+  queries: Array<{ sql: string; values?: unknown[] }>;
 }
 
 /** Mock pool over an empty live schema: every table query reports "absent". */
 function mockPool(liveTables: string[] = []): MockPool {
-  const queries: string[] = [];
-  const query = jest.fn(async (sqlStr: string) => {
-    queries.push(sqlStr);
+  const queries: Array<{ sql: string; values?: unknown[] }> = [];
+  const query = jest.fn(async (sqlStr: string, values?: unknown[]) => {
+    queries.push({ sql: sqlStr, values });
     if (sqlStr.includes("relkind IN ('r', 'p')")) return { rows: liveTables.map((n) => ({ relname: n })) };
-    if (sqlStr.includes("relkind = 'i'")) return { rows: [] };
-    if (sqlStr.includes('information_schema.columns')) return { rows: [] };
+    if (/relkind IN \('i', 'I'\)|relkind = 'i'/.test(sqlStr)) return { rows: [] };
+    if (sqlStr.includes('pg_attribute')) return { rows: [] };
     if (sqlStr.includes('pg_constraint')) return { rows: [] };
     return { rows: [], rowCount: 0 };
   });
@@ -42,10 +42,10 @@ describe('applyAdditiveSchema onlyTables filter (tier-2 sync pass)', () => {
   it('creates only the allowed tables on a tier-2 instance', async () => {
     const p = mockPool();
     await applyAdditiveSchema(p as never, SAMPLE_SQL, { onlyTables: new Set(['telemetry']) });
-    const creates = p.queries.filter((q) => q.startsWith('CREATE TABLE'));
+    const creates = p.queries.filter((q) => q.sql.startsWith('CREATE TABLE'));
     expect(creates).toHaveLength(1);
-    expect(creates[0]).toContain('"telemetry"');
-    expect(creates[0]).not.toContain('"users"');
+    expect(creates[0].sql).toContain('"telemetry"');
+    expect(creates[0].sql).not.toContain('"users"');
   });
 
   it('does not add columns or indexes for non-allowed tables', async () => {
@@ -53,13 +53,18 @@ describe('applyAdditiveSchema onlyTables filter (tier-2 sync pass)', () => {
     // pass away from users entirely (no column introspection for it).
     const p = mockPool(['users']);
     await applyAdditiveSchema(p as never, SAMPLE_SQL, { onlyTables: new Set(['telemetry']) });
-    expect(p.queries.some((q) => q.includes('information_schema.columns') && q.includes("'users'"))).toBe(false);
-    expect(p.queries.some((q) => q.startsWith('CREATE INDEX') && q.includes('"users"'))).toBe(false);
+    // Introspection is batched (one pg_attribute query with the table list in
+    // $1) — "users" must never appear in that list, nor in any index DDL.
+    const introspectionWithUsers = p.queries.some(
+      (q) => q.sql.includes('pg_attribute') && ((q.values?.[0] as string[]) ?? []).includes('users'),
+    );
+    expect(introspectionWithUsers).toBe(false);
+    expect(p.queries.some((q) => q.sql.startsWith('CREATE INDEX') && q.sql.includes('"users"'))).toBe(false);
   });
 
   it('without the filter, every table is created (core behaviour unchanged)', async () => {
     const p = mockPool();
     await applyAdditiveSchema(p as never, SAMPLE_SQL);
-    expect(p.queries.filter((q) => q.startsWith('CREATE TABLE'))).toHaveLength(2);
+    expect(p.queries.filter((q) => q.sql.startsWith('CREATE TABLE'))).toHaveLength(2);
   });
 });

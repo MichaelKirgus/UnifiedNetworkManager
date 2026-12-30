@@ -7,6 +7,7 @@ import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../co
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
 import { api, FirewallEventRow, FirewallEventsResponse } from '../api/client';
 import { useTimeFormat } from '../utils/time';
+import { orDash } from '../utils/format';
 
 /** Verdict pill — pass green, block red, NAT actions slate. */
 const ACTION_STYLES: Record<FirewallEventRow['action'], string> = {
@@ -24,11 +25,6 @@ function ActionBadge({ action }: { action: FirewallEventRow['action'] }) {
       {action}
     </span>
   );
-}
-
-/** "—" for empty/unknown values (the API stores '' for unknown). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** Combines an address with its port for compact display ("10.0.0.5:443"). */
@@ -199,7 +195,7 @@ export default function FirewallEvents() {
               >
                 {f.label}
                 {summary && f.key !== null && (
-                  <span className="ml-1 font-mono text-[10px] opacity-70">{summary[f.key].toLocaleString()}</span>
+                  <span className="ml-1 font-mono text-xs opacity-70">{summary[f.key].toLocaleString()}</span>
                 )}
               </button>
             ))}
@@ -207,7 +203,7 @@ export default function FirewallEvents() {
         </div>
         <div>
           <label className="mb-1 block text-xs font-medium text-secondary">Device</label>
-          <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
+          <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
             <option value="">All devices</option>
             {devices.map((d) => (
               <option key={d.id} value={d.id}>
@@ -221,7 +217,7 @@ export default function FirewallEvents() {
           <label className="mb-1 block text-xs font-medium text-secondary">Search</label>
           <input
             type="text"
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm"
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm"
             placeholder="Source/destination IP or rule name…"
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}

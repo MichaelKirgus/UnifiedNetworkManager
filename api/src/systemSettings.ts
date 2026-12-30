@@ -127,60 +127,16 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'Display name for this UNM instance. Shown in the webapp window title (browser tab) and on the login page — useful when several instances are open side by side.',
   },
 
-  // Scheduled auto-backup (leader-gated worker; see api/src/workers/autoBackup.ts).
+  // App health worker exec gate (leader-gated; see api/src/workers/appObservability.ts).
   {
-    key: 'autoBackupEnabled',
-    label: 'Auto-backup enabled',
+    key: 'appExecHealthEnabled',
+    label: 'Application exec health checks',
     type: 'boolean',
-    category: 'General',
+    category: 'Applications',
     default: false,
     help:
-      'When on, the instance creates a backup automatically at the configured interval (leader-gated worker). The archive is named auto-backup-<preset>-<date> and appears in the Backups list like any manual one. Off by default — enable it from Settings or the first-run wizard.',
+      'When on, the app health worker may run read-only exec health checks inside application workloads (through the assigned plugin\'s workload exec), in addition to the http/tcp checks. Off by default — exec is opt-in and read-only.',
   },
-  {
-    key: 'autoBackupIntervalMinutes',
-    label: 'Auto-backup interval',
-    type: 'integer',
-    category: 'General',
-    unit: 'min',
-    min: 15,
-    max: 7 * 24 * 60,
-    default: 24 * 60,
-    help:
-      'How often the auto-backup worker creates a new archive (minimum 15 minutes, maximum one week). A backup is due when no auto-backup-<preset>-* row exists from within this window — so it self-heals after downtime or manual deletes.',
-  },
-  {
-    key: 'autoBackupPreset',
-    label: 'Auto-backup preset',
-    type: 'string',
-    category: 'General',
-    default: 'config',
-    pattern: '^(config|planned|all)$',
-    help:
-      'Which sections the scheduled backup archives. config = identity+settings+devices+automations, planned = documented networks/hosts + plans, all = everything including live inventory.',
-  },
-  {
-    key: 'autoBackupDestination',
-    label: 'Auto-backup destination',
-    type: 'string',
-    category: 'General',
-    default: 'local',
-    pattern: '^(local|repo)$',
-    help:
-      'Where scheduled backups are stored: the local docker volume (unm-backups) or a file-repo plugin instance (see autoBackupProviderId).',
-  },
-  {
-    key: 'autoBackupProviderId',
-    label: 'Auto-backup file-repo instance',
-    type: 'string',
-    category: 'General',
-    default: '',
-    maxLength: 128,
-    pluginCapability: 'fileRepo',
-    help:
-      'The file-repo instance that receives scheduled backups (chosen from the registered instances in the picker); only used when autoBackupDestination is "repo". Empty = local volume.',
-  },
-
   // Table pagination (server-paginated tables in the webapp — Logs, Firewall
   // Events, CVEs, …). The effective list is also served to every authenticated
   // user via GET /auth/me (`tablePageSizeOptions`) so it needs no system:read.
@@ -331,10 +287,10 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     unit: 'sec',
     min: 0,
     max: 3600,
-    default: 5,
+    default: 45,
     envVar: 'DEVICES_LIST_CACHE_TTL_SEC',
     help:
-      'How long identical GET /devices responses (same caller scope + vendor/site filters) are served from the in-process cache. The Devices page polls every 30 s, so this mainly saves repeated identical queries when several viewers or tabs are open; data is at most this old. 0 = query every request.',
+      'How long identical GET /devices responses (same caller scope + vendor/site filters) are served from the in-process cache. The Devices page polls every 30 s, so the default exceeds one poll interval: repeated polls hit the cache instead of re-querying. Device writes (create/edit/delete/clone/bulk/IPs/plugins/refresh) invalidate the cache immediately, so edits show up without waiting for the TTL — only background changes (telemetry, firmware/serial inventories) can lag by up to this long. 0 = query every request.',
   },
   {
     key: 'logsQueryCacheTtlSec',
@@ -704,6 +660,58 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
       'How many days of hourly flow aggregates are kept — the long-term trend tier.',
   },
   {
+    key: 'appLogRetentionDays',
+    label: 'Application log retention',
+    type: 'integer',
+    category: 'Retention',
+    unit: 'days',
+    min: 1,
+    max: 365,
+    default: 7,
+    envVar: 'APP_LOG_RETENTION_DAYS',
+    help:
+      'How many days of raw application log lines are kept. Older daily partitions are dropped instantly by the app-log ingest worker.',
+  },
+  {
+    key: 'appMetricRetentionDays',
+    label: 'Application metric retention',
+    type: 'integer',
+    category: 'Retention',
+    unit: 'days',
+    min: 1,
+    max: 365,
+    default: 30,
+    envVar: 'APP_METRIC_RETENTION_DAYS',
+    help:
+      'How many days of collected application metric samples are kept. Swept in batches by the app-metric collect worker.',
+  },
+  {
+    key: 'appLogAgg5mRetentionDays',
+    label: 'Application log 5-min aggregate retention',
+    type: 'integer',
+    category: 'Retention',
+    unit: 'days',
+    min: 1,
+    max: 365,
+    default: 30,
+    envVar: 'APP_LOG_AGG_5M_RETENTION_DAYS',
+    help:
+      'How many days of 5-minute application log aggregates (per-level counts/bytes) are kept.',
+  },
+  {
+    key: 'appLogAgg1hRetentionDays',
+    label: 'Application log hourly aggregate retention',
+    type: 'integer',
+    category: 'Retention',
+    unit: 'days',
+    min: 1,
+    max: 365,
+    default: 90,
+    envVar: 'APP_LOG_AGG_1H_RETENTION_DAYS',
+    help:
+      'How many days of hourly application log aggregates are kept — the long-term trend tier.',
+  },
+  {
     key: 'retentionSweepBatchRows',
     label: 'Retention sweep batch size',
     type: 'integer',
@@ -929,7 +937,7 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     default: 300_000,
     envVar: 'UNM_RDNS_WRITE_BACK_TIMEOUT_MS',
     help:
-      'Hard ceiling for the history write-back UPDATE (hostnames written into flow_agg_5m). The statement is window- and budget-bounded, but on very large fleets it can still touch a lot of rows — if it exceeds this timeout it is killed and retried on a later beat. Retries are always safe because only still-empty rows are updated. Raise it only if you see write-backs being cut off.',
+      'Hard ceiling for each history write-back chunk (hostnames written into flow_agg_5m in per-IP groups — see the write-back chunk size). Each statement is a window-bounded equality update; if a chunk exceeds this timeout it is rolled back and retried on a later beat, while completed chunks persist — so a timeout costs only the failed group, not the whole backfill. Retries are always safe because only still-empty rows are updated. Raise it only if you see chunks being cut off.',
   },
   {
     key: 'rdnsTimeoutMs',
@@ -1441,6 +1449,14 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       'How long a single-use SSH console ticket stays valid before it is swept and rejected. Tickets are minted when the console opens; keep this short so an abandoned ticket cannot be replayed.',
   },
+  {
+    key: 'passkeyLoginEnabled',
+    label: 'Passkey login',
+    type: 'boolean',
+    category: 'Security',
+    default: false,
+    help: 'When enabled, the login page offers "Sign in with passkey" as the primary sign-in method. The second factor is still decided by each user\'s credential policy. Password login remains available as a fallback.',
+  },
 
   // Execution budgets (also exposed to plugins).
   {
@@ -1883,6 +1899,41 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     help:
       "Extra CA root certificates (PEM, one or more) the RADIUS server trusts for EAP-TLS client validation — on top of UNM's own CA. A RADIUS failover slave receives this automatically from its replication source (the primary's root); you can also paste a PEM here manually. Public certificate data only — no keys.",
   },
+  {
+    key: 'radiusRejectBurstEnabled',
+    label: 'RADIUS reject-burst alert',
+    type: 'boolean',
+    category: 'RADIUS',
+    default: true,
+    envVar: 'UNM_RADIUS_REJECT_BURST_ENABLED',
+    help:
+      'Raise an aggregated notification when the SAME client is rejected repeatedly within a configurable window — the "keeps failing" view on top of the per-reject notification (which dedupes per username). A client with a recent successful auth is not alerted. The alert resolves when the client authenticates successfully or the burst falls out of the window. The radiusMonitor worker reads this setting live on every beat.',
+  },
+  {
+    key: 'radiusRejectBurstThreshold',
+    label: 'RADIUS reject-burst threshold',
+    type: 'integer',
+    category: 'RADIUS',
+    min: 2,
+    max: 1000,
+    default: 5,
+    envVar: 'UNM_RADIUS_REJECT_BURST_THRESHOLD',
+    help:
+      'How many rejected EAP-TLS attempts by the SAME client — same MAC address, else same username — within the burst window trigger the alert. Clients with a successful auth inside the window are not alerted (they recovered).',
+  },
+  {
+    key: 'radiusRejectBurstWindowMinutes',
+    label: 'RADIUS reject-burst window',
+    type: 'integer',
+    category: 'RADIUS',
+    unit: 'minutes',
+    min: 5,
+    max: 1440,
+    default: 60,
+    envVar: 'UNM_RADIUS_REJECT_BURST_WINDOW_MINUTES',
+    help:
+      'Rolling window (minutes) in which a client\'s rejects are counted for the burst alert. Larger windows catch slow burns; smaller windows react faster.',
+  },
 
   // Fleet rollout safety net (network.create plans).
   {
@@ -2268,6 +2319,29 @@ export const SETTING_DESCRIPTORS: SettingDescriptor[] = [
     pattern: '^(critical|high|medium)$',
     help:
       'New vulnerability matches at or above this CVSS rank raise a notification (critical → critical, high/medium → warning). The first recompute after enabling establishes the baseline silently — only findings that APPEAR later alert. Set to "medium" for more noise, "critical" for less.',
+  },
+  {
+    key: 'dnsZoneHistoryRetentionDays',
+    label: 'DNS zone change history retention',
+    type: 'integer',
+    category: 'DNS',
+    unit: 'd',
+    min: 1,
+    max: 365,
+    default: 30,
+    envVar: 'DNS_ZONE_HISTORY_RETENTION_DAYS',
+    help:
+      'How long DNS zone change events (zone appeared / serial changed / zone disappeared, collected from DNS-provider plugins) are kept on the DNS page Zones tab. Older events are swept hourly. Record and zone CURRENT state is always kept — only the change history expires.',
+  },
+  {
+    key: 'dnsCorrelationEnabled',
+    label: 'Split-horizon correlation',
+    type: 'boolean',
+    category: 'DNS',
+    default: true,
+    envVar: 'DNS_CORRELATION_ENABLED',
+    help:
+      'Show the internal-vs-public correlation table on the DNS page Zones tab: internal resolver entries (device static DNS) matched against public zone records by full name. Mismatches are INFORMATIONAL — with split-horizon DNS local clients intentionally resolve services to DMZ addresses instead of the public zone IPs. Disable to hide the table.',
   },
 ];
 

@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { KeyRound, Loader2 } from 'lucide-react';
 import { api, SessionCredentialCandidate, SessionPurpose } from '../api/client';
 import { ResizableDialog } from './ResizableDialog';
+import { btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /**
  * Credential picker for interactive sessions (SSH console / SFTP file access).
@@ -107,14 +108,14 @@ export function CredentialPicker({
             Remember as my default for this device
           </label>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="rounded border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>
               Cancel
             </button>
             <button
               type="button"
               disabled={!selected || saving}
               onClick={() => void submit()}
-              className="flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary/90 disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               Connect with this credential
@@ -153,13 +154,13 @@ export function CredentialPicker({
               <input type="radio" name="session-credential" checked={selected === c.id} onChange={() => setSelected(c.id)} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium">{c.label || c.id}</span>
-                <span className="block text-[11px] text-secondary capitalize">{c.type.replace(/([A-Z])/g, ' $1').trim()}</span>
+                <span className="block text-xs text-secondary capitalize">{c.type.replace(/([A-Z])/g, ' $1').trim()}</span>
               </span>
               {defaultId === c.id && (
-                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-secondary">current default</span>
+                <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold text-secondary">current default</span>
               )}
               {!c.own && (
-                <span title="Provided by an administrator" className="rounded-full bg-accent-indigo px-2 py-0.5 text-[10px] font-semibold text-accent-indigo-fg">
+                <span title="Provided by an administrator" className="rounded-full bg-accent-indigo px-2 py-0.5 text-xs font-semibold text-accent-indigo-fg">
                   shared
                 </span>
               )}

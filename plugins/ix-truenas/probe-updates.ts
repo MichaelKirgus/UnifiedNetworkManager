@@ -8,7 +8,7 @@
  */
 import { TruenasClient, TruenasCredentials } from './src/client/truenasClient';
 
-const host = process.env['TRUENAS_HOST'] ?? '10.25.0.10';
+const host = process.env['TRUENAS_HOST'] ?? '10.99.0.10';
 const apiKey = process.env['TRUENAS_API_KEY'];
 if (!apiKey) {
   console.error('Set TRUENAS_HOST + TRUENAS_API_KEY.');

@@ -89,8 +89,8 @@ async function main(): Promise<void> {
     fetch(`${API}${p}`, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
   // --- Pick the target device ---------------------------------------------------
-  const deviceId = process.argv[2] ?? (await pool.query(`SELECT id FROM devices WHERE name = 'KIRGUSBANDE' LIMIT 1`)).rows[0]?.id as string | undefined;
-  if (!deviceId) throw new Error('No KIRGUSBANDE device found — pass a deviceId as the first argument');
+  const deviceId = process.argv[2] ?? (await pool.query(`SELECT id FROM devices WHERE name = 'SAMPLENAS' LIMIT 1`)).rows[0]?.id as string | undefined;
+  if (!deviceId) throw new Error('No SAMPLENAS device found — pass a deviceId as the first argument');
   const devName = (await pool.query(`SELECT name FROM devices WHERE id = $1`, [deviceId])).rows[0]?.name as string;
   console.log(`\nTarget device: ${devName} (${deviceId})`);
 

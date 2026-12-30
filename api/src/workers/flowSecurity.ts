@@ -47,9 +47,11 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
-import {pool, poolTelemetry} from '../db';
+import { pool, poolTelemetry } from '../db';
 import { getEffectiveValues } from '../systemSettings';
 import { emitNotification } from '../notifications';
+import { enrichNotificationNames, formatIpLabel } from '../utils/notificationHostnames';
+import { findSuppression, getActiveSuppressions, resolveDeviceTags, type SuppressionRule } from '../securitySuppressions';
 import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
@@ -495,35 +497,60 @@ export interface FindingInput {
  */
 export async function upsertFinding(f: FindingInput): Promise<boolean> {
   const nowIso = new Date().toISOString();
+  // Suppression gate (design 2026-12-28): a matching rule stamps the row and
+  // makes this return false, so the caller never notifies. Fail-open — a
+  // rules-load error leaves the finding visible. Device tags are resolved
+  // only when a rule actually uses them (that would otherwise be an extra
+  // query per finding).
+  let rules: SuppressionRule[] = [];
+  try {
+    rules = await getActiveSuppressions();
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[flow-security] suppression rule load failed — finding stays visible:', err);
+  }
+  let deviceTags: string[] | null = null;
+  if (f.deviceId !== null && rules.some((r) => r.deviceTag !== null)) {
+    try {
+      deviceTags = await resolveDeviceTags(f.deviceId);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[flow-security] device tag resolution failed — tag rules skipped:', err);
+    }
+  }
+  const stamp = findSuppression(f, rules, deviceTags)?.id ?? null;
   // Explicit dedupe key (log-rule findings): identity is the key itself, IP
   // columns are plain attributes and may be NULL.
   if (f.dedupeKey) {
     const existingK = await pool.query(
-      `SELECT id, severity FROM flow_security_findings WHERE "dedupeKey" = $1 AND status = 'open'`,
+      `SELECT id, severity, "suppressedBy" FROM flow_security_findings WHERE "dedupeKey" = $1 AND status = 'open'`,
       [f.dedupeKey]
     );
     if (existingK.rows.length > 0) {
       const row = existingK.rows[0];
       const currentRank = SEVERITY_RANK[(row.severity as 'info' | 'warning' | 'critical')] ?? 1;
       const newSeverity = SEVERITY_RANK[f.severity] > currentRank ? f.severity : row.severity;
+      const wasSuppressed = typeof row.suppressedBy === 'string' && row.suppressedBy !== '';
       await pool.query(
         `UPDATE flow_security_findings
-         SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, status = 'open', "resolvedAt" = NULL
-         WHERE id = $5`,
-        [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), row.id]
+         SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, "suppressedBy" = $5, status = 'open', "resolvedAt" = NULL
+         WHERE id = $6`,
+        [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), stamp, row.id]
       );
-      return false;
+      // A row that was hidden and is visible again is this condition's first
+      // notification-worthy occurrence — notify exactly once on the flip.
+      return stamp === null && wasSuppressed;
     }
     await pool.query(
-      `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status, "dedupeKey")
-       VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open', $10)`,
-      [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso, f.dedupeKey]
+      `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status, "dedupeKey", "suppressedBy")
+       VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open', $10, $11)`,
+      [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso, f.dedupeKey, stamp]
     );
-    return true;
+    return stamp === null;
   }
 
   const existing = await pool.query(
-    `SELECT id, severity FROM flow_security_findings
+    `SELECT id, severity, "suppressedBy" FROM flow_security_findings
      WHERE kind = $1 AND "srcIp" = $2::inet AND ("dstIp" IS NOT DISTINCT FROM $3::inet) AND status = 'open'`,
     [f.kind, f.srcIp, f.dstIp]
   );
@@ -532,20 +559,22 @@ export async function upsertFinding(f: FindingInput): Promise<boolean> {
     // Never downgrade the severity of a live finding.
     const currentRank = SEVERITY_RANK[(row.severity as 'info' | 'warning' | 'critical')] ?? 1;
     const newSeverity = SEVERITY_RANK[f.severity] > currentRank ? f.severity : row.severity;
+    const wasSuppressed = typeof row.suppressedBy === 'string' && row.suppressedBy !== '';
     await pool.query(
       `UPDATE flow_security_findings
-       SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, status = 'open', "resolvedAt" = NULL
-       WHERE id = $5`,
-      [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), row.id]
+       SET "lastSeenAt" = $1, occurrences = occurrences + 1, severity = $2, detail = $3, context = $4, "suppressedBy" = $5, status = 'open', "resolvedAt" = NULL
+       WHERE id = $6`,
+      [nowIso, newSeverity, f.detail.slice(0, 2_048), JSON.stringify(f.context), stamp, row.id]
     );
-    return false;
+    // Un-suppressed recurrence: visible again → notify once (see above).
+    return stamp === null && wasSuppressed;
   }
   await pool.query(
-    `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status)
-     VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open')`,
-    [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso]
+    `INSERT INTO flow_security_findings (id, kind, severity, "srcIp", "dstIp", detail, context, "deviceId", "firstSeenAt", "lastSeenAt", occurrences, status, "suppressedBy")
+     VALUES ($1, $2, $3, $4::inet, $5::inet, $6, $7, $8, $9, $9, 1, 'open', $10)`,
+    [uuidv4(), f.kind, f.severity, f.srcIp, f.dstIp, f.detail.slice(0, 2_048), JSON.stringify(f.context), f.deviceId, nowIso, stamp]
   );
-  return true;
+  return stamp === null;
 }
 
 /** Emits the one-shot notification for a freshly detected finding. Best-effort. */
@@ -553,6 +582,9 @@ async function notifyFinding(f: FindingInput): Promise<void> {
   try {
     const deviceName = f.deviceId ? await lookupDeviceName(f.deviceId) : null;
     const srcLabel = (f.context.srcHostname as string | undefined) ?? f.srcIp;
+    // Destination-side label: enriched hostnames ride in the finding context
+    // (applyHostnamesToContext ran before the upsert); bare IP when unnamed.
+    const dstLabel = f.dstIp ? formatIpLabel(f.dstIp, f.context.dstHostname as string | undefined) : '';
     let title = '';
     let message = f.detail;
     switch (f.kind) {
@@ -563,14 +595,15 @@ async function notifyFinding(f: FindingInput): Promise<void> {
         title = `Possible port scan from ${srcLabel} (${f.srcIp})`;
         break;
       case 'egress-baseline':
-        title = `Unusual egress volume from ${srcLabel} to ${f.dstIp}`;
+        title = `Unusual egress volume from ${srcLabel} to ${dstLabel}`;
         break;
       case 'beacon':
-        title = `Possible beaconing from ${srcLabel} to ${f.dstIp}`;
+        title = `Possible beaconing from ${srcLabel} to ${dstLabel}`;
         break;
     }
     await emitNotification({
       severity: f.severity,
+      kind: f.kind,
       source: f.deviceId ? 'device' : 'system',
       deviceId: f.deviceId ?? undefined,
       title,
@@ -597,7 +630,7 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
   const res = await poolTelemetry.query(
     `SELECT "srcIp", "dstIp", SUM("estBytes")::bigint AS est_bytes,
             MAX("dstCountryCode") AS country, MAX("srcHostname") AS hostname,
-            MAX("srcDeviceId") AS device_id
+            MAX("dstHostname") AS dst_hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2
        AND "dstClass" = 'internet' AND "srcClass" IN ('internal', 'unknown')
@@ -612,11 +645,17 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
     const estBytes = Number(r.est_bytes ?? 0);
     const country = r.country ? String(r.country) : null;
     const hostname = r.hostname ? String(r.hostname) : null;
+    const dstHostname = r.dst_hostname ? String(r.dst_hostname) : null;
     const deviceId = r.device_id ? String(r.device_id) : null;
 
     // A threshold of 0 means "notify for every new destination" (opt-in noise).
     const alertable = minAlertBytes <= 0 ? estBytes > 0 : estBytes >= minAlertBytes;
-    const detail = `First observed traffic from ${hostname ?? srcIp} to internet destination ${dstIp}` +
+    // Enrich both sides before building the message: documented hosts >
+    // inventory > rDNS. Unresolved sides keep the flow-seeded value or the
+    // bare IP; enrichment is best-effort and never throws.
+    const context: Record<string, unknown> = { estBytes, countryCode: country, srcHostname: hostname, dstHostname };
+    const { srcLabel, dstLabel } = await enrichNotificationNames(context, srcIp, dstIp);
+    const detail = `First observed traffic from ${srcLabel} to internet destination ${dstLabel}` +
       `${country ? ` (${country})` : ''} — ${humanBytes(estBytes)} in the triggering window.`;
     const isNew = await upsertFinding({
       kind: 'new-destination',
@@ -624,10 +663,10 @@ async function detectNewDestinations(fromIso: string, toIso: string): Promise<vo
       dstIp,
       severity: alertable ? 'warning' : 'info',
       detail,
-      context: { estBytes, countryCode: country, srcHostname: hostname },
+      context,
       deviceId,
     });
-    if (isNew && alertable) await notifyFinding({ kind: 'new-destination', srcIp, dstIp, severity: 'warning', detail, context: { estBytes, countryCode: country, srcHostname: hostname }, deviceId });
+    if (isNew && alertable) await notifyFinding({ kind: 'new-destination', srcIp, dstIp, severity: 'warning', detail, context, deviceId });
   }
 
   // Extend the persistent baseline with every destination in this window so
@@ -683,7 +722,11 @@ async function detectPortScans(fromIso: string, toIso: string): Promise<void> {
     const deviceId = r.device_id ? String(r.device_id) : null;
     // Three times the threshold is treated as an active scan, not a candidate.
     const severity: 'warning' | 'critical' = dsts >= minDsts * 3 ? 'critical' : 'warning';
-    const detail = `${hostname ?? srcIp} contacted ${dsts} distinct destinations within one 5-minute flow bucket` +
+    // Source-side enrichment only — the condition aggregates over many
+    // destinations, so there is no single dst side to name.
+    const context: Record<string, unknown> = { distinctDsts: dsts, internalDsts, estBytes, srcHostname: hostname };
+    const { srcLabel } = await enrichNotificationNames(context, srcIp, null);
+    const detail = `${srcLabel} contacted ${dsts} distinct destinations within one 5-minute flow bucket` +
       ` (${internalDsts} internal) — possible horizontal port scan.`;
     const input: FindingInput = {
       kind: 'port-scan',
@@ -691,7 +734,7 @@ async function detectPortScans(fromIso: string, toIso: string): Promise<void> {
       dstIp: null, // the condition aggregates over many destinations
       severity,
       detail,
-      context: { distinctDsts: dsts, internalDsts, estBytes, srcHostname: hostname },
+      context,
       deviceId,
     };
     const isNew = await upsertFinding(input);
@@ -715,7 +758,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
   const candRes = await poolTelemetry.query(
     `SELECT "srcIp", "dstIp", SUM("estBytes")::bigint AS total,
             MAX("dstCountryCode") AS country, MAX("srcHostname") AS hostname,
-            MAX("srcDeviceId") AS device_id
+            MAX("dstHostname") AS dst_hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2
        AND "dstClass" = 'internet' AND "srcClass" IN ('internal', 'unknown')
@@ -750,6 +793,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
     const total = Number(r.total ?? 0);
     const country = r.country ? String(r.country) : null;
     const hostname = r.hostname ? String(r.hostname) : null;
+    const dstHostname = r.dst_hostname ? String(r.dst_hostname) : null;
     const deviceId = r.device_id ? String(r.device_id) : null;
 
     // No history → first-time pair (detector 1's job); within the normal range
@@ -757,7 +801,11 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
     const verdict = egressVerdict(total, windowHours, baseByPair.get(`${srcIp}|${dstIp}`) ?? [], multiple);
     if (!verdict) continue;
     const { severity, ratio } = verdict;
-    const detail = `${hostname ?? srcIp} sent ${humanBytes(total)} to ${dstIp}${country ? ` (${country})` : ''} over the last ${windowHours} h — ` +
+    // Enrich both sides before building the message (best-effort; unresolved
+    // sides keep the flow-seeded value or the bare IP).
+    const context: Record<string, unknown> = { windowHours, estBytes: total, baselineMedianBytes: Math.round(verdict.baselineMedianBytes), ratio, countryCode: country, srcHostname: hostname, dstHostname };
+    const { srcLabel, dstLabel } = await enrichNotificationNames(context, srcIp, dstIp);
+    const detail = `${srcLabel} sent ${humanBytes(total)} to ${dstLabel}${country ? ` (${country})` : ''} over the last ${windowHours} h — ` +
       (ratio !== null ? `about ${ratio}× its usual per-hour rate (median ${humanBytes(verdict.baselineMedianBytes)}/h).` : 'the pair had no meaningful history in the baseline window.');
     const input: FindingInput = {
       kind: 'egress-baseline',
@@ -765,7 +813,7 @@ async function detectEgressBaseline(windowEndMs: number): Promise<void> {
       dstIp,
       severity,
       detail,
-      context: { windowHours, estBytes: total, baselineMedianBytes: Math.round(verdict.baselineMedianBytes), ratio, countryCode: country, srcHostname: hostname },
+      context,
       deviceId,
     };
     const isNew = await upsertFinding(input);
@@ -805,7 +853,8 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
 
   // Every (bucket, src → internet dst) triple in the processed range.
   const res = await poolTelemetry.query(
-    `SELECT bucket, "srcIp", "dstIp", MAX("srcHostname") AS hostname, MAX("srcDeviceId") AS device_id
+    `SELECT bucket, "srcIp", "dstIp", MAX("srcHostname") AS hostname,
+            MAX("dstHostname") AS dst_hostname, MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2
        AND "dstClass" = 'internet' AND "srcClass" IN ('internal', 'unknown')
@@ -813,7 +862,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
     [new Date(fromMs).toISOString(), new Date(toMs).toISOString()]
   );
 
-  const touched = new Map<string, { srcIp: string; dstIp: string; hostname: string | null; deviceId: string | null }>();
+  const touched = new Map<string, { srcIp: string; dstIp: string; hostname: string | null; dstHostname: string | null; deviceId: string | null }>();
   for (const r of res.rows) {
     const bucketMs = new Date(String(r.bucket)).getTime();
     if (!Number.isFinite(bucketMs)) continue;
@@ -829,6 +878,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
       srcIp,
       dstIp,
       hostname: r.hostname ? String(r.hostname) : null,
+      dstHostname: r.dst_hostname ? String(r.dst_hostname) : null,
       deviceId: r.device_id ? String(r.device_id) : null,
     });
   }
@@ -859,7 +909,11 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
     const avgBytes = avgByPair.get(key);
     if (avgBytes !== undefined && avgBytes > maxAvgBytes) continue; // sustained heavy transfer — not a beacon
 
-    const detail = `${meta.hostname ?? meta.srcIp} contacted ${meta.dstIp} in ${verdict.bucketCount} of the last ${windowHours} h with near-constant spacing` +
+    // Enrich both sides before building the message (best-effort; unresolved
+    // sides keep the flow-seeded value or the bare IP).
+    const context: Record<string, unknown> = { periodMinutes: verdict.periodMinutes, bucketCount: verdict.bucketCount, spanHours: verdict.spanHours, jitterCv: verdict.jitterCv, avgBytesPerBucket: Math.round(avgBytes ?? 0), srcHostname: meta.hostname, dstHostname: meta.dstHostname };
+    const { srcLabel, dstLabel } = await enrichNotificationNames(context, meta.srcIp, meta.dstIp);
+    const detail = `${srcLabel} contacted ${dstLabel} in ${verdict.bucketCount} of the last ${windowHours} h with near-constant spacing` +
       ` (≈ every ${verdict.periodMinutes} min, jitter ${(verdict.jitterCv * 100).toFixed(0)}%) — possible beaconing / C2 check-in.`;
     const input: FindingInput = {
       kind: 'beacon',
@@ -867,7 +921,7 @@ async function detectBeacons(fromMs: number, toMs: number): Promise<void> {
       dstIp: meta.dstIp,
       severity: verdict.severity,
       detail,
-      context: { periodMinutes: verdict.periodMinutes, bucketCount: verdict.bucketCount, spanHours: verdict.spanHours, jitterCv: verdict.jitterCv, avgBytesPerBucket: Math.round(avgBytes ?? 0), srcHostname: meta.hostname },
+      context,
       deviceId: meta.deviceId,
     };
     const isNew = await upsertFinding(input);

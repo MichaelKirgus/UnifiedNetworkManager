@@ -5,6 +5,7 @@ import { Layout } from '../components/Layout';
 import { PolicyEditor } from '../components/PolicyEditor';
 import { api, CredentialPolicy } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls } from '../components/styles';
 
 /**
  * Global credential policy + per-user overrides.
@@ -55,7 +56,7 @@ export default function CredentialPolicies() {
     <Layout title="Credential Policies">
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* Global default */}
@@ -83,7 +84,7 @@ export default function CredentialPolicies() {
         {!canEdit && (
           <p className="mt-3 text-xs text-faint">
             Editing requires the{' '}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">auth:policies:write</code>{' '}
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">auth:policies:write</code>{' '}
             permission.
           </p>
         )}
@@ -116,7 +117,7 @@ export default function CredentialPolicies() {
         ) : (
           <p className="text-sm text-muted-foreground">
             Viewing overrides requires the{' '}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">users:read</code> permission.
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">users:read</code> permission.
           </p>
         )}
       </div>
@@ -128,7 +129,7 @@ function ReadOnlyPolicy({ policy }: { policy: CredentialPolicy }) {
   return (
     <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
-        <dt className="text-xs font-medium uppercase tracking-wide text-faint">Required second factor at login</dt>
+        <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Required second factor at login</dt>
         <dd className="mt-1 flex flex-wrap gap-1">
           {policy.requiredMethods.length === 0 ? (
             <span className="rounded-full bg-warning px-2 py-0.5 text-xs font-medium text-warning-fg">none (password only)</span>
@@ -142,7 +143,7 @@ function ReadOnlyPolicy({ policy }: { policy: CredentialPolicy }) {
         </dd>
       </div>
       <div>
-        <dt className="text-xs font-medium uppercase tracking-wide text-faint">Satisfies privileged-action gate</dt>
+        <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Satisfies privileged-action gate</dt>
         <dd className="mt-1 flex flex-wrap gap-1">
           {policy.gateAmrs.map((m) => (
             <span key={m} className="rounded-full bg-success px-2 py-0.5 text-xs font-medium text-success-fg">
@@ -152,7 +153,7 @@ function ReadOnlyPolicy({ policy }: { policy: CredentialPolicy }) {
         </dd>
       </div>
       <div>
-        <dt className="text-xs font-medium uppercase tracking-wide text-faint">Session extension</dt>
+        <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Session extension</dt>
         <dd className="mt-1">
           {policy.allowSessionExtension !== false ? (
             <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-secondary">allowed (2FA revalidation required)</span>

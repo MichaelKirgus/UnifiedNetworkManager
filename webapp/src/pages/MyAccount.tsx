@@ -7,6 +7,7 @@ import { PasskeyManager } from '../components/PasskeyManager';
 import { TimePreferencesCard } from '../components/TimePreferencesCard';
 import { api, TotpEnrollment } from '../api/client';
 import { can } from '../auth/permissions';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * Self-service portal — visible to every signed-in user. Shows the account's
@@ -55,7 +56,7 @@ export default function MyAccount() {
     <Layout title="My Account">
 
       {formError && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {meQuery.isLoading && <p className="text-sm text-muted-foreground">Loading profile...</p>}
@@ -70,11 +71,11 @@ export default function MyAccount() {
             <h2 className="mb-3 text-base font-semibold text-foreground">Profile</h2>
             <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
               <div>
-                <dt className="text-xs font-medium uppercase tracking-wide text-faint">Username</dt>
+                <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Username</dt>
                 <dd className="mt-0.5 text-sm font-medium text-foreground">{me.username}</dd>
               </div>
               <div>
-                <dt className="text-xs font-medium uppercase tracking-wide text-faint">Roles</dt>
+                <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Roles</dt>
                 <dd className="mt-0.5 flex flex-wrap gap-1">
                   {me.roles.length > 0 ? (
                     me.roles.map((r) => (
@@ -88,7 +89,7 @@ export default function MyAccount() {
                 </dd>
               </div>
               <div className="sm:col-span-2">
-                <dt className="text-xs font-medium uppercase tracking-wide text-faint">Effective permissions (this session)</dt>
+                <dt className="text-xs font-medium uppercase tracking-wide text-secondary">Effective permissions (this session)</dt>
                 <dd className="mt-1 flex max-h-32 flex-wrap gap-1 overflow-y-auto pr-1">
                   {me.effectivePermissions.length > 0 ? (
                     me.effectivePermissions.map((p) => (
@@ -130,7 +131,7 @@ export default function MyAccount() {
                     <label className="mb-1 block text-sm font-medium text-secondary">Current password *</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
                       required
@@ -140,7 +141,7 @@ export default function MyAccount() {
                     <label className="mb-1 block text-sm font-medium text-secondary">New password * (min 8 chars)</label>
                     <input
                       type="password"
-                      className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                      className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       required
@@ -149,7 +150,7 @@ export default function MyAccount() {
                   <button
                     type="submit"
                     disabled={changePassword.isPending}
-                    className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                    className={btnPrimaryCls}
                   >
                     Change password
                   </button>
@@ -168,7 +169,7 @@ export default function MyAccount() {
                           type="button"
                           disabled={enrollTotp.isPending}
                           onClick={() => enrollTotp.mutate()}
-                          className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-50"
+                          className={btnSecondaryCls}
                         >
                           Re-enroll (new QR code)
                         </button>
@@ -192,7 +193,7 @@ export default function MyAccount() {
                         type="button"
                         disabled={enrollTotp.isPending}
                         onClick={() => enrollTotp.mutate()}
-                        className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                        className={btnPrimaryCls}
                       >
                         Enroll TOTP (show QR code)
                       </button>

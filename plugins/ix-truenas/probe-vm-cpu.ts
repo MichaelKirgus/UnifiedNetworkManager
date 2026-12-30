@@ -8,7 +8,7 @@
  */
 import { TruenasClient, type TruenasCredentials } from './src/client/truenasClient';
 
-const host = process.env['TRUENAS_HOST'] ?? '10.25.0.10';
+const host = process.env['TRUENAS_HOST'] ?? '10.99.0.10';
 const transport = (process.env['TRUENAS_TRANSPORT'] as 'auto' | 'http' | 'https') || 'auto';
 const timeoutMs = Number(process.env['TRUENAS_TIMEOUT_MS'] ?? 20_000);
 

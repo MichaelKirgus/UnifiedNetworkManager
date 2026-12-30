@@ -123,7 +123,7 @@ export const systemIdentitySetAction: ActionDescriptor = {
 
     const before = firstRow(await ctx.client.get<unknown>('/system/identity').catch(() => null));
     if (rosString(before ?? {}, ['name']) === name) {
-      return { success: true, applied: false, details: { skipped: `hostname already "${name}"` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `hostname already "${name}"` } };
     }
 
     try {
@@ -136,7 +136,7 @@ export const systemIdentitySetAction: ActionDescriptor = {
     if (rosString(after ?? {}, ['name']) !== name) {
       return { success: false, error: `Verification failed — identity is "${rosString(after ?? {}, ['name'])}" after set.` };
     }
-    return { success: true, applied: true, details: { before: rosString(before ?? {}, ['name']) ?? null, after: name } };
+    return { success: true, applied: true, verified: true, details: { before: rosString(before ?? {}, ['name']) ?? null, after: name } };
   },
 };
 
@@ -203,7 +203,7 @@ export const systemUserAddAction: ActionDescriptor = {
       if (!after || rosString(after, ['group']) !== group) {
         return { success: false, error: `Verification failed — user "${name}" not updated.` };
       }
-      return { success: true, applied: true, details: { updated: name, group } };
+      return { success: true, applied: true, verified: true, details: { updated: name, group } };
     }
 
     const body: Record<string, unknown> = { name, password, group };
@@ -216,7 +216,7 @@ export const systemUserAddAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/user').catch(() => [] as Row[])).find((u) => rosString(u, ['name']) === name);
     if (!after) return { success: false, error: `Verification failed — user "${name}" not present after create.` };
-    return { success: true, applied: true, details: { created: name, group } };
+    return { success: true, applied: true, verified: true, details: { created: name, group } };
   },
 };
 
@@ -236,7 +236,7 @@ export const systemUserDeleteAction: ActionDescriptor = {
     const name = String(input.name ?? '').trim();
     const rows = await ctx.client.get<Row[]>('/user').catch(() => [] as Row[]);
     const target = rows.find((u) => rosString(u, ['name']) === name);
-    if (!target) return { success: true, applied: false, details: { skipped: `no user named "${name}"` } };
+    if (!target) return { success: true, applied: false, verified: true, details: { skipped: `no user named "${name}"` } };
 
     // Lockout guard — never remove the last enabled full-access account.
     const otherFull = rows.filter((u) => rosString(u, ['group']) === 'full' && rosString(u, ['disabled']) !== 'true' && rosString(u, ['name']) !== name);
@@ -254,7 +254,7 @@ export const systemUserDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/user').catch(() => [] as Row[])).find((u) => rosString(u, ['name']) === name);
     if (after) return { success: false, error: `Verification failed — user "${name}" still present.` };
-    return { success: true, applied: true, details: { deleted: name } };
+    return { success: true, applied: true, verified: true, details: { deleted: name } };
   },
 };
 
@@ -328,7 +328,7 @@ function serviceLifecycleAction(id: string, label: string, verb: 'start' | 'stop
         if (!off.ok) return { success: false, error: off.error };
         const on = await setServiceEnabled(ctx, serviceName, true);
         if (!on.ok) return { success: false, error: on.error };
-        return { success: true, applied: true, details: { service: serviceName, restarted: true } };
+        return { success: true, applied: true, verified: true, details: { service: serviceName, restarted: true } };
       }
 
       // Idempotency — already in the desired state.
@@ -337,12 +337,12 @@ function serviceLifecycleAction(id: string, label: string, verb: 'start' | 'stop
       if (!target) return { success: false, error: `No service named "${serviceName}" on this router.` };
       const currentlyDisabled = rosString(target, ['disabled']) === 'true';
       if (currentlyDisabled === !enabled) {
-        return { success: true, applied: false, details: { skipped: `service "${serviceName}" already ${enabled ? 'enabled' : 'disabled'}` } };
+        return { success: true, applied: false, verified: true, details: { skipped: `service "${serviceName}" already ${enabled ? 'enabled' : 'disabled'}` } };
       }
 
       const res = await setServiceEnabled(ctx, serviceName, enabled);
       if (!res.ok) return { success: false, error: res.error };
-      return { success: true, applied: true, details: { service: serviceName, [verb]: true } };
+      return { success: true, applied: true, verified: true, details: { service: serviceName, [verb]: true } };
     },
   };
 }
@@ -441,7 +441,7 @@ export const systemScriptAddAction: ActionDescriptor = {
     const rows = await ctx.client.get<Row[]>('/system/script').catch(() => [] as Row[]);
     const existing = rows.find((s) => rosString(s, ['name']) === name);
     if (existing && rosString(existing, ['source']) === source) {
-      return { success: true, applied: false, details: { skipped: `script "${name}" already has this source` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `script "${name}" already has this source` } };
     }
 
     try {
@@ -455,7 +455,7 @@ export const systemScriptAddAction: ActionDescriptor = {
     if (!after || rosString(after, ['source']) !== source) {
       return { success: false, error: `Verification failed — script "${name}" not stored correctly.` };
     }
-    return { success: true, applied: true, details: { [existing ? 'updated' : 'created']: name } };
+    return { success: true, applied: true, verified: true, details: { [existing ? 'updated' : 'created']: name } };
   },
 };
 
@@ -471,7 +471,7 @@ export const systemScriptDeleteAction: ActionDescriptor = {
     const name = String(input.name ?? '').trim();
     const rows = await ctx.client.get<Row[]>('/system/script').catch(() => [] as Row[]);
     const target = rows.find((s) => rosString(s, ['name']) === name);
-    if (!target) return { success: true, applied: false, details: { skipped: `no script named "${name}"` } };
+    if (!target) return { success: true, applied: false, verified: true, details: { skipped: `no script named "${name}"` } };
 
     const id = rosString(target, ['.id']);
     if (!id) return { success: false, error: `Script "${name}" has no .id — cannot remove it.` };
@@ -483,7 +483,7 @@ export const systemScriptDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/system/script').catch(() => [] as Row[])).find((s) => rosString(s, ['name']) === name);
     if (after) return { success: false, error: `Verification failed — script "${name}" still present.` };
-    return { success: true, applied: true, details: { deleted: name } };
+    return { success: true, applied: true, verified: true, details: { deleted: name } };
   },
 };
 
@@ -552,7 +552,7 @@ export const systemSchedulerAddAction: ActionDescriptor = {
     if (!after || rosString(after, ['on-event']) !== onEvent) {
       return { success: false, error: `Verification failed — scheduler job "${name}" not stored correctly.` };
     }
-    return { success: true, applied: true, details: { [existing ? 'updated' : 'created']: name } };
+    return { success: true, applied: true, verified: true, details: { [existing ? 'updated' : 'created']: name } };
   },
 };
 
@@ -568,7 +568,7 @@ export const systemSchedulerDeleteAction: ActionDescriptor = {
     const name = String(input.name ?? '').trim();
     const rows = await ctx.client.get<Row[]>('/system/scheduler').catch(() => [] as Row[]);
     const target = rows.find((s) => rosString(s, ['name']) === name);
-    if (!target) return { success: true, applied: false, details: { skipped: `no scheduler job named "${name}"` } };
+    if (!target) return { success: true, applied: false, verified: true, details: { skipped: `no scheduler job named "${name}"` } };
 
     const id = rosString(target, ['.id']);
     if (!id) return { success: false, error: `Scheduler job "${name}" has no .id — cannot remove it.` };
@@ -580,7 +580,7 @@ export const systemSchedulerDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/system/scheduler').catch(() => [] as Row[])).find((s) => rosString(s, ['name']) === name);
     if (after) return { success: false, error: `Verification failed — scheduler job "${name}" still present.` };
-    return { success: true, applied: true, details: { deleted: name } };
+    return { success: true, applied: true, verified: true, details: { deleted: name } };
   },
 };
 

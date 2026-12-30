@@ -12,8 +12,8 @@
   },
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
-    "axios": "^1.6.0",
-    "nodemailer": "^10.6.2",
+    "axios": "^1.22.0",
+    "nodemailer": "^10.6.8",
     "express": "^5.2.1",
     "cors": "^2.8.5",
     "bonjour-service": "^1.2.1"
@@ -21,10 +21,10 @@
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

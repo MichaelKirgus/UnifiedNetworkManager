@@ -1,5 +1,6 @@
 import { pgTable, text, boolean, integer, bigint, doublePrecision, jsonb, timestamp, inet, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import type { WlanDriftDiff } from '../wlan/types';
 
 export const users = pgTable('users', {
   id: text('id').primaryKey(),
@@ -294,6 +295,12 @@ export const radiusNasClients = pgTable(
     // A NAS has one address — unique inline constraint (matches the raw DDL's
     // `ip TEXT NOT NULL UNIQUE`, so drizzle-kit push never sees a drift).
     ip: text('ip').notNull().unique(),
+    // Optional radio BSSID (e.g. "02-12-34-56-78-9A"). APs that report
+    // Called-Station-Id as BSSID:SSID instead of their address can't be
+    // matched by ip/name — the auth-log/notification enrichment resolves the
+    // NAS name through this field (normalizeClientMac on both sides). Never
+    // feeds clients.conf (the allowlist stays IP-keyed).
+    bssid: text('bssid'),
     // Reference to secrets.id holding the shared secret. NULL = not configured
     // yet (the renderer skips such rows). Validated at write time (404 if the
     // referenced secret does not exist), like device_plugins.secretId.
@@ -466,6 +473,12 @@ export const plugins = pgTable('plugins', {
   // route-lookup, capture) the plugin can run on its devices and with which
   // per-type limits. NULL = plugin advertises no diagnostics capability.
   diagnosticsDescriptor: text('diagnosticsDescriptor'),
+  // Workload-access descriptor (capability 'workloadAccess') — which app-
+  // observability primitives (resolve/logs/files/exec) the host plugin can
+  // serve for containerized workloads on its devices. JSON of
+  // WorkloadAccessDescriptor, cached verbatim from /discover. NULL = plugin
+  // advertises no workloadAccess capability.
+  workloadAccessDescriptor: text('workloadAccessDescriptor'),
   // Option descriptors declared by the plugin in /discover (JSON array of
   // PluginOptionDescriptor). The API persists user-set values for these in
   // `plugin_settings` and validates them; the webapp renders a generic form.
@@ -750,6 +763,37 @@ export const pluginSettings = pgTable(
   }
 );
 
+// Permission provenance: which plugin DECLARED each plugin-scoped permission
+// id (recorded on every /discover upsert that carries an action catalog).
+// Grants reference permission ids; this table lets plugin removal purge
+// exactly the grants whose ids that plugin alone sourced (shared ids survive)
+// and makes reinstalls start fail-closed instead of inheriting stale grants.
+export const permissionSources = pgTable(
+  'permission_sources',
+  {
+    permissionId: text('permissionId').notNull(),
+    sourcePluginId: text('sourcePluginId').notNull(),
+    // Plugin display name at declaration time (kept fresh on re-declaration).
+    pluginName: text('pluginName').notNull(),
+    // ISO timestamp of the declaration that created this row (re-declaration
+    // refreshes pluginName but leaves declaredAt at first declaration).
+    declaredAt: text('declaredAt').notNull(),
+  },
+  (table) => {
+    return {
+      // Real composite PK — initDb() creates the table with this PRIMARY KEY,
+      // so it MUST be declared here too or drizzle-kit push tries to delete it
+      // and crashes on the diff. The name must match what Postgres
+      // auto-generates (<table>_pkey) because drizzle-kit matches composite PKs
+      // by constraint name (same rationale as networks_pkey above).
+      pkPermissionSources: primaryKey({
+        name: 'permission_sources_pkey',
+        columns: [table.permissionId, table.sourcePluginId],
+      }),
+    };
+  }
+);
+
 export const configJobs = pgTable('config_jobs', {
   id: text('id').primaryKey(),
   deviceId: text('deviceId').notNull(),
@@ -1013,7 +1057,7 @@ export const threatIntelSources = pgTable(
     // download, no egress involved. NULL for URL feeds; url stores '' then.
     content: text('content'),
     // "Name: value" HTTP header sent with the feed download (e.g.
-    // "Authorization: Bearer *** or "X-Api-Key: ***"). NULL = none. Only used by
+    // "Authorization: Bearer <token>" or "X-Api-Key: <key>"). NULL = none. Only used by
     // URL sources — passed through the web-fetch broker to the plugin's origin request.
     authHeader: text('authHeader'),
     // Consecutive fetch failures — reset to 0 on success, +1 per failure. Drives
@@ -1956,6 +2000,9 @@ export const certificates = pgTable(
     // SAN DNS names + IPs (JSON array). Empty for ssh rows.
     sanNames: text('sanNames').notNull().default('[]'),
     serialNumber: text('serialNumber').notNull().default(''),
+    // Vendor-supplied metadata (JSON object; NULL when absent) — e.g. NPM
+    // provider/nice_name. Written verbatim by ingest (object, ≤8 KiB); never key material.
+    meta: text('meta'),
     // Chain-validation verdict (null = unknown / not a cert, e.g. some ssh rows).
     valid: boolean('valid'),
     invalidReason: text('invalidReason'),
@@ -2404,6 +2451,174 @@ export const shareSessions = pgTable(
   }
 );
 
+// App-profile catalog: image matchers → declared capabilities (health checks,
+// log sources, metrics, credential schema). DATA, not code — the observability
+// engine (Plan 2) interprets these declarations. Seeded from BUILTIN_PROFILES
+// idempotently (insert-if-absent, so user edits to existing rows are never
+// clobbered) and user-editable. Capability columns are JSON arrays stored as
+// text per the repo convention. See spec §6.1.
+export const appProfiles = pgTable('app_profiles', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  // container | vm | service
+  kind: text('kind').notNull().default('container'),
+  // JSON array of regex source strings, matched against the normalized image
+  // ref and its basename (see applications/catalog.ts matchProfile).
+  imageMatchers: text('imageMatchers').notNull().default('[]'),
+  healthChecks: text('healthChecks').notNull().default('[]'),
+  logSources: text('logSources').notNull().default('[]'),
+  metrics: text('metrics').notNull().default('[]'),
+  credentialSchema: text('credentialSchema').notNull().default('[]'),
+  // True for shipped builtin presets; false for user-created/edited profiles.
+  builtin: boolean('builtin').notNull().default(false),
+  extra: text('extra').notNull().default('{}'),
+  createdAt: text('createdAt').notNull(),
+  updatedAt: text('updatedAt').notNull(),
+});
+
+// A durable application identity seeded from a host's container/VM inventory
+// (see applications/rows.ts). Keyed on the v1 locator (sourceDeviceId,
+// sourcePluginId, sourceLocator): a rename/move creates a new row and the old
+// one goes STALE — rows are NEVER delete-on-absent (unlike containers/vms), so
+// per-app credentials and history survive restarts. profileId/sourceDeviceId are
+// logical FKs (no Drizzle .references(), matching containers/devicePlugins — an
+// enforced FK would fight the STALE-not-delete lifecycle when a device is removed).
+export const applications = pgTable(
+  'applications',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    // Logical FK → app_profiles.id. NULL = no catalog match yet.
+    profileId: text('profileId'),
+    // container | vm | service
+    sourceKind: text('sourceKind').notNull(),
+    // Logical FK → devices.id. NULL = workload not tied to a managed device.
+    sourceDeviceId: text('sourceDeviceId'),
+    sourcePluginId: text('sourcePluginId').notNull(),
+    // Workload identity on its host (container name, VM name, …).
+    sourceLocator: text('sourceLocator').notNull(),
+    image: text('image'),
+    // UNKNOWN | HEALTHY | UNHEALTHY | STALE — health checks land in Plan 2.
+    status: text('status').notNull().default('UNKNOWN'),
+    // JSON array of human-readable health reasons.
+    healthReasons: text('healthReasons').notNull().default('[]'),
+    lastSeenAt: text('lastSeenAt'),
+    // Set when the workload disappears (STALE); cleared when it reappears.
+    staleSince: text('staleSince'),
+    extra: text('extra').notNull().default('{}'),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // v1 identity: one application per (device, plugin, locator).
+      uqApplicationsSource: uniqueIndex('uq_applications_source').on(
+        table.sourceDeviceId,
+        table.sourcePluginId,
+        table.sourceLocator,
+      ),
+      idxApplicationsDevice: index('idx_applications_device').on(table.sourceDeviceId),
+      idxApplicationsProfile: index('idx_applications_profile').on(table.profileId),
+      idxApplicationsStatus: index('idx_applications_status').on(table.status),
+    };
+  },
+);
+
+// Durable per-source collection watermark for the app-log tier-2 (Plan 3
+// Task 8). One row per (application, declared log source); the appLogCollect
+// worker advances `offset`/`inode` (file channel, rotation-aware) or
+// `lastTsMs` (docker stdout channel) after each successful pull. Keyed on the
+// STABLE application identity — never on an ephemeral inventory row — so
+// watermarks survive container restarts and inventory churn. `id` is the
+// deterministic `${applicationId}\u0000${sourceKey}` (upsert target).
+// bigint(mode:'number') for inode/offset/lastTsMs: ms epochs and 64-bit
+// filesystem inodes both exceed 2^31.
+export const appLogCursors = pgTable(
+  'app_log_cursors',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId').notNull(),
+    // Stable per-source key within the profile's logSources: 'docker' for the
+    // stdout channel, `file:<path>` for file sources, 'push' for network push.
+    sourceKey: text('sourceKey').notNull(),
+    // File channel only: inode of the last-read file (rotation detector) and
+    // the byte offset the next read continues from.
+    inode: bigint('inode', { mode: 'number' }),
+    offset: bigint('offset', { mode: 'number' }),
+    // Highest log timestamp ingested for this source (docker channel cursor;
+    // also kept for file sources so the read API can bound re-reads).
+    lastTsMs: bigint('lastTsMs', { mode: 'number' }),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      idxAppLogCursorsApplication: index('idx_app_log_cursors_application').on(table.applicationId),
+    };
+  },
+);
+
+// Per-application metric samples (Plan 3b / SD1). Low-volume core table —
+// apps x collection-interval snapshots, NOT log-scale, so no tier-2
+// partitioning (the migration path stays open if volume ever demands it).
+// `metrics` is a JSON object of name -> number produced by the declared
+// collector (app_profiles.metrics); malformed values are dropped upstream,
+// so readers can JSON.parse defensively but never expect garbage.
+export const appMetricSamples = pgTable(
+  'app_metric_samples',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    // ISO-8601 UTC collection timestamp (matches the telemetry table's
+    // convention); text sorts correctly at this fixed width.
+    collectedAt: text('collectedAt').notNull(),
+    // JSON object: metric name -> numeric value.
+    metrics: text('metrics').notNull().default('{}'),
+  },
+  (table) => {
+    return {
+      // Newest-first reads per application (read API + retention sweeps).
+      idxAppMetricSamplesAppCollected: index('idx_app_metric_samples_app_collected').on(
+        table.applicationId,
+        table.collectedAt,
+      ),
+    };
+  },
+);
+
+// Per-application plugin bindings + credentials (spec §6.1). Mirrors
+// device_plugins but keyed to an application: which app-plugin (e.g.
+// nginxproxymanager) attaches to which application and which secret supplies its
+// credentials. Binding + read-dispatch flow shipped 2026-12 (per-app-plugin-bindings
+// plan); plan/2FA write targeting and app-scoped /monitoring polling are follow-ups.
+// applicationId cascades on delete (a binding cannot outlive its application).
+export const applicationPlugins = pgTable(
+  'application_plugins',
+  {
+    id: text('id').primaryKey(),
+    applicationId: text('applicationId')
+      .notNull()
+      .references(() => applications.id, { onDelete: 'cascade' }),
+    pluginId: text('pluginId').notNull(),
+    // Credential source for THIS binding (NULL = called without credentials).
+    secretId: text('secretId'),
+    // Named credential slots (mirrors device_plugins.extraCredentials).
+    extraCredentials: text('extraCredentials').notNull().default('{}'),
+    isPrimary: boolean('isPrimary').notNull().default(false),
+    order: integer('order').notNull().default(0),
+    createdAt: text('createdAt').notNull(),
+  },
+  (table) => {
+    return {
+      uqApplicationPlugins: uniqueIndex('uq_application_plugins').on(
+        table.applicationId,
+        table.pluginId,
+      ),
+    };
+  },
+);
+
 // One row per App/container workload as reported by a plugin's `containers`
 // metric. Powers the cross-device Containers page (TrueNAS SCALE Apps today;
 // any plugin may emit the generic key). Same upsert-per-poll + delete-on-absent
@@ -2432,7 +2647,9 @@ export const containers = pgTable(
     // apps observed already-running (true uptime unknown — UI shows "≥ X").
     startedAt: text('startedAt'),
     // Plugin-specific details (JSON object): networks[] {name, driver?, subnets?},
-    // ips[], ports[], containerCount, containers[] per-service detail, volumeMounts[].
+    // ips[], ports[] (published host ports), exposedPorts[] (container-side
+    // image-EXPOSE ports — health/metrics `{port}` fallback when ports[] is
+    // empty), containerCount, containers[] per-service detail, volumeMounts[].
     extra: text('extra').notNull().default('{}'),
     collectedAt: text('collectedAt').notNull(),
   },
@@ -2566,8 +2783,10 @@ export const vms = pgTable(
     memoryMiB: doublePrecision('memoryMiB'),
     // Guest architecture / machine type when reported (e.g. "x86_64", "q35").
     archType: text('archType'),
-    // UNM-observed start of the current RUNNING period (ISO-8601) — tracked by
-    // the telemetry worker from state transitions, same contract as containers.
+    // Start of the current RUNNING period (ISO-8601): derived from the
+    // vendor-reported `uptimeSeconds` when the plugin sends a plausible one
+    // (e.g. netcup SCP — the VM's real boot instant), otherwise UNM-observed
+    // via state transitions, same contract as containers.
     startedAt: text('startedAt'),
     // Plugin-specific details (JSON object): nics[] {mac, type?, nicAttach?},
     // disks[], description, uuid, autostart, ...
@@ -2836,7 +3055,7 @@ export const webauthnCredentials = pgTable(
     publicKey: text('publicKey').notNull(),
     // Signature counter (clamped to 64-bit by WebAuthn); replay protection.
     counter: bigint('counter', { mode: 'number' }).notNull().default(0),
-    // User-assigned label, e.g. "Michael's MacBook" — display only.
+    // User-assigned label, e.g. "Martin's MacBook" — display only.
     label: text('label'),
     // JSON string array of transports (e.g. ["platform","hybrid"]).
     transports: text('transports'),
@@ -2902,6 +3121,9 @@ export const notifications = pgTable(
     // Source category: system (API itself) | device (mirrored from a device's
     // state/telemetry) | plugin (pushed by a plugin via POST /plugin/notifications).
     source: text('source').notNull().default('system'),
+    // Alert family for security-alert routing (NOTIFICATION_KINDS in notifications.ts).
+    // NULL for everything that is not a stamping security emitter.
+    kind: text('kind'),
     // The plugin instance that produced the notification (null for system/device).
     pluginId: text('pluginId'),
     // Device the notification relates to, when known.
@@ -3349,11 +3571,19 @@ export const backups = pgTable(
     // File-repo PLUGIN id holding the bytes (capability `fileRepo`). NULL for
     // local-volume backups. Full instance id when multiple instances exist.
     providerId: text('providerId'),
+    // Retention template applied to this backup (NULL = keep forever — same
+    // contract as repo_files.retentionPolicyId).
+    retentionPolicyId: text('retentionPolicyId'),
+    // Automation that created this backup (producer key) — null = manual.
+    automationId: text('automationId'),
+    // Picker-created backups: secret holding the envelope passphrase.
+    secretsPassphraseSecretId: text('secretsPassphraseSecretId'),
     createdAt: text('createdAt').notNull(),
   },
   (table) => {
     return {
       idxBackupsSource: index('idx_backups_source').on(table.source, table.providerId),
+      idxBackupsRetentionPolicy: index('idx_backups_retention_policy').on(table.retentionPolicyId),
     };
   }
 );
@@ -3602,6 +3832,9 @@ export const automationRuns = pgTable(
     context: text('context').notNull().default('{}'),
     status: text('status').notNull().default('succeeded'),
     error: text('error'),
+    // Non-fatal advisory from a firing (e.g. dangling retention policy) —
+    // run still succeeded; shown alongside the result in the Runs view.
+    warning: text('warning'),
     // JSON array of plan ids created by intent actions ([] when none).
     planIds: text('planIds').notNull().default('[]'),
   },
@@ -3631,6 +3864,333 @@ export const automationState = pgTable(
         name: 'automation_state_pkey',
         columns: [table.automationId, table.triggerId, table.stateKey],
       }),
+    };
+  }
+);
+
+// ── WLAN SSID surface (phase 0) ───────────────────────────────────────────────
+// Canonical WLAN configuration imported from LANCOM WLC controllers, shown
+// read-only in the UI. wlan_imports keeps the full canonical snapshot of every
+// import — that snapshot is the drift baseline; wlan_drift_events is the
+// append-only per-field diff log. Plain text ids, no FKs (house style — see
+// diagnosticRuns).
+
+export const wlanSsids = pgTable(
+  'wlan_ssids',
+  {
+    id: text('id').primaryKey(),
+    // Device the WLAN config was imported from — plain text, no FK.
+    deviceId: text('deviceId').notNull(),
+    // Vendor-stable id: wlan:lancom-lcos:logical-network:<name>.
+    vendorSsidId: text('vendorSsidId').notNull(),
+    name: text('name').notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    hidden: text('hidden'),
+    bands: jsonb('bands').$type<string[]>(),
+    vlanMode: text('vlanMode'),
+    vlanId: integer('vlanId'),
+    tunnelMode: text('tunnelMode'),
+    security: text('security'),
+    wpaVersions: jsonb('wpaVersions').$type<string[]>(),
+    // RADIUS profile name; NULL = none.
+    radiusProfile: text('radiusProfile'),
+    clientIsolation: boolean('clientIsolation'),
+    maxClients: integer('maxClients'),
+    // RSSI thresholds; NULL = not configured.
+    minRssi: integer('minRssi'),
+    disassocRssi: integer('disassocRssi'),
+    timeframe: text('timeframe'),
+    // Name as it appears in the vendor config (pre-normalization).
+    rawName: text('rawName'),
+    // Unmapped vendor columns; passphrase-like values are stripped before
+    // storage and never land here.
+    vendorExt: jsonb('vendorExt').$type<Record<string, string>>(),
+    // Epoch ms — when an import last wrote this row.
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+    // Epoch ms — last change to this row.
+    updatedAt: bigint('updatedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      // Per-device WLAN views.
+      idxWlanSsidsDevice: index('idx_wlan_ssids_device').on(table.deviceId),
+      // One row per (device, vendor SSID).
+      uqWlanSsidsDeviceVendorSsid: uniqueIndex('uq_wlan_ssids_device_vendor_ssid').on(
+        table.deviceId,
+        table.vendorSsidId,
+      ),
+    };
+  }
+);
+
+// SSID→secret credential binding (plan 2026-12-18-wifi-mobileconfig, Task 4):
+// which secrets-provider secret backs each SSID. The secret itself lives ONLY
+// in the plugin secrets system (POST /secrets) — this table stores the binding
+// and nothing decryptable. Mirrors radius_nas_clients.secretId: validated at
+// write time (404 if the referenced secret does not exist), decrypted only at
+// use time. ssidKey references wlanSsids.rawName (the broadcast SSID,
+// case-sensitive). Plain text ids, no FKs (house style).
+export const wlanSsidCredentials = pgTable(
+  'wlan_ssid_credentials',
+  {
+    id: text('id').primaryKey(),
+    // The SSID rawName this binding applies to (wlanSsids.rawName).
+    ssidKey: text('ssidKey').notNull(),
+    // Reference to secrets.id (validated at write time; decrypted only at use).
+    secretId: text('secretId').notNull(),
+    // 'psk' | 'peap' — resolved to a secret type at assembly time (Task 5).
+    credentialType: text('credentialType').notNull(),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (table) => {
+    return {
+      // One binding per SSID — the PUT upsert's conflict target.
+      uqWlanSsidCredentialsSsid: uniqueIndex('uq_wlan_ssid_credentials_ssid').on(table.ssidKey),
+    };
+  }
+);
+
+export const wlanRadioProfiles = pgTable(
+  'wlan_radio_profiles',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    name: text('name').notNull(),
+    country: text('country'),
+    channelProfile: text('channelProfile'),
+    mgmtVlanId: integer('mgmtVlanId'),
+    clientSteering: text('clientSteering'),
+    txPower: text('txPower'),
+    bandsEnabled: jsonb('bandsEnabled').$type<string[]>(),
+    rawName: text('rawName'),
+    vendorExt: jsonb('vendorExt').$type<Record<string, string>>(),
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      idxWlanRadioProfilesDevice: index('idx_wlan_radio_profiles_device').on(table.deviceId),
+      // One row per (device, profile name).
+      uqWlanRadioProfilesDeviceName: uniqueIndex('uq_wlan_radio_profiles_device_name').on(
+        table.deviceId,
+        table.name,
+      ),
+    };
+  }
+);
+
+export const wlanAssignments = pgTable(
+  'wlan_assignments',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    // 'ap' | 'default'.
+    targetType: text('targetType').notNull(),
+    // AP MAC address, or 'default' when targetType is 'default'.
+    targetRef: text('targetRef').notNull(),
+    targetLabel: text('targetLabel'),
+    profileName: text('profileName').notNull(),
+    ssidRefs: jsonb('ssidRefs').$type<string[]>(),
+    radioProfileName: text('radioProfileName'),
+    apActive: boolean('apActive'),
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+  },
+  (table) => {
+    return {
+      idxWlanAssignmentsDevice: index('idx_wlan_assignments_device').on(table.deviceId),
+      // One row per (device, target).
+      uqWlanAssignmentsDeviceTargetTypeRef: uniqueIndex(
+        'uq_wlan_assignments_device_target_type_ref',
+      ).on(table.deviceId, table.targetType, table.targetRef),
+    };
+  }
+);
+
+// wlan_imports.drift stores the WlanDriftDiff shape (added[]/removed[]/
+// changed[] object arrays + total) from ../wlan/types — the drift engine's
+// output, stored as-is. (Task 5 brief ruling; the former count-shaped
+// WlanDriftSummary alias was a mislabel — corrected in the final review.)
+
+export const wlanImports = pgTable(
+  'wlan_imports',
+  {
+    id: text('id').primaryKey(),
+    deviceId: text('deviceId').notNull(),
+    // Epoch ms — when the import ran.
+    importedAt: bigint('importedAt', { mode: 'number' }).notNull(),
+    // Who triggered the import.
+    importedBy: text('importedBy'),
+    // 'ok' | 'failed'.
+    status: text('status').notNull(),
+    counts: jsonb('counts').$type<Record<string, unknown>>(),
+    // Full canonical payload of this import — the drift baseline that
+    // consecutive snapshots are compared against.
+    snapshot: jsonb('snapshot').$type<Record<string, unknown>>(),
+    // Drift vs. the previous snapshot: WlanDriftDiff — added[]/removed[]
+    // (object identities), changed[] (field-level), total. First import
+    // (no baseline) lists everything under added.
+    drift: jsonb('drift').$type<WlanDriftDiff>(),
+    // Error message for status 'failed'; NULL otherwise.
+    error: text('error'),
+  },
+  (table) => {
+    return {
+      // Per-device import history, newest first.
+      idxWlanImportsDeviceImportedAt: index('idx_wlan_imports_device_imported_at').on(
+        table.deviceId,
+        table.importedAt.desc(),
+      ),
+    };
+  }
+);
+
+// Append-only drift log — a row is written once per detected change (added or
+// removed object, or changed field) and never updated.
+export const wlanDriftEvents = pgTable(
+  'wlan_drift_events',
+  {
+    id: text('id').primaryKey(),
+    // Epoch ms — when the drift was detected.
+    tsMs: bigint('tsMs', { mode: 'number' }).notNull(),
+    deviceId: text('deviceId').notNull(),
+    // wlan_imports row the drift was computed against — plain text, no FK.
+    importId: text('importId').notNull(),
+    // 'added' | 'removed' | 'changed'.
+    kind: text('kind').notNull(),
+    // 'ssid' | 'radioProfile' | 'assignment'.
+    objectType: text('objectType').notNull(),
+    objectName: text('objectName').notNull(),
+    // For kind 'changed': the field that differs and its before/after values.
+    field: text('field'),
+    before: text('before'),
+    after: text('after'),
+  },
+  (table) => {
+    return {
+      // Per-device drift timeline, newest first.
+      idxWlanDriftEventsDeviceTsMs: index('idx_wlan_drift_events_device_ts_ms').on(
+        table.deviceId,
+        table.tsMs.desc(),
+      ),
+    };
+  }
+);
+
+// --- Authoritative DNS zones (DNS page Zones tab) ----------------------------
+// One row per zone a DNS-provider plugin reports, as emitted via the canonical
+// `dnsZones` metric. Same upsert-per-poll + delete-on-absent + 24h-sweep
+// lifecycle as device_dns_entries — but the rows come from the AUTHORITATIVE
+// side (vendor zone APIs, e.g. netcup legacy CCP), not from device resolver
+// tables. Vendor-agnostic: any plugin advertising DNS zones may emit the key.
+export const deviceDnsZones = pgTable(
+  'device_dns_zones',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Zone apex, lowercased + trailing dot stripped at ingest (grouping key).
+    domain: text('domain').notNull(),
+    // SOA serial as TEXT — some vendors use non-numeric serials; the value is
+    // an opaque change token (ingest diffs it to emit zone-change events).
+    serial: text('serial'),
+    ttl: integer('ttl'),
+    refresh: integer('refresh'),
+    retry: integer('retry'),
+    expire: integer('expire'),
+    // DNSSEC status as reported by the vendor (e.g. netcup 'signed'/'unsigned').
+    dnssec: text('dnssec'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkDnsZones: primaryKey({
+        name: 'device_dns_zones_pkey',
+        columns: [table.deviceId, table.pluginId, table.domain],
+      }),
+      idxDnsZonesDevice: index('idx_device_dns_zones_device').on(table.deviceId),
+      // Stale-inventory sweep time axis (DELETE WHERE collectedAt < cutoff).
+      idxDeviceDnsZonesCollectedAt: index('idx_device_dns_zones_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// One record of an authoritative DNS zone, as emitted via the canonical
+// `dnsRecords` metric. Identity is (domain, hostname, type, destination) —
+// priority/ttl/state are refreshed on conflict (two records sharing the full
+// identity key are a vendor duplicate; last-write-wins, same philosophy as
+// device_updates kind|name).
+export const deviceDnsRecords = pgTable(
+  'device_dns_records',
+  {
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    // Zone apex the record belongs to (lowercased, trailing dot stripped).
+    domain: text('domain').notNull(),
+    // Record hostname as configured at the vendor — '@' apex records keep '@'
+    // (webapp renders it as the bare zone); lowercased at ingest.
+    hostname: text('hostname').notNull(),
+    // A, AAAA, CNAME, MX, TXT, SRV, CAA, … (vendor record type, uppercased).
+    type: text('type').notNull(),
+    // MX/SRV priority — NULL for types without one (A, AAAA, CNAME, TXT…).
+    priority: integer('priority'),
+    // Target value (address, canonical name, mail exchanger, TXT payload…).
+    destination: text('destination').notNull(),
+    // Per-record TTL override — NULL = inherit the zone TTL.
+    ttl: integer('ttl'),
+    // Vendor record state (e.g. netcup 'active'/'disabled'). NULL = no notion.
+    state: text('state'),
+    // Opaque vendor record id (netcup record `id`) — the precise identity for
+    // dnszone.record.update/delete when the caller holds it. Attribute only:
+    // NOT part of the dedupe conflict target.
+    vendorRecordId: text('vendorRecordId'),
+    collectedAt: text('collectedAt').notNull(),
+  },
+  (table) => {
+    return {
+      pkDnsRecords: primaryKey({
+        name: 'device_dns_records_pkey',
+        columns: [table.deviceId, table.pluginId, table.domain, table.hostname, table.type, table.destination],
+      }),
+      idxDnsRecordsDevice: index('idx_device_dns_records_device').on(table.deviceId),
+      idxDeviceDnsRecordsCollectedAt: index('idx_device_dns_records_collected_at').on(table.collectedAt),
+    };
+  }
+);
+
+// Append-only DNS zone change history (Zones tab "recent changes" + retention
+// sweep). Events are emitted by the telemetry worker when the dnsZones ingest
+// diffs against the previous row set: a zone appearing, its serial moving, or
+// it disappearing. Retention: dnsZoneHistoryRetentionDays (Settings, DNS),
+// swept hourly by workers/dnsZoneRetention.ts.
+export const deviceDnsZoneEvents = pgTable(
+  'device_dns_zone_events',
+  {
+    // Surrogate id — batchedDelete (retention sweep) keys off `id`.
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    deviceId: text('deviceId').notNull(),
+    pluginId: text('pluginId').notNull(),
+    domain: text('domain').notNull(),
+    // ISO-8601 TEXT (house convention) — also the dedupe axis: one event per
+    // domain per poll at most (unique index below; the telemetry worker emits
+    // at most one event per domain per poll by construction).
+    detectedAt: text('detectedAt').notNull(),
+    // 'appeared' | 'serial-changed' | 'disappeared'.
+    kind: text('kind').notNull(),
+    // Serial after the change ('serial-changed'/'appeared'); NULL otherwise.
+    serial: text('serial'),
+    // Serial before the change ('serial-changed'); NULL for appeared/disappeared.
+    previousSerial: text('previousSerial'),
+  },
+  (table) => {
+    return {
+      // Dedupe axis (was the PK before the surrogate id existed).
+      uqDnsZoneEventsDedupe: uniqueIndex('uq_device_dns_zone_events_dedupe').on(
+        table.deviceId,
+        table.pluginId,
+        table.domain,
+        table.detectedAt,
+      ),
+      // Retention sweep time axis (DELETE WHERE detectedAt < cutoff).
+      idxDeviceDnsZoneEventsDetectedAt: index('idx_device_dns_zone_events_detected_at').on(table.detectedAt),
     };
   }
 );

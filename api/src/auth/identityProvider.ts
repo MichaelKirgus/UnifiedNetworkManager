@@ -2,7 +2,11 @@ import { pluginAxios } from '../utils/pluginHttp';
 import { eq } from 'drizzle-orm';
 import { db } from '../db';
 import * as schema from '../db/schema';
-import { buildAuthenticationOptions, generateWebauthnNonce } from './webauthn';
+import {
+  buildAuthenticationOptions,
+  buildUsernamelessAuthenticationOptions,
+  generateWebauthnNonce,
+} from './webauthn';
 import { resolveCredentialPolicy, isPasswordExpired } from './credentialPolicy';
 import { expandRolePermissions } from '../routes/roles';
 
@@ -245,6 +249,84 @@ export async function login(username: string, password: string): Promise<LoginRe
 }
 
 /**
+ * PURE account-state check for interactive (web-UI) login — the same decision
+ * login() makes inline before it forwards credentials to the provider,
+ * extracted so the usernameless passkey-login path can run the IDENTICAL
+ * check on the userId the provider already verified (Review Focus #5: the
+ * passkey path must produce the same codes as password login).
+ *
+ * Shape note: `disabled` is the users-table column login() reads; the
+ * interactive-login gate is NOT a column — login() derives it from the
+ * user's EFFECTIVE permission set (explicit `permissions` + `roles`
+ * expanded via expandRolePermissions) containing 'auth:interactive-login'.
+ * The caller passes that pre-computed set so this function stays pure and
+ * synchronous; ordering matches login(): a disabled account is rejected
+ * BEFORE the interactive-login check (disabled wins when both apply).
+ *
+ * Returns the coded rejection, or null when interactive login is allowed.
+ */
+export function checkInteractiveLoginState(user: {
+  disabled: boolean;
+  effectivePermissions: string[];
+}): { code: 'user_disabled' | 'no_interactive_login' } | null {
+  if (user.disabled) {
+    return { code: 'user_disabled' };
+  }
+  if (!user.effectivePermissions.includes('auth:interactive-login')) {
+    return { code: 'no_interactive_login' };
+  }
+  return null;
+}
+
+/**
+ * Throws the same coded 403s login() raises for a disabled or service-only
+ * account, looked up by userId. Called by the usernameless passkey-login
+ * route AFTER the provider has verified the assertion (Review Focus #5).
+ *
+ * Deliberately does NOT check password expiry (design D7 / Review Focus
+ * #6): an expired password must not lock a user out of the passkey path —
+ * the password path keeps its own expiry handling in login().
+ */
+export async function assertCanInteractiveLogin(userId: string): Promise<void> {
+  const row = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
+  if (!row) {
+    // login() likewise only runs these checks when the row exists; a user
+    // deleted between the provider's verify and here is rejected downstream
+    // (the plugin's complete route 401s on an unknown owner).
+    return;
+  }
+  // Same permission resolution as login(): explicit grants + roles expanded.
+  let explicitPerms: string[] = [];
+  try {
+    explicitPerms = JSON.parse(row.permissions);
+  } catch {
+    /* keep [] */
+  }
+  let roleNames: string[] = [];
+  try {
+    roleNames = JSON.parse(row.roles);
+  } catch {
+    /* keep [] */
+  }
+  const effectivePerms = await expandRolePermissions(
+    roleNames,
+    Array.isArray(explicitPerms) ? explicitPerms : []
+  );
+  const state = checkInteractiveLoginState({
+    disabled: row.disabled,
+    effectivePermissions: effectivePerms,
+  });
+  if (!state) return;
+  if (state.code === 'user_disabled') {
+    throw Object.assign(new Error('Account is disabled'), { status: 403, code: 'user_disabled' });
+  }
+  throw Object.assign(new Error('Interactive web-UI login is not allowed for this account'), {
+    status: 403,
+    code: 'no_interactive_login',
+  });
+}
+
+/**
  * Re-validation challenge for an ALREADY-authenticated user — issues a 2FA
  * challenge WITHOUT re-checking the password. The caller (the API's
  * /auth/revalidate/challenge route) has already verified the JWT, so it passes
@@ -358,6 +440,81 @@ export async function verifyWebauthn(
     challengeToken,
     response,
     nonce,
+  });
+
+  if (!data.identity) {
+    throw Object.assign(new Error('Identity provider did not return a verified identity'), { status: 502 });
+  }
+
+  return data.identity;
+}
+
+/**
+ * Usernameless passkey login, step 1 (options). The API owns the RP identity:
+ * generate a fresh nonce, arm the provider's burn-on-attempt nonce store with
+ * it, then build the discovery (usernameless) assertion options with the
+ * challenge pinned to that exact nonce (invariant #2 — divergence is silent
+ * total breakage). UV is REQUIRED here: this is the primary login, not a 2FA
+ * step (invariant #1).
+ */
+export async function passkeyLoginOptions(): Promise<{
+  // PublicKeyCredentialRequestOptionsJSON from @simplewebauthn/server.
+  options: unknown;
+  nonce: string;
+}> {
+  const provider = await resolveActiveProvider();
+
+  // Generate the nonce FIRST so it can be both bound to the provider's nonce
+  // store (replay protection, burned on the first verify attempt) and used
+  // as the WebAuthn challenge.
+  const nonce = generateWebauthnNonce();
+
+  // Arm the provider's nonce store before the browser ever sees the options.
+  await callProvider(provider, '/auth/passkey/login/bind-nonce', { nonce });
+
+  const options = await buildUsernamelessAuthenticationOptions(nonce);
+
+  return { options, nonce };
+}
+
+/**
+ * Usernameless passkey login, step 2 (verify). The provider burns the nonce
+ * FIRST (invariant #3), then proves the assertion (UV required, generic 401s
+ * on every failure path — no enumeration) and mints a challenge token flagged
+ * `webauthnProven` (only this route mints that flag; the complete route binds
+ * to it). Plugin errors propagate verbatim (status/message) via callProvider.
+ */
+export async function passkeyLoginVerify(
+  response: unknown,
+  nonce: string
+): Promise<{ challengeToken: string; userId: string; username: string }> {
+  const provider = await resolveActiveProvider();
+  const data = await callProvider<{
+    challengeToken?: string;
+    userId?: string;
+    username?: string;
+  }>(provider, '/auth/passkey/login/verify', { response, nonce });
+
+  if (!data.challengeToken || !data.userId || !data.username) {
+    throw Object.assign(new Error('Identity provider did not return a passkey login challenge token'), {
+      status: 502,
+    });
+  }
+
+  return { challengeToken: data.challengeToken, userId: data.userId, username: data.username };
+}
+
+/**
+ * Usernameless passkey login, step 3 (complete). Exchanges the
+ * webauthnProven challenge token for the verified identity. The provider
+ * re-checks the token and the owner's existence and returns
+ * amr: ['webauthn'] — never 'pwd' (invariant #6 / Review Focus #7): no
+ * password was presented on this path. Same unwrap as completeLogin().
+ */
+export async function completePasskeyLogin(challengeToken: string): Promise<IdentityAssertion> {
+  const provider = await resolveActiveProvider();
+  const data = await callProvider<{ identity?: IdentityAssertion }>(provider, '/auth/passkey/login/complete', {
+    challengeToken,
   });
 
   if (!data.identity) {

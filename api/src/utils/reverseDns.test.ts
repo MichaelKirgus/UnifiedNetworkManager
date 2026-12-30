@@ -32,7 +32,7 @@ import {
 describe('arpaName', () => {
   it('builds in-addr.arpa names for IPv4 (octets reversed)', () => {
     expect(arpaName('192.0.2.1')).toBe('1.2.0.192.in-addr.arpa');
-    expect(arpaName('10.37.1.5')).toBe('5.1.37.10.in-addr.arpa');
+    expect(arpaName('10.99.7.5')).toBe('5.7.99.10.in-addr.arpa');
   });
 
   it('builds ip6.arpa names for IPv6 (nibbles reversed)', () => {

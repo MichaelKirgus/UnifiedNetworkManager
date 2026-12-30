@@ -206,7 +206,7 @@ export const DNS_LIST = {
 
 /** lcsSetupDhcpHostTable (TABLE node 11.2.10.9) — DHCP static hosts / reservations. */
 export const DHCP_HOSTS = {
-  base: `${LCOS_BASE}.2.10.9`, // index: [MAC text, network-name text] — both length-prefixed; MAC is bare lowercase hex "00a0574c1acf"
+  base: `${LCOS_BASE}.2.10.9`, // index: [MAC text, network-name text] — both length-prefixed; MAC is bare lowercase hex "021122334455"
   COL_MAC: 1, // DisplayString — MAC-Address (echoes the index)
   COL_IP: 2, // DisplayString — IP-Address (dotted v4; '' when absent)
   COL_HOSTNAME: 3, // DisplayString — Hostname ('' when unset)

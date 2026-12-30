@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
-const HOST = process.argv[2] ?? '10.25.0.20'; // vRouter — TEST device, writes OK
+const HOST = process.argv[2] ?? '10.99.0.20'; // vRouter — TEST device, writes OK
 const PORT = Number(process.env.LCOS_SSH_PORT ?? 22);
 const SECRET_ID = process.env.LCOS_WEB_SECRET_ID ?? '3352ee33-1577-4849-a7ae-9ecf4c67d104';
 
@@ -111,9 +111,9 @@ async function main(): Promise<void> {
 
   // Candidate grammars for `add` in Setup/DNS/DNS-List (columns: Host-name Rtg-tag IP-Address IPV6-Address).
   const candidates: Array<{ label: string; cmd: string }> = [
-    { label: 'A: name tag ip (3 values, no v6 col)', cmd: `add "unm-probe-a" 0 192.168.178.250` },
-    { label: 'B: name tag ip "" (4 values, empty quoted v6)', cmd: `add "unm-probe-b" 0 192.168.178.250 ""` },
-    { label: 'C: name tag ip :: (4 values, zero-addr v6)', cmd: `add "unm-probe-c" 0 192.168.178.250 ::` },
+    { label: 'A: name tag ip (3 values, no v6 col)', cmd: `add "unm-probe-a" 0 203.0.113.250` },
+    { label: 'B: name tag ip "" (4 values, empty quoted v6)', cmd: `add "unm-probe-b" 0 203.0.113.250 ""` },
+    { label: 'C: name tag ip :: (4 values, zero-addr v6)', cmd: `add "unm-probe-c" 0 203.0.113.250 ::` },
   ];
 
   for (const c of candidates) {

@@ -41,7 +41,7 @@ const serverKeyPath = (): string => process.env.UNM_RADIUS_SERVER_KEY_PATH ?? '/
 const restartMarkerPath = (): string => process.env.UNM_RADIUS_RESTART_MARKER ?? '/data/radius/.unm-restart-radius';
 
 /** Same-name pattern as enroll.ts (CN + every SAN dNSName). */
-const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+export const NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Safety margin so the server leaf never outlives its issuer (matches enroll.ts). */
 const CHAIN_MARGIN_MS = 7 * 86_400_000;
 

@@ -807,140 +807,136 @@ async function readVmState(ctx: ScpActionContext, id: number): Promise<string> {
   }
 }
 
-const vmsStartAction: ActionDescriptor<ScpActionContext> = {
+// --- VM lifecycle factory (vms.start / vms.stop / vms.kill / vms.suspend) --------------
+// These four actions share one skeleton: plan against the target state, dispatch a
+// power op per VM, poll until the live state confirms, re-read when a response is
+// lost. Only data differs (target state, dispatch call, counter key, messages), so
+// the skeleton lives here and each action is a config object.
+//
+// GC8 — vms.restart and vms.resume stay hand-written: restart branches per VM on
+// the current state (STOPPED → plain ON, otherwise ON + RESET) and counts a lost
+// response as restarted (no skipped entry); resume has a two-tier skip ladder
+// (already running / not suspended) the planner cannot express. Collapsing either
+// into this factory would change control flow or response shapes.
+
+interface ScpVmLifecycleSpec {
+  id: string;
+  label: string;
+  description: string;
+  riskLevel: 'write' | 'dangerous';
+  /** inputSchema description for the names[] array. */
+  namesDescription: string;
+  /** Canonical state meaning "already done" (planner skip) and the post-op target. */
+  targetState: string;
+  /** Per-item power dispatch — the exact patchServerState call, byte-identical. */
+  dispatch: (client: ScpClient, vm: ScpVmInfo) => Promise<unknown>;
+  /** Post-dispatch poll budget (ms); the timeout message quotes it in seconds. */
+  pollTimeoutMs: number;
+  /** details counter key (started / stopped / killed / suspended). */
+  counterKey: string;
+  /** errors[name] when the poll deadline passes without reaching targetState. */
+  timeoutMessage: (observed: string | undefined) => string;
+  /** skipped[name] when a lost response is disproven by the target state. */
+  lostResponseSkip: string;
+  /** Per-item precondition before dispatch; returns a skip reason or null (vms.suspend: RUNNING only). */
+  preCheck?: (vm: ScpVmInfo) => string | null;
+}
+
+function makeScpVmLifecycleAction(spec: ScpVmLifecycleSpec): ActionDescriptor<ScpActionContext> {
+  return {
+    id: spec.id,
+    label: spec.label,
+    description: spec.description,
+    module: 'VMs',
+    riskLevel: spec.riskLevel,
+    deviceCount: 1 as const,
+    retryOnDispatchFailure: false,
+    timeoutMs: 300_000,
+    inputSchema: {
+      names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: spec.namesDescription },
+    },
+    async execute(ctx, input) {
+      const names = Array.isArray(input['names']) ? (input['names'] as unknown[]).filter((n): n is string => typeof n === 'string') : [];
+      if (names.length === 0) return { success: false, error: 'No VM names provided' };
+      let vms: ScpVmInfo[];
+      try {
+        vms = await listScpVms(ctx);
+      } catch (err) {
+        return failureResult(err);
+      }
+      const { toRun, skipped, missing } = planScpVmOutcomes(names, vms, new Set([spec.targetState]));
+
+      let done = 0;
+      const errors: Record<string, string> = {};
+      for (const vm of toRun) {
+        if (spec.preCheck) {
+          const reason = spec.preCheck(vm);
+          if (reason) {
+            skipped[vm.name] = reason;
+            continue;
+          }
+        }
+        try {
+          await spec.dispatch(ctx.client, vm);
+          const wait = await pollUntil(
+            async () => readVmState(ctx, vm.id),
+            (s) => s === spec.targetState,
+            { timeoutMs: spec.pollTimeoutMs, intervalMs: 5_000 },
+          );
+          if (!wait.ok) errors[vm.name] = spec.timeoutMessage(wait.value);
+          else done++;
+        } catch (err) {
+          const now = await readVmState(ctx, vm.id);
+          if (now === spec.targetState) skipped[vm.name] = spec.lostResponseSkip; // response lost — state proves it
+          else errors[vm.name] = errMsg(err);
+        }
+      }
+      return { success: Object.keys(errors).length === 0, applied: true, verified: done > 0 || toRun.length === 0, details: { [spec.counterKey]: done, skipped, missing, ...(Object.keys(errors).length ? { errors } : {}) } };
+    },
+  };
+}
+
+const vmsStartAction: ActionDescriptor<ScpActionContext> = makeScpVmLifecycleAction({
   id: 'vms.start',
   label: 'Start VM(s)',
   description: 'Powers the selected VMs on (state ON). Already-running VMs are skipped, not failed.',
-  module: 'VMs',
-  riskLevel: 'write' as const,
-  deviceCount: 1 as const,
-  retryOnDispatchFailure: false,
-  timeoutMs: 300_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'VM names to start' },
-  },
-  async execute(ctx, input) {
-    const names = Array.isArray(input['names']) ? (input['names'] as unknown[]).filter((n): n is string => typeof n === 'string') : [];
-    if (names.length === 0) return { success: false, error: 'No VM names provided' };
-    let vms: ScpVmInfo[];
-    try {
-      vms = await listScpVms(ctx);
-    } catch (err) {
-      return failureResult(err);
-    }
-    const { toRun, skipped, missing } = planScpVmOutcomes(names, vms, new Set(['RUNNING']));
+  riskLevel: 'write',
+  namesDescription: 'VM names to start',
+  targetState: 'RUNNING',
+  dispatch: (client, vm) => client.patchServerState(vm.id, 'ON'),
+  pollTimeoutMs: 180_000,
+  counterKey: 'started',
+  timeoutMessage: (observed) => `Start dispatched but state is ${observed ?? 'unknown'} after 180 s`,
+  lostResponseSkip: 'already running',
+});
 
-    let started = 0;
-    const errors: Record<string, string> = {};
-    for (const vm of toRun) {
-      try {
-        await ctx.client.patchServerState(vm.id, 'ON');
-        const wait = await pollUntil(
-          async () => readVmState(ctx, vm.id),
-          (s) => s === 'RUNNING',
-          { timeoutMs: 180_000, intervalMs: 5_000 },
-        );
-        if (!wait.ok) errors[vm.name] = `Start dispatched but state is ${wait.value ?? 'unknown'} after 180 s`;
-        else started++;
-      } catch (err) {
-        const now = await readVmState(ctx, vm.id);
-        if (now === 'RUNNING') skipped[vm.name] = 'already running'; // response lost — state proves it
-        else errors[vm.name] = errMsg(err);
-      }
-    }
-    return { success: Object.keys(errors).length === 0, applied: true, verified: started > 0 || toRun.length === 0, details: { started, skipped, missing, ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
-
-const vmsStopAction: ActionDescriptor<ScpActionContext> = {
+const vmsStopAction: ActionDescriptor<ScpActionContext> = makeScpVmLifecycleAction({
   id: 'vms.stop',
   label: 'Stop VM(s)',
   description: 'Gracefully stops the selected VMs (state OFF — ACPI powerdown). Already-stopped VMs are skipped. Use Kill for unresponsive guests.',
-  module: 'VMs',
-  riskLevel: 'dangerous' as const,
-  deviceCount: 1 as const,
-  retryOnDispatchFailure: false,
-  timeoutMs: 300_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'VM names to stop' },
-  },
-  async execute(ctx, input) {
-    const names = Array.isArray(input['names']) ? (input['names'] as unknown[]).filter((n): n is string => typeof n === 'string') : [];
-    if (names.length === 0) return { success: false, error: 'No VM names provided' };
-    let vms: ScpVmInfo[];
-    try {
-      vms = await listScpVms(ctx);
-    } catch (err) {
-      return failureResult(err);
-    }
-    const { toRun, skipped, missing } = planScpVmOutcomes(names, vms, new Set(['STOPPED']));
+  riskLevel: 'dangerous',
+  namesDescription: 'VM names to stop',
+  targetState: 'STOPPED',
+  dispatch: (client, vm) => client.patchServerState(vm.id, 'OFF'),
+  pollTimeoutMs: 180_000,
+  counterKey: 'stopped',
+  timeoutMessage: (observed) => `Stop dispatched but state is ${observed ?? 'unknown'} after 180 s — the guest may ignore ACPI; try Kill`,
+  lostResponseSkip: 'already stopped',
+});
 
-    let stopped = 0;
-    const errors: Record<string, string> = {};
-    for (const vm of toRun) {
-      try {
-        await ctx.client.patchServerState(vm.id, 'OFF');
-        const wait = await pollUntil(
-          async () => readVmState(ctx, vm.id),
-          (s) => s === 'STOPPED',
-          { timeoutMs: 180_000, intervalMs: 5_000 },
-        );
-        if (!wait.ok) errors[vm.name] = `Stop dispatched but state is ${wait.value ?? 'unknown'} after 180 s — the guest may ignore ACPI; try Kill`;
-        else stopped++;
-      } catch (err) {
-        const now = await readVmState(ctx, vm.id);
-        if (now === 'STOPPED') skipped[vm.name] = 'already stopped'; // response lost — state proves it
-        else errors[vm.name] = errMsg(err);
-      }
-    }
-    return { success: Object.keys(errors).length === 0, applied: true, verified: stopped > 0 || toRun.length === 0, details: { stopped, skipped, missing, ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
-
-const vmsKillAction: ActionDescriptor<ScpActionContext> = {
+const vmsKillAction: ActionDescriptor<ScpActionContext> = makeScpVmLifecycleAction({
   id: 'vms.kill',
   label: 'Kill VM(s)',
   description: 'HARD-KILLS the selected VMs (state OFF + POWEROFF) — no ACPI handshake, for guests unresponsive to a graceful stop. Already-stopped VMs are skipped.',
-  module: 'VMs',
-  riskLevel: 'dangerous' as const,
-  deviceCount: 1 as const,
-  retryOnDispatchFailure: false,
-  timeoutMs: 300_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'VM names to kill' },
-  },
-  async execute(ctx, input) {
-    const names = Array.isArray(input['names']) ? (input['names'] as unknown[]).filter((n): n is string => typeof n === 'string') : [];
-    if (names.length === 0) return { success: false, error: 'No VM names provided' };
-    let vms: ScpVmInfo[];
-    try {
-      vms = await listScpVms(ctx);
-    } catch (err) {
-      return failureResult(err);
-    }
-    const { toRun, skipped, missing } = planScpVmOutcomes(names, vms, new Set(['STOPPED']));
-
-    let killed = 0;
-    const errors: Record<string, string> = {};
-    for (const vm of toRun) {
-      try {
-        await ctx.client.patchServerState(vm.id, 'OFF', 'POWEROFF');
-        const wait = await pollUntil(
-          async () => readVmState(ctx, vm.id),
-          (s) => s === 'STOPPED',
-          { timeoutMs: 180_000, intervalMs: 5_000 },
-        );
-        if (!wait.ok) errors[vm.name] = `Kill dispatched but state is ${wait.value ?? 'unknown'} after 180 s`;
-        else killed++;
-      } catch (err) {
-        const now = await readVmState(ctx, vm.id);
-        if (now === 'STOPPED') skipped[vm.name] = 'already stopped'; // response lost — state proves it
-        else errors[vm.name] = errMsg(err);
-      }
-    }
-    return { success: Object.keys(errors).length === 0, applied: true, verified: killed > 0 || toRun.length === 0, details: { killed, skipped, missing, ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
+  riskLevel: 'dangerous',
+  namesDescription: 'VM names to kill',
+  targetState: 'STOPPED',
+  dispatch: (client, vm) => client.patchServerState(vm.id, 'OFF', 'POWEROFF'),
+  pollTimeoutMs: 180_000,
+  counterKey: 'killed',
+  timeoutMessage: (observed) => `Kill dispatched but state is ${observed ?? 'unknown'} after 180 s`,
+  lostResponseSkip: 'already stopped',
+});
 
 const vmsRestartAction: ActionDescriptor<ScpActionContext> = {
   id: 'vms.restart',
@@ -994,54 +990,20 @@ const vmsRestartAction: ActionDescriptor<ScpActionContext> = {
   },
 };
 
-const vmsSuspendAction: ActionDescriptor<ScpActionContext> = {
+const vmsSuspendAction: ActionDescriptor<ScpActionContext> = makeScpVmLifecycleAction({
   id: 'vms.suspend',
   label: 'Suspend VM(s)',
   description: 'Suspends the selected RUNNING VMs (state SUSPENDED) — RAM state is frozen, resume continues exactly where it left off.',
-  module: 'VMs',
-  riskLevel: 'write' as const,
-  deviceCount: 1 as const,
-  retryOnDispatchFailure: false,
-  timeoutMs: 300_000,
-  inputSchema: {
-    names: { type: 'array', required: true, items: { type: 'string', minLength: 1 }, description: 'VM names to suspend' },
-  },
-  async execute(ctx, input) {
-    const names = Array.isArray(input['names']) ? (input['names'] as unknown[]).filter((n): n is string => typeof n === 'string') : [];
-    if (names.length === 0) return { success: false, error: 'No VM names provided' };
-    let vms: ScpVmInfo[];
-    try {
-      vms = await listScpVms(ctx);
-    } catch (err) {
-      return failureResult(err);
-    }
-    const { toRun, skipped, missing } = planScpVmOutcomes(names, vms, new Set(['SUSPENDED']));
-
-    let suspended = 0;
-    const errors: Record<string, string> = {};
-    for (const vm of toRun) {
-      if (vm.state !== 'RUNNING') {
-        skipped[vm.name] = `not running (${vm.state.toLowerCase()})`;
-        continue;
-      }
-      try {
-        await ctx.client.patchServerState(vm.id, 'SUSPENDED');
-        const wait = await pollUntil(
-          async () => readVmState(ctx, vm.id),
-          (s) => s === 'SUSPENDED',
-          { timeoutMs: 120_000, intervalMs: 5_000 },
-        );
-        if (!wait.ok) errors[vm.name] = `Suspend dispatched but state is ${wait.value ?? 'unknown'} after 120 s`;
-        else suspended++;
-      } catch (err) {
-        const now = await readVmState(ctx, vm.id);
-        if (now === 'SUSPENDED') skipped[vm.name] = 'already suspended'; // response lost — state proves it
-        else errors[vm.name] = errMsg(err);
-      }
-    }
-    return { success: Object.keys(errors).length === 0, applied: true, verified: suspended > 0 || toRun.length === 0, details: { suspended, skipped, missing, ...(Object.keys(errors).length ? { errors } : {}) } };
-  },
-};
+  riskLevel: 'write',
+  namesDescription: 'VM names to suspend',
+  targetState: 'SUSPENDED',
+  dispatch: (client, vm) => client.patchServerState(vm.id, 'SUSPENDED'),
+  pollTimeoutMs: 120_000,
+  counterKey: 'suspended',
+  timeoutMessage: (observed) => `Suspend dispatched but state is ${observed ?? 'unknown'} after 120 s`,
+  lostResponseSkip: 'already suspended',
+  preCheck: (vm) => (vm.state !== 'RUNNING' ? `not running (${vm.state.toLowerCase()})` : null),
+});
 
 const vmsResumeAction: ActionDescriptor<ScpActionContext> = {
   id: 'vms.resume',

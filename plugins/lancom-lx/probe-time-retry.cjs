@@ -4,8 +4,8 @@ const L = '.1.3.6.1.4.1.2356.13';
 
 (async () => {
   const targets = [
-    { n: 'AP_Zimmer_Michael', h: '10.25.1.3', v: 'v1' },
-    { n: 'AP_Ralf', h: '10.28.1.1', v: 'v2c' },
+    { n: 'AP_Zimmer_Martin', h: '10.99.1.3', v: 'v1' },
+    { n: 'AP_Alex', h: '10.99.2.1', v: 'v2c' },
   ];
   for (const d of targets) {
     let ok = false;

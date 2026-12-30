@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ChevronDown, ChevronUp, Wifi as WifiIcon } from 'lucide-react';
+import { Activity, Radar, Radio, Wifi as WifiIcon } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { PageTabs } from '../components/PageTabs';
+import WifiManagedWlan from '../components/WifiManagedWlan';
 import { api, WifiBandView, WifiNeighborRef, WifiSsidGroup } from '../api/client';
 
 /** Color scale for airtime utilization (green → amber → red). */
@@ -105,7 +107,7 @@ function BandPanel({
         {[0, 50, 100].map((v) => (
           <div key={v} className="absolute left-0 right-0" style={{ bottom: 20 + (v / 100) * 76 }}>
             <div className="h-px bg-muted" />
-            <span className="absolute -top-1.5 left-0 text-[9px] font-mono text-faint">{v}%</span>
+            <span className="absolute -top-1.5 left-0 text-xs font-mono text-faint">{v}%</span>
           </div>
         ))}
         {/* One bar per channel — height ∝ airtime utilization (worst case across devices). */}
@@ -137,13 +139,13 @@ function BandPanel({
         {/* Noise floor line (annotation — dBm is not on the % axis). */}
         {view.noiseFloorDbm !== null && view.noiseFloorDbm !== undefined && !empty && (
           <div className="absolute left-0 right-0 border-t border-dashed border-status-warn/70" style={{ bottom: 21 }}>
-            <span className="absolute -top-3.5 right-0 text-[9px] font-mono text-warning-fg">noise {Math.round(view.noiseFloorDbm)} dBm</span>
+            <span className="absolute -top-3.5 right-0 text-xs font-mono text-warning-fg">noise {Math.round(view.noiseFloorDbm)} dBm</span>
           </div>
         )}
         {/* Channel axis + ticks */}
         <div className="absolute bottom-0 left-0 right-0 h-px bg-muted" />
         {ticks.map((ch) => (
-          <div key={ch} className="absolute -bottom-4 -translate-x-1/2 text-[9px] font-mono text-faint" style={{ left: leftPct(ch) }}>
+          <div key={ch} className="absolute -bottom-4 -translate-x-1/2 text-xs font-mono text-faint" style={{ left: leftPct(ch) }}>
             {ch}
           </div>
         ))}
@@ -179,18 +181,18 @@ function NeighborList({ neighbors }: { neighbors: WifiNeighborRef[] }) {
                 <span className={clsx('w-40 truncate text-xs', n.ssid ? 'font-medium text-secondary' : 'italic text-faint')}>
                   {n.ssid || `hidden (${n.bssid.slice(-5)})`}
                 </span>
-                <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-secondary">
+                <span className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
                   {n.band || '—'}G · ch {n.channel ?? '?'}
                 </span>
-                <span className="w-12 shrink-0 text-right font-mono text-[10px] text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
-                <span className="min-w-0 flex-1 truncate text-right text-[10px] text-faint">{n.deviceName ?? n.managementAddress ?? ''}</span>
+                <span className="w-12 shrink-0 text-right font-mono text-xs text-muted-foreground">{dbm !== null ? `${Math.round(dbm)} dBm` : '—'}</span>
+                <span className="min-w-0 flex-1 truncate text-right text-xs text-faint">{n.deviceName ?? n.managementAddress ?? ''}</span>
               </li>
             );
           })}
         </ul>
       )}
       {neighbors.length > MAX_SHOWN && (
-        <p className="mt-2 text-center text-[10px] text-faint">+{neighbors.length - MAX_SHOWN} more (weakest signals hidden)</p>
+        <p className="mt-2 text-center text-xs text-faint">+{neighbors.length - MAX_SHOWN} more (weakest signals hidden)</p>
       )}
     </div>
   );
@@ -205,74 +207,37 @@ export default function Wifi() {
     refetchInterval: 30_000,
   });
 
-  // Shared hover state: table rows and spectrum bars both set it; the non-matching
-  // SSIDs dim in the diagram while something is hovered.
+  // --- Tabs ------------------------------------------------------------------
+  // One tab per scanner surface (SSIDs / Spectrum / Neighbors) plus Managed
+  // WLAN (canonical controller mirror). The managed tab is per-device: the
+  // page owns the device selection so the tab badge can track the SSID count;
+  // the wlan queries themselves live in WifiManagedWlan (identical cache keys
+  // → deduplicated fetches).
+  const [tab, setTab] = useState<'ssids' | 'spectrum' | 'neighbors' | 'managed'>('ssids');
+  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: () => api.devices() });
+  const [managedDeviceId, setManagedDeviceId] = useState('');
+  const managedOverview = useQuery({
+    queryKey: ['wlan-overview', managedDeviceId],
+    queryFn: () => api.wlanOverview({ deviceId: managedDeviceId }),
+    enabled: !!managedDeviceId,
+  });
+
+  // Default the managed tab to the first registered device once the list lands.
+  useEffect(() => {
+    const first = devicesQuery.data?.[0];
+    if (!managedDeviceId && first) setManagedDeviceId(first.id);
+  }, [managedDeviceId, devicesQuery.data]);
+
+  // Shared hover state for the Spectrum tab: legend entries and marker dots
+  // set it; the non-matching SSIDs dim in the band diagrams while something
+  // is hovered.
   const [hoveredSsid, setHoveredSsid] = useState<string | null>(null);
-  const [spectrumOpen, setSpectrumOpen] = useState(true);
-
-  // Splitter layout: band diagrams (left) vs neighbor list (right). Each side can
-  // be collapsed so the other takes the full width; while both are open the
-  // divider is draggable.
-  const [bandsOpen, setBandsOpen] = useState(true);
-  const [neighborsOpen, setNeighborsOpen] = useState(true);
-  const [splitPct, setSplitPct] = useState(68);
-  const splitRef = useRef<HTMLDivElement>(null);
-  const dragCleanup = useRef<(() => void) | null>(null);
-
-  // Horizontal splitter: SSID table (top) vs spectrum view (bottom). The table
-  // gets a fixed share of the page height; collapsing the spectrum below gives
-  // it back to the table.
-  const [tablePct, setTablePct] = useState(50);
-  const vSplitRef = useRef<HTMLDivElement>(null);
-  const vDragCleanup = useRef<(() => void) | null>(null);
-
-  useEffect(() => () => { dragCleanup.current?.(); vDragCleanup.current?.(); }, []);
-
-  const startVDrag = (e: ReactMouseEvent) => {
-    e.preventDefault();
-    const el = vSplitRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const move = (ev: globalThis.MouseEvent) => {
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setTablePct(Math.min(75, Math.max(25, pct)));
-    };
-    const up = () => {
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', up);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      vDragCleanup.current = null;
-    };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    vDragCleanup.current = up;
-  };
-
-  const startDrag = (e: ReactMouseEvent) => {
-    e.preventDefault();
-    const el = splitRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const move = (ev: globalThis.MouseEvent) => {
-      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
-      setSplitPct(Math.min(75, Math.max(25, pct)));
-    };
-    const up = () => {
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', up);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      dragCleanup.current = null;
-    };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    dragCleanup.current = up;
-  };
+  // Switching tabs unmounts the Spectrum tab mid-hover (mouseleave never
+  // fires on removal), so a stale hoveredSsid would re-dim the legend on
+  // return — clear it on every tab change (review hardening).
+  useEffect(() => {
+    setHoveredSsid(null);
+  }, [tab]);
 
   const overview = wifiQuery.data;
   const groups: WifiSsidGroup[] = overview?.ssids ?? [];
@@ -299,7 +264,7 @@ export default function Wifi() {
         <div className="flex flex-wrap gap-1">
           {row.channels.length === 0 && <span className="text-faint">—</span>}
           {row.channels.map((c, i) => (
-            <span key={i} className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-secondary">
+            <span key={i} className="whitespace-nowrap rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary">
               ch {c.channel ?? '?'} · {c.band || '—'}G
             </span>
           ))}
@@ -377,22 +342,34 @@ export default function Wifi() {
 
   return (
     <Layout title="WiFi">
-      {/* Full-height column: table / spectrum split by a horizontal splitter —
-          collapsing the spectrum gives its space back to the table instead of
-          leaving it empty below. */}
+      <PageTabs
+        tabs={[
+          { id: 'ssids' as const, label: 'SSIDs', icon: <Radio size={14} />, count: groups.length },
+          { id: 'spectrum' as const, label: 'Spectrum', icon: <Activity size={14} /> },
+          { id: 'neighbors' as const, label: 'Neighbors', icon: <Radar size={14} />, count: neighbors.length },
+          {
+            id: 'managed' as const,
+            label: 'Managed WLAN',
+            icon: <WifiIcon size={14} />,
+            count: managedOverview.data?.ssids.length ?? null,
+            loading: managedOverview.isLoading,
+          },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
+
+      {/* Shared loading/error lines for the scanner tabs — the managed tab has
+          its own queries and states. */}
+      {tab !== 'managed' && (
       <div className="flex h-full min-h-0 flex-col">
         {wifiQuery.isLoading && <p className="shrink-0 text-sm text-muted-foreground">Loading WiFi networks...</p>}
         {wifiQuery.isError && (
           <p className="shrink-0 text-sm text-danger-fg">Failed to load WiFi data: {(wifiQuery.error as Error).message}</p>
         )}
 
-        <div ref={vSplitRef} className="flex min-h-0 flex-1 flex-col">
-          {/* SSID table (top) — fixed share of the page height while the spectrum is
-              open; when collapsed it takes everything left of the header card. */}
-          <div
-            className={clsx('min-h-0', !spectrumOpen && 'flex-1')}
-            style={{ height: spectrumOpen ? `${tablePct}%` : undefined }}
-          >
+        {tab === 'ssids' && (
+          <div className="flex min-h-0 flex-1 flex-col">
             <DataTable<WifiSsidGroup>
               columns={columns}
               rows={groups}
@@ -402,130 +379,55 @@ export default function Wifi() {
               fillHeight
               searchPlaceholder="Search SSIDs…"
               emptyMessage="No WiFi networks reported yet — devices with built-in radios (LANCOM LX APs, LCOS routers) populate this view within a poll cycle."
-              onRowHover={(row) => setHoveredSsid(row ? row.name : null)}
             />
           </div>
+        )}
 
-          {/* Horizontal splitter between table and spectrum view. */}
-          {spectrumOpen && (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onMouseDown={startVDrag}
-              className="group relative -my-1 h-3 shrink-0 cursor-row-resize"
-              title="Drag to resize — or collapse the spectrum view for full table height"
-            >
-              <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-muted transition-colors group-hover:bg-accent-hover" />
-              <div className="absolute left-1/2 top-1/2 flex h-3 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center">
-                <span className="h-1 w-6 rounded-full bg-status-neutral transition-colors group-hover:bg-accent-hover" />
-              </div>
-            </div>
-          )}
-
-          {/* Spectrum view (bottom) — takes the remaining height; each column
-              inside scrolls independently so nothing spills out of the card.
-              The header stays mounted when collapsed so it can be re-opened. */}
-          <div className={clsx('shrink-0 min-h-0', spectrumOpen && 'flex-1')}>
-            {/* Collapsible spectrum view — all three bands, WiFi-scanner style.
-                The header (with its toggle) stays mounted when collapsed so the
-                view can be re-opened; only the content below it is conditional. */}
-            <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-card">
-              <button
-                type="button"
-                onClick={() => setSpectrumOpen((o) => !o)}
-                className="flex w-full shrink-0 items-center justify-between px-4 py-3 text-left"
-                aria-expanded={spectrumOpen}
-              >
-                <span className="flex items-center gap-2 text-sm font-semibold text-secondary">
-                  <WifiIcon size={16} className="text-muted-foreground" />
-                  Spectrum view — all bands
-                </span>
-                {/* Expanded panel → chevron points DOWN (click collapses it);
-                    collapsed → UP (click expands). */}
-                {spectrumOpen ? <ChevronDown size={18} className="text-faint" /> : <ChevronUp size={18} className="text-faint" />}
-              </button>
-          {spectrumOpen && (
-            <div className="flex min-h-0 flex-1 flex-col border-t border-border p-4">
-              {/* Legend: one swatch per SSID (same colors as the marker dots).
-                  Hovering a legend entry highlights that SSID in ALL bands. The
-                  column toggles live here too, so they stay reachable even when
-                  there is no data yet. */}
-              <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1">
-                {groups.map((g) => (
+        {tab === 'spectrum' && (
+          <div className="flex min-h-0 flex-1 flex-col rounded-lg border border-border bg-card p-4">
+            {/* Legend: one swatch per SSID (same colors as the marker dots).
+                Hovering a legend entry highlights that SSID in ALL bands. */}
+            <div className="mb-3 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1">
+              {groups.map((g) => (
+                <span
+                  key={g.name}
+                  className="flex cursor-default items-center gap-1.5 text-xs text-secondary"
+                  onMouseEnter={() => setHoveredSsid(g.name)}
+                  onMouseLeave={() => setHoveredSsid(null)}
+                >
                   <span
-                    key={g.name}
-                    className="flex cursor-default items-center gap-1.5 text-xs text-secondary"
-                    onMouseEnter={() => setHoveredSsid(g.name)}
-                    onMouseLeave={() => setHoveredSsid(null)}
-                  >
-                    <span
-                      className={clsx('h-2.5 w-2.5 rounded-full transition-opacity duration-150', hoveredSsid !== null && hoveredSsid !== g.name && 'opacity-30')}
-                      style={{ background: `hsl(${ssidHue(g.name, allSsidNames)}, 65%, 45%)` }}
-                    />
-                    {g.name}
-                  </span>
-                ))}
-                <span className="ml-auto flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setBandsOpen((o) => !o)}
-                    title={bandsOpen ? 'Collapse the band diagrams' : 'Show the band diagrams'}
-                    aria-label={bandsOpen ? 'Collapse the band diagrams' : 'Show the band diagrams'}
-                    className={clsx('rounded px-1.5 py-0.5 text-[11px] font-medium', bandsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
-                  >
-                    {bandsOpen ? '▸ Diagrams' : '◂ Diagrams'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNeighborsOpen((o) => !o)}
-                    title={neighborsOpen ? 'Collapse the neighbor list' : 'Show the neighbor list'}
-                    aria-label={neighborsOpen ? 'Collapse the neighbor list' : 'Show the neighbor list'}
-                    className={clsx('rounded px-1.5 py-0.5 text-[11px] font-medium', neighborsOpen ? 'bg-muted text-secondary' : 'text-faint hover:bg-muted')}
-                  >
-                    {neighborsOpen ? 'Neighbors ▸' : '◂ Neighbors'}
-                  </button>
+                    className={clsx('h-2.5 w-2.5 rounded-full transition-opacity duration-150', hoveredSsid !== null && hoveredSsid !== g.name && 'opacity-30')}
+                    style={{ background: `hsl(${ssidHue(g.name, allSsidNames)}, 65%, 45%)` }}
+                  />
+                  {g.name}
                 </span>
-              </div>
-              <div ref={splitRef} className="flex min-h-0 flex-1 items-stretch">
-                {/* Band diagrams (left) — scrolls internally when the pane is short. */}
-                {bandsOpen && (
-                  <div
-                    className="min-w-0 flex-col gap-3 overflow-y-auto"
-                    style={{ display: 'flex', width: neighborsOpen ? `${splitPct}%` : '100%' }}
-                  >
-                    {bands.map((b) => (
-                      <BandPanel key={b.band} view={b} allNames={allSsidNames} hoveredSsid={hoveredSsid} onHover={setHoveredSsid} />
-                    ))}
-                  </div>
-                )}
-                {/* Draggable splitter — only when both columns are open */}
-                {bandsOpen && neighborsOpen && (
-                  <div
-                    role="separator"
-                    aria-orientation="vertical"
-                    onMouseDown={startDrag}
-                    className="group relative -mx-1.5 my-0 w-3 shrink-0 cursor-col-resize"
-                    title="Drag to resize — or collapse a column above for full width"
-                  >
-                    <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-muted transition-colors group-hover:bg-accent-hover" />
-                    <div className="absolute inset-y-0 left-1/2 flex w-3 -translate-x-1/2 items-center justify-center">
-                      <span className="h-8 w-1 rounded-full bg-status-neutral transition-colors group-hover:bg-accent-hover" />
-                    </div>
-                  </div>
-                )}
-                {/* Neighbor list (right) */}
-                {neighborsOpen && (
-                  <div className="min-w-0 flex-1">
-                    <NeighborList neighbors={neighbors} />
-                  </div>
-                )}
-              </div>
+              ))}
             </div>
-          )}
+            {/* Band diagrams — full width now that the neighbor list has its own
+                tab; scrolls internally when the tab is short. */}
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+              {bands.map((b) => (
+                <BandPanel key={b.band} view={b} allNames={allSsidNames} hoveredSsid={hoveredSsid} onHover={setHoveredSsid} />
+              ))}
             </div>
           </div>
-        </div>
+        )}
+
+        {tab === 'neighbors' && (
+          <div className="min-h-0 flex-1">
+            <NeighborList neighbors={neighbors} />
+          </div>
+        )}
       </div>
+      )}
+
+      {tab === 'managed' && (
+        <WifiManagedWlan
+          deviceId={managedDeviceId}
+          devices={devicesQuery.data ?? []}
+          onDeviceChange={setManagedDeviceId}
+        />
+      )}
     </Layout>
   );
 }

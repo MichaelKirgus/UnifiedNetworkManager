@@ -24,6 +24,7 @@ import { SegmentNode } from '../components/topology/SegmentNode';
 import { HostNode } from '../components/topology/HostNode';
 import { RemoteNode } from '../components/topology/RemoteNode';
 import { TrunkEdge } from '../components/topology/TrunkEdge';
+import { btnSecondaryCls } from '../components/styles';
 
 const nodeTypes = {
   device: DeviceNode,
@@ -326,7 +327,7 @@ function BandNode({ data }: { data: { label: string; color: string } }) {
   return (
     <div className="pointer-events-none flex items-center gap-2" style={{ width: COLS * NODE_W + (COLS - 1) * GAP_X }}>
       <span className="h-3 w-3 rounded-sm" style={{ backgroundColor: data.color }} />
-      <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: data.color }}>
+      <span className="text-xs font-bold uppercase tracking-wider" style={{ color: data.color }}>
         {data.label}
       </span>
     </div>
@@ -466,7 +467,7 @@ function TagFilter({ allTags, value, onChange }: { allTags: string[]; value: str
           if (value.some((t) => t.toLowerCase() === tag)) onChange(value.filter((t) => t !== tag));
           else onChange([...value, tag]);
         }}
-        className="rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+        className="rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
       >
         <option value="">Filter by tag…</option>
         {options.map((t) => (
@@ -480,7 +481,7 @@ function TagFilter({ allTags, value, onChange }: { allTags: string[]; value: str
           <button
             type="button"
             onClick={() => setOpen((o) => !o)}
-            className="ml-1 rounded-md border border-border bg-muted px-2 py-1 text-xs font-medium text-secondary hover:bg-background"
+            className={`ml-1 ${btnSecondaryCls}`}
             title={`${value.length} tag filter${value.length > 1 ? 's' : ''} (AND)`}
           >
             {value.length} tag{value.length > 1 ? 's' : ''}
@@ -950,7 +951,7 @@ export default function Topology() {
           <select
             value={siteId}
             onChange={(e) => setSiteId(e.target.value)}
-            className="rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+            className="rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
           >
             <option value="">All sites</option>
             {(sitesQuery.data ?? []).map((s) => (
@@ -966,7 +967,7 @@ export default function Topology() {
             <select
               value={layerFilter}
               onChange={(e) => setLayerFilter(e.target.value)}
-              className="rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+              className="rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
             >
               <option value="">All layers</option>
               {layersQuery.data.map((l) => (
@@ -1003,7 +1004,7 @@ export default function Topology() {
             <select
               value={segmentKey}
               onChange={(e) => setSegmentKey(e.target.value)}
-              className="max-w-56 rounded-md border border-border bg-card px-2 py-1 text-xs text-secondary"
+              className="max-w-56 rounded-md border border-strong bg-card px-2 py-1 text-xs text-secondary"
             >
               <option value="all">All segments</option>
               {segments.map((s) => (
@@ -1016,7 +1017,7 @@ export default function Topology() {
 
           {/* Hosts net view — cap note (top-N by traffic when the overlay has bytes). */}
           {view === 'hosts' && graph.hostsNetInfo && (
-            <span className="text-[10px] text-muted-foreground" title={graph.hostsNetInfo.rankedByTraffic ? 'Capped to the busiest hosts in the selected window' : `Capped at ${MAX_HOSTS} hosts`}>
+            <span className="text-xs text-muted-foreground" title={graph.hostsNetInfo.rankedByTraffic ? 'Capped to the busiest hosts in the selected window' : `Capped at ${MAX_HOSTS} hosts`}>
               {graph.hostsNetInfo.shownHosts} of {graph.hostsNetInfo.totalHosts} hosts{graph.hostsNetInfo.rankedByTraffic ? ' (top by traffic)' : ''}
             </span>
           )}
@@ -1030,7 +1031,7 @@ export default function Topology() {
           )}
 
           {/* Legend */}
-          <div className="ml-auto flex items-center gap-3 text-[10px] text-muted-foreground">
+          <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
             {view === 'physical' ? (
               <>
                 {(layersQuery.data ?? []).map((l) => (
@@ -1083,7 +1084,7 @@ export default function Topology() {
 
         {/* Overlay hint — window has no flow rows at all (coverage gap). */}
         {noFlowData && (
-          <div className="flex flex-wrap items-center gap-2 text-[10px]">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="rounded-md border border-border bg-muted px-2 py-1 text-secondary">
               No flow data in this window — check collectors on the Flows page.
             </span>

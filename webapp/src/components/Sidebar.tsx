@@ -50,7 +50,7 @@ function NavRow({ item, collapsed, count, locked }: { item: NavItem; collapsed: 
       {item.countKey && count ? (
         <span
           className={clsx(
-            'absolute right-1 top-1/2 -translate-y-1/2 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold leading-none text-white',
+            'absolute right-1 top-1/2 -translate-y-1/2 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-xs font-bold leading-none text-white',
             BADGE_COLORS[item.countKey]
           )}
         >
@@ -136,7 +136,7 @@ export function Sidebar() {
             {tagParts.length > 0 && (
               <span
                 title={`Build tags — API: ${infoQuery.data?.buildTag ?? '—'} · Webapp: ${webappTag ?? '—'}`}
-                className="block truncate font-mono text-[10px] leading-tight text-secondary"
+                className="block truncate font-mono text-xs leading-tight text-secondary"
               >
                 {tagParts.join(' · ')}
               </span>
@@ -168,7 +168,7 @@ export function Sidebar() {
       </nav>
 
       {locked && (
-        <div className="mx-2 mb-1 flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1.5 text-[11px] font-medium leading-tight text-secondary">
+        <div className="mx-2 mb-1 flex items-center gap-2 rounded-md border border-border bg-muted px-2 py-1.5 text-xs font-medium leading-tight text-secondary">
           <Lock className="h-3.5 w-3.5 shrink-0" />
           {!collapsed && <span className="min-w-0 truncate" title={reason ?? undefined}>Navigation paused</span>}
         </div>

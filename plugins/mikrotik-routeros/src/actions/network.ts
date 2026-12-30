@@ -130,7 +130,7 @@ export const interfaceSettingsSetAction: ActionDescriptor = {
     if (typeof input.disabled === 'boolean' && rosString(after, ['disabled']) === 'true' !== input.disabled) {
       return { success: false, error: `Verification failed — enabled state of ${name} unchanged.` };
     }
-    return { success: true, applied: true, details: { interface: name, table: ownerTable.replace('/interface/', ''), ...body } };
+    return { success: true, applied: true, verified: true, details: { interface: name, table: ownerTable.replace('/interface/', ''), ...body } };
   },
 };
 
@@ -156,11 +156,11 @@ export const vlanAddAction: ActionDescriptor = {
     const vlans = await ctx.client.get<Row[]>('/interface/vlan').catch(() => [] as Row[]);
     const byName = vlans.find((v) => rosString(v, ['name']) === name);
     if (byName) {
-      return { success: true, applied: false, details: { skipped: `VLAN "${name}" already exists (tag ${rosString(byName, ['vlan-id'])} on ${rosString(byName, ['interface'])})` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `VLAN "${name}" already exists (tag ${rosString(byName, ['vlan-id'])} on ${rosString(byName, ['interface'])})` } };
     }
     const byTag = vlans.find((v) => Number(rosString(v, ['vlan-id'])) === vlanId && rosString(v, ['interface']) === parent);
     if (byTag) {
-      return { success: true, applied: false, details: { skipped: `VLAN ${vlanId} on ${parent} already exists as "${rosString(byTag, ['name'])}"` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `VLAN ${vlanId} on ${parent} already exists as "${rosString(byTag, ['name'])}"` } };
     }
 
     try {
@@ -173,7 +173,7 @@ export const vlanAddAction: ActionDescriptor = {
     if (!after || Number(rosString(after, ['vlan-id'])) !== vlanId) {
       return { success: false, error: `Verification failed — VLAN ${name} not present after create.` };
     }
-    return { success: true, applied: true, details: { created: name, vlanId, parent } };
+    return { success: true, applied: true, verified: true, details: { created: name, vlanId, parent } };
   },
 };
 
@@ -189,7 +189,7 @@ export const vlanDeleteAction: ActionDescriptor = {
     const name = String(input.name ?? '').trim();
     const vlans = await ctx.client.get<Row[]>('/interface/vlan').catch(() => [] as Row[]);
     const target = vlans.find((v) => rosString(v, ['name']) === name);
-    if (!target) return { success: true, applied: false, details: { skipped: `no VLAN named "${name}"` } };
+    if (!target) return { success: true, applied: false, verified: true, details: { skipped: `no VLAN named "${name}"` } };
 
     const id = rosString(target, ['.id']);
     if (!id) return { success: false, error: `VLAN ${name} has no .id — cannot remove it.` };
@@ -211,7 +211,7 @@ export const vlanDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/interface/vlan').catch(() => [] as Row[])).find((v) => rosString(v, ['name']) === name);
     if (after) return { success: false, error: `Verification failed — VLAN ${name} still present.` };
-    return { success: true, applied: true, details: { deleted: name, removedAddresses: removedAddrs } };
+    return { success: true, applied: true, verified: true, details: { deleted: name, removedAddresses: removedAddrs } };
   },
 };
 
@@ -263,7 +263,7 @@ export const routeAddAction: ActionDescriptor = {
     const sameDst = rows.filter((r) => rosString(r, ['dst-address']) === destination && rosString(r, ['protocol']) !== 'connected');
     const exact = sameDst.find((r) => (rosString(r, ['gateway', 'immediate-gw']) ?? '').split('%')[0] === gateway);
     if (exact) {
-      return { success: true, applied: false, details: { skipped: `route ${destination} via ${gateway} already exists` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `route ${destination} via ${gateway} already exists` } };
     }
 
     const body: Record<string, unknown> = { 'dst-address': destination, gateway };
@@ -280,7 +280,7 @@ export const routeAddAction: ActionDescriptor = {
       (r) => rosString(r, ['dst-address']) === destination && (rosString(r, ['gateway', 'immediate-gw']) ?? '').split('%')[0] === gateway
     );
     if (!after) return { success: false, error: `Verification failed — route ${destination} via ${gateway} not present after create.` };
-    return { success: true, applied: true, details: { added: `${destination} via ${gateway}` } };
+    return { success: true, applied: true, verified: true, details: { added: `${destination} via ${gateway}` } };
   },
 };
 
@@ -306,7 +306,7 @@ export const routeDeleteAction: ActionDescriptor = {
       return (rosString(r, ['gateway', 'immediate-gw']) ?? '').split('%')[0] === gateway;
     });
     if (mine.length === 0) {
-      return { success: true, applied: false, details: { skipped: `no static route for ${destination}${gateway ? ` via ${gateway}` : ''}` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `no static route for ${destination}${gateway ? ` via ${gateway}` : ''}` } };
     }
 
     let removed = 0;
@@ -321,7 +321,7 @@ export const routeDeleteAction: ActionDescriptor = {
       (r) => rosString(r, ['dst-address']) === destination && rosString(r, ['protocol']) !== 'connected' && (!gateway || (rosString(r, ['gateway', 'immediate-gw']) ?? '').split('%')[0] === gateway)
     );
     if (after.length > 0) return { success: false, error: `Verification failed — ${after.length} route(s) for ${destination} still present.` };
-    return { success: true, applied: true, details: { removed } };
+    return { success: true, applied: true, verified: true, details: { removed } };
   },
 };
 
@@ -411,7 +411,7 @@ export const gatewayAddAction: ActionDescriptor = {
     if (gw6 && !after.some((g) => g.version === 'v6' && g.gateway === gw6)) {
       return { success: false, error: `Verification failed — v6 default gateway is not ${gw6}.` };
     }
-    return { success: true, applied, details };
+    return { success: true, applied, verified: true, details };
   },
 };
 
@@ -448,9 +448,15 @@ export const gatewayDeleteAction: ActionDescriptor = {
       }
     }
 
-    if (removed === 0) return { success: true, applied: false, details: { skipped: 'no matching default route' } };
+    if (removed === 0) return { success: true, applied: false, verified: true, details: { skipped: 'no matching default route' } };
     const after = await readDefaultGateways(ctx);
-    return { success: true, applied: true, details: { removed, remaining: after.map((g) => `${g.version}:${g.gateway}`) } };
+    if (gw4 && after.some((g) => g.version === 'v4' && g.gateway === gw4)) {
+      return { success: false, error: `Verification failed — v4 default gateway via ${gw4} still present.` };
+    }
+    if (gw6 && after.some((g) => g.version === 'v6' && g.gateway === gw6)) {
+      return { success: false, error: `Verification failed — v6 default gateway via ${gw6} still present.` };
+    }
+    return { success: true, applied: true, verified: true, details: { removed, remaining: after.map((g) => `${g.version}:${g.gateway}`) } };
   },
 };
 
@@ -592,7 +598,7 @@ export const dhcpReconfigureAction: ActionDescriptor = {
     if (!after.pools.some((p) => rosString(p, ['name']) === poolName && (rosString(p, ['ranges']) ?? '') === range)) {
       return { success: false, error: `Verification failed — pool "${poolName}" does not carry ${range}.` };
     }
-    return { success: true, applied: true, details: { ...details, interface: iface, pool: poolName, range } };
+    return { success: true, applied: true, verified: true, details: { ...details, interface: iface, pool: poolName, range } };
   },
 };
 
@@ -635,7 +641,7 @@ export const dhcpStaticMappingAddAction: ActionDescriptor = {
     const rows = await ctx.client.get<Row[]>('/ip/dhcp-server/lease').catch(() => [] as Row[]);
     const existing = rows.find((l) => (rosString(l, ['mac-address']) ?? '').toLowerCase() === mac);
     if (existing && rosString(existing, ['address']) === address) {
-      return { success: true, applied: false, details: { skipped: `lease ${mac} → ${address} already exists` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `lease ${mac} → ${address} already exists` } };
     }
 
     try {
@@ -653,7 +659,7 @@ export const dhcpStaticMappingAddAction: ActionDescriptor = {
     if (!after || rosString(after, ['address']) !== address) {
       return { success: false, error: `Verification failed — static lease ${mac} → ${address} not present.` };
     }
-    return { success: true, applied: true, details: { [existing ? 'updated' : 'created']: `${mac} → ${address}` } };
+    return { success: true, applied: true, verified: true, details: { [existing ? 'updated' : 'created']: `${mac} → ${address}` } };
   },
 };
 
@@ -669,7 +675,7 @@ export const dhcpStaticMappingDeleteAction: ActionDescriptor = {
     const mac = String(input.macAddress ?? '').trim().toLowerCase();
     const rows = await ctx.client.get<Row[]>('/ip/dhcp-server/lease').catch(() => [] as Row[]);
     const target = rows.find((l) => (rosString(l, ['mac-address']) ?? '').toLowerCase() === mac);
-    if (!target) return { success: true, applied: false, details: { skipped: `no static lease for ${mac}` } };
+    if (!target) return { success: true, applied: false, verified: true, details: { skipped: `no static lease for ${mac}` } };
 
     const id = rosString(target, ['.id']);
     if (!id) return { success: false, error: `Lease for ${mac} has no .id — cannot remove it.` };
@@ -681,7 +687,7 @@ export const dhcpStaticMappingDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/ip/dhcp-server/lease').catch(() => [] as Row[])).find((l) => (rosString(l, ['mac-address']) ?? '').toLowerCase() === mac);
     if (after) return { success: false, error: `Verification failed — static lease ${mac} still present.` };
-    return { success: true, applied: true, details: { deleted: mac } };
+    return { success: true, applied: true, verified: true, details: { deleted: mac } };
   },
 };
 
@@ -705,7 +711,7 @@ export const dnsServersSetAction: ActionDescriptor = {
     const row = Array.isArray(raw) ? (raw[0] as Row | undefined) : (raw as Row | undefined);
     const current = rosString(row ?? {}, ['servers']) ?? '';
     if (current === servers.join(',')) {
-      return { success: true, applied: false, details: { skipped: `DNS servers already ${current}` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `DNS servers already ${current}` } };
     }
 
     try {
@@ -719,7 +725,7 @@ export const dnsServersSetAction: ActionDescriptor = {
     if ((rosString(afterRow ?? {}, ['servers']) ?? '') !== servers.join(',')) {
       return { success: false, error: `Verification failed — DNS servers are "${rosString(afterRow ?? {}, ['servers'])}" after set.` };
     }
-    return { success: true, applied: true, details: { before: current || null, after: servers.join(',') } };
+    return { success: true, applied: true, verified: true, details: { before: current || null, after: servers.join(',') } };
   },
 };
 
@@ -758,7 +764,7 @@ export const dnsHostAddAction: ActionDescriptor = {
 
     const rows = await ctx.client.get<Row[]>('/ip/dns/static').catch(() => [] as Row[]);
     const existing = rows.find((h) => rosString(h, ['name']) === name && rosString(h, ['address']) === address);
-    if (existing) return { success: true, applied: false, details: { skipped: `host ${name} → ${address} already exists` } };
+    if (existing) return { success: true, applied: false, verified: true, details: { skipped: `host ${name} → ${address} already exists` } };
 
     try {
       await ctx.client.put('/ip/dns/static', { name, address });
@@ -768,7 +774,7 @@ export const dnsHostAddAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/ip/dns/static').catch(() => [] as Row[])).find((h) => rosString(h, ['name']) === name && rosString(h, ['address']) === address);
     if (!after) return { success: false, error: `Verification failed — DNS host ${name} → ${address} not present.` };
-    return { success: true, applied: true, details: { created: `${name} → ${address}`, type: isV6 ? 'AAAA' : 'A' } };
+    return { success: true, applied: true, verified: true, details: { created: `${name} → ${address}`, type: isV6 ? 'AAAA' : 'A' } };
   },
 };
 
@@ -789,7 +795,7 @@ export const dnsHostDeleteAction: ActionDescriptor = {
 
     const rows = await ctx.client.get<Row[]>('/ip/dns/static').catch(() => [] as Row[]);
     const mine = rows.filter((h) => rosString(h, ['name']) === name && (!address || rosString(h, ['address']) === address));
-    if (mine.length === 0) return { success: true, applied: false, details: { skipped: `no DNS host "${name}"${address ? ` → ${address}` : ''}` } };
+    if (mine.length === 0) return { success: true, applied: false, verified: true, details: { skipped: `no DNS host "${name}"${address ? ` → ${address}` : ''}` } };
 
     let removed = 0;
     for (const h of mine) {
@@ -801,7 +807,7 @@ export const dnsHostDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/ip/dns/static').catch(() => [] as Row[])).filter((h) => rosString(h, ['name']) === name && (!address || rosString(h, ['address']) === address));
     if (after.length > 0) return { success: false, error: `Verification failed — ${after.length} record(s) for "${name}" still present.` };
-    return { success: true, applied: true, details: { removed } };
+    return { success: true, applied: true, verified: true, details: { removed } };
   },
 };
 

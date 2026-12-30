@@ -24,6 +24,8 @@
  *
  * Update/toggle verify the write by re-reading via parseFirewallUci (existence +
  * the specific field(s) that were changed); delete verifies the rule is gone.
+ * alias.add re-reads the uci package to confirm the new section landed; reload
+ * probes fw4 after the restart (pgrep, with `firewall status` as fallback).
  */
 
 import type { ActionDescriptor } from './types';
@@ -375,7 +377,20 @@ export const FIREWALL_ACTIONS: ActionDescriptor[] = [
       cmds.push(uciSetCmd('firewall', sectionKey, 'value', String(input.value)));
       cmds.push(uciCommitCmd());
       const r = await runCommands(ssh, [...cmds, '/etc/init.d/firewall restart >/dev/null 2>&1 || true']);
-      return r.ok ? okResult({ alias: sectionKey }) : failResult(`firewall.alias.add failed: ${r.stderr.slice(0, 300)}`);
+      if (!r.ok) return failResult(`firewall.alias.add failed: ${r.stderr.slice(0, 300)}`);
+
+      // Verify — fresh re-read of the committed config (the read above was
+      // pre-add); the alias must exist with the expected name/value. A failed
+      // re-read parses to {} → a miss, never a confirmation.
+      const after = await readUciPackage(ssh, 'firewall');
+      const found = Object.entries(after['firewall'] ?? {}).some(
+        ([key, options]) =>
+          key.startsWith('@alias[') &&
+          String(options['name'] ?? '') === String(input.name) &&
+          String(options['value'] ?? '') === String(input.value),
+      );
+      if (!found) return failResult(`Verification failed — alias "${String(input.name)}" not present after create.`);
+      return okResult({ alias: sectionKey }, true);
     },
   },
   {
@@ -388,8 +403,16 @@ export const FIREWALL_ACTIONS: ActionDescriptor[] = [
     inputSchema: {},
     execute: async (ctx) => {
       if (!sshAvailable(ctx)) return noSshResult();
-      const r = await runCommands(ctx.backend.ssh!, ['/etc/init.d/firewall restart']);
-      return r.ok ? okResult() : failResult(`firewall reload failed: ${r.stderr.slice(0, 300)}`);
+      const ssh = ctx.backend.ssh!;
+      const r = await runCommands(ssh, ['/etc/init.d/firewall restart']);
+      if (!r.ok) return failResult(`firewall reload failed: ${r.stderr.slice(0, 300)}`);
+
+      // Verify — confirm fw4 is actually running after the restart. busybox
+      // `pgrep` is present on OpenWrt targets; the `firewall status` fallback
+      // keeps targets without it honest (same ok/exit-code semantics).
+      const probe = await runCommands(ssh, ['pgrep -x fw4 >/dev/null 2>&1 || /etc/init.d/firewall status >/dev/null 2>&1']);
+      if (!probe.ok) return failResult('Verification failed — firewall (fw4) not running after reload.');
+      return okResult({ restarted: true }, true);
     },
   },
 ];

@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Terminal as TerminalIcon, X } from 'lucide-react';
-import { ConsoleStatusPill, useConsoleSession, type CredentialPrompt } from '../components/ConsoleDialog';
+import { ConsoleStatusPill, ConsoleReconnectBanner, useConsoleSession, type CredentialPrompt } from '../components/ConsoleDialog';
 import { CredentialPicker } from '../components/CredentialPicker';
+import { btnIconCls } from '../components/styles';
 
 /**
  * Standalone full-window SSH console — the destination of the dialog's "open in a
@@ -30,7 +31,7 @@ export default function ConsolePage() {
   const [chosenSecretId, setChosenSecretId] = useState<string | undefined>(params.get('secret') ?? undefined);
   const [credentialPrompt, setCredentialPrompt] = useState<CredentialPrompt | null>(null);
 
-  const { hostRef, status, error, exitCode } = useConsoleSession(deviceId ?? '', pluginId, contextKey, chosenSecretId, (prompt) =>
+  const { hostRef, status, error, exitCode, reconnectNow } = useConsoleSession(deviceId ?? '', pluginId, contextKey, chosenSecretId, (prompt) =>
     setCredentialPrompt(prompt)
   );
 
@@ -54,11 +55,14 @@ export default function ConsolePage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <ConsoleStatusPill status={status} exitCode={exitCode} />
-          <button type="button" aria-label="Close console window" title="Close (ends the session)" onClick={closeWindow} className="rounded p-1 text-faint hover:bg-muted">
+          <button type="button" aria-label="Close console window" title="Close (ends the session)" onClick={closeWindow} className={btnIconCls}>
             <X size={16} />
           </button>
         </div>
       </header>
+
+      {/* Reconnecting strip — the session auto-retries; this nudges it. */}
+      {status === 'reconnecting' && <ConsoleReconnectBanner onReconnect={reconnectNow} />}
 
       {/* Error banner */}
       {error && (
@@ -90,7 +94,7 @@ export default function ConsolePage() {
       )}
 
       {/* Footer hint */}
-      <footer className="border-t border-border bg-card px-4 py-1.5 text-[11px] text-faint">
+      <footer className="border-t border-border bg-card px-4 py-1.5 text-xs text-faint">
         Interactive session over the bound SSH credential — input goes straight to the device. Closing this window ends the session.
       </footer>
     </div>

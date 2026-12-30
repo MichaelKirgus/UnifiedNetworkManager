@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Loader2, RotateCw } from 'lucide-react';
 import { api, ContainerRow } from '../api/client';
+import { useAsyncData } from '../hooks/useAsyncData';
+import { bannerDangerCls, btnSecondaryCls, fieldCompactCls } from './styles';
 
 /** One container's log section as returned by `containers.logs.read`. Both the
  * TrueNAS plugin (SSH docker logs) and the Docker plugin (Engine API) emit this
@@ -16,50 +18,44 @@ export interface LogSection { id?: string; service?: string; state?: string; log
  * one section per container.
  *
  * Shared by the in-app LogsDialog (Containers page) and the full-window
- * /container-logs page so both surfaces stay in lockstep.
+ * /container-logs page so both surfaces stay in lockstep. Fills its host
+ * (h-full flex column — both hosts give it a definite height); the sections
+ * area takes the remaining height in one scroll region, so resizing the
+ * window grows the log with it instead of capping each <pre> at a fixed vh.
  */
 export function ContainerLogsView({ app }: { app: ContainerRow }) {
   const [tail, setTail] = useState(300);
-  const [refreshTick, setRefreshTick] = useState(0); // bump to re-fetch the same tail
-  const [sections, setSections] = useState<LogSection[] | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await api.executePluginAction(app.pluginId, { deviceId: app.deviceId, actionId: 'containers.logs.read', input: { name: app.name, tail } });
-        if (!cancelled) {
+  // Log fetch via the shared async-data hook (Task 21b): the manual
+  // `let cancelled = false` effect this replaces set loading/error at run
+  // start, normalized rejections with `err.message` (else String(err)), kept
+  // the previous sections on failure, and dropped superseded/unmounted runs —
+  // all preserved by useAsyncData. refreshTick became `refetch`.
+  const { data: sections, loading, error, refetch } = useAsyncData<LogSection[]>(
+    () =>
+      api
+        .executePluginAction(app.pluginId, { deviceId: app.deviceId, actionId: 'containers.logs.read', input: { name: app.name, tail } })
+        .then((res) => {
           const c = res.details.containers;
-          setSections(Array.isArray(c) ? (c as LogSection[]) : []);
-        }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [app.pluginId, app.deviceId, app.name, tail, refreshTick]);
+          return Array.isArray(c) ? (c as LogSection[]) : [];
+        }),
+    [app.pluginId, app.deviceId, app.name, tail],
+  );
 
   const totalLines = (sections ?? []).reduce((n, s) => n + (s.logs ? s.logs.split('\n').length : 0), 0);
 
   return (
-    <>
-      <div className="flex items-center gap-2 border-b border-border px-4 py-2">
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
         <label htmlFor="logs-tail" className="text-xs font-medium text-secondary">Tail</label>
         <select
           id="logs-tail"
           value={tail}
           onChange={(e) => setTail(Number(e.target.value))}
-          className="rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-focus-ring focus:outline-none"
+          className={fieldCompactCls}
         >
           {[100, 300, 500, 1000].map((n) => <option key={n} value={n}>{n}</option>)}
         </select>
-        <button type="button" onClick={() => setRefreshTick((t) => t + 1)} disabled={loading} className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40">
+        <button type="button" onClick={refetch} disabled={loading} className={btnSecondaryCls}>
           {loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCw className="h-3 w-3" />} Refresh
         </button>
         {!loading && !error && sections !== null && (
@@ -67,7 +63,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
         )}
       </div>
 
-      <div className="p-4">
+      <div className="min-h-0 flex-1 overflow-auto p-4">
         {loading && (
           <div className="flex items-center gap-2 py-8 text-sm text-secondary">
             <Loader2 className="h-4 w-4 animate-spin" /> Reading logs…
@@ -75,7 +71,7 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
         )}
 
         {!loading && error && (
-          <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+          <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
 
         {!loading && !error && sections !== null && sections.length === 0 && (
@@ -93,11 +89,11 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
                   </div>
                 )}
                 {s.error ? (
-                  <div className="rounded-md border border-danger-border bg-danger px-3 py-2 font-mono text-xs text-danger-fg">{s.error}</div>
+                  <div className={`font-mono text-danger-fg ${bannerDangerCls}`}>{s.error}</div>
                 ) : s.logs === '' ? (
                   <div className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs text-faint">(no output)</div>
                 ) : (
-                  <pre className="max-h-[52vh] overflow-auto rounded-md border border-border bg-background p-3 font-mono text-[11px] leading-relaxed">
+                  <pre className="rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed">
                     {s.logs.split('\n').map((line, li) => (
                       line.startsWith('[err] ')
                         ? <span key={li} className="text-danger-fg">{line.slice(6)}{'\n'}</span>
@@ -110,6 +106,6 @@ export function ContainerLogsView({ app }: { app: ContainerRow }) {
           </div>
         )}
       </div>
-    </>
+    </div>
   );
 }

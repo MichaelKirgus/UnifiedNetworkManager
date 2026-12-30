@@ -6,6 +6,9 @@ import { v4 as uuidv4 } from 'uuid';
 import * as schema from '../db/schema';
 import { resolveDeviceByAddress, resolveDeviceByName } from '../deviceIndex';
 import { getEffectiveSettingValue } from '../systemSettings';
+import { normalizeLevel } from '../appLogs/parsers';
+import { trimStr, intInRange } from '../utils/coerce';
+import type { AppLogRow } from '../appLogs/ingest';
 
 /**
  * Internal, plugin-facing routes.
@@ -26,6 +29,97 @@ import { getEffectiveSettingValue } from '../systemSettings';
  * verification, and future plugins (or admin tooling) can create/update users
  * the same way.
  */
+
+// --- App-log push ingest (Plan 3 Task 9) ----------------------------------------
+// POST /plugin/app-logs — the network push channel (spec §11.2). Apps/plugins
+// push already-structured entries; this handler does no DB work beyond the
+// application lookup and enqueues into the ingest worker's bounded in-memory
+// queue (same off-band pattern as /plugin/flows). Push rows carry NULL
+// deviceId/pluginId — attribution is by applicationId alone. At-least-once,
+// no dedupe key (SD8).
+
+const APP_LOG_MAX_ENTRIES_PER_REQUEST = 500;
+const APP_LOG_MAX_MESSAGE_BYTES = 8192;
+const APP_LOG_MAX_EXTRA_BYTES = 4096;
+
+/**
+ * Pure request → outcome pipeline for POST /plugin/app-logs; the route below
+ * is thin glue. Unknown applicationId → 400; batch capped at 500 entries;
+ * message capped at 8 KB; extra serialized and capped at 4 KB (non-
+ * serializable → '{}'); tsMs defaults to now; level via normalizeLevel;
+ * entries without a usable message are skipped.
+ */
+export async function ingestAppLogPush(
+  body: unknown,
+): Promise<{ status: number; body: { error?: string; accepted?: number } }> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { error: 'request body must be a JSON object' } };
+  }
+  const { applicationId, entries } = body as Record<string, unknown>;
+  if (typeof applicationId !== 'string' || !applicationId) {
+    return { status: 400, body: { error: 'applicationId is required' } };
+  }
+  if (!Array.isArray(entries)) {
+    return { status: 400, body: { error: 'entries must be an array' } };
+  }
+
+  const app = await db.query.applications.findFirst({
+    where: (applications, { eq }) => eq(applications.id, applicationId),
+  });
+  if (!app) {
+    return { status: 400, body: { error: `Unknown application id: ${applicationId}` } };
+  }
+
+  const batch = entries.slice(0, APP_LOG_MAX_ENTRIES_PER_REQUEST);
+  if (entries.length > APP_LOG_MAX_ENTRIES_PER_REQUEST) {
+    // eslint-disable-next-line no-console
+    console.warn(
+      `[app-logs] application ${applicationId} sent ${entries.length} entries in one request; ` +
+        `dropping the last ${entries.length - APP_LOG_MAX_ENTRIES_PER_REQUEST}`,
+    );
+  }
+
+  const nowMs = Date.now();
+  const rows: AppLogRow[] = [];
+  for (const raw of batch) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const e = raw as Record<string, unknown>;
+    const message = typeof e.message === 'string' ? e.message : '';
+    if (!message) continue; // entries without a usable message carry no signal
+    let extra = '{}';
+    if (e.extra !== undefined && e.extra !== null) {
+      try {
+        const serialized = JSON.stringify(e.extra);
+        extra = serialized !== undefined ? serialized.slice(0, APP_LOG_MAX_EXTRA_BYTES) : '{}';
+      } catch {
+        extra = '{}'; // non-serializable extra: drop it rather than fail the batch
+      }
+    }
+    rows.push({
+      id: uuidv4(),
+      tsMs: typeof e.tsMs === 'number' && Number.isFinite(e.tsMs) ? Math.floor(e.tsMs) : nowMs,
+      applicationId,
+      deviceId: null, // push rows are attributed by applicationId alone
+      pluginId: null,
+      level: normalizeLevel(e.level as string | number | null | undefined),
+      srcIp: typeof e.srcIp === 'string' ? e.srcIp : null,
+      user: typeof e.user === 'string' ? e.user : null,
+      method: typeof e.method === 'string' ? e.method : null,
+      path: typeof e.path === 'string' ? e.path : null,
+      status: typeof e.status === 'number' && Number.isFinite(e.status) ? Math.floor(e.status) : null,
+      bytes: typeof e.bytes === 'number' && Number.isFinite(e.bytes) ? Math.floor(e.bytes) : null,
+      message: message.slice(0, APP_LOG_MAX_MESSAGE_BYTES),
+      extra,
+    });
+  }
+
+  if (rows.length > 0) {
+    const { enqueueAppLogRows } = await import('../appLogs/ingest');
+    enqueueAppLogRows(rows);
+  }
+  return { status: 201, body: { accepted: rows.length } };
+}
+
 export function internalRouter() {
   const router = require('express').Router();
 
@@ -465,6 +559,7 @@ export function internalRouter() {
       res.json(
         rows.map((c) => ({
           id: c.id,
+          userId: c.userId,
           credentialId: c.credentialId,
           publicKey: c.publicKey,
           counter: Number(c.counter ?? 0),
@@ -473,6 +568,35 @@ export function internalRouter() {
       );
     } catch (error) {
       console.error('Error listing webauthn credentials:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // GET /plugin/webauthn/credential/:credentialId - resolve ONE passkey by its
+  // credentialId (usernameless login: the browser assertion carries only the
+  // credentialId, so the plugin must find the owning user BEFORE it knows who
+  // is logging in). credentialId is UNIQUE (schema.ts), so this is a
+  // single-row findFirst. 404 when unknown — callers must treat that as a
+  // normal outcome (generic 401, no user enumeration).
+  router.get('/plugin/webauthn/credential/:credentialId', pluginAuth, async (req: Request, res: Response) => {
+    const credentialId = String(req.params.credentialId ?? '');
+    try {
+      const row = await db.query.webauthnCredentials.findFirst({
+        where: eq(schema.webauthnCredentials.credentialId, credentialId),
+      });
+      if (!row) {
+        return res.status(404).json({ error: 'Credential not found' });
+      }
+      res.json({
+        id: row.id,
+        userId: row.userId,
+        credentialId: row.credentialId,
+        publicKey: row.publicKey,
+        counter: Number(row.counter ?? 0),
+        transports: row.transports ? JSON.parse(row.transports) : null,
+      });
+    } catch (error) {
+      console.error('Error looking up webauthn credential:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -569,6 +693,19 @@ export function internalRouter() {
       res.status(201).json({ accepted });
     } catch (error) {
       console.error('Error ingesting plugin logs:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // POST /plugin/app-logs — app-log push channel (Plan 3 Task 9). The pipeline
+  // lives in ingestAppLogPush above (module level, seam-tested); this is the
+  // thin route glue behind pluginAuth.
+  router.post('/plugin/app-logs', pluginAuth, async (req: Request, res: Response) => {
+    try {
+      const outcome = await ingestAppLogPush(req.body);
+      res.status(outcome.status).json(outcome.body);
+    } catch (error) {
+      console.error('Error ingesting app logs:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -671,15 +808,6 @@ export function internalRouter() {
         );
       }
 
-      const str = (v: unknown, maxLen = 512): string | null => {
-        if (typeof v !== 'string') return null;
-        const t = v.trim();
-        return t === '' ? null : t.slice(0, maxLen);
-      };
-      const intOrNull = (v: unknown): number | null => {
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) && n >= 0 && n <= 65_535 ? Math.trunc(n) : null;
-      };
       // The appliance's `__timestamp__` is a LOCAL wall clock without offset
       // ("2026-10-06T19:20:22"). To build the queryable tsMs axis we subtract
       // the device's known UTC offset — taken from its latest device_times row
@@ -694,7 +822,7 @@ export function internalRouter() {
       const deviceIdsInBatch = new Set<string>();
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const d = str(e.deviceId, 128) ?? (topDeviceId || null);
+        const d = trimStr(e.deviceId, 128) ?? (topDeviceId || null);
         if (d) deviceIdsInBatch.add(d);
       }
       const offsetMinutesByDevice = new Map<string, number>();
@@ -720,9 +848,9 @@ export function internalRouter() {
       const rows = [];
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const vendorEventId = str(e.vendorEventId, 128);
-        const ts = str(e.ts, 64);
-        const deviceId = str(e.deviceId, 128) ?? (topDeviceId || null);
+        const vendorEventId = trimStr(e.vendorEventId, 128);
+        const ts = trimStr(e.ts, 64);
+        const deviceId = trimStr(e.deviceId, 128) ?? (topDeviceId || null);
         if (!vendorEventId || !ts || !deviceId) continue; // unusable row — skip
 
         rows.push({
@@ -731,16 +859,16 @@ export function internalRouter() {
           deviceId,
           ts,
           tsMs: tsToMs(ts, deviceId),
-          action: str(e.action, 32)?.toLowerCase() ?? 'unknown',
-          reason: str(e.reason, 128),
-          interfaceName: (str(e.interfaceName, 128) ?? '').slice(0, 128),
-          srcIp: str(e.srcIp, 64) ?? '',
-          dstIp: str(e.dstIp, 64) ?? '',
-          proto: str(e.proto, 32)?.toLowerCase() ?? null,
-          srcPort: intOrNull(e.srcPort),
-          dstPort: intOrNull(e.dstPort),
-          ruleId: str(e.ruleId, 128),
-          ruleName: str(e.ruleName, 512),
+          action: trimStr(e.action, 32)?.toLowerCase() ?? 'unknown',
+          reason: trimStr(e.reason, 128),
+          interfaceName: (trimStr(e.interfaceName, 128) ?? '').slice(0, 128),
+          srcIp: trimStr(e.srcIp, 64) ?? '',
+          dstIp: trimStr(e.dstIp, 64) ?? '',
+          proto: trimStr(e.proto, 32)?.toLowerCase() ?? null,
+          srcPort: intInRange(e.srcPort, 0, 65_535),
+          dstPort: intInRange(e.dstPort, 0, 65_535),
+          ruleId: trimStr(e.ruleId, 128),
+          ruleName: trimStr(e.ruleName, 512),
           vendorEventId,
         });
       }
@@ -798,16 +926,6 @@ export function internalRouter() {
         );
       }
 
-      const str = (v: unknown, maxLen = 253): string | null => {
-        if (typeof v !== 'string') return null;
-        const t = v.trim();
-        return t === '' ? null : t.slice(0, maxLen);
-      };
-      const intOrNull = (v: unknown, min: number, max: number): number | null => {
-        const n = typeof v === 'number' ? v : Number(v);
-        return Number.isFinite(n) && n >= min && n <= max ? Math.trunc(n) : null;
-      };
-
       // One batch always carries ONE device (body.deviceId) — the plugin's push
       // is per-appliance, so there is no per-row override to resolve.
       const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
@@ -818,12 +936,12 @@ export function internalRouter() {
       const rows = [];
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const vendorEventId = str(e.u, 128);
-        const tsSec = intOrNull(e.t, 0, 4_102_444_800); // sane epoch-seconds bound (year 2100)
+        const vendorEventId = trimStr(e.u, 128);
+        const tsSec = intInRange(e.t, 0, 4_102_444_800); // sane epoch-seconds bound (year 2100)
         if (!vendorEventId || tsSec === null) continue; // unusable row — skip
 
-        const client = str(e.c, 253);
-        let domain = str(e.d, 253);
+        const client = trimStr(e.c, 253);
+        let domain = trimStr(e.d, 253);
         if (!client || !domain) continue;
         domain = domain.toLowerCase().replace(/\.$/, ''); // matchable form (trailing dot stripped)
 
@@ -834,14 +952,14 @@ export function internalRouter() {
           tsMs: tsSec * 1000,
           client,
           domain,
-          qtype: str(e.q, 32)?.toUpperCase() ?? null,
-          action: (str(e.a, 16) ?? 'pass').toLowerCase(),
-          source: str(e.s, 32),
-          rcode: str(e.r, 32),
-          blocklist: str(e.b, 128),
-          dnssecStatus: str(e.x, 32),
-          resolveTimeMs: intOrNull(e.m, 0, 600_000),
-          ttl: intOrNull(e.l, 0, 65_535),
+          qtype: trimStr(e.q, 32)?.toUpperCase() ?? null,
+          action: (trimStr(e.a, 16) ?? 'pass').toLowerCase(),
+          source: trimStr(e.s, 32),
+          rcode: trimStr(e.r, 32),
+          blocklist: trimStr(e.b, 128),
+          dnssecStatus: trimStr(e.x, 32),
+          resolveTimeMs: intInRange(e.m, 0, 600_000),
+          ttl: intInRange(e.l, 0, 65_535),
           vendorEventId,
         });
       }
@@ -917,11 +1035,6 @@ export function internalRouter() {
         );
       }
 
-      const str = (v: unknown, maxLen = 512): string | null => {
-        if (typeof v !== 'string') return null;
-        const t = v.trim();
-        return t === '' ? null : t.slice(0, maxLen);
-      };
       const LEVELS = ['debug', 'info', 'warn', 'error'];
       const levelOf = (v: unknown): string => {
         const l = typeof v === 'string' ? v.toLowerCase() : '';
@@ -931,18 +1044,18 @@ export function internalRouter() {
       const rows = [];
       for (const e of batch) {
         if (!e || typeof e !== 'object') continue;
-        const vendorEventId = str(e.vendorEventId, 128);
-        const message = str(e.message, 4_096);
+        const vendorEventId = trimStr(e.vendorEventId, 128);
+        const message = trimStr(e.message, 4_096);
         const tsMsRaw = typeof e.tsMs === 'number' ? e.tsMs : Number(e.tsMs);
         if (!vendorEventId || !message || !Number.isFinite(tsMsRaw)) continue; // unusable row — skip
 
-        const hostname = str(e.hostname, 255) ?? '';
-        const senderIp = str(e.senderIp, 64);
+        const hostname = trimStr(e.hostname, 255) ?? '';
+        const senderIp = trimStr(e.senderIp, 64);
         // Precedence: per-row deviceId > sender's top-level scope (explicit —
         // the plugin was handed this device id by the API at poll time) >
         // packet sender address (auto mode) > hostname inference. Legacy
         // senders omit body.deviceId/senderIp → behavior unchanged.
-        let rowDeviceId = str(e.deviceId, 128) ?? (topDeviceId || undefined);
+        let rowDeviceId = trimStr(e.deviceId, 128) ?? (topDeviceId || undefined);
         if (!rowDeviceId && attribution !== 'hostname' && senderIp) {
           rowDeviceId = resolveDeviceByAddress(senderIp) ?? undefined;
         }
@@ -955,13 +1068,13 @@ export function internalRouter() {
           deviceId: rowDeviceId ?? null,
           tsMs: Math.trunc(tsMsRaw),
           level: levelOf(e.level),
-          severity: str(e.severity, 32)?.toLowerCase() ?? null,
-          facility: str(e.facility, 64)?.toLowerCase() ?? null,
+          severity: trimStr(e.severity, 32)?.toLowerCase() ?? null,
+          facility: trimStr(e.facility, 64)?.toLowerCase() ?? null,
           hostname: hostname || null,
-          appname: str(e.appname, 128) ?? null,
+          appname: trimStr(e.appname, 128) ?? null,
           senderIp,
-          srcIp: str(e.srcIp, 64) ?? null,
-          dstIp: str(e.dstIp, 64) ?? null,
+          srcIp: trimStr(e.srcIp, 64) ?? null,
+          dstIp: trimStr(e.dstIp, 64) ?? null,
           message,
           vendorEventId,
         });
@@ -1141,6 +1254,10 @@ export function internalRouter() {
         );
       }
 
+      // NOTE: deliberately NOT utils/coerce trimStr — this variant REJECTS
+      // over-length values (null) instead of slicing them, and the firewall-sessions
+      // rows rely on that: an over-length value must not be silently truncated into
+      // a valid-looking row (the `?? ''` / `?? null` fallbacks would mask it).
       const str = (v: unknown, maxLen: number): string | null => {
         if (typeof v !== 'string') return null;
         const s = v.trim();

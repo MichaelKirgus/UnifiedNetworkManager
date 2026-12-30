@@ -3,13 +3,19 @@
  *
  * Egress invariant: firmware images are downloaded through UNM's web-fetch
  * broker (SDK `webFetchViaApi`), never by this plugin directly. The device hop
- * itself is plain LAN HTTP to the box's own /update endpoint — exactly what
- * WLED's official web UI does (multipart POST, file field "update", optional
- * PIN form param). After a successful upload the device reboots into the new
- * firmware; we verify by polling /json/info until it reports the target version.
+ * itself is plain LAN HTTP to the box's own endpoints. Firmware upload =
+ * multipart POST to /update (file field "update") — but WLED reads NO PIN from
+ * that form (source-verified 16.0.1 + 16.1.0: the official UI form carries
+ * only the file part); the settings PIN is unlocked first via the consumed
+ * JSON path, POST /json/cfg {"pin": …} (see unlockSettingsPin). After a
+ * successful upload the device reboots into the new firmware; we verify by
+ * polling /json/info until it reports the target version. WLED 16.1+ CSRF/
+ * DNS-rebinding protection keeps headerless non-browser clients trusted —
+ * except evidence-gated GET /update?revert, which the revert action covers
+ * with an Origin header + response-body verification.
  */
 
-import { ActionResult, ActionDescriptor, createRegistry, compareVersions, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, RETENTION_POLICY_INPUT, webFetchViaApi } from '@unm/plugin-sdk';
 import { WledClientOptions, getCfg, get, getInfo, postJson, postMultipart } from './client';
 
 /** Hard cap for a firmware image (WLED bins are ~1–2 MB; 20 MB is generous). */
@@ -47,6 +53,20 @@ function str(input: Record<string, unknown>, key: string): string | undefined {
 }
 
 /**
+ * Unlocks the settings PIN before a sensitive operation. WLED never reads a PIN
+ * from the /update multipart (source-verified 16.0.1 + 16.1.0 — the official
+ * UI form sends only the "update" file part); the consumed path is the JSON
+ * `pin` field of POST /json/cfg, which sets the device-wide `correctPIN` flag
+ * (~15 min) that the upload/revert gates check. CAVEAT (source-verified):
+ * while WLED's brute-force cooldown is active it answers this request
+ * success even for a WRONG PIN, so the operation's own 401 stays the real
+ * verdict — never treat a 200 here as PIN validation.
+ */
+async function unlockSettingsPin(client: WledClientOptions, pin: string) {
+  return postJson(client, '/json/cfg', { pin });
+}
+
+/**
  * Polls /json/info until the device is reachable AND reports `targetVersion` —
  * or gives up after REBOOT_WAIT_MS. Returns the final info (or null when it
  * never came back). The first few polls are expected to fail: the box is down
@@ -70,7 +90,7 @@ const firmwareUpdateAction: ActionDescriptor<WledActionContext> = {
   id: 'wled.firmware.update',
   label: 'Update firmware',
   description:
-    "DANGEROUS — flashes a new WLED firmware onto the device (the same flow as its official web UI): downloads the .bin from `url` through UNM's web-fetch broker, uploads it to the device's /update endpoint (multipart field \"update\"), and waits for the reboot. The device is unreachable while flashing (~1–3 min). Pass `pin` when the controller has a settings PIN (or bind an apiKey secret carrying it).",
+    "DANGEROUS — flashes a new WLED firmware onto the device (the same flow as its official web UI): downloads the .bin from `url` through UNM's web-fetch broker, unlocks the settings PIN via POST /json/cfg when one is set (WLED reads no PIN from the upload form itself), uploads the image to the device's /update endpoint (multipart field \"update\"), and waits for the reboot. The device is unreachable while flashing (~1–3 min). Pass `pin` when the controller has a settings PIN (or bind an apiKey secret carrying it).",
   module: 'Firmware',
   riskLevel: 'dangerous' as const,
   deviceCount: 1 as const,
@@ -109,17 +129,31 @@ const firmwareUpdateAction: ActionDescriptor<WledActionContext> = {
     }
     if (image.length === 0) return { success: false, details: { error: 'Downloaded firmware image is empty' } };
 
-    // Upload to the device — multipart field "update" (+ optional PIN param).
-    // The upload gets its OWN generous timeout (see UPLOAD_TIMEOUT_MS): WLED
-    // flashes while serving the request, so the default poll budget is not a
-    // valid bound here.
+    // Settings-PIN unlock FIRST: WLED gates /update behind the device-wide
+    // correctPIN flag, which is only settable via the JSON pin field of
+    // POST /json/cfg — the /update multipart carries no PIN at all (WLED
+    // ignores one; the official UI form sends only the file part).
     const pin = str(input, 'pin') ?? ctx.pin;
-    const res = await postMultipart(ctx.client, '/update', pin ? { pin } : {}, { name: 'update', filename: fileName || 'update.bin', contentType: 'application/octet-stream', data: image }, UPLOAD_TIMEOUT_MS);
+    if (pin) {
+      const unlock = await unlockSettingsPin(ctx.client, pin);
+      if (!unlock.ok) {
+        return { success: false, details: { error: `Settings-PIN unlock rejected (${unlock.error})`, hint: 'Check the PIN (input "pin" / the bound apiKey secret). A wrong PIN is answered with success while WLED\'s brute-force cooldown is active, so this rejection (or a 401 on the upload below) means the PIN did not stick.' } };
+      }
+    }
+
+    // Upload to the device — multipart field "update", no PIN param (WLED
+    // never reads one from this form). The upload gets its OWN generous
+    // timeout (see UPLOAD_TIMEOUT_MS): WLED flashes while serving the request,
+    // so the default poll budget is not a valid bound here.
+    const res = await postMultipart(ctx.client, '/update', {}, { name: 'update', filename: fileName || 'update.bin', contentType: 'application/octet-stream', data: image }, UPLOAD_TIMEOUT_MS);
 
     if (!res.ok) {
-      // WLED's distinct failure modes (source-verified): 401 = PIN required/wrong,
-      // otaLock active, or a validation error in the body. Surface verbatim.
-      return { success: false, details: { error: `Device rejected the firmware upload (${res.error})`, hint: res.status === 401 ? 'The controller has a settings PIN — pass it via "pin" or bind an apiKey secret carrying it.' : /timed out/i.test(res.error ?? '') ? 'The device did not answer within the upload window — check its WiFi link quality (weak RSSI makes flashing very slow) and retry.' : undefined } };
+      // WLED's distinct failure modes (source-verified 16.1.0 gate order):
+      // 401 = correctPIN not set (wrong PIN / cooldown swallowed the unlock)
+      // or the OTA lock (wsec.json) is engaged; 403 = the CSRF gate (a
+      // browser-shaped request from a public origin — not this plugin's
+      // path). Surface verbatim.
+      return { success: false, details: { error: `Device rejected the firmware upload (${res.error})`, hint: res.status === 401 ? 'The settings PIN did not stick — wrong PIN, or WLED\'s brute-force cooldown swallowed the unlock attempt (this 401 is the real verdict); alternatively the device OTA lock (wsec.json) is engaged.' : /timed out/i.test(res.error ?? '') ? 'The device did not answer within the upload window — check its WiFi link quality (weak RSSI makes flashing very slow) and retry.' : undefined } };
     }
 
     // The device reboots now. Verify it comes back on the target version.
@@ -135,12 +169,12 @@ const firmwareUpdateAction: ActionDescriptor<WledActionContext> = {
   },
 };
 
-/** ESP8266-only revert to the previous firmware (GET /update?revert). */
+/** ESP32-only revert to the previous firmware (GET /update?revert). */
 const firmwareRevertAction: ActionDescriptor<WledActionContext> = {
   id: 'wled.firmware.revert',
-  label: 'Revert firmware (ESP8266)',
+  label: 'Revert firmware (ESP32)',
   description:
-    "Restores the PREVIOUS firmware on ESP8266 devices only (WLED's own /update?revert endpoint). Not available on ESP32 — use wled.firmware.update with an older .bin instead. The device reboots.",
+    "Restores the PREVIOUS firmware — ESP32 devices ONLY: WLED's rollback (Update.rollBack(), compiled under ARDUINO_ARCH_ESP32) does not exist on ESP8266 builds, which ignore the revert parameter. Needs a rollback image, which an OTA update leaves behind (single-use). WLED 16.1+ guards this GET with same-origin evidence (CSRF/DNS-rebinding protection): the plugin sends Origin, trusted for IP/local-hostname controllers; a controller reached via a PUBLIC domain refuses it by design and the action then fails with an explicit error instead of a silent success. The device reboots.",
   module: 'Firmware',
   riskLevel: 'write' as const,
   deviceCount: 1 as const,
@@ -151,15 +185,53 @@ const firmwareRevertAction: ActionDescriptor<WledActionContext> = {
     if (!info.ok || !info.data || typeof info.data === 'string') {
       return { success: false, details: { error: `Device not reachable: ${info.error}` } };
     }
+    // WLED reports arch "esp32" (classic) or the chip model (ESP32-S3,
+    // ESP32-C3 …) on ESP32 builds, "esp8266" otherwise (json.cpp) — rollback
+    // is ESP32-only (ARDUINO_ARCH_ESP32).
     const arch = String((info.data as { arch?: unknown }).arch ?? '').toLowerCase();
-    if (arch !== 'esp8266' && arch !== 'espressif') {
-      return { success: false, details: { error: `Revert is only supported on ESP8266 devices — this one reports arch "${arch}". Flash an older .bin via wled.firmware.update instead.` } };
+    if (!arch.startsWith('esp32')) {
+      return { success: false, details: { error: `Revert is only supported on ESP32 devices (WLED's rollback is ESP32-only) — this one reports arch "${arch || 'unknown'}". Flash an older .bin via wled.firmware.update instead.` } };
     }
-    const res = await get(ctx.client, '/update?revert'); // WLED's own endpoint is a GET (source-verified)
+    // PIN-protected controllers answer the revert GET with the PIN page (401)
+    // until the settings PIN is unlocked — same consumed JSON path as the
+    // firmware update (see unlockSettingsPin).
+    if (ctx.pin) {
+      const unlock = await unlockSettingsPin(ctx.client, ctx.pin);
+      if (!unlock.ok) {
+        return { success: false, details: { error: `Settings-PIN unlock rejected (${unlock.error})` } };
+      }
+    }
+    // WLED 16.1.0: GET /update?revert requires same-origin EVIDENCE — a
+    // headerless GET is untrusted and the device answers 200 with its update
+    // page WITHOUT reverting (a silent no-op). Send Origin (trusted for IP /
+    // local host names) and verify the response BODY — a 200 alone proves
+    // nothing (the skipped branch and a genuine refusal both can answer 200;
+    // serveMessage sends the confirmation as an HTML page).
+    const res = await get(ctx.client, '/update?revert', true);
+    const bodyText = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
     if (!res.ok) return { success: false, details: { error: `Revert rejected (${res.error})` } };
-    return { success: true, applied: true, details: { note: 'Revert accepted — the device is rebooting into the previous firmware.' } };
+    if (/reverted to previous version/i.test(bodyText)) {
+      return { success: true, applied: true, details: { note: 'Revert accepted — the device is rebooting into the previous firmware.' } };
+    }
+    if (/rollback failed/i.test(bodyText)) {
+      return { success: false, details: { error: 'The device refused the rollback (its OTA reported "Rollback failed").' } };
+    }
+    return {
+      success: false,
+      details: {
+        error: 'The device did not perform the revert — it answered with its update page instead of the revert confirmation.',
+        hint: 'Either no rollback image exists (revert works once, right after an OTA update), or the controller is reached via a public domain — WLED 16.1+ refuses evidence-gated operations for public host names (DNS-rebinding protection); address the device by IP or local host name (.local etc.) instead.',
+      },
+    };
   },
 };
+
+/** Lazily-built shared UNM file-repo client (the SDK's ONE implementation). */
+let repoClient: FileRepoClient | null = null;
+function fileRepo(): FileRepoClient {
+  if (!repoClient) repoClient = createFileRepoClient();
+  return repoClient;
+}
 
 /**
  * Backs up the full configuration — GET /json/cfg is PIN-free for READS
@@ -173,25 +245,82 @@ const configBackupAction: ActionDescriptor<WledActionContext> = {
   id: 'wled.config.backup',
   label: 'Back up configuration',
   description:
-    "Reads the controller's FULL configuration (GET /json/cfg — PIN-free) and returns it as base64 in the step result (details.backupBase64 + sizeBytes). Run before risky operations or on a schedule; restore by uploading the decoded JSON as cfg.json through WLED's own web editor. Note: WiFi passwords are excluded — WLED keeps them in wsec.json, which it never serves over HTTP.",
+    "Reads the controller's FULL configuration (GET /json/cfg — PIN-free) and stores it in UNM's central file repository — optionally on a specific file-repo instance (providerId); the step result carries repoFileId + repoProviderId + sizeBytes + fileName. With no explicit selection the default instance resolves; if the store fails the bytes fall back to base64 in the step result (details.backupBase64). Run before risky operations or on a schedule; restore by uploading the decoded JSON as cfg.json through WLED's own web editor. Note: WiFi passwords are excluded — WLED keeps them in wsec.json, which it never serves over HTTP.",
   module: 'Config',
   riskLevel: 'read' as const,
   deviceCount: 1 as const,
   timeoutMs: 30_000,
-  inputSchema: {},
-  async execute(ctx: WledActionContext): Promise<ActionResult> {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
+  },
+  async execute(ctx: WledActionContext, input: Record<string, unknown>): Promise<ActionResult> {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     const res = await getCfg(ctx.client);
     if (!res.ok || !res.data || typeof res.data === 'string') {
       return { success: false, details: { error: `Config read failed (${res.error ?? 'no response'})` } };
     }
     const json = JSON.stringify(res.data);
+    const data = Buffer.from(json, 'utf8');
+    // Store the backup in UNM's central file repository so it is downloadable /
+    // archivable from the Files page — no more base64 blobs buried in step results.
+    // Named with the shared SDK convention (<device>__config-backup-<UTC-ts>.json).
+    const fileName = configBackupFileName({ host: ctx.client.address, ext: 'json' });
+    let repoFileId: string | null = null;
+    let repoProviderId: string | null = null;
+    let repoRetentionPolicyId: string | null = null;
+    try {
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
+      repoFileId = entry.id;
+      repoProviderId = entry.providerId ?? null;
+      // The policy ACTUALLY assigned to the row (null = no policy → kept forever).
+      repoRetentionPolicyId = entry.retentionPolicyId ?? null;
+      void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.client.address} (/json/cfg)` }).catch(() => undefined);
+    } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      // The repo is a convenience — a failed store must not fail the backup itself.
+      return {
+        success: true,
+        applied: false,
+        verified: true,
+        details: {
+          sizeBytes: data.length,
+          fileName,
+          warning: `Backup read but could NOT be stored in the UNM file repository: ${e instanceof Error ? e.message : String(e)}`,
+          // Fallback so the bytes are still available (legacy contract).
+          backupBase64: data.toString('base64'),
+          note: 'Full /json/cfg snapshot (WiFi passwords excluded — WLED keeps them in wsec.json).',
+        },
+      };
+    }
     return {
       success: true,
       applied: false,
       verified: true,
       details: {
-        backupBase64: Buffer.from(json, 'utf8').toString('base64'),
-        sizeBytes: Buffer.byteLength(json),
+        sizeBytes: data.length,
+        fileName,
+        // Reference the stored backup by repo id — download it from the Files page.
+        repoFileId,
+        // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
+        repoProviderId,
+        // The retention policy ACTUALLY assigned to the row (null = no policy → kept forever).
+        repoRetentionPolicyId,
         note: 'Full /json/cfg snapshot (WiFi passwords excluded — WLED keeps them in wsec.json).',
       },
     };
@@ -250,7 +379,24 @@ const setStateAction: ActionDescriptor<WledActionContext> = {
 
     const res = await postJson(ctx.client, '/json', { state });
     if (!res.ok) return { success: false, details: { error: `State change rejected (${res.error})` } };
-    return { success: true, applied: true, details: { note: `State set: ${JSON.stringify(state)}.` } };
+
+    // Verify by re-reading /json/state — confirm the controller actually reports
+    // the on/bri we just set. Soft, matching wled.rename: a device that is slow
+    // to answer, mid crossfade-transition, or clamping brightness (WLED never
+    // reports bri 0 — it keeps the last non-zero value) yields an unverified
+    // success rather than failing a change the device already accepted.
+    const wantOn = typeof state.on === 'boolean' ? state.on : undefined;
+    const wantBri = typeof state.bri === 'number' ? state.bri : undefined;
+    const after = await get(ctx.client, '/json/state');
+    if (after.ok && after.data && typeof after.data === 'object') {
+      const st = after.data as { on?: unknown; bri?: unknown };
+      const onOk = wantOn === undefined || st.on === wantOn;
+      const briOk = wantBri === undefined || st.bri === wantBri;
+      if (onOk && briOk) {
+        return { success: true, applied: true, verified: true, details: { note: `State set: ${JSON.stringify(state)}.` } };
+      }
+    }
+    return { success: true, applied: true, details: { note: `State set: ${JSON.stringify(state)}. Could not confirm on re-read (device slow, mid-transition, or brightness clamped).` } };
   },
 };
 

@@ -18,7 +18,7 @@
  * human — e.g. /var/log/*.log — which must survive the test).
  *
  * Run from repo root:  ./node_modules/.bin/tsx scripts/e2e-file-tail-truenas.ts
- * Env overrides: E2E_TRUENAS_DEVICE (default KIRGUSBANDE), API_BASE, DATABASE_URL.
+ * Env overrides: E2E_TRUENAS_DEVICE (default SAMPLENAS), API_BASE, DATABASE_URL.
  */
 
 import { createRequire } from 'node:module';
@@ -29,7 +29,7 @@ const apiRequire = createRequire(path.resolve(process.cwd(), 'api', 'package.jso
 
 const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
 const TRUENAS_PLUGIN_ID = '00000000-0000-4000-8000-000000000009';
-const TARGET_DEVICE_NAME = process.env.E2E_TRUENAS_DEVICE ?? 'KIRGUSBANDE';
+const TARGET_DEVICE_NAME = process.env.E2E_TRUENAS_DEVICE ?? 'SAMPLENAS';
 const LOG_FILE = '/var/log/auth.log'; // exists on SCALE, non-empty; grows on SSH activity
 const BASELINE_LINES = 20;
 

@@ -101,7 +101,7 @@ async function main(): Promise<void> {
   check('network.create fans out (deviceCount N)', createEntry?.deviceCount === 'N', createEntry);
 
   // --- 2. baseline ---------------------------------------------------------------
-  console.log('\n[2] baseline — clean state on WLC01');
+  console.log('\n[2] baseline — clean state on WLC_DEMO');
   let rows = await readNetworks();
   check('baseline read succeeded', !rows.some((r) => r.name === NET_A || r.name === NET_B), rows);
 

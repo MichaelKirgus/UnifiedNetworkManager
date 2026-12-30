@@ -9,6 +9,10 @@ and implements the device-specific logic.
 
 Start from `plugins/_template/` — a complete, minimal monitoring plugin.
 
+Building a vendor adapter for a specific **application** (LiteLLM, Nginx Proxy Manager, …)?
+See [APP-PLUGINS.md](APP-PLUGINS.md) for the app-plugin guide — auth flows, the credential
+model, write actions, graduation triggers — plus a copy-paste template.
+
 ---
 
 ## 1. The port model (read this first)
@@ -245,12 +249,160 @@ only the copies picked above do.
 | `TtlCache<V>` (`{isFresh?, maxSize?}`) | TTL cache with a quality gate + oldest-first eviction. Pair it with a plain `Map` "lastKnown" fallback to serve stale data on blips instead of flapping health. |
 | `createApiClient()` / `isNotFound(err)` | Axios bootstrap for plugins that call BACK into the API's internal `/plugin/*` routes (basic-auth, secrets-provider). Reads `UNM_API_URL` + `PLUGIN_API_KEY`. |
 | `createFileRepoClient()` → `{list,getMeta,get,getStream,upload,remove,recordUse}` | The ONE client for UNM's central file repository (`/plugin/files/*`). Use it to store files you download on a device's behalf (config backups, firmware) or fetch repo files to push onto a device via your native transport. Never touch the repo volume directly — the API brokers everything. |
+| `FILE_REPO_PROVIDER_INPUT` | The shared input-schema fragment for repo-WRITING actions: embed it as the action's `providerId` property (`providerId: { ...FILE_REPO_PROVIDER_INPUT }` — SPREAD the fragment, never mutate/share the reference). Its `dynamicOptions: 'fileRepoProviders'` marker makes the webapp render a live picker of registered file-repo instances (`GET /files/providers`) instead of a text box; `''`/absent = the system default. See §3a. |
+| `RETENTION_POLICY_INPUT` | The shared input-schema fragment for repo-WRITING actions that let the operator pin a retention policy (max age / keep-N) on the stored row: embed it as the action's `retentionPolicyId` property (`retentionPolicyId: { ...RETENTION_POLICY_INPUT }` — SPREAD the fragment, never mutate/share the reference). Its `dynamicOptions: 'retentionPolicies'` marker makes the webapp render a live picker of retention policies (`GET /files/retention-policies`) instead of a text box; `''`/absent = the system default policy resolution. See §3b. |
 | `configBackupFileName({device?, host?, ext?})` | The shared naming convention for config backups stored in the file repo: `<device>__config-backup-<YYYYMMDD-HHMMSS>.<ext>` (UTC). Use it so every vendor's backups follow one pattern on the Files page. Pair with `createFileRepoClient().upload(data, {name, category:'config-backup'})` and return `details.repoFileId`; restore actions should accept a `repoFileId` input (fetch via `get()`) in addition to legacy base64. |
 | `createPluginLogger(identity)` | Structured log shipping to the API (`POST /plugin/logs`). Fire-and-forget batching with drop-on-failure — see §9 Logging. Its queue depth is automatically exposed in `GET /metrics`. |
 | `createNotifier(identity)` | Notification-center pushes to the API (`POST /plugin/notifications`) — appliance-level events like vendor alerts. See §10 Notifications. |
 | `createSelfMetrics(opts?)` → `{trackMiddleware, handler, collect}` | The self-metrics collector behind the auto-mounted `GET /metrics` (CPU%, memory, event-loop lag, poll stats). Only needed if you build a server by hand instead of using `createPluginServer` — see §11. |
 | `requirePluginKey` | Middleware authenticating the calling API via `x-plugin-api-key` (skipped when unset = dev mode). |
 | Contract types | `Health`, `MetricDescriptor`, `PluginOptionDescriptor`, `DeviceModelEntry`, `CredentialSlotDescriptor`, `SecretField/SecretType`, `RiskLevel`, `InputSchema(Property)`, `CatalogEntry`, `ProvisionRequest`, `PlanStep`, `Plan`, `PlanDevice<C>`, `PlanRequest<C>`, `StepCredentials`, `MonitoringRequestBody/ResponseBody`, `ConfigRequestBody/ResponseBody`. |
+
+### 3a. File-repo instance selection (the `providerId` contract)
+
+The central file repository can be backed by MULTIPLE file-repo plugin
+instances — every plugin advertising the `fileRepo` capability is one instance
+with its own volume. Every action that WRITES to the repo therefore exposes an
+optional `providerId` input so the operator can pick which instance holds the
+bytes. The contract has three parts:
+
+**1. Declare the input.** Repo-writing actions embed the shared SDK fragment
+as their `providerId` property:
+
+```ts
+providerId: { ...FILE_REPO_PROVIDER_INPUT },
+```
+
+SPREAD it — the fragment is a shared object; mutating it leaks into every
+other action. Its `dynamicOptions: 'fileRepoProviders'` marker makes the
+webapp render a live picker of registered instances (names + online state from
+`GET /files/providers`) instead of a plain text box. Empty/absent = the system
+default.
+
+**2. Pass it through.** Normalize it the house way (trim; blank → absent) and
+hand it to the repo client's upload meta:
+
+```ts
+const entry = await fileRepo().upload(data, { name, category: 'config-backup', providerId });
+```
+
+The SDK sends `providerId` as the `x-file-provider` header ONLY when non-empty
+— no selection means no header at all, and the API falls back to today's
+default resolution chain (`resolveFileRepoProvider` in
+`api/src/fileRepoBroker.ts`: the `fileRepoDefaultProviderId` system setting
+(⊕ `FILE_REPO_PLUGIN_ID` env baseline) → the reserved built-in provider → any
+registered instance — each stage only when ONLINE → nothing available = the
+api-local volume).
+
+**3. Honor the failure semantics (locked).** The API's `addRepoFile`
+(`api/src/fileRepo.ts`) treats an explicit selection strictly:
+
+- **Explicit id that is not a registered file-repo plugin** → hard **400**
+  (`File repo instance "<id>" is not registered as a file-repo plugin`) —
+  never a silent fallback to the default/local repo. The caller asked for a
+  specific repo; quietly storing the bytes elsewhere would misplace them.
+- **Explicit id that IS registered but offline** → not a 400: the upload
+  proceeds down the provider path and fails there with the provider's own
+  error. Surface it as a clear upload failure.
+- **Identical content already stored (in ANY repo)** → the global sha256
+  dedupe wins: the existing row is returned (`deduplicated: true`) carrying
+  the `providerId` of the instance that ACTUALLY hosts the bytes. Selection
+  applies to NEW content — always report the real hosting instance
+  (`details.repoProviderId = entry.providerId ?? null`; `FileRepoEntry.providerId`
+  is `string | null`, null = api-local volume).
+
+**An explicit selection must never degrade to success-with-warning.** The
+eight vendor plugins' config-backup actions encode this — five are
+`config.backup.download` (opnsense, e.g.
+`plugins/opnsense/src/actions/configBackup.ts`; ix-truenas, lancom-lcos,
+lancom-lx, mikrotik-routeros) and three carry vendor-specific ids:
+`wled.config.backup` (`plugins/wled/src/actions.ts`), `shelly.config.backup`
+(`plugins/shelly/src/actions.ts`) and `swos.backup.download`
+(`plugins/mikrotik-swos/src/actions/registry.ts`).
+When the upload fails WITH an explicit `providerId`, return
+`{ success: false, error: 'Could not store the backup in file-repo instance "<id>": …' }`.
+With no selection the repo is a convenience — seven of the eight keep today's
+behavior on a failed store (success + a `warning` in `details` + the
+`backupBase64` fallback so the bytes are still available). **Exception:**
+shelly returns `success: false` with a detailed error and NO base64 fallback,
+because its config holds WiFi/MQTT credentials that must not land in the step
+result (`plugins/shelly/src/actions.ts:251-266`) — never base64 a
+credential-bearing config into results just to preserve the warning pattern.
+
+**Reads need no selector.** Bytes are read back by routing through the stored
+`repo_files.providerId` (`openRepoFile` in `api/src/fileRepo.ts`): rows with a
+`providerId` stream from that instance, `null` rows read from the legacy
+api-local volume. Restore/ISO/firmware-CONSUMPTION actions take a `repoFileId`
+and auto-route — never add a provider or retention picker to a read-side action.
+
+**The best-effort-cache exception (`firmware.update` pattern).** When the repo
+write is a CACHE beside a primary operation (lancom-lx's firmware fleet cache,
+`plugins/lancom-lx/src/actions.ts`), the cache store must never fail the
+primary operation. Report the cache outcome separately instead:
+`details.repoProviderId` = the instance actually hosting the cached row
+(null = the default path stored it on the api-local volume),
+`details.repoRetentionPolicyId` = the policy ACTUALLY assigned to the cached
+row (null = no policy → kept forever), and `details.repoStoreWarning` = a
+rejection notice (only set when an explicit `providerId` OR `retentionPolicyId`
+was given — the provider notice fires first when both are set). Plans that
+auto-prepend a `config.backup.download` rollback step inherit the action's
+`providerId` AND `retentionPolicyId` into the rollback step's input
+(`plugins/lancom-lx/src/plan.ts`), so the rollback lands in the same instance
+under the same policy the user picked — the builder adds no fallback.
+
+### 3b. Retention-policy selection (the `retentionPolicyId` contract)
+
+Repo-WRITING actions may also expose an optional `retentionPolicyId` input so
+the operator can pin a retention-policy template (max age / keep-latest-N) to
+the stored row — mirroring the `providerId` picker of §3a. The contract has
+four parts:
+
+**1. Declare the input.** `retentionPolicyId: { ...RETENTION_POLICY_INPUT }` —
+SPREAD the shared fragment. Its `dynamicOptions: 'retentionPolicies'` marker
+makes the webapp render a live picker of retention policies (ids + names from
+`GET /files/retention-policies` — relaxed to `requireAuth` to mirror
+`GET /files/providers`) instead of a plain text box. `''`/absent = the system
+default policy resolution. Read-side actions (restore / ISO / firmware
+consumption) never grow this input.
+
+**2. Pass it through.** Normalize it the house way (trim; blank → absent) and
+hand it to the repo client's upload meta:
+
+```ts
+const entry = await fileRepo().upload(data, { name, category: 'config-backup', providerId, retentionPolicyId });
+```
+
+The SDK sends `retentionPolicyId` as the `x-file-retention-policy` header ONLY
+when non-empty.
+
+**3. API-side semantics (locked).** `resolveUploadPolicyId`
+(`api/src/fileRepoRetention.ts`) resolves the header before the row is stored:
+
+- **Explicit, known policy id** → assigned AS-IS: policy matchers and the
+  category default are bypassed, and a disabled policy may still be assigned
+  (the operator asked for it by id).
+- **Explicit, unknown policy id** → hard **400**
+  (`Retention policy "<id>" not found`) — never a silent fallback to the
+  default policy. Validation lives in `resolveUploadPolicyId`; `addRepoFile`
+  itself does NOT validate, so future direct callers must resolve first.
+- **Absent/empty** → `resolveDefaultPolicyId` untouched (the
+  `fileRepoDefaultRetentionPolicyId` system setting).
+- The public `POST /files` (manual upload) deliberately has NO retention
+  header — manual uploads stay "no policy → kept forever".
+
+**4. Report the actual outcome.** The global sha256 dedupe applies to NEW
+content: a deduplicated row keeps the policy of the EXISTING row, so always
+report `details.repoRetentionPolicyId = entry.retentionPolicyId ?? null`
+(null = no policy → kept forever), exactly like `repoProviderId`.
+
+**Failure semantics.** On the config-backup actions an explicit policy
+selection must never degrade to success-with-warning either: AFTER the
+`providerId` branch (which fires first when both are set), return
+`{ success: false, error: 'Could not store the backup with retention policy "<id>": …' }`.
+With no selection the existing warning + `backupBase64` fallback is unchanged.
+The best-effort-cache exception above applies the same way — a rejecting cache
+upload with an explicit policy still flashes, with `repoStoreWarning` naming
+the policy.
 
 ---
 
@@ -526,6 +678,105 @@ non-idempotent or device-downing operation. Everything else (config writes,
 service restarts, container upgrades) should keep the default so "device not
 ready yet" failures self-heal.
 
+### Permission declarations (`ActionDescriptor.requiredPermission`)
+
+Every action that changes something declares **the permission it requires** in
+its own `/discover` catalog entry. The API core stays vendor-agnostic: it
+enforces whatever the persisted catalog declares (ruling C8) — declared
+permissions flow into the role picker next to the core ones, and the plan gates
+(authoring + execute) check them generically. No vendor strings ever land in
+API core.
+
+#### The prefix convention
+
+Pass your namespace to the registry factory:
+
+```ts
+export const registry = createRegistry<MyContext>(actions, {
+  permissionPrefix: 'myvendor',   // your permission namespace
+});
+```
+
+Every declared `requiredPermission` must start with `myvendor:` — the SDK
+validator enforces the shape at module import (see *Fail-fast* below). Reads
+declare nothing; the prefix governs every id you do declare.
+
+#### The granularity rule (three tiers — D1)
+
+| Action class | Declaration |
+|---|---|
+| `riskLevel: 'read'` | **none** — reads ride the plugin catalog; there is no `:read` permission |
+| Non-destructive write | `<prefix>:write` — the shared domain write permission |
+| `riskLevel: 'dangerous'` **or** destructive-id action | `<prefix>:<actionId>` — its own permission, **never shared** across actions |
+
+The third tier is the point: a dangerous action must not hide behind a shared
+`:write` id, or granting "write" would silently grant the dangerous operation
+too. A migration that splits an action out of `:write` is **fail-closed** —
+existing holders of `:write` LOSE the capability until an operator re-grants
+the new per-action permission (it appears in the role picker as soon as the
+plugin re-registers).
+
+#### `DESTRUCTIVE_ID_PATTERN` — the floor; the audit — the ceiling
+
+The SDK exports `DESTRUCTIVE_ID_PATTERN` and `isDestructiveActionId()`: an
+action **id** containing delete, destroy, kill, wipe, purge, remove, reset,
+unmount, unassign, decommission, terminate or detach must declare
+`<prefix>:<actionId>`. That is the mechanical, fail-closed floor — an
+undefined `riskLevel` counts as non-read, so false positives fail closed.
+
+The pattern is deliberately dumb; the **semantic ceiling lives in your audit**.
+For NEW plugins run every write through this rule of thumb and promote to a
+per-action id when ANY box hits:
+
+- [ ] **Irreversible data loss** — destroys user data, shares, snapshots or configs with no rollback
+- [ ] **Irrecoverable replacement** — firmware/OS/image/app updates that replace running software or config
+- [ ] **Forced workload termination** — kills/stops/reboots/shuts down running VMs, containers, hosts or sessions
+- [ ] **Security-boundary change** — auth policy, firewall rules, update channel/profile, certificate or credential scope
+
+Reversible, additive, availability-only writes stay at `<prefix>:write`. Record
+every promotion — and every borderline *keep* — with a one-line rationale in
+your plugin README; the audit trail is part of the contract.
+
+#### Fail-fast at startup
+
+`createRegistry` runs `validatePermissionDeclarations` whenever
+`permissionPrefix` is set. It throws ONE error listing every offending action
+when:
+
+1. a `requiredPermission` is outside the `<prefix>:` namespace;
+2. a `dangerous` action does not declare exactly `<prefix>:<actionId>`;
+3. a destructive-id, non-read action does not declare exactly
+   `<prefix>:<actionId>`.
+
+The throw happens at module import, so the plugin fails to start — and the
+standardized contract suite (§12a) catches violations in CI before deploy.
+There is no lint mode: a violation is a startup violation.
+
+#### What plugin removal purges
+
+`DELETE /plugins/:id` (gated by the core `plugins:delete` permission + 2FA)
+removes the registry row, its device assignments and its settings in one
+transaction, then purges the permission grants the plugin **sourced
+exclusively** (D2/D3): an id another still-registered plugin also declares
+survives, and a plugin that never polled since the provenance upgrade has
+empty provenance — nothing is purged (inert dangling grants self-heal after
+the first `/discover` poll). Plans referencing a removed plugin fail closed
+with `409` on execute/retry. Practical consequence: declarations carry
+provenance — when you rename or drop a per-action id, old grants do not follow
+it; operators re-grant from the role picker.
+
+#### Worked examples
+
+- **`plugins/ix-truenas/docs/README.md`** — the derivation-helper pattern
+  (`declareTruenasPermissions()` applied to the actions array before
+  `createRegistry`, pinned by registry-shape tests so derivation and contract
+  cannot drift), the full per-action id inventory, and the audit-promoted
+  writes with one-line rationales plus the borderline keeps.
+- **`plugins/nginxproxymanager/docs/README.md`** — the double-prefix id shape
+  `npm:npm.proxyhost.delete` (namespace `npm:` + action id `npm.proxyhost.delete`,
+  deliberately not renamed because persisted plans/grants reference it) and the
+  D11 re-grant note for the `npm:write` → per-action migration.
+
 ---
 
 ## 7. Device state — `POST /state` (the Config page)
@@ -774,7 +1025,7 @@ Samples are kept `LOG_RETENTION_DAYS` (default 7) and swept by the same retentio
 
 ---
 
-## 11. Verification checklist (per plugin)
+## 12. Verification checklist (per plugin)
 
 ```bash
 cd plugins/<your-plugin> && npx tsc --noEmit        # type-check
@@ -796,7 +1047,7 @@ Then, from the repo root: `make build`, and for a live check
 `docker compose up -d --build <your-plugin> api` — confirm `/discover` returns
 the expected catalog and the API registers the plugin.
 
-### 11a. The standardized contract suite (CI gate)
+### 12a. The standardized contract suite (CI gate)
 
 Every plugin is covered by the **plugin test kit** (`packages/plugin-test-kit`)
 — a Docker-free harness that spawns your BUILT plugin standalone against

@@ -1,11 +1,20 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import { pluginAxios } from '../utils/pluginHttp';
 import { desc, eq } from 'drizzle-orm';
-import {db, dbTelemetry} from '../db';
+import {
+  db,
+  dbTelemetry,
+  permissionsSourcedExclusivelyBy,
+  purgePermissionGrants,
+  removePermissionSources,
+} from '../db';
 import * as schema from '../db/schema';
-import { requireAuth, requirePermission } from '../auth/middleware';
+import { requireAuth, requirePermission, require2FA } from '../auth/middleware';
+import { invalidateUserPermissions } from '../auth/livePermissions';
+import { clearApiTokenResolutionCache } from '../auth/apiTokens';
+import { extractRequiredPermission } from '../auth/permissions';
 import { getRequiredSecretTypes } from '../secretsProvider';
-import { dispatchPluginAction } from '../utils/pluginDispatch';
+import { dispatchPluginAction, dispatchPluginActionForApplication } from '../utils/pluginDispatch';
 import { resolvePluginEndpoint } from '../utils/pluginEndpoint';
 import type { DeviceModelEntry } from '../types/deviceModels';
 import type { DeviceSupport } from '../types/deviceSupport';
@@ -75,6 +84,19 @@ function serializePlugin(row: any) {
       if (typeof row.diagnosticsDescriptor !== 'string' || row.diagnosticsDescriptor.length === 0) return null;
       try {
         const parsed = JSON.parse(row.diagnosticsDescriptor);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    })(),
+    // Workload-access descriptor (capability 'workloadAccess') — cached
+    // verbatim from /discover; tells the webapp which app-observability
+    // primitives (resolve/logs/files/exec) the plugin can serve for
+    // containerized workloads. Null for plugins without the capability.
+    workloadAccessDescriptor: (() => {
+      if (typeof row.workloadAccessDescriptor !== 'string' || row.workloadAccessDescriptor.length === 0) return null;
+      try {
+        const parsed = JSON.parse(row.workloadAccessDescriptor);
         return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
       } catch {
         return null;
@@ -388,15 +410,26 @@ router.get('/plugins/:id/actions', requireAuth, requirePermission('plugins:read'
 // can never mutate a device. Gated by containers:read (the page that uses it);
 // the read-only restriction is enforced against the persisted catalog, not the
 // caller's claim.
-router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('containers:read'), async (req, res) => {
+//
+// Task 4: accepts EXACTLY ONE of `deviceId` (device-scoped dispatch) or
+// `applicationId` (application-scoped dispatch — credentials come from the
+// app's plugin binding, never the device secret). Both or neither → 400.
+export async function executePluginAction(req: Request, res: Response): Promise<void> {
   const id = String(req.params.id ?? '');
   const body = req.body ?? {};
   const deviceId = typeof body.deviceId === 'string' ? body.deviceId : '';
+  const applicationId = typeof body.applicationId === 'string' ? body.applicationId : '';
   const actionId = typeof body.actionId === 'string' ? body.actionId : '';
   const input = (body.input && typeof body.input === 'object' && !Array.isArray(body.input)) ? (body.input as Record<string, unknown>) : {};
 
-  if (!deviceId || !actionId) {
-    res.status(400).json({ error: 'deviceId and actionId are required' });
+  if (!actionId) {
+    res.status(400).json({ error: 'actionId is required' });
+    return;
+  }
+
+  // Exactly one of deviceId / applicationId must be provided.
+  if ((deviceId && applicationId) || (!deviceId && !applicationId)) {
+    res.status(400).json({ error: 'Provide exactly one of deviceId or applicationId' });
     return;
   }
 
@@ -422,8 +455,21 @@ router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('cont
     res.status(403).json({ error: `Action "${actionId}" is not a read action and must run through the plan workflow` });
     return;
   }
+  // Declared-permission enforcement (fine-grained RBAC): if the action's
+  // catalog entry declares a requiredPermission, the caller must carry it —
+  // the page gate alone is not enough for actions that name a specific
+  // permission. Same source of truth as db.ts's resolveActionRequiredPermission
+  // (the plugins row is already in scope, so the pure helper avoids a second
+  // query and keeps this route's test-double surface unchanged).
+  const required = extractRequiredPermission(row.actionDescriptors ?? '', actionId);
+  if (required && !(req.user?.permissions ?? []).includes(required)) {
+    res.status(403).json({ error: `Missing required permission: ${required}` });
+    return;
+  }
 
-  const out = await dispatchPluginAction(deviceId, id, actionId, input);
+  const out = applicationId
+    ? await dispatchPluginActionForApplication(applicationId, id, actionId, input)
+    : await dispatchPluginAction(deviceId, id, actionId, input);
   if (!out.ok) {
     res.status(502).json({ error: out.error ?? 'Action failed' });
     return;
@@ -436,7 +482,9 @@ router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('cont
     return;
   }
   res.status(200).json({ details });
-});
+}
+
+router.post('/plugins/:id/actions/execute', requireAuth, requirePermission('containers:read'), executePluginAction);
 
 // --- Plugin options & settings ---------------------------------------------
 // Plugins declare typed option descriptors in /discover (cached on the
@@ -484,6 +532,55 @@ router.delete('/plugins/:id/settings', requireAuth, requirePermission('plugins:m
     await resetPluginSettings(id);
     const view = await getPluginOptions(id);
     res.status(200).json(view);
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+});
+
+// DELETE /plugins/:id - remove a plugin from the registry entirely (Task 5).
+// Gate chain mirrors POST /plans/:id/execute: requireAuth + requirePermission
+// ('plugins:delete') + require2FA. The three row deletes run in ONE transaction
+// (any failure rolls back entirely); the grant purge runs only AFTER the commit
+// succeeds - the Task-1 purge helpers are tx-less by design. A plugin never
+// polled since the upgrade has empty provenance, so its grants are not purged
+// here (inert dangling grants; self-heals after the first /discover poll).
+router.delete('/plugins/:id', requireAuth, requirePermission('plugins:delete'), require2FA, async (req, res) => {
+  const id = String(req.params.id ?? '');
+  const row = await db.query.plugins.findFirst({
+    where: (plugins, { eq }) => eq(plugins.id, id),
+  });
+  if (!row) {
+    res.status(404).json({ error: 'Plugin not found' });
+    return;
+  }
+  try {
+    // Exclusivity is computed BEFORE the provenance rows are removed - that is
+    // what makes a source exclusive (ids another plugin also declares survive).
+    const exclusive = await permissionsSourcedExclusivelyBy(id);
+    let removedDeviceAssignments = 0;
+    let removedSettings = 0;
+    await db.transaction(async (tx) => {
+      const devDel = await tx
+        .delete(schema.devicePlugins)
+        .where(eq(schema.devicePlugins.pluginId, id))
+        .returning({ id: schema.devicePlugins.id });
+      removedDeviceAssignments = devDel.length;
+      const setDel = await tx
+        .delete(schema.pluginSettings)
+        .where(eq(schema.pluginSettings.pluginId, id))
+        .returning({ id: schema.pluginSettings.id });
+      removedSettings = setDel.length;
+      await tx.delete(schema.plugins).where(eq(schema.plugins.id, id));
+    });
+    // COMMIT succeeded -> purge provenance + exclusively-sourced grants.
+    await removePermissionSources(id);
+    await purgePermissionGrants(exclusive);
+    // D9: live-permission caches must not keep serving purged grants.
+    invalidateUserPermissions();
+    clearApiTokenResolutionCache();
+    console.log(`[plugins] removed plugin ${id} (${row.name}) — purged ${exclusive.length} exclusively-sourced grant(s), removed ${removedDeviceAssignments} device assignment(s) and ${removedSettings} settings row(s)`);
+    res.status(200).json({ ok: true, purgedPermissions: exclusive, removedDeviceAssignments, removedSettings });
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });

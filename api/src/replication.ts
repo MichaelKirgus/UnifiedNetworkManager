@@ -251,10 +251,12 @@ export async function runTargetSync(targetId: string): Promise<SyncReport> {
       const archive = await buildArchive(sections, target.includeSecrets ? { passphrase: target.secretsPassphrase ?? '' } : undefined);
       const dropped = filterExcludedSettings(archive, new Set(excludeKeys));
       report.sections = Object.keys(archive.data);
-      // caRootPem rides along for RADIUS failover slaves (public cert — the peer
+      // caChainPem rides along for RADIUS failover slaves (public certs — the peer
       // adopts it into its radiusTrustedCaPem setting when applying `radius`).
+      // Support both caChainPem (new) and caRootPem (deprecated, backward compat).
       const body: Record<string, unknown> = { manifest: archive.manifest, data: archive.data };
-      if (typeof archive.caRootPem === 'string') body.caRootPem = archive.caRootPem;
+      if (typeof archive.caChainPem === 'string') body.caChainPem = archive.caChainPem;
+      else if (typeof archive.caRootPem === 'string') body.caRootPem = archive.caRootPem;
       if (target.includeSecrets) body.secretsPassphrase = target.secretsPassphrase;
       const res = await fetch(`${target.baseUrl}/v1/replication/inbound`, {
         method: 'POST',

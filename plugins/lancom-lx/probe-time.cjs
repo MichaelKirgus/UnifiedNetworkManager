@@ -15,10 +15,10 @@ const OIDS = [
 ];
 
 const DEVICES = [
-  { name: 'AP_Sideboard', host: '10.25.1.1', version: 'v1' },
-  { name: 'AP_Wohnzimmer', host: '10.25.1.2', version: 'v1' },
-  { name: 'AP_Zimmer_Michael', host: '10.25.1.3', version: 'v1' },
-  { name: 'AP_Ralf', host: '10.28.1.1', version: 'v2c' },
+  { name: 'AP_Sideboard', host: '10.99.1.1', version: 'v1' },
+  { name: 'AP_Wohnzimmer', host: '10.99.1.2', version: 'v1' },
+  { name: 'AP_Zimmer_Martin', host: '10.99.1.3', version: 'v1' },
+  { name: 'AP_Alex', host: '10.99.2.1', version: 'v2c' },
 ];
 
 const opts = { timeoutMs: 4000, retries: 1 };

@@ -9,6 +9,7 @@ import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { useTimeFormat } from '../utils/time';
 import RuleBuilderDialog from './RuleBuilderDialog';
+import { btnPrimaryCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 
 /** Dry-run result panel — what a manual apply would do, per simulated firing. */
 function DryRunResults({ firings }: { firings: SimulatedFiring[] }) {
@@ -76,8 +77,8 @@ function triggerSummary(t: AutomationTriggerBlock): string {
   }
 }
 
-/** Short human summary of an action block for the list's chip column. */
-function actionSummary(a: AutomationActionBlock): string {
+/** Short human summary of an action block for the list's chip column. Exported for the summary unit pin. */
+export function actionSummary(a: AutomationActionBlock): string {
   switch (a.type) {
     case 'intent': {
       const s = a.devices.scope;
@@ -91,7 +92,16 @@ function actionSummary(a: AutomationActionBlock): string {
     case 'notification':
       return `notify (${a.severity})`;
     case 'internal':
-      if (a.kind === 'backup') return `backup ${a.preset ?? 'config'}`;
+      if (a.kind === 'backup') {
+        // "backup config → repo (name), secrets" — destination, custom name
+        // template and the secrets section all surface in the chip.
+        const bits = [`backup ${a.preset ?? 'config'}`];
+        if (a.destination === 'repo') bits.push('→ repo');
+        if (a.nameTemplate) bits.push(`(${a.nameTemplate})`);
+        let out = bits.join(' ');
+        if (a.sections?.includes('secrets')) out += ', secrets';
+        return out;
+      }
       if (a.kind === 'retentionSweep') return 'file retention sweep';
       return `replication sync`;
   }
@@ -122,7 +132,7 @@ const TRIGGER_CHIP: Record<AutomationTriggerBlock['type'], string> = {
 function RunHistory({ runs, loading, formatDateTime }: { runs: AutomationRun[]; loading: boolean; formatDateTime: (iso: string) => string }) {
   return (
     <div className="px-4 py-2">
-      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Recent runs</div>
+      <div className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Recent runs</div>
       {loading ? (
         <div className="text-sm text-faint">Loading…</div>
       ) : runs.length === 0 ? (
@@ -136,11 +146,14 @@ function RunHistory({ runs, loading, formatDateTime }: { runs: AutomationRun[]; 
                 <td className="py-1 pr-3"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${TRIGGER_CHIP[run.triggerType] ?? 'bg-muted'}`}>{run.triggerType}</span></td>
                 <td className="py-1 pr-3">
                   {run.status === 'succeeded' ? (
-                    <span className="text-status-ok">{run.status}</span>
+                    <>
+                      <span className="text-status-ok">{run.status}</span>
+                      {run.warning ? <span className="ml-2 text-status-warning" title={run.warning}>⚠ {run.warning}</span> : null}
+                    </>
                   ) : run.status === 'partial' || run.status === 'skipped' ? (
-                    <span className="text-status-warning" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}</span>
+                    <span className="text-status-warning" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}{run.warning ? ` — ⚠ ${run.warning}` : ''}</span>
                   ) : (
-                    <span className="text-danger" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}</span>
+                    <span className="text-danger" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}{run.warning ? ` — ⚠ ${run.warning}` : ''}</span>
                   )}
                 </td>
                 {run.planIds.length > 0 && (
@@ -404,7 +417,7 @@ export default function Automations() {
     <Layout
       title="Actions & Schedules"
       actions={canWrite ? (
-        <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+        <button type="button" onClick={openCreate} className={btnPrimaryCls}>
           <Plus className="h-4 w-4" /> New Rule
         </button>
       ) : undefined}
@@ -424,10 +437,10 @@ export default function Automations() {
               <summary className="cursor-pointer select-none px-3 py-2 text-sm font-medium text-secondary hover:bg-muted/50">Templates — start from a ready-made rule (built-in + plugin-advertised)</summary>
               <div className="grid grid-cols-1 gap-2 border-t border-border p-3 md:grid-cols-2 xl:grid-cols-3">
                 {templatesQuery.data.templates.map((t) => (
-                  <button key={`${t.source}:${t.id}`} type="button" onClick={() => openFromTemplate(t)} className="rounded-md border border-border bg-muted/30 p-3 text-left hover:border-focus-ring hover:bg-muted/60">
+                  <button key={`${t.source}:${t.id}`} type="button" onClick={() => openFromTemplate(t)} className={btnSecondaryCls}>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-sm font-medium text-foreground">{t.name}</span>
-                      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint">{t.sourceName}</span>
+                      <span className={`shrink-0 ${chipNeutralCls}`}>{t.sourceName}</span>
                     </div>
                     {t.description && <p className="mt-1 line-clamp-3 text-xs text-secondary">{t.description}</p>}
                   </button>

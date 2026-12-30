@@ -414,6 +414,7 @@ async function alertNewCveMatches(matches: DeviceCveRow[], prevKeys: Set<string>
           `${m.packageName}${m.installedVersion ? ` @ ${m.installedVersion}` : ''} is affected by ${m.cveId} ` +
           `(${m.severityRank}${m.severityScore !== null ? `, CVSS ${m.severityScore}` : ''})${compLabel}.`,
         dedupeKey: `cve-found:${m.deviceId}:${m.component}:${m.componentName}:${m.cveId}`,
+        kind: 'cve',
         context: { cveId: m.cveId, packageName: m.packageName, installedVersion: m.installedVersion, severityRank: m.severityRank, component: m.component, componentName: m.componentName || null, url: m.url },
       });
     }
@@ -425,6 +426,7 @@ async function alertNewCveMatches(matches: DeviceCveRow[], prevKeys: Set<string>
         message:
           `More than ${MAX_INDIVIDUAL_CVE_ALERTS} new vulnerability matches appeared in a single recompute — see the Security page for the full list.`,
         dedupeKey: 'cve-found-batch',
+        kind: 'cve',
       });
     }
   } catch (err) {

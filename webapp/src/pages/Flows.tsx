@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower, History } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower, History, Eye, EyeOff } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -10,7 +10,10 @@ import { TimeRangeFilter, resolveTimeRangeIso, type TimeRangeValue } from '../co
 import { formatBytes, formatNumber } from '../components/formatMetric';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
-import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowSecurityFindingKind, FlowCollectorSource } from '../api/client';
+import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowCollectorSource, FLOW_SECURITY_FINDING_KIND_LABEL, type SecuritySuppressionInput } from '../api/client';
+import { btnGhostCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
+import { SecuritySuppressionsDialog, suppressionPrefillFromFinding } from '../components/SecuritySuppressionsDialog';
+import { orDash } from '../utils/format';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
 const PORT_NAMES: Record<number, string> = {
@@ -59,36 +62,24 @@ function ClassPill({ internal }: { internal: boolean }) {
   );
 }
 
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
-
-/** Compact relative age for the flow-sources table ("3m ago", "2h ago"). */
-function fmtRelative(tsMs: number): string {
+/** Compact relative age for the flow-sources table ("3m ago", "2h ago").
+ * Absolute fallbacks (future timestamps, >48 h old) render through the
+ * user's time-format preferences — never raw UTC ISO slices. */
+function fmtRelative(tsMs: number, formatTime: (v: number) => string, formatDate: (v: number) => string): string {
   if (!Number.isFinite(tsMs)) return '—';
   const diffMs = Date.now() - tsMs;
-  if (diffMs < 0) return new Date(tsMs).toISOString().slice(11, 16);
+  if (diffMs < 0) return formatTime(tsMs);
   const s = Math.floor(diffMs / 1000);
   if (s < 60) return `${s}s ago`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ago`;
   const h = Math.floor(m / 60);
   if (h < 48) return `${h}h ago`;
-  return new Date(tsMs).toISOString().slice(0, 10);
+  return formatDate(tsMs);
 }
 
-/** Human labels for the flow security finding kinds. */
-const FINDING_KIND_LABEL: Record<FlowSecurityFindingKind, string> = {
-  'new-destination': 'New destination',
-  'port-scan': 'Port scan',
-  'egress-baseline': 'Egress spike',
-  beacon: 'Beaconing',
-  'ioc-hit': 'Threat intel hit',
-  'dns-ioc-hit': 'DNS domain hit',
-  dga: 'DGA domain',
-  'dns-tunnel': 'DNS tunnel',
-  'log-rule': 'Log rule hit',
-};
+/** Human labels for the flow security finding kinds (single source: client.ts, shared with the suppressions dialog). */
+const FINDING_KIND_LABEL = FLOW_SECURITY_FINDING_KIND_LABEL;
 
 /** Severity pill — same palette as the Notifications page. */
 function SeverityPill({ severity }: { severity: FlowSecurityFinding['severity'] }) {
@@ -195,7 +186,8 @@ export default function Flows() {
   const windowIso = useMemo(() => resolveTimeRangeIso(range), [range]);
   // Every flow query shares the site filter (null = no filter).
   const siteParam = () => (siteId || undefined);
-  const { formatDateTime } = useTimeFormat();
+  const { formatDateTime, formatTime, formatDate } = useTimeFormat();
+  const queryClient = useQueryClient();
 
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: () => api.sites(), enabled: can('sites:read') });
 
@@ -248,11 +240,22 @@ export default function Flows() {
   });
   // Security findings — new internet destinations, port scans and egress
   // baseline breaches written by the flowSecurity worker (not time-ranged).
+  // `showSuppressed` flips the visibility param: rows stamped "suppressedBy"
+  // by a rule are excluded by default (design 2026-12-28).
+  const [showSuppressed, setShowSuppressed] = useState(false);
   const securityQuery = useQuery({
-    queryKey: ['flows', 'security'],
-    queryFn: () => api.flowsSecurity({ limit: 100 }),
+    queryKey: ['flows', 'security', showSuppressed ? 'include' : 'exclude'],
+    queryFn: () => api.flowsSecurity({ limit: 100, suppressed: showSuppressed ? 'include' : 'exclude' }),
     refetchInterval: 60_000,
   });
+  // Suppression rules — toolbar badge count + "suppressed" pill resolution.
+  // The dialog reads the same queryKey, so both stay in sync.
+  const suppressionsQuery = useQuery({
+    queryKey: ['security-suppressions'],
+    queryFn: () => api.flowsSecuritySuppressions(),
+    refetchInterval: 60_000,
+  });
+  const [suppDialog, setSuppDialog] = useState<{ open: boolean; prefill?: SecuritySuppressionInput }>({ open: false });
   // IP history — abuse-notice triage: every flow row for one IP across the
   // aggregate tiers. Inputs are committed by the Search button (not per
   // keystroke) and the query only runs once an IP is committed. No polling —
@@ -311,7 +314,7 @@ export default function Flows() {
           </button>
           {row.hostname && (
             <span
-              className="truncate text-[11px] text-faint"
+              className="truncate text-xs text-faint"
               title={row.hostnameSource === 'reverse-dns' ? `${row.hostname} (reverse DNS)` : row.hostname}
             >
               {row.hostname}
@@ -343,7 +346,7 @@ export default function Flows() {
       render: (row) => (row.networkName || row.vlanId != null ? (
         <span className="text-xs">
           {row.networkName ?? '—'}
-          {row.vlanId != null && <span className="ml-1 rounded bg-muted px-1 py-0.5 text-[10px] font-medium">{row.vlanId}</span>}
+          {row.vlanId != null && <span className={`ml-1 ${chipNeutralCls}`}>{row.vlanId}</span>}
         </span>
       ) : (
         <span className="text-faint">—</span>
@@ -374,7 +377,7 @@ export default function Flows() {
       width: 100,
       sortAccessor: (row) => row.observedBy,
       render: (row) => (row.observedBy > 1 ? (
-        <span className="rounded bg-accent-sky px-1.5 py-0.5 text-[10px] font-medium" title={`Seen by ${row.observedBy} exporters — deduplicated to the best observation`}>
+        <span className="rounded bg-accent-sky px-1.5 py-0.5 text-xs font-medium" title={`Seen by ${row.observedBy} exporters — deduplicated to the best observation`}>
           {row.observedBy}×
         </span>
       ) : (
@@ -443,7 +446,7 @@ export default function Flows() {
   // Busiest host on one side of a pair — the actual container/VM behind the device.
   const topHostCell = (ip: string | null | undefined, host: string | null | undefined) => (
     ip ? (
-      <span className="text-[11px] text-faint">
+      <span className="text-xs text-faint">
         {host && <span title={host}>{host}</span>}
         {!host && <span className="font-mono">{ip}</span>}
       </span>
@@ -523,16 +526,16 @@ export default function Flows() {
       render: (row) => (
         <div className="flex flex-col">
           {row.name === '(external)' ? (
-            <span className="w-fit rounded bg-muted px-1.5 py-0.5 text-xs font-medium">External</span>
+            <span className={`w-fit ${chipNeutralCls}`}>External</span>
           ) : (
             <span className={row.name === '(unknown)' ? 'text-faint' : 'font-medium text-foreground'}>{row.name}</span>
           )}
           {row.subnets && row.subnets.length > 0 && (
             <span className="mt-0.5 flex flex-wrap gap-1">
               {row.subnets.slice(0, 3).map((s) => (
-                <span key={s} className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">{s}</span>
+                <span key={s} className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{s}</span>
               ))}
-              {row.subnets.length > 3 && <span className="text-[10px] text-faint">+{row.subnets.length - 3}</span>}
+              {row.subnets.length > 3 && <span className="text-xs text-faint">+{row.subnets.length - 3}</span>}
             </span>
           )}
         </div>
@@ -543,7 +546,7 @@ export default function Flows() {
       key: 'vlanId',
       width: 80,
       sortAccessor: (row) => row.vlanId ?? -1,
-      render: (row) => (row.vlanId != null ? <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium">{row.vlanId}</span> : <span className="text-faint">—</span>),
+      render: (row) => (row.vlanId != null ? <span className={chipNeutralCls}>{row.vlanId}</span> : <span className="text-faint">—</span>),
     },
     {
       header: 'Inbound',
@@ -576,13 +579,25 @@ export default function Flows() {
   const securityWorker = securityQuery.data?.worker;
   const securityDns = securityQuery.data?.dnsHeuristics;
 
+  // Resolve a suppression rule's note for the "suppressed" pill tooltip.
+  const suppressedRules = suppressionsQuery.data?.suppressions ?? [];
+  const suppressedRuleNote = (ruleId: string) =>
+    suppressedRules.find((s) => s.rule.id === ruleId)?.rule.note ?? '';
+
   const findingColumns: DataTableColumn<FlowSecurityFinding>[] = [
     {
       header: 'Kind',
       key: 'kind',
-      width: 130,
+      width: 175,
       exportValue: (row) => FINDING_KIND_LABEL[row.kind] ?? row.kind,
-      render: (row) => <span className="text-xs font-medium">{FINDING_KIND_LABEL[row.kind] ?? row.kind}</span>,
+      render: (row) => (
+        <span className="flex items-center gap-1.5 text-xs font-medium">
+          {FINDING_KIND_LABEL[row.kind] ?? row.kind}
+          {row.suppressedBy && (
+            <span className={chipNeutralCls} title={suppressedRuleNote(row.suppressedBy)}>suppressed</span>
+          )}
+        </span>
+      ),
     },
     {
       header: 'Severity',
@@ -635,6 +650,22 @@ export default function Flows() {
       width: 50,
       sortAccessor: (row) => row.occurrences,
       render: (row) => <span className="font-mono text-xs">{formatNumber(row.occurrences)}</span>,
+    },
+    {
+      header: '',
+      key: 'actions',
+      width: 96,
+      sortable: false,
+      render: (row) =>
+        can('flows:write') ? (
+          <button
+            type="button"
+            className={`${btnGhostCls} px-2 py-1 text-xs`}
+            onClick={() => setSuppDialog({ open: true, prefill: suppressionPrefillFromFinding(row) })}
+          >
+            Suppress…
+          </button>
+        ) : null,
     },
   ];
 
@@ -690,7 +721,7 @@ export default function Flows() {
       render: (row) => (
         <span className="font-mono text-xs">
           {formatDateTime(new Date(row.lastSeenMs).toISOString())}
-          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs)}</span>
+          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs, formatTime, formatDate)}</span>
         </span>
       ),
     },
@@ -795,7 +826,7 @@ export default function Flows() {
         <TimeRangeFilter value={range} onChange={setRange} />
         {can('sites:read') && (
           <select
-            className="w-full max-w-xs rounded-md border border-border px-2.5 py-1.5 text-sm"
+            className="w-full max-w-xs rounded-md border border-strong px-2.5 py-1.5 text-sm"
             value={siteId}
             onChange={(e) => setSiteId(e.target.value)}
           >
@@ -1041,7 +1072,7 @@ export default function Flows() {
           <select
             value={dirFilter}
             onChange={(e) => setDirFilter(e.target.value as '' | 'in' | 'out')}
-            className="rounded-md border border-border px-2 py-1.5 text-sm"
+            className="rounded-md border border-strong px-2 py-1.5 text-sm"
             aria-label="Direction"
           >
             <option value="">any direction</option>
@@ -1108,6 +1139,24 @@ export default function Flows() {
         <p className="flex items-center gap-2 text-xs font-medium text-secondary">
           <ShieldAlert size={13} /> Security findings
         </p>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={`${btnSecondaryCls} px-2 py-1 text-xs`}
+            onClick={() => setSuppDialog({ open: true })}
+          >
+            Suppressions{suppressionsQuery.data ? ` (${suppressionsQuery.data.suppressions.length})` : ''}
+          </button>
+          <button
+            type="button"
+            aria-pressed={showSuppressed}
+            className={`${btnGhostCls} flex items-center gap-1 px-2 py-1 text-xs`}
+            onClick={() => setShowSuppressed((v) => !v)}
+          >
+            {showSuppressed ? <EyeOff size={12} /> : <Eye size={12} />}
+            Show suppressed
+          </button>
+        </div>
         {securityQuery.isLoading && <p className="mt-1 text-sm text-muted-foreground">Loading…</p>}
         {!securityQuery.isLoading && securityQuery.data && (
           <>
@@ -1133,6 +1182,7 @@ export default function Flows() {
               columns={findingColumns}
               rows={securityQuery.data.findings}
               rowKey={(row) => row.id}
+              rowClassName={(row) => (row.suppressedBy ? 'opacity-60' : undefined)}
               storageKey="flows-security"
               searchPlaceholder="Search findings…"
               emptyMessage="No open security findings — new internet destinations, port scans and egress baseline breaches will appear here."
@@ -1140,6 +1190,19 @@ export default function Flows() {
           </>
         )}
       </div>
+
+      {suppDialog.open && (
+        <SecuritySuppressionsDialog
+          open
+          prefill={suppDialog.prefill}
+          canWrite={can('flows:write')}
+          onClose={() => setSuppDialog({ open: false })}
+          onChanged={() => {
+            queryClient.invalidateQueries({ queryKey: ['security-suppressions'] });
+            queryClient.invalidateQueries({ queryKey: ['flows', 'security'] });
+          }}
+        />
+      )}
       </>)}
 
       {/* Collector health — live plugin stats + API ingest queue. */}

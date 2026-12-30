@@ -22,7 +22,9 @@ import { internalRouter } from './routes/internal';
 import plansRouter from './routes/plans';
 import automationsRouter from './routes/automations';
 import networksRouter from './routes/networks';
+import wlanRouter from './routes/wlan';
 import flowsRouter from './routes/flows';
+import applicationsRouter from './routes/applications';
 import geoipRouter from './routes/geoip';
 import mailRouter from './routes/mail';
 import documentedHostsRouter from './routes/documentedHosts';
@@ -61,6 +63,7 @@ import { startTelemetryWorker } from './workers/telemetry';
 import { startTelemetryRetentionWorker } from './workers/telemetryRetention';
 import { startFirewallEventRetentionWorker } from './workers/firewallEventRetention';
 import { startDnsQueryRetentionWorker } from './workers/dnsQueryRetention';
+import { startDnsZoneRetentionWorker } from './workers/dnsZoneRetention';
 import { startSecurityEventRetentionWorker } from './workers/securityEventRetention';
 import { startSyslogSilenceWorker } from './workers/syslogSilence';
 import { startFlowSilenceWorker } from './workers/flowSilence';
@@ -76,6 +79,11 @@ import { startDiagnosticRetentionWorker } from './workers/diagnosticRetention';
 import { startFileRepoRetentionWorker } from './workers/fileRepoRetention';
 import { startPluginMetricsWorker } from './workers/pluginMetrics';
 import { startNtpReferencesWorker } from './workers/ntpReferences';
+import { startAppAutoSeedWorker } from './workers/appAutoSeed';
+import { startAppObservabilityWorker } from './workers/appObservability';
+import { startAppLogIngestWorker } from './appLogs/ingest';
+import { startAppLogCollectWorker } from './appLogs/collect';
+import { startAppMetricCollectWorker } from './workers/appMetricCollect';
 import { startUpdateCheckWorker } from './workers/updateCheck';
 import { startGeoIpWorker } from './workers/geoip';
 import { startMapBasemapWorker } from './workers/mapBasemap';
@@ -87,7 +95,6 @@ import { startReverseDnsWorker } from './workers/reverseDns';
 import { startThreatIntelWorker } from './workers/threatIntel';
 import { startInactiveUsersWorker } from './workers/inactiveUsers';
 import { startReplicationSchedulerWorker } from './workers/replication';
-import { startAutoBackupWorker } from './workers/autoBackup';
 import { startAutomationEvaluatorWorker } from './workers/automations';
 import { startRadiusMonitorWorker } from './workers/radiusMonitor';
 import { LEADER_KEYS, runAsLeader } from './workers/leader';
@@ -336,9 +343,14 @@ async function main(): Promise<void> {
   api.use(tokensRouter);
   // Cross-device inventory views (/networks, /hosts) — self-defining paths.
   api.use(networksRouter);
+  // WLAN configuration mirror (Managed WLAN tab): per-device reads of the
+  // canonical wlan_* tables + the read-only import trigger. Gated on
+  // wifi:read (reads) / wifi:write (import); no 2FA in phase 0.
+  api.use(wlanRouter);
   // Traffic visibility (Flows page): top talkers, internet egress, device
   // pairs, timeseries + collector stats. All aggregate-table reads only.
   api.use(flowsRouter);
+  api.use(applicationsRouter);
   // GeoIP database status + manual refresh (Settings page "GeoIP" category).
   api.use(geoipRouter);
   // Cross-device mail inventory (/mail/domains, /mail/mailboxes, /mail/aliases).
@@ -486,6 +498,8 @@ async function main(): Promise<void> {
     void runAsLeader(LEADER_KEYS.flowSilence, 'flowSilence', () => startFlowSilenceWorker()).then((stop) => workerStops.push(stop));
     // DNS query-event retention (append-only log pushed via /plugin/dns-queries).
     void runAsLeader(LEADER_KEYS.dnsQueryRetention, 'dnsQueryRetention', () => startDnsQueryRetentionWorker()).then((stop) => workerStops.push(stop));
+    // DNS zone change-event retention (device_dns_zone_events from the dnsZones ingest).
+    void runAsLeader(LEADER_KEYS.dnsZoneRetention, 'dnsZoneRetention', () => startDnsZoneRetentionWorker()).then((stop) => workerStops.push(stop));
     // Per-host state snapshot retention (append-only log pushed via /plugin/host-states).
     void runAsLeader(LEADER_KEYS.hostStateRetention, 'hostStateRetention', () => startHostStateRetentionWorker()).then((stop) => workerStops.push(stop));
     // File-repo retention: policy-driven sweep of repo files (no-policy files are kept forever).
@@ -497,8 +511,6 @@ async function main(): Promise<void> {
     void runAsLeader(LEADER_KEYS.stackUpdates, 'stackUpdates', () => startUpdateCheckWorker()).then((stop) => workerStops.push(stop));
     // Replication scheduler: runs due replication target syncs (leader-gated).
     void runAsLeader(LEADER_KEYS.replication, 'replication', () => startReplicationSchedulerWorker()).then((stop) => workerStops.push(stop));
-    // Auto-backup scheduler: creates scheduled backups per the autoBackup* settings.
-    void runAsLeader(LEADER_KEYS.autoBackup, 'autoBackup', () => startAutoBackupWorker()).then((stop) => workerStops.push(stop));
     // Notification maintenance: auto-resolve recovered device states + retention.
     void runAsLeader(LEADER_KEYS.notifications, 'notifications', () => startNotificationsWorker()).then((stop) => workerStops.push(stop));
     // Inactivity auto-disable (credential policy inactiveDisableAfterDays).
@@ -525,6 +537,31 @@ async function main(): Promise<void> {
 
     // GeoIP database refresh (leader-gated; cadence from geoipFetchIntervalHours).
     void runAsLeader(LEADER_KEYS.geoip, 'geoip', () => startGeoIpWorker()).then((stop) => workerStops.push(stop));
+
+    // App auto-seed — reconcile the `applications` table against the container
+    // inventory: catalog-matched workloads become durable application rows
+    // (rename/move = new row + STALE old; absent = STALE, never deleted).
+    void runAsLeader(LEADER_KEYS.appAutoSeed, 'appAutoSeed', () => startAppAutoSeedWorker()).then((stop) => workerStops.push(stop));
+
+    // App observability — evaluate each application's profile health checks
+    // (http/tcp against the container inventory; exec only when the
+    // appExecHealthEnabled setting is on) and persist status/healthReasons on
+    // the application row, write-only-on-change.
+    void runAsLeader(LEADER_KEYS.appObservability, 'appObservability', () => startAppObservabilityWorker()).then((stop) => workerStops.push(stop));
+
+    // App-log ingest — drain the log queue (1s), roll up 5m/1h aggregates
+    // (60s), and maintain partitions + retention for app_log_micro/agg_5m/
+    // agg_1h (hourly). Enqueue side: workload log collection + push ingest.
+    void runAsLeader(LEADER_KEYS.appLogIngest, 'appLogIngest', () => startAppLogIngestWorker()).then((stop) => workerStops.push(stop));
+
+    // App-log collect — pull docker-stdout/file log sources for every
+    // profiled application (15s cadence) into the ingest queue, with durable
+    // per-source watermarks in app_log_cursors (rotation-aware file reads).
+    void runAsLeader(LEADER_KEYS.appLogCollect, 'appLogCollect', () => startAppLogCollectWorker()).then((stop) => workerStops.push(stop));
+
+    // App-metric collect — scrape profile-declared metric endpoints/commands
+    // (60s cadence) into app_metric_samples, hourly retention sweep.
+    void runAsLeader(LEADER_KEYS.appMetricCollect, 'appMetricCollect', () => startAppMetricCollectWorker()).then((stop) => workerStops.push(stop));
 
     // World-map basemap for the Flows "Map" tab (leader-gated; OSM via web-fetch,
     // cadence from mapBasemapRefreshDays).

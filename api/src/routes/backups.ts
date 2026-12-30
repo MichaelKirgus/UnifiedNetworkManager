@@ -17,9 +17,8 @@ import {
   applyArchive,
   assertPortableSections,
   buildArchive,
-  deleteLocalBackup,
+  deleteBackupRow,
   deletePendingUpload,
-  deleteRepoBackup,
   discoverTables,
   EXCLUDED_TABLES,
   gzipArchive,
@@ -43,6 +42,8 @@ import {
   upsertTarget,
 } from '../replication';
 import { rerenderRadiusConfig } from '../radius/mutations';
+import { createSecret, deleteSecret, getSecretFresh } from '../secretsProvider';
+import { getRetentionPolicy } from '../fileRepoRetention';
 
 /**
  * Backup / restore routes (Backups page).
@@ -132,9 +133,71 @@ backupsRouter.get('/backups/meta', requireAuth, requirePermission('instance:back
   });
 });
 
-// POST /backups — create a backup. Body: { name?, preset? | sections[], destination: 'local'|'repo', providerId?, passphrase? }.
-// `passphrase` is required when the explicit section list contains "secrets" —
-// it encrypts the decrypted credentials into a portable envelope (never stored).
+/**
+ * D8 passphrase contract for POST /backups — exported seam, testable directly
+ * (no HTTP layer exists for routes in this house; see
+ * backups.passphrase.test.ts).
+ *
+ * Precedence (pinned by the test file):
+ * 1. body.secretsPassphraseSecretId (non-empty) — the picker selected an
+ *    existing secret. Fresh server-side read; the secret must exist with a
+ *    non-empty fields.passphrase or this throws BackupError(400) naming the id
+ *    (wording mirrors automations/passphraseSecrets.readBackupPassphrase).
+ * 2. else body.secretsPassphrase (non-empty) — transient plaintext. It is
+ *    provisioned into a real `backupPassphrase` secret (the type string
+ *    byte-matches the producer-side constant in plugins/secrets-provider) and
+ *    the returned id is bound to the backup row; the value never rides into
+ *    row JSON.
+ * 3. else body.passphrase (non-empty) — LEGACY plaintext for
+ *    instance:backup-only users, unchanged: used as-is, secretId null.
+ *
+ * Both 1+2 present → the secret id wins, the transient is ignored. None → {}
+ * (the caller's existing sections-vs-passphrase behavior is unchanged).
+ */
+export async function resolveBackupPassphrase(
+  body: Record<string, unknown>,
+  opts: { userId: string; secretLabel?: string },
+): Promise<{ passphrase?: string; secretId?: string | null }> {
+  const secretIdRaw = typeof body.secretsPassphraseSecretId === 'string' ? body.secretsPassphraseSecretId.trim() : '';
+  if (secretIdRaw) {
+    let secret;
+    try {
+      secret = await getSecretFresh(secretIdRaw);
+    } catch (err) {
+      throw new BackupError(`Backup passphrase secret ${secretIdRaw} could not be read: ${(err as Error).message}`);
+    }
+    const passphrase = secret?.fields?.passphrase;
+    if (typeof passphrase !== 'string' || !passphrase) {
+      throw new BackupError(`Backup passphrase secret ${secretIdRaw} has no "passphrase" field`);
+    }
+    return { passphrase, secretId: secretIdRaw };
+  }
+  const transient = typeof body.secretsPassphrase === 'string' ? body.secretsPassphrase : '';
+  if (transient) {
+    const created = await createSecret({
+      type: 'backupPassphrase',
+      fields: { passphrase: transient },
+      label: opts.secretLabel ?? 'Backup passphrase (manual)',
+      userId: opts.userId,
+    });
+    return { passphrase: transient, secretId: created.id };
+  }
+  const legacy = typeof body.passphrase === 'string' && body.passphrase !== '' ? body.passphrase : undefined;
+  if (legacy) return { passphrase: legacy, secretId: null };
+  return {};
+}
+
+// POST /backups — create a backup. Body: { name?, preset? | sections[], destination: 'local'|'repo', providerId?,
+//   retentionPolicyId?, secretsPassphraseSecretId? | secretsPassphrase? | passphrase? }.
+// D8 passphrase contract (resolveBackupPassphrase above): a picker-supplied secret id is read server-side and
+// its id persisted on the row; a transient passphrase is provisioned into a real secret (the id is persisted,
+// the value never rides into the row JSON); the legacy plaintext `passphrase` is unchanged for
+// instance:backup-only users. A passphrase (any of the three forms) is required when the explicit section list
+// contains "secrets" — it encrypts the decrypted credentials into a portable envelope. The
+// passphrase VALUE never rides into the row JSON; under D8 it is provisioned into a secret
+// whose id is persisted on the row.
+// `retentionPolicyId` binds the row to a retention policy at create time (D9): an unknown id is a 400; a
+// DISABLED policy is accepted (assignment semantics match PATCH /files/:id/retention).
 backupsRouter.post('/backups', requireAuth, requirePermission('instance:backup'), async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   let sections: string[];
@@ -150,13 +213,40 @@ backupsRouter.post('/backups', requireAuth, requirePermission('instance:backup')
     res.status(400).json({ error: 'No sections selected' });
     return;
   }
-  const passphrase = typeof body.passphrase === 'string' && body.passphrase !== '' ? body.passphrase : undefined;
   const destination = body.destination === 'repo' ? 'repo' : 'local';
   const providerId = typeof body.providerId === 'string' && body.providerId.trim() !== '' ? body.providerId.trim().slice(0, 128) : null;
+  const backupName = String(body.name ?? '').trim();
+
+  // Tracks a secret THIS request provisioned (transient path only) so the
+  // catch can roll it back — a picker-supplied id is never deleted here.
+  let createdSecretId: string | null = null;
 
   try {
+    // Retention binding (D9): an explicit policy id must exist — unknown = 400.
+    // DISABLED policies are ACCEPTED: assignment semantics match
+    // PATCH /files/:id/retention (the binding simply doesn't fire until the
+    // policy is re-enabled).
+    const retentionPolicyIdRaw = typeof body.retentionPolicyId === 'string' && body.retentionPolicyId.trim() !== '' ? body.retentionPolicyId.trim() : null;
+    let retentionPolicyId: string | null = null;
+    if (retentionPolicyIdRaw) {
+      const policy = await getRetentionPolicy(retentionPolicyIdRaw);
+      if (!policy) throw new BackupError(`Unknown retention policy "${retentionPolicyIdRaw}"`);
+      retentionPolicyId = policy.id;
+    }
+
     if (destination === 'repo' && !providerId) throw new BackupError('Repo destination requires a "providerId"');
-    const archive = await buildArchive(sections, { passphrase });
+
+    // D8: secret-id > transient > legacy. The plaintext value is used to build
+    // the archive and never persisted; only the secret id (if any) lands on
+    // the row.
+    const resolved = await resolveBackupPassphrase(body, {
+      userId: req.user?.sub ?? '',
+      secretLabel: backupName ? `Backup passphrase (${backupName})` : 'Backup passphrase (manual)',
+    });
+    const pickerSupplied = typeof body.secretsPassphraseSecretId === 'string' && body.secretsPassphraseSecretId.trim() !== '';
+    if (resolved.secretId && !pickerSupplied) createdSecretId = resolved.secretId;
+
+    const archive = await buildArchive(sections, { passphrase: resolved.passphrase });
     const { buffer, sha256, sizeBytes } = gzipArchive(archive);
     const id = randomUUID();
 
@@ -168,13 +258,18 @@ backupsRouter.post('/backups', requireAuth, requirePermission('instance:backup')
       source = 'repo';
       storedProviderId = provider.id;
       // The provider computed the content identity — trust it over our local hash.
-      res.status(201).json({ backup: await insertBackupRow(id, String(body.name ?? '').trim() || defaultName(sections), sections, identity.sizeBytes, identity.sha256, source, storedProviderId) });
+      res.status(201).json({ backup: await insertBackupRow(id, backupName || defaultName(sections), sections, identity.sizeBytes, identity.sha256, source, storedProviderId, retentionPolicyId, resolved.secretId ?? null) });
       return;
     }
 
     await storeLocalBackup(id, buffer);
-    res.status(201).json({ backup: await insertBackupRow(id, String(body.name ?? '').trim() || defaultName(sections), sections, sizeBytes, sha256, source, storedProviderId) });
+    res.status(201).json({ backup: await insertBackupRow(id, backupName || defaultName(sections), sections, sizeBytes, sha256, source, storedProviderId, retentionPolicyId, resolved.secretId ?? null) });
   } catch (err) {
+    // Roll back a secret THIS request provisioned (transient path) so a failed
+    // backup leaves no orphans — mirrors the automations save-flow rollback
+    // (routes/automations.ts). Rollback failure must not mask the original
+    // error, so it is swallowed.
+    if (createdSecretId) await deleteSecret(createdSecretId).catch(() => undefined);
     return sendError(res, err);
   }
 });
@@ -192,6 +287,11 @@ async function insertBackupRow(
   sha256: string,
   source: 'local' | 'repo',
   providerId: string | null,
+  // D9: retention binding + D8: the secret holding the envelope passphrase.
+  // Both nullable — legacy/manual rows keep NULL semantics (keep forever /
+  // no secret reference). The passphrase VALUE is never stored here.
+  retentionPolicyId: string | null,
+  secretsPassphraseSecretId: string | null,
 ): Promise<Record<string, unknown>> {
   const row = await db.insert(schema.backups).values({
     id,
@@ -202,6 +302,8 @@ async function insertBackupRow(
     sha256,
     source,
     providerId,
+    retentionPolicyId,
+    secretsPassphraseSecretId,
     createdAt: new Date().toISOString(),
   }).returning();
   return enrichBackupRow(row[0]);
@@ -229,13 +331,7 @@ backupsRouter.delete('/backups/:id', requireAuth, requirePermission('instance:ba
       return;
     }
     const row = rows[0];
-    if (row.source === 'repo') {
-      if (!row.providerId) throw new BackupError('Repo backup has no bound provider', 500);
-      await deleteRepoBackup(await resolveBoundProvider(row.providerId), row.sha256); // 409 when instance gone
-    } else {
-      await deleteLocalBackup(id);
-    }
-    await db.delete(schema.backups).where(eq(schema.backups.id, id));
+    await deleteBackupRow(row);
     res.status(200).json({ deleted: true });
   } catch (err) {
     return sendError(res, err);
@@ -348,12 +444,12 @@ backupsRouter.delete('/backups/restore/pending/:pendingId', requireAuth, require
 // ---------------------------------------------------------------------------
 
 // POST /replication/inbound — receive a push from a peer instance.
-// Body: { manifest, data, caRootPem?, secretsPassphrase? }. Applies the SAME safe
+// Body: { manifest, data, caChainPem?, caRootPem?, secretsPassphrase? }. Applies the SAME safe
 // merge as restore; only portable sections are accepted (400 otherwise) — except
 // `secrets`, which is allowed when the sender provides the envelope passphrase
 // (RADIUS failover slaves need the NAS shared secrets to authenticate identically).
 backupsRouter.post('/replication/inbound', requireAuth, requirePermission('instance:backup'), async (req: Request, res: Response) => {
-  const body = (req.body ?? {}) as { manifest?: unknown; data?: Record<string, Record<string, unknown[]>>; caRootPem?: unknown; secretsPassphrase?: unknown };
+  const body = (req.body ?? {}) as { manifest?: unknown; data?: Record<string, Record<string, unknown[]>>; caChainPem?: unknown; caRootPem?: unknown; secretsPassphrase?: unknown };
   if (!body.manifest || typeof body.manifest !== 'object' || !body.data || typeof body.data !== 'object') {
     res.status(400).json({ error: 'Body must be a backup archive { manifest, data } (see GET /replication/export)' });
     return;
@@ -367,11 +463,11 @@ backupsRouter.post('/replication/inbound', requireAuth, requirePermission('insta
       return;
     }
     const reports = await applyArchive(
-      { manifest: body.manifest as BackupArchive['manifest'], data: body.data, ...(typeof body.caRootPem === 'string' ? { caRootPem: body.caRootPem } : {}) },
+      { manifest: body.manifest as BackupArchive['manifest'], data: body.data, ...(typeof body.caChainPem === 'string' ? { caChainPem: body.caChainPem } : {}), ...(typeof body.caRootPem === 'string' ? { caRootPem: body.caRootPem } : {}) },
       { passphrase: passphrase || undefined },
     );
     // RADIUS failover: merged NAS clients / profiles / revocations (and an adopted
-    // CA root) only take effect once the raddb files are re-rendered — do it now,
+    // CA chain) only take effect once the raddb files are re-rendered — do it now,
     // not on the next local mutation. The sidecar watches mtimes and SIGHUPs radiusd.
     if (sections.includes('radius') || sections.includes('secrets')) {
       void rerenderRadiusConfig();
@@ -388,7 +484,13 @@ backupsRouter.get('/replication/export', requireAuth, requirePermission('instanc
     const raw = typeof req.query.sections === 'string' ? req.query.sections : '';
     const sections = raw.split(',').map((s) => s.trim()).filter(Boolean);
     const archive = await buildPortableExport(sections.length > 0 ? sections : undefined);
-    res.status(200).json({ manifest: archive.manifest, data: archive.data });
+    // caChainPem rides along for RADIUS failover slaves (public certs — the peer
+    // adopts it into its radiusTrustedCaPem setting when applying `radius`).
+    // Support both caChainPem (new) and caRootPem (deprecated, backward compat).
+    const body: Record<string, unknown> = { manifest: archive.manifest, data: archive.data };
+    if (typeof archive.caChainPem === 'string') body.caChainPem = archive.caChainPem;
+    else if (typeof archive.caRootPem === 'string') body.caRootPem = archive.caRootPem;
+    res.status(200).json(body);
   } catch (err) {
     return sendError(res, err);
   }

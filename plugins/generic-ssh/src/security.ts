@@ -7,6 +7,16 @@
  * best-effort POSIX — a missing tool (no journalctl, no fail2ban) degrades that
  * check to "not applicable" and never sinks the poll.
  *
+ * The shared machinery — TOFU file-integrity baselines, auth-failure line
+ * matching / source aggregation / threshold classification / row assembly,
+ * account hygiene, settings parse and the best-effort metrics wiring — lives
+ * in @unm/plugin-sdk's securityChecks module (code-dedup Task 5). What stays
+ * plugin-local is what genuinely diverges per platform: the log source
+ * (journald here vs busybox logread in openwrt), the rate-limiting probe
+ * (fail2ban/nftables here vs uci firewall there) and the default watched-files
+ * list. Row shapes, statuses and detail strings are byte-identical to the
+ * pre-migration implementation.
+ *
  * Checks:
  *  - file-integrity   sha256 of important identity/config files (/etc/passwd,
  *                     /etc/shadow, /etc/sudoers, sshd_config, …) against a TOFU
@@ -26,33 +36,24 @@
  *                     with an EMPTY password field.
  */
 
-import type { PluginStateStore, SecurityCheckRow } from '@unm/plugin-sdk';
+import type {
+  PluginStateStore,
+  SecurityCheckRow,
+  SecurityChecksExecFn,
+  SecurityChecksSettings,
+} from '@unm/plugin-sdk';
+import {
+  AUTH_FAILURE_LINE_RE,
+  buildAuthFailureRow,
+  checkFiles,
+  classifyAuthFailures,
+  collectAccountHygiene,
+  extractMarkedSection,
+  topAuthSources,
+} from '@unm/plugin-sdk';
 import type { CommandRunner } from './client/privilege';
 
-// ---------------------------------------------------------------------------
-// Settings (resolved per request in index.ts from plugin options)
-// ---------------------------------------------------------------------------
-
-export interface SecuritySettings {
-  enabled: boolean;
-  /** Important files to watch for changes (absolute paths). */
-  watchedFiles: string[];
-  /** Look-back window for failed-login counting. */
-  authFailureWindowHours: number;
-  /** ≥ this many failures in the window → warning. */
-  authFailureWarnThreshold: number;
-  /** ≥ this many failures in the window → critical. */
-  authFailureCriticalThreshold: number;
-}
-
 export const DEFAULT_WATCHED_FILES = ['/etc/passwd', '/etc/shadow', '/etc/sudoers', '/etc/ssh/sshd_config'];
-
-const STATE_NAMESPACE = 'file-integrity';
-
-interface FileBaseline {
-  hash: string;
-  sizeBytes?: number | null;
-}
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -64,119 +65,35 @@ export async function collectSecurityChecks(
   deviceId: string | null,
   backend: CommandRunner,
   store: PluginStateStore,
-  settings: SecuritySettings,
+  settings: SecurityChecksSettings,
 ): Promise<SecurityCheckRow[]> {
   if (!settings.enabled) return [];
 
+  // The SDK primitives take a plain exec function; this adapter keeps the
+  // CommandRunner's method binding (privilege escalation rides on `this`).
+  const exec: SecurityChecksExecFn = (command, timeoutMs) => backend.exec(command, timeoutMs);
+
   const [fileRows, authRows, rateRows, accountRows] = await Promise.all([
-    checkFileIntegrity(host, deviceId, backend, store, settings.watchedFiles).catch(() => [] as SecurityCheckRow[]),
+    // File integrity (TOFU baselines) — SDK checkFiles, writing through the
+    // SAME store the security.rebaseline action reads/writes.
+    checkFiles(exec, host, deviceId, store, settings.watchedFiles).catch(() => [] as SecurityCheckRow[]),
     checkAuthFailures(backend, settings).catch(() => [] as SecurityCheckRow[]),
     checkRateLimiting(backend).catch(() => [] as SecurityCheckRow[]),
-    checkAccounts(backend).catch(() => [] as SecurityCheckRow[]),
+    // Account hygiene — SDK collectAccountHygiene (same probe, same rows).
+    collectAccountHygiene(exec).catch(() => [] as SecurityCheckRow[]),
   ]);
 
   return [...fileRows, ...authRows, ...rateRows, ...accountRows];
 }
 
 // ---------------------------------------------------------------------------
-// File integrity (TOFU baselines in the UNM database)
-// ---------------------------------------------------------------------------
-
-/** Shell-quotes a path for safe embedding (single quotes). */
-function shq(v: string): string {
-  return `'${v.replace(/'/g, "'\\''")}'`;
-}
-
-async function checkFileIntegrity(
-  host: string,
-  deviceId: string | null,
-  backend: CommandRunner,
-  store: PluginStateStore,
-  watchedFiles: string[],
-): Promise<SecurityCheckRow[]> {
-  if (watchedFiles.length === 0) return [];
-
-  // ONE round-trip: hash every watched file that exists; report missing ones.
-  const list = watchedFiles.map(shq).join(' ');
-  const r = await backend.exec(
-    `for f in ${list}; do if [ -f "$f" ]; then printf 'HASH %s %s\\n' "$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)" "$f"; else printf 'MISSING %s\\n' "$f"; fi; done`,
-    20_000,
-  ).catch(() => null);
-  if (!r || r.code !== 0) return []; // no sha256sum / exec failed — check not applicable
-
-  const current = new Map<string, string>(); // path → hash
-  const missing = new Set<string>();
-  for (const line of (r.stdout ?? '').split('\n')) {
-    if (line.startsWith('HASH ')) {
-      const [hash, ...rest] = line.slice(5).trim().split(/\s+/);
-      const path = rest.join(' ');
-      if (hash && path) current.set(path, hash);
-    } else if (line.startsWith('MISSING ')) {
-      missing.add(line.slice(8).trim());
-    }
-  }
-
-  // Baselines live in UNM's database keyed "<host>|<path>" — they survive plugin
-  // container rebuilds and are scoped to the device for cascade-on-delete.
-  const baselines = await store.list(STATE_NAMESPACE);
-  const prefix = `${host}|`;
-  const baselineFor = (path: string): FileBaseline | undefined => {
-    const v = baselines[`${prefix}${path}`];
-    if (!v || typeof v !== 'object') return undefined;
-    const b = v as Record<string, unknown>;
-    return typeof b['hash'] === 'string' ? (b as unknown as FileBaseline) : undefined;
-  };
-
-  const rows: SecurityCheckRow[] = [];
-  const toStore: { key: string; value: unknown }[] = [];
-
-  for (const path of watchedFiles) {
-    const hash = current.get(path);
-    if (hash !== undefined) {
-      const base = baselineFor(path);
-      if (!base) {
-        // First sight — TOFU: save the baseline silently, no finding.
-        toStore.push({ key: `${prefix}${path}`, value: { hash } });
-      } else if (base.hash !== hash) {
-        rows.push({
-          name: path,
-          kind: 'file-integrity',
-          status: 'critical',
-          detail: `changed since last check (sha256 ${base.hash.slice(0, 12)}… → ${hash.slice(0, 12)}…) — re-baseline via the security.rebaseline action once verified`,
-          extra: { baselineHash: base.hash, currentHash: hash },
-        });
-        // Deliberately NOT updating the baseline — an attacker who can edit the
-        // file must not be able to make the finding disappear on its own.
-      }
-      // else: unchanged → 'ok' (dropped by the API)
-    } else if (missing.has(path)) {
-      const base = baselineFor(path);
-      if (base) {
-        rows.push({
-          name: path,
-          kind: 'file-integrity',
-          status: 'warning',
-          detail: 'no longer present on the device (was baselined earlier)',
-          extra: { baselineHash: base.hash },
-        });
-      }
-      // never seen before → simply not applicable on this box, no finding
-    }
-  }
-
-  if (toStore.length > 0) {
-    await store.put(toStore.map((e) => ({ namespace: STATE_NAMESPACE, key: e.key, value: e.value, deviceId: deviceId ?? undefined })));
-  }
-  return rows;
-}
-
-// ---------------------------------------------------------------------------
 // Failed logins (journald preferred, syslog files as fallback)
 // ---------------------------------------------------------------------------
+// The probe script and the journal-vs-file line selection stay plugin-local
+// (genuinely divergent from openwrt's logread probe); line matching, source
+// aggregation, threshold classification and the row assembly come from the SDK.
 
-const AUTH_FAIL_RE = /failed password|invalid user|authentication failure/i;
-
-async function checkAuthFailures(backend: CommandRunner, settings: SecuritySettings): Promise<SecurityCheckRow[]> {
+async function checkAuthFailures(backend: CommandRunner, settings: SecurityChecksSettings): Promise<SecurityCheckRow[]> {
   const hours = Math.max(1, Math.min(720, settings.authFailureWindowHours));
   // `date -d` is GNU coreutils; busybox date lacks it → fall back to a plain tail.
   const r = await backend.exec([
@@ -193,16 +110,8 @@ async function checkAuthFailures(backend: CommandRunner, settings: SecuritySetti
   if (!r || r.code !== 0) return [];
 
   const out = r.stdout ?? '';
-  const section = (start: string, end?: string): string[] => {
-    const i = out.indexOf(start);
-    if (i === -1) return [];
-    let body = out.slice(i + start.length);
-    if (end) {
-      const j = body.indexOf(end);
-      if (j !== -1) body = body.slice(0, j);
-    }
-    return body.split('\n').map((l) => l.trim()).filter((l) => AUTH_FAIL_RE.test(l));
-  };
+  const section = (start: string, end?: string): string[] =>
+    extractMarkedSection(out, start, end).filter((l) => AUTH_FAILURE_LINE_RE.test(l));
 
   // Prefer journald (real time window); fall back to the syslog files. On boxes
   // where sshd logs to BOTH, using both would double-count — hence the fallback.
@@ -212,30 +121,16 @@ async function checkAuthFailures(backend: CommandRunner, settings: SecuritySetti
 
   if (lines.length === 0) return []; // no failures in the window → 'ok' (dropped)
 
-  // Aggregate source IPs ("… from 1.2.3.4 port …" / "Invalid user x from 1.2.3.4").
-  const byIp = new Map<string, number>();
-  for (const line of lines) {
-    const m = line.match(/from\s+(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+)/i);
-    if (m) byIp.set(m[1], (byIp.get(m[1]) ?? 0) + 1);
-  }
-  const topIps = [...byIp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([ip, n]) => ({ ip, count: n }));
-
-  const warnAt = Math.max(1, settings.authFailureWarnThreshold);
-  const critAt = Math.max(warnAt + 1, settings.authFailureCriticalThreshold);
-  let status: SecurityCheckRow['status'];
-  if (lines.length >= critAt) status = 'critical';
-  else if (lines.length >= warnAt) status = 'warning';
-  else status = 'info'; // a handful of failures is normal scanner noise — still worth seeing
-
-  return [{
-    name: 'auth-failures',
-    kind: 'auth-failures',
-    status,
-    detail: `${lines.length} unsuccessful login attempt${lines.length === 1 ? '' : 's'} in the last ${hours}h` +
-      (topIps.length > 0 ? ` — top source: ${topIps[0].ip} (${topIps[0].count})` : ''),
+  return [buildAuthFailureRow({
     count: lines.length,
-    extra: { windowHours: hours, sources: topIps },
-  }];
+    status: classifyAuthFailures(lines.length, {
+      warnAt: settings.authFailureWarnThreshold,
+      criticalAt: settings.authFailureCriticalThreshold,
+    }),
+    windowHours: hours,
+    windowPhrase: `in the last ${hours}h`,
+    sources: topAuthSources(lines),
+  })];
 }
 
 // ---------------------------------------------------------------------------
@@ -288,63 +183,6 @@ async function checkRateLimiting(backend: CommandRunner): Promise<SecurityCheckR
       status: 'info',
       detail: `${nftCount} nftables rate-limit rule(s) active in the ruleset`,
       count: nftCount,
-    });
-  }
-
-  return rows;
-}
-
-// ---------------------------------------------------------------------------
-// Account hygiene (uid-0 accounts, empty shadow passwords)
-// ---------------------------------------------------------------------------
-
-async function checkAccounts(backend: CommandRunner): Promise<SecurityCheckRow[]> {
-  const r = await backend.exec([
-    'echo __UID0__',
-    "awk -F: '$3==0 {print $1}' /etc/passwd 2>/dev/null",
-    'echo __EMPTYPASS__',
-    '[ -r /etc/shadow ] && awk -F: \'($2==""){print $1}\' /etc/shadow 2>/dev/null || true',
-  ].join('\n'), 15_000).catch(() => null);
-  if (!r || r.code !== 0) return [];
-
-  const out = r.stdout ?? '';
-  const section = (start: string, end?: string): string[] => {
-    const i = out.indexOf(start);
-    if (i === -1) return [];
-    let body = out.slice(i + start.length);
-    if (end) {
-      const j = body.indexOf(end);
-      if (j !== -1) body = body.slice(0, j);
-    }
-    return body.split('\n').map((l) => l.trim()).filter(Boolean);
-  };
-
-  const rows: SecurityCheckRow[] = [];
-
-  // Any uid-0 account besides root is a privilege-escalation red flag.
-  const uid0 = section('__UID0__', '__EMPTYPASS__').filter((u) => u !== 'root');
-  if (uid0.length > 0) {
-    rows.push({
-      name: 'uid0-accounts',
-      kind: 'account',
-      status: 'critical',
-      detail: `unexpected uid-0 account(s): ${uid0.join(', ')}`,
-      count: uid0.length,
-      extra: { accounts: uid0 },
-    });
-  }
-
-  // A shadow entry with an EMPTY password field allows login without a password.
-  // ('!' / '*' = locked — those are fine and must not be flagged.)
-  const emptyPass = section('__EMPTYPASS__');
-  if (emptyPass.length > 0) {
-    rows.push({
-      name: 'empty-passwords',
-      kind: 'account',
-      status: 'critical',
-      detail: `account(s) with an EMPTY password field in /etc/shadow: ${emptyPass.join(', ')}`,
-      count: emptyPass.length,
-      extra: { accounts: emptyPass },
     });
   }
 

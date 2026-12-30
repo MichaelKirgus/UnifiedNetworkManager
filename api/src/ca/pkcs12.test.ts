@@ -194,4 +194,32 @@ describe('buildPkcs12', () => {
     // ...and any other password fails the MAC check.
     expect(() => p12Info(p12Path, 'WrongPw-2026-x')).toThrow();
   }, 30_000);
+
+  it('stamps the enrollment name as the leaf friendlyName and leaves CA certs unnamed', async () => {
+    if (!HAS_OPENSSL) return;
+    const chainPem = `${fixture.leafPem.trimEnd()}\n${fixture.interPem.trimEnd()}\n`;
+    // Windows shows the P12 friendlyName as the certificate's display name —
+    // the old hardcoded 'unm-eaptls-client'/'unm-ca-intermediate' hid the real
+    // enrollment name and the CA identity (prod report 2026-12-16: clients saw
+    // generic names instead of "Surface-…"/"Kirgus IT Intermediate CA").
+    const bundle = await buildPkcs12(chainPem, fixture.keyPem, undefined, 'Surface-Michael-Kirgus');
+    const p12Path = path.join(fixture.dir, 'named.p12');
+    fs.writeFileSync(p12Path, Buffer.from(bundle.p12Base64, 'base64'));
+    const info = p12Info(p12Path, bundle.password);
+    expect(info).toMatch(/friendlyName:\s*Surface-Michael-Kirgus/);
+    // No generic placeholders anywhere: the CA bags keep their real subject CNs.
+    expect(info).not.toContain('unm-eaptls-client');
+    expect(info).not.toContain('unm-ca-intermediate');
+    // The intermediate bag still carries its real subject.
+    expect(info).toContain('CN=Test Intermediate CA');
+  }, 30_000);
+
+  it('falls back to the legacy friendlyName when no name is given', async () => {
+    if (!HAS_OPENSSL) return;
+    const chainPem = `${fixture.leafPem.trimEnd()}\n${fixture.interPem.trimEnd()}\n`;
+    const bundle = await buildPkcs12(chainPem, fixture.keyPem);
+    const p12Path = path.join(fixture.dir, 'unnamed.p12');
+    fs.writeFileSync(p12Path, Buffer.from(bundle.p12Base64, 'base64'));
+    expect(p12Info(p12Path, bundle.password)).toMatch(/friendlyName:\s*unm-eaptls-client/);
+  }, 30_000);
 });

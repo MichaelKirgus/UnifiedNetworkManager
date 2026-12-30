@@ -39,7 +39,7 @@ import {
   resolvePluginIdentity,
   validateInput,
 } from '@unm/plugin-sdk';
-import type { ProbeRequestBody } from '@unm/plugin-sdk';
+import type { ProbeRequestBody, AutomationTemplate } from '@unm/plugin-sdk';
 import { NETCUP_SCP_DEVICE_SUPPORT } from './deviceSupport';
 import { ScpActionContext, registry as actionRegistry } from './actions';
 import { buildPlan, PlanningError } from './plan';
@@ -53,7 +53,7 @@ const identity = resolvePluginIdentity({
   name: 'netcup SCP Plugin',
   description:
     'netcup Server Control Panel integration — VM inventory/state/task metrics, network + firewall rule inventory into UNM, and plan-gated VM management (power, snapshots, ISO, image setup, firewall policies).',
-  version: '0.1.0',
+  version: '0.2.0',
   vendors: ['netcup'],
   // 'probe' — short-cycle live telemetry (POST /probe): per-VM CPU utilization
   // for the VMs page's CPU column, from SCP's metrics/cpu time series.
@@ -111,6 +111,59 @@ const METRIC_DESCRIPTORS: MetricDescriptor[] = [
   },
 ];
 
+// --- Automation templates -----------------------------------------------------------
+// One-click rule for the QEMU power-cycle signal: monitoring.ts emits updates
+// rows (kind 'hypervisor') for every RUNNING server netcup flags as running
+// the outdated QEMU stack (latestQemu=false — cf. the CVE-2026-137688
+// advisory). The updateAvailable trigger DEFERS each firing to the next 02:00
+// slot (the maintenance window; maxWaitHours caps the wait), and the intent
+// action resolves per row — every flagged server's own applyInput
+// (serverId + POWERCYCLE) rides the firing row, so one rule fans out to
+// exactly the servers netcup flagged. Stopped servers are never flagged by
+// the plugin, so this can never boot a server the user left off. Execution
+// runs through the plan workflow unattended (system-created plans); the
+// draft is a pre-fill — window, scope and texts are editable before saving.
+const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
+  {
+    id: 'netcup-qemu-powercycle-deferred',
+    name: 'Power-cycle VPS on QEMU update (nightly window)',
+    description:
+      'When netcup flags a VPS as running the outdated QEMU stack (a host update that only applies on a full power cycle), defer the fix to the next 02:00 slot and run server.reboot (POWERCYCLE) per flagged server. A guest-internal reboot would NOT apply the vendor update.',
+    draft: {
+      name: 'Netcup QEMU power cycle',
+      description: 'Deferred per-server power cycle for servers netcup flags as running the outdated QEMU stack (latestQemu=false).',
+      enabled: true,
+      cooldownSec: 3600,
+      triggers: [
+        {
+          id: 't-update',
+          type: 'updateAvailable',
+          condition: 'available',
+          kinds: ['hypervisor'],
+          rebootRequired: true,
+          defer: { schedule: { kind: 'dailyAt', time: '02:00' }, maxWaitHours: 24 },
+        },
+      ],
+      actions: [
+        {
+          id: 'a-reboot',
+          type: 'intent',
+          resolveFromTrigger: 'update',
+          devices: {},
+        },
+        {
+          id: 'a-note',
+          type: 'notification',
+          severity: 'warning',
+          titleTemplate: 'VPS power cycle scheduled ({{update.name}})',
+          messageTemplate:
+            'netcup flags "{{update.name}}" as running the outdated QEMU stack. The hard power cycle (server.reboot, POWERCYCLE) runs at the next 02:00 window — a guest-internal reboot would not apply the vendor update.',
+        },
+      ],
+    },
+  },
+];
+
 // --- Pre-wired server ---------------------------------------------------------------
 const server = createPluginServer({
   identity,
@@ -122,13 +175,17 @@ const server = createPluginServer({
   discovery: {
     // Two credential modes, both from netcup's Keycloak realm "scp": a static
     // access token (apiKeyNoSecret) or — preferred — an OAuth2 refresh token
-    // (scpRefreshToken), which the plugin exchanges for fresh access tokens on demand.
+    // (oauth2RefreshToken), which the plugin exchanges for fresh access tokens on demand.
     requiredSecretType: 'apiKeyNoSecret',
-    requiredSecretTypes: ['apiKeyNoSecret', 'scpRefreshToken'],
+    requiredSecretTypes: ['apiKeyNoSecret', 'oauth2RefreshToken'],
     metrics: METRIC_DESCRIPTORS,
     options: PLUGIN_OPTIONS,
     actions: actionRegistry.listCatalog(),
     modules: actionRegistry.listModules(),
+    // One-click automation for the QEMU power-cycle signal (see
+    // AUTOMATION_TEMPLATES above) — offered in the Actions & Schedules
+    // template catalog next to the built-in templates.
+    automationTemplates: AUTOMATION_TEMPLATES,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: NETCUP_SCP_DEVICE_SUPPORT,
   },
@@ -159,7 +216,7 @@ function endpointsOf(settings: Record<string, unknown>, managementAddress: strin
 
 /** Resolves the SCP credential from the request's credentials body.
  *  Accepts either secret type: `apiKeyNoSecret` (static access token in
- *  `apiKey`) or `scpRefreshToken` (OAuth2 refresh token in `refreshToken`). */
+ *  `apiKey`) or `oauth2RefreshToken` (OAuth2 refresh token in `refreshToken`). */
 function resolveCredentials(credentials: Record<string, unknown> | undefined): { token?: string; refreshToken?: string; error?: string } {
   if (!credentials || typeof credentials !== 'object') return { error: 'Missing credentials' };
   const token = typeof credentials['apiKey'] === 'string' && credentials['apiKey'].length > 0 ? credentials['apiKey'].trim() : undefined;
@@ -168,7 +225,7 @@ function resolveCredentials(credentials: Record<string, unknown> | undefined): {
   if (refreshToken) return { refreshToken };
   return {
     error:
-      'Missing SCP credential — bind either an "API Key (without secret)" containing a static access token, or a "netcup SCP Refresh Token" secret (preferred: it auto-refreshes and only lapses after ~30 days of non-use).',
+      'Missing SCP credential — bind either an "API Key (without secret)" containing a static access token, or an "OAuth2 Refresh Token" secret (preferred: it auto-refreshes and only lapses after ~30 days of non-use).',
   };
 }
 

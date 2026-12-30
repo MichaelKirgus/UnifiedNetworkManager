@@ -14,12 +14,19 @@
     "./ssh": {
       "types": "./dist/ssh.d.ts",
       "default": "./dist/ssh.js"
+    },
+    "./winrm": {
+      "types": "./dist/winrm/index.d.ts",
+      "default": "./dist/winrm/index.js"
     }
   },
   "typesVersions": {
     "*": {
       "ssh": [
         "dist/ssh.d.ts"
+      ],
+      "winrm": [
+        "dist/winrm/index.d.ts"
       ]
     }
   },
@@ -28,14 +35,14 @@
     "test": "jest --passWithNoTests"
   },
   "dependencies": {
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
     "express": "^5.3.0"
   },
   "peerDependencies": {
-    "ssh2": "^1.16.0",
-    "ws": "^8.23.1"
+    "ssh2": "^2.0.0",
+    "ws": "^8.23.4"
   },
   "peerDependenciesMeta": {
     "ssh2": {
@@ -49,15 +56,15 @@
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/ssh2": "^1.15.6",
     "@types/ws": "^8.18.2",
     "@typescript/typescript6": "^6.0.2",
     "jest": "^30.5.2",
-    "ssh2": "^1.16.0",
+    "ssh2": "^2.0.0",
     "ts-jest": "^29.4.14",
-    "typescript": "^7.0.2",
-    "ws": "^8.23.1"
+    "typescript": "^7.1.2",
+    "ws": "^8.23.4"
   },
   "overrides": {
     "cross-spawn": "^7.1.1"

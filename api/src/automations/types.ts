@@ -52,6 +52,10 @@ export interface MetricTrigger {
   type: 'metric';
   scope?: DeviceScope;
   pluginId?: string;
+  /** When set, evaluate against the latest app_metric_samples row for this
+   *  application (core pool) instead of device telemetry; scope/pluginId are
+   *  ignored (the app's own device supplies the template context). */
+  applicationId?: string;
   /** Dot-notation metric key as it appears in the telemetry metrics blob. */
   metricKey: string;
   mode: 'compare' | 'regex';
@@ -73,14 +77,16 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
  * Fires when NEW log rows appear since the last evaluation (watermark in
  * automation_state) whose message matches `pattern` (JS regex, search).
  * source 'plugin' scans plugin_logs (emittedAt axis); 'firewall' scans
- * firewall_events and 'security' scans syslog security_events (both on the tsMs
- * epoch-ms axis; only 'security' rows carry a normalized level column, so the
- * `levels` filter applies there too). Bounded to 5000 rows per tick.
+ * firewall_events, 'security' scans syslog security_events and 'app' scans
+ * app_log_micro (the latter three on the tsMs epoch-ms axis). The `levels`
+ * filter applies where the source carries a normalized level column:
+ * 'security' and 'app' (not 'plugin', not 'firewall'). Bounded to 5000
+ * rows per tick.
  */
 export interface LogTrigger {
   id: string;
   type: 'log';
-  source: 'plugin' | 'firewall' | 'security';
+  source: 'plugin' | 'firewall' | 'security' | 'app';
   scope?: DeviceScope;
   pluginId?: string;
   /** Only these levels (absent = all). */
@@ -292,10 +298,18 @@ export const BACKUP_PRESETS = ['config', 'planned', 'all'] as const;
 export type BackupPreset = (typeof BACKUP_PRESETS)[number];
 
 /**
+ * Backup section keys (must stay in sync with SECTION_KEYS in backup.ts).
+ * Duplicated here because engine.ts is a pure module — backup.ts pulls in the
+ * DB, the settings registry and the file-repo broker.
+ */
+export const BACKUP_SECTION_KEYS = ['identity', 'settings', 'devices', 'documented', 'plans', 'automations', 'radius', 'secrets', 'liveInventory'] as const;
+export type BackupSectionKey = (typeof BACKUP_SECTION_KEYS)[number];
+
+/**
  * Runs an internal UNM operation: a section-based backup of this instance's own
  * database, a sync push to one replication target, or an on-demand file-repo
  * retention sweep. No 2FA gate — these are read-only-from-the-fleet operations
- * on UNM itself, same class as the auto-backup worker.
+ * on UNM itself, same class as manual instance backups.
  */
 export interface InternalAction {
   id: string;
@@ -306,6 +320,31 @@ export interface InternalAction {
   sections?: string[];
   /** backup only: 'local' (default) or 'repo'. */
   destination?: 'local' | 'repo';
+  /** backup only: file-repo instance id — REQUIRED when destination is 'repo'. */
+  providerId?: string;
+  /**
+   * backup only: optional name template rendered with {{…}} tokens at fire
+   * time (≤256 chars). Absent = `automation-backup-<preset>-YYYY-MM-DD`.
+   */
+  nameTemplate?: string;
+  /**
+   * backup only: id of the UNM secret holding the secrets-envelope passphrase.
+   * Provisioned by the API from the transient `secretsPassphrase` input on
+   * save — the plaintext is never persisted in the rule and never served.
+   */
+  secretsPassphraseSecretId?: string;
+  /**
+   * INPUT ONLY — accepted on POST/PATCH and stripped before the rule is
+   * persisted (converted into `secretsPassphraseSecretId`). Never present on
+   * served rules.
+   */
+  secretsPassphrase?: string;
+  /**
+   * backup only: retention policy bound to the produced backup row
+   * (backups.retentionPolicyId). null/absent = keep forever. A DISABLED
+   * policy keeps the binding — backups are kept until it is re-enabled.
+   */
+  retentionPolicyId?: string | null;
   /** replicationSync only: replication_targets.id. */
   targetId?: string;
 }
@@ -350,6 +389,9 @@ export interface AutomationRun {
   /** 'skipped' = every action was deliberately skipped (e.g. requireNoReboot guard). */
   status: 'succeeded' | 'failed' | 'partial' | 'skipped';
   error?: string | null;
+  /** Non-fatal advisory persisted on the run row (e.g. a dangling retention
+   *  policy) — the run status is unaffected by warnings. */
+  warning?: string | null;
   planIds: string[];
 }
 
@@ -363,6 +405,10 @@ export interface TriggerContext {
   metric?: { key: string; value: number | string | boolean | null } | null;
   /** Log message, for log triggers (and container-log triggers). */
   logMessage?: string | null;
+  /** Application name for app-source log triggers ({{log.application}} token). */
+  logApplication?: string | null;
+  /** Application name for app-scoped metric triggers ({{metric.application}} token). */
+  applicationName?: string | null;
   /** Flow tuple + measured bytes, for flow triggers. */
   flow?: { ip: string; estBytes: number; windowSec: number; direction: string } | null;
   /** Finding snapshot at firing time, for securityFinding triggers ({{finding.*}} tokens). */

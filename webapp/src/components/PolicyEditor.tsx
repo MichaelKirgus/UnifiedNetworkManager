@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CredentialPolicy } from '../api/client';
+import { btnPrimaryCls } from './styles';
 
 /**
  * Editor for a credential policy: which 2nd factors are required at login
@@ -239,9 +240,9 @@ export function PolicyEditor({
                 placeholder={mode === 'perUser' ? 'inherit global' : f.key === 'minPasswordLength' ? 'default 8' : 'off'}
                 value={draftNums[f.key]}
                 onChange={(e) => setNum(f.key, e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none"
+                className="w-full rounded-md border border-strong bg-transparent px-3 py-1.5 text-sm focus:border-focus-ring focus:outline-none"
               />
-              <span className="mt-1 block text-[11px] leading-snug text-faint">{f.hint(mode)}</span>
+              <span className="mt-1 block text-xs leading-snug text-faint">{f.hint(mode)}</span>
             </label>
           ))}
         </div>
@@ -269,7 +270,7 @@ export function PolicyEditor({
         type="button"
         disabled={!dirty}
         onClick={() => onChange(next)}
-        className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+        className={btnPrimaryCls}
       >
         Save policy
       </button>

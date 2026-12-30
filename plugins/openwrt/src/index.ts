@@ -41,6 +41,7 @@ import {
   resolveHttpPort,
   resolveSshPort,
   resolveSshCredentials,
+  securityChecksWiring,
   buildDeviceTimeInfo,
   quickActionHandler,
   buildWebUiUrl,
@@ -56,7 +57,7 @@ import { Backend } from './client/backend';
 import { closeSshPools } from './client/sshBackend';
 import { collectMonitoring, getInventory } from './monitoring';
 import { stateStore } from './stateStore';
-import { collectSecurityChecks, DEFAULT_WATCHED_FILES, type SecuritySettings } from './security';
+import { collectSecurityChecks, DEFAULT_WATCHED_FILES } from './security';
 import { getAction, listModules } from './actions/registry';
 import { PREFLIGHT_RESOLVERS } from './actions/networkIntents';
 import type { ActionContext } from './actions/types';
@@ -453,23 +454,14 @@ app.post('/monitoring', async (req, res) => {
     // so they run at most once per inventory cycle. Failure → omit the key
     // entirely (absent = no wipe, per the ingestion contract). Skipped in forced
     // 'luci' mode — every check needs the SSH transport.
-    if (collectInventoryFlag) {
-      try {
-        const secSettings: SecuritySettings = {
-          enabled: settings.securityChecksEnabled !== false,
-          watchedFiles: String(settings.securityWatchedFiles ?? DEFAULT_WATCHED_FILES.join(', '))
-            .split(',')
-            .map((s) => s.trim())
-            .filter((s) => s.startsWith('/')),
-          authFailureWindowHours: Number(settings.securityAuthFailureWindowHours ?? 24),
-          authFailureWarnThreshold: Number(settings.securityAuthFailureWarnThreshold ?? 10),
-          authFailureCriticalThreshold: Number(settings.securityAuthFailureCriticalThreshold ?? 50),
-        };
-        result.metrics['securityChecks'] = await collectSecurityChecks(backend, deviceId, secSettings);
-      } catch {
-        /* best-effort — a failed check must never sink the poll */
-      }
-    }
+    await securityChecksWiring({
+      collectInventory: collectInventoryFlag,
+      enabled: settings.securityChecksEnabled !== false,
+      settings,
+      defaultWatchedFiles: DEFAULT_WATCHED_FILES,
+      collect: (secSettings) => collectSecurityChecks(backend, deviceId, secSettings),
+      metrics: result.metrics,
+    });
 
     // Echo of the user-selected model/firmware (mirrors the opnsense plugin) —
     // informational only; shown as text cards in the device detail view.

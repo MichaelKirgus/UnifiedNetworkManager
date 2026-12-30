@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Clock3 } from 'lucide-react';
 import { useTimeFormat, type TimeFormatPreset } from '../utils/time';
+import { fieldCls } from './styles';
 
 /**
  * "Date & time" self-service card for the My Account page. Lets each user pick
@@ -63,7 +64,7 @@ export function TimePreferencesCard() {
               const v = e.target.value;
               setPrefs({ timezone: v === 'browser' ? null : v });
             }}
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+            className={fieldCls}
           >
             <option value="browser">Browser default ({Intl.DateTimeFormat().resolvedOptions().timeZone || 'local'})</option>
             {zones.map((z) => (

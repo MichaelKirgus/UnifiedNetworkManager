@@ -93,7 +93,7 @@ async function main(): Promise<void> {
   if (!deviceId) {
     const dRes = await authed('GET', '/devices');
     const devices = (await dRes.json()) as Array<{ id: string; name: string }>;
-    const truenas = devices.find((d) => /KIRGUS/i.test(d.name)) ?? devices[0];
+    const truenas = devices.find((d) => /SAMPLE/i.test(d.name)) ?? devices[0];
     if (!truenas) throw new Error('no device found');
     deviceId = truenas.id;
     console.log(`  INFO using device ${truenas.name} (${deviceId})`);

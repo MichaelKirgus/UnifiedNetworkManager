@@ -35,7 +35,7 @@ export function DeviceChip({
       {interfaces.length > 0 && (
         <span className="flex flex-wrap gap-x-1 gap-y-0.5">
           {interfaces.map((i) => (
-            <span key={i} className="rounded bg-muted px-1 font-mono text-[10px] leading-4 text-secondary">
+            <span key={i} className="rounded bg-muted px-1 font-mono text-xs leading-4 text-secondary">
               {i}
             </span>
           ))}

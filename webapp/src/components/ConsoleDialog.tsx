@@ -5,6 +5,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api, ApiError, consoleSocketUrl, SessionCredentialCandidate } from '../api/client';
+import { nextBackoffMs, isUnexpectedWsClose } from '../utils/reconnect';
 import { CredentialPicker } from './CredentialPicker';
 import { ResizableDialog } from './ResizableDialog';
 
@@ -43,7 +44,7 @@ export interface ConsoleDialogProps {
 }
 
 /** Connection lifecycle as surfaced in the status bar. */
-type ConsoleStatus = 'connecting' | 'connected' | 'closed';
+type ConsoleStatus = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
 /** The credential-selection prompt state (409 from the mint endpoint). */
 export interface CredentialPrompt {
@@ -83,7 +84,12 @@ export function useConsoleSession(
   const onNeedCredentialRef = useRef(onNeedCredential);
   useEffect(() => { onNeedCredentialRef.current = onNeedCredential; }, [onNeedCredential]);
 
-  // Mint + connect exactly once per (device, plugin, context) tuple.
+  // Manual "Reconnect now" trigger (status banner button) — installed by the
+  // session effect, consumed by the surrounding shell UI.
+  const reconnectNowRef = useRef<(() => void) | null>(null);
+
+  // One session per (device, plugin, context) tuple; the connection inside it
+  // self-heals (see the reconnect loop below).
   useEffect(() => {
     let disposed = false;
     let ws: WebSocket | null = null;
@@ -161,7 +167,39 @@ export function useConsoleSession(
     });
     if (host) ro.observe(host);
 
-    void (async () => {
+    // Connection lifecycle: mint → connect → observe; reconnect with capped
+    // backoff on unexpected drops, re-minting a fresh ticket per attempt.
+    let attempt = 0;
+    let exitMsgSeen = false;
+    let hadDrop = false;
+    let reconnecting = false;
+    let reconnectTimer: number | undefined;
+    let schedulePending = false;
+
+    const clearReconnectTimer = (): void => {
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+      schedulePending = false;
+    };
+
+    const scheduleReconnect = (code?: number): void => {
+      if (disposed || schedulePending) return;
+      schedulePending = true;
+      reconnecting = true;
+      hadDrop = true;
+      term.write(`\r\n\x1b[2m--- connection lost${code != null ? ` (code ${code})` : ''} — reconnecting… ---\x1b[0m\r\n`);
+      setStatus('reconnecting');
+      setError(null);
+      if (navigator.onLine === false) return; // the 'online' listener resumes
+      attempt += 1;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = undefined;
+        schedulePending = false;
+        void connect();
+      }, nextBackoffMs(attempt));
+    };
+
+    const connect = async (): Promise<void> => {
       let ticket: string;
       try {
         const ctx = JSON.parse(contextKey) as Record<string, unknown>;
@@ -172,23 +210,37 @@ export function useConsoleSession(
         // Several eligible credentials + no stored default → ask the user to pick.
         if (err instanceof ApiError && err.code === 'credential_selection_required') {
           onNeedCredentialRef.current?.({ candidates: err.candidates ?? [], defaultId: null });
+          setStatus('connecting');
+          return; // STOP — the user must pick; picking re-runs this effect.
+        }
+        // Auth problems are not transient — stop retrying.
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          reconnecting = false;
+          setStatus('closed');
+          setError('Session expired — sign in again.');
           return;
         }
-        setError(err instanceof Error ? err.message : String(err));
+        scheduleReconnect(); // network failure / 5xx / anything else
         return;
       }
       if (disposed) return;
 
       try {
         ws = new WebSocket(consoleSocketUrl(deviceId, ticket));
-      } catch (err) {
-        if (!disposed) setError(err instanceof Error ? err.message : String(err));
+      } catch {
+        scheduleReconnect();
         return;
       }
 
       ws.binaryType = 'arraybuffer';
       ws.onopen = () => {
         if (disposed) return;
+        attempt = 0;
+        if (hadDrop) {
+          term.write('\r\n\x1b[2m--- new shell session — previous output is scrollback only ---\x1b[0m\r\n');
+          hadDrop = false;
+        }
+        reconnecting = false;
         setStatus('connected');
         term.focus();
         sendResize(); // advertise the initial geometry immediately
@@ -208,6 +260,7 @@ export function useConsoleSession(
             sendResize();
           }
           else if (msg.type === 'exit') {
+            exitMsgSeen = true;
             setExitCode(typeof msg.code === 'number' ? msg.code : null);
             setStatus('closed');
           } else if (msg.type === 'error') setError(msg.message ?? 'Console error');
@@ -216,20 +269,57 @@ export function useConsoleSession(
         // Binary frame = raw terminal output.
         term.write(new Uint8Array(ev.data as ArrayBuffer));
       };
-      ws.onerror = () => {
-        if (!disposed) setError('WebSocket connection failed — check the plugin is reachable and an SSH credential is bound.');
-      };
+      // No-op: close always follows error, and drop handling lives in onclose —
+      // a transient error must not surface as a fatal banner mid-reconnect.
+      ws.onerror = () => { /* noop */ };
       ws.onclose = (ev: CloseEvent) => {
         if (disposed) return;
-        setStatus((s) => (s === 'connected' ? 'closed' : s));
-        if (exitCodeRef.current === null && ev.code !== 1000) {
-          setError(ev.reason || `Connection closed (${ev.code})`);
+        if (exitMsgSeen || ev.code === 1000) {
+          // Clean end (remote exited, or a normal closure).
+          reconnecting = false;
+          setStatus((s) => (s === 'connected' ? 'closed' : s));
+          if (exitCodeRef.current === null && ev.code !== 1000) {
+            // Closed without an exit message: surface the close reason.
+            setError(ev.reason || `Connection closed (${ev.code})`);
+          }
+          return;
         }
+        if (isUnexpectedWsClose(ev.code)) scheduleReconnect(ev.code);
       };
-    })();
+    };
+
+    // Resume triggers: the network came back, or the tab became visible again
+    // while a reconnect was pending/paused.
+    const resumeNow = (): void => {
+      if (disposed || !reconnecting) return;
+      clearReconnectTimer();
+      attempt = 0;
+      void connect();
+    };
+    const onOnline = (): void => resumeNow();
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') resumeNow();
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    // Manual "Reconnect now" (status banner button) — also works while offline:
+    // a failed attempt re-enters scheduleReconnect, which re-pauses.
+    reconnectNowRef.current = () => {
+      if (disposed) return;
+      clearReconnectTimer();
+      attempt = 0;
+      void connect();
+    };
+
+    void connect();
 
     return () => {
       disposed = true;
+      clearReconnectTimer();
+      reconnectNowRef.current = null;
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       ro.disconnect();
       window.clearTimeout(resizeTimer);
       dataSub.dispose();
@@ -242,7 +332,7 @@ export function useConsoleSession(
     };
   }, [deviceId, pluginId, contextKey, secretId]);
 
-  return { hostRef, status, error, exitCode };
+  return { hostRef, status, error, exitCode, reconnectNow: () => reconnectNowRef.current?.() };
 }
 
 export function ConsoleDialog({ deviceId, pluginId, context, title, subtitle, onClose }: ConsoleDialogProps) {
@@ -258,7 +348,7 @@ export function ConsoleDialog({ deviceId, pluginId, context, title, subtitle, on
   /** True when the user dismissed the picker without choosing — show a hint instead of "Connecting…" forever. */
   const [promptDismissed, setPromptDismissed] = useState(false);
 
-  const { hostRef, status, error, exitCode } = useConsoleSession(deviceId, pluginId, contextKey, chosenSecretId, (prompt) => {
+  const { hostRef, status, error, exitCode, reconnectNow } = useConsoleSession(deviceId, pluginId, contextKey, chosenSecretId, (prompt) => {
     setCredentialPrompt(prompt);
     setPromptDismissed(false);
   });
@@ -285,11 +375,14 @@ export function ConsoleDialog({ deviceId, pluginId, context, title, subtitle, on
       defaultSize={{ w: 960, h: 720 }}
       bodyClassName="min-h-0 flex-1 flex flex-col"
       footer={
-        <span className="text-[11px] text-faint">
+        <span className="text-xs text-faint">
           Interactive session over the bound SSH credential — input goes straight to the device. Drag the header to move, pull an edge or corner to resize; close to end the session.
         </span>
       }
     >
+      {/* Reconnecting strip — the session auto-retries; this nudges it. */}
+      {status === 'reconnecting' && <ConsoleReconnectBanner onReconnect={reconnectNow} />}
+
       {/* Error banner */}
       {error && (
         <div className="flex items-center justify-between gap-3 border-b border-danger-border bg-danger px-4 py-2 text-sm text-white">
@@ -344,11 +437,33 @@ export function ConsoleStatusPill({ status, exitCode }: { status: ConsoleStatus;
         'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold',
         status === 'connected' && 'bg-success text-success-fg border-success-border',
         status === 'connecting' && 'bg-muted text-secondary',
+        status === 'reconnecting' && 'bg-warning text-warning-fg border-warning-border',
         status === 'closed' && (exitCode !== null ? 'bg-warning text-warning-fg border-warning-border' : 'bg-danger text-white'),
       )}
     >
-      {status === 'connecting' && <Loader2 size={12} className="animate-spin" />}
-      {status === 'connected' ? 'Connected' : status === 'closed' ? (exitCode !== null ? `Exited (${exitCode})` : 'Closed') : 'Connecting…'}
+      {(status === 'connecting' || status === 'reconnecting') && <Loader2 size={12} className="animate-spin" />}
+      {status === 'connected'
+        ? 'Connected'
+        : status === 'reconnecting'
+          ? 'Reconnecting…'
+          : status === 'closed'
+            ? (exitCode !== null ? `Exited (${exitCode})` : 'Closed')
+            : 'Connecting…'}
     </span>
+  );
+}
+
+/**
+ * Amber strip shown while the session auto-reconnects (dialog + standalone
+ * page): the loop already retries with backoff — the button just nudges it.
+ */
+export function ConsoleReconnectBanner({ onReconnect }: { onReconnect: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 border-b border-warning-border bg-warning px-4 py-2 text-sm text-white">
+      <span>Connection lost — reconnecting…</span>
+      <button type="button" onClick={onReconnect} className="shrink-0 rounded px-2 py-0.5 text-xs font-semibold hover:bg-white/10">
+        Reconnect now
+      </button>
+    </div>
   );
 }

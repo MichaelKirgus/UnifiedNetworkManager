@@ -38,7 +38,19 @@ export async function buildPlan(req: PlanRequest): Promise<Plan> {
   // Single-device fan-out — one step per device, same input.
   const rawSteps = devices.map((d) => ({ deviceId: d.deviceId, actionId, input: { ...(inputs ?? {}) } }));
 
+  // The auto-prepended rollback backup lands in the SAME file-repo instance
+  // the user selected for the action (e.g. firmware.update's providerId
+  // picker) — the step then runs through config.backup.download's own
+  // selection semantics at execution time; the builder adds no fallback.
+  // Same normalization as the action side: trim, blank → absent. The same
+  // inheritance extends to retentionPolicyId (Task 4) — the rollback backup
+  // carries the SAME retention policy as the firmware action input.
+  const rawProviderId = (inputs ?? {}).providerId;
+  const providerId = typeof rawProviderId === 'string' && rawProviderId.trim() !== '' ? rawProviderId.trim() : undefined;
+  const rawRetentionPolicyId = (inputs ?? {}).retentionPolicyId;
+  const retentionPolicyId = typeof rawRetentionPolicyId === 'string' && rawRetentionPolicyId.trim() !== '' ? rawRetentionPolicyId.trim() : undefined;
+
   return finalizePlan(actionId, devices, [], rawSteps, isDirtyStep, {
-    rollbackStep: () => ({ actionId: 'config.backup.download', input: {} }),
+    rollbackStep: () => ({ actionId: 'config.backup.download', input: { ...(providerId ? { providerId } : {}), ...(retentionPolicyId ? { retentionPolicyId } : {}) } }),
   });
 }

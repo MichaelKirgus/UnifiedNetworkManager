@@ -4,13 +4,15 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
-import { DataTable, DataTableColumn, type ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, type ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
-import { ReauthDialog } from '../components/ReauthDialog';
-import { runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, UpdateRow, FixesSummary } from '../api/client';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, UpdateRow, FixesSummary } from '../api/client';
 import { can } from '../auth/permissions';
 import { updateRowsForRepoFiles } from '../utils/updateRows';
+import { btnIconCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Kind badge + helpers (same visual language as the other inventory pages)
@@ -36,14 +38,10 @@ function KindBadge({ kind }: { kind: string }) {
  * pages (no text label; the tooltip + aria-label carry it). */
 function ActionIconButton({ label, onClick, icon }: { label: string; onClick: () => void; icon: ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} onClick={onClick} className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground">
+    <button type="button" aria-label={label} title={label} onClick={onClick} className={btnIconCls}>
       {icon}
     </button>
   );
-}
-
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 // ---------------------------------------------------------------------------
@@ -106,35 +104,6 @@ function FixesChips({ fixes }: { fixes: FixesSummary | null }) {
       ))}
     </span>
   );
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Storage / Containers pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin + action. In Execute mode it is also executed;
- * in Plan mode it is saved without executing. Throws on failure — callers catch
- * ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
 }
 
 // ---------------------------------------------------------------------------
@@ -537,7 +506,7 @@ export default function Updates() {
   }
 
   // --- Plan tracking → auto-refresh (same contract as Storage) -----------------
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
   const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
   const pendingRef = useRef(pendingPlans);
@@ -593,12 +562,9 @@ export default function Updates() {
       }
       setNotice({ kind: 'ok', text: `${label}: ${count === 1 ? 'plan saved' : `${count} plans saved`} — see the Plans page for progress.` });
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `Could not start update plan: ${(err as Error).message}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Could not start update plan: ${(err as Error).message}` }),
+    );
   }
 
   /** Parent-row action: one bulk step per kind-group (firmware / all packages /
@@ -815,7 +781,7 @@ export default function Updates() {
       render: (n) => {
         const b = branchOf(n);
         return b ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-secondary" title={`Current update branch of ${n.isDevice ? n.deviceName ?? 'device' : n.row?.name}`}>{b}</span>
+          <span className={chipNeutralCls} title={`Current update branch of ${n.isDevice ? n.deviceName ?? 'device' : n.row?.name}`}>{b}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -870,15 +836,12 @@ export default function Updates() {
     },
   ];
 
-  /** One expanded child rendered as a FULL `<tr>` — an empty chevron cell plus
-   * one cell per visible column (ctx.columns), so it stays aligned with the
-   * header. Children are leaves: no recursive expansion on this page. */
+  /** One expanded child rendered as a FULL `<tr>` — one cell per visible column
+   * (ctx.columns), so it stays aligned with the header. Children are leaves:
+   * the tree node leading the first cell is a spacer indented under the device. */
   function UpdateChildRow({ child, ctx }: { child: UpdateNode; ctx: ExpandChildContext }) {
     return (
       <tr className="bg-accent-sky/40 dark:bg-muted/70">
-        <td className="px-1 py-2 align-middle">
-          <span className="inline-block h-6 w-6" />
-        </td>
         {/* Selection cell — children ARE individually selectable (bulk-update a
          * few specific apps/packages), so render a real checkbox here; the cell is
          * only present when the table itself is selectable. */}
@@ -893,9 +856,22 @@ export default function Updates() {
             />
           </td>
         )}
-        {ctx.columns.map((col) => (
+        {ctx.columns.map((col, colIdx) => (
           <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-            {childCell(col.key, child)}
+            {colIdx === 0 ? (
+              <span className="flex items-center gap-1.5">
+                <TreeToggle
+                  level={ctx.depth + 1}
+                  hasChildren={ctx.hasChildren}
+                  expanded={ctx.expanded}
+                  onToggle={ctx.onToggle}
+                  childCount={ctx.childCount}
+                />
+                <span className="min-w-0">{childCell(col.key, child)}</span>
+              </span>
+            ) : (
+              childCell(col.key, child)
+            )}
           </td>
         ))}
       </tr>
@@ -918,17 +894,17 @@ export default function Updates() {
           <span className="inline-flex items-center gap-1.5">
             <span className="font-medium text-foreground">{row.name}</span>
             {held && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
+              <span className={chipNeutralCls} title="Held by the admin (apt-mark hold) — bulk upgrades skip it on purpose">
                 held
               </span>
             )}
             {phased && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
+              <span className={chipNeutralCls} title="Deferred by Ubuntu's phased rollout — this host is not in the version's cohort yet">
                 phased
               </span>
             )}
             {keptBack && (
-              <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-faint" title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
+              <span className={chipNeutralCls} title="Kept back by apt — a dependency is blocked, so it cannot be upgraded alone">
                 kept back
               </span>
             )}
@@ -944,7 +920,7 @@ export default function Updates() {
       case 'branch': {
         const b = row.branch ?? null;
         return b ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-secondary" title={`Current update branch of ${row.name}`}>{b}</span>
+          <span className={chipNeutralCls} title={`Current update branch of ${row.name}`}>{b}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -985,7 +961,7 @@ export default function Updates() {
             type="button"
             onClick={() => void checkNow()}
             disabled={checking}
-            className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted disabled:opacity-60"
+            className={btnSecondaryCls}
           >
             {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />} Check now
           </button>
@@ -1049,7 +1025,7 @@ export default function Updates() {
               aria-label="Clear file filter — show all updates"
               title="Show all updates"
               onClick={() => setSearchParams({}, { replace: true })}
-              className="ml-auto rounded p-1 text-secondary hover:bg-muted"
+              className={btnIconCls}
             >
               <X size={14} />
             </button>
@@ -1091,7 +1067,7 @@ export default function Updates() {
                 type="button"
                 onClick={createAutomationFromSelection}
                 title="Open the Automations page with a pre-filled rule for these updates (editable before saving)"
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 <Workflow className="h-3.5 w-3.5" /> Create automation
               </button>
@@ -1137,17 +1113,7 @@ export default function Updates() {
           }}
         />
 
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              const r = reauth;
-              setReauth(null);
-              if (r) await r.retry();
-            }}
-          />
-        )}
+        {dialog}
 
         {/* Release-notes text viewer — device-provided notes (e.g. TrueNAS feed). */}
         {notesView && (

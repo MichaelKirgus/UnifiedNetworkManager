@@ -21,6 +21,10 @@ import { buildPkcs12, generateP12Password, Pkcs12Bundle } from './pkcs12';
 /** A wifi_client_certs row subset the vault needs. */
 export interface P12VaultCertRow {
   id: string;
+  /** Enrollment label — stamped as the P12 leaf friendlyName (the Windows
+   *  certificate display name). Optional: the builder falls back to the
+   *  legacy 'unm-eaptls-client' when absent. */
+  name?: string;
   certPem: string;
   keyEncrypted: string;
   p12PasswordEncrypted: string | null;
@@ -47,5 +51,5 @@ export async function getOrStoreP12Password(row: { id: string; p12PasswordEncryp
 export async function buildWifiP12(row: P12VaultCertRow): Promise<Pkcs12Bundle> {
   const keyPem = decryptKeyPem(row.keyEncrypted);
   const password = await getOrStoreP12Password(row);
-  return buildPkcs12(row.certPem, keyPem, password);
+  return buildPkcs12(row.certPem, keyPem, password, row.name);
 }

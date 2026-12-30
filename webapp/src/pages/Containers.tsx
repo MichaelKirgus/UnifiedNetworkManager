@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Container, Download, EyeOff, FileCode2, FolderOpen, Loader2, Play, Plus, RotateCw, ScrollText, Square, Tag, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import { ArrowUpCircle, CheckCircle2, ChevronDown, ChevronUp, Container, Download, EyeOff, FileCode2, FolderOpen, Loader2, Play, Plus, RotateCw, ScrollText, Square, Tag, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ConsoleDialog } from '../components/ConsoleDialog';
@@ -9,14 +9,21 @@ import { CreateAppCandidate, type AppMode } from './CreateAppPage';
 import { FileBrowserDialog } from '../components/FileBrowserDialog';
 import { ResizableDialog } from '../components/ResizableDialog';
 import { Layout } from '../components/Layout';
-import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { formatBytes, formatDuration } from '../components/formatMetric';
+import { StateBadge } from '../components/StatusBadge';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
 import { DialogShell } from '../components/DialogShell';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, CatalogEntry, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, isReauthError, ContainerNetwork, ContainerRow, ContainerServiceDetail, DockerImageRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
 import { useTimeFormat } from '../utils/time';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
+import { SavedPlanBanner } from '../components/Notices';
+import { groupByDevice } from '../utils/grouping';
 
 /** One container's live stat snapshot from a probe (key 'containerStats'). */
 interface LiveContainerStat {
@@ -167,52 +174,6 @@ function liveStartedAtOf(row: ContainerRow, states?: Record<string, LiveContaine
 }
 
 /**
- * Creates a plan for ONE plugin and executes it in the background (no navigation).
- * The first step is the plan's intent; any further steps are appended in one bulk
- * round-trip. Every step targets a single device with its own input, so this fans
- * out across devices that share the same plugin. Throws on failure — callers catch
- * ApiError 401 to offer two-factor revalidation and then retry from scratch.
- */
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background (no navigation); in Plan mode it is saved WITHOUT executing and
- * only its id is returned — callers surface a "saved" notice instead of
- * tracking execution progress. Throws on failure — callers catch ApiError 401
- * to offer two-factor revalidation and then retry from scratch. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
-}
-
-/**
  * YamlEditorDialog — edit the Docker Compose YAML of a single CUSTOM app. On open
  * it reads the current compose via the plugin's read-only `compose.config.read`
  * action (no plan row), shows it in an editable monospace textarea, and on save
@@ -260,7 +221,7 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
       }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -274,16 +235,12 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
         onClose={onClose}
         maxWidth="max-w-2xl"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans
-          center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Compose change saved as a plan — it was NOT executed and the app was not redeployed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -304,31 +261,31 @@ function YamlEditorDialog({ app, onClose }: { app: ContainerRow; onClose: () => 
           )}
 
           {!loading && error && yaml === '' && (
-            <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+            <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
           )}
 
           {!loading && yaml !== '' && (
             <>
               {isReadOnly && (
-                <div className="mb-3 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+                <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
                   <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
                 </div>
               )}
               {error && (
-                <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+                <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
               )}
               <textarea
                 value={yaml}
                 onChange={(e) => setYaml(e.target.value)}
                 spellCheck={false}
-                className="h-[46vh] w-full resize-y rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+                className="h-[46vh] w-full resize-y rounded-md border border-strong bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
               />
               <div className="mt-3 flex items-center justify-end gap-2">
-                <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40">
+                <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
                   Cancel
                 </button>
-                <button type="button" onClick={save} disabled={saving || yaml.trim() === '' || isReadOnly} title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-40">
+                <button type="button" onClick={save} disabled={saving || yaml.trim() === '' || isReadOnly} title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined} className={btnPrimaryCls}>
                   {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   {isPlanMode ? 'Save as plan' : 'Apply & redeploy'}
                 </button>
@@ -378,7 +335,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       if (isPlanMode) { setSaved(true); return; }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -392,10 +349,10 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
         onClose={onClose}
         footer={
           saved ? (
-            <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">Close</button>
+            <button type="button" onClick={onClose} className={btnPrimaryCls}>Close</button>
           ) : (
             <>
-              <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40">
+              <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
                 Cancel
               </button>
               <button
@@ -403,7 +360,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
                 onClick={() => void submit()}
                 disabled={saving || isReadOnly}
                 title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-40"
+                className={btnPrimaryCls}
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <Download size={14} />
@@ -415,20 +372,17 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
       >
 
         {saved ? (
-          <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-            <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-            Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-          </div>
+          <SavedPlanBanner text="Pull saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
         ) : (
           <>
             {isReadOnly && (
-              <div className="mb-3 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+              <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
                 <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 Read-only mode is active — this action cannot be saved or applied. Switch to Plan or Execute in the top bar.
               </div>
             )}
             {error && (
-              <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+              <div className={`text-danger-fg ${bannerDangerCls}`}>{error}</div>
             )}
             <textarea
               value={refs}
@@ -436,7 +390,7 @@ function PullImageDialog({ deviceId, deviceName, pluginId, onClose }: { deviceId
               spellCheck={false}
               rows={4}
               placeholder={'nginx:alpine\nghcr.io/your-org/app:1.2.3'}
-              className="w-full resize-y rounded-md border border-border bg-background p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
+              className="w-full resize-y rounded-md border border-strong bg-transparent p-3 font-mono text-xs leading-relaxed focus:border-focus-ring focus:outline-none"
             />
           </>
         )}
@@ -565,7 +519,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
       if (isPlanMode && saved > 0) { setSavedCount(saved); return; }
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -579,12 +533,12 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
         onClose={onClose}
         maxWidth="max-w-3xl"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
           {savedCount} plan{savedCount === 1 ? '' : 's'} saved without executing — the containers were NOT changed. Open the Plans center to run them later (or schedule them).
         </div>
@@ -602,13 +556,13 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
       >
         <div>
           {isReadOnly && (
-            <div className="mb-3 flex items-start gap-2 rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
+            <div className={`mb-3 text-warning-fg ${bannerWarningCls}`}>
               <EyeOff className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               Read-only mode is active — this change cannot be saved or applied. Switch to Plan or Execute in the top bar.
             </div>
           )}
           {error && (
-            <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
+            <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
           )}
           {rows.length === 0 ? (
             <div className="py-6 text-center text-sm text-secondary">None of the selected apps report an image reference yet — nothing to change.</div>
@@ -621,7 +575,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
                     <div className="w-44 min-w-0 shrink-0">
                       <div className="truncate text-xs font-medium" title={`${r.appName}${r.deviceName ? ` · ${r.deviceName}` : ''}`}>{r.appName}</div>
                       {rows.some((x) => x.appName !== r.appName) && (
-                        <div className="truncate text-[11px] text-faint">{r.service}{r.deviceName ? ` · ${r.deviceName}` : ''}</div>
+                        <div className="truncate text-xs text-faint">{r.service}{r.deviceName ? ` · ${r.deviceName}` : ''}</div>
                       )}
                     </div>
                     <span className="min-w-0 flex-1 truncate font-mono text-xs text-secondary" title={r.from}>{r.from}</span>
@@ -632,11 +586,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
                       spellCheck={false}
                       disabled={isReadOnly}
                       aria-label={`New image for ${r.appName}/${r.service}`}
-                      className={clsx(
-                        'w-72 shrink-0 rounded-md border bg-background px-2 py-1 font-mono text-xs focus:outline-none',
-                        changed ? 'border-accent-sky-border focus:border-focus-ring' : 'border-border focus:border-focus-ring',
-                        isReadOnly && 'opacity-50',
-                      )}
+                      className={clsx( 'w-72 shrink-0 rounded-md border bg-transparent px-2 py-1 font-mono text-xs focus:outline-none', changed ? 'border-accent-sky-border focus:border-focus-ring' : 'border-border focus:border-focus-ring', isReadOnly && 'opacity-50', )}
                     />
                   </div>
                 );
@@ -644,7 +594,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
             </div>
           )}
           <div className="mt-3 flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} disabled={saving} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-40">
+            <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
               Cancel
             </button>
             <button
@@ -652,7 +602,7 @@ function ChangeImageDialog({ apps, onTrack, onClose }: { apps: ContainerRow[]; o
               onClick={() => void submit()}
               disabled={saving || isReadOnly || changedRows.length === 0}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : changedRows.length === 0 ? 'Change at least one target image first' : undefined}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-40"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <Tag size={14} />
@@ -741,18 +691,6 @@ const STATE_STYLES: Record<string, string> = {
   PAUSED: 'bg-accent-sky text-accent-sky-fg border-accent-sky-border',
   DEAD: 'bg-danger text-danger-fg border-danger-border',
 };
-
-function StateBadge({ state }: { state: string }) {
-  // Case-tolerant lookup — inventory states are UPPERCASE, live probe states
-  // are lowercase docker states; both must map to the same style (an unknown
-  // case variant must NOT fall through to the orange warning default).
-  const style = STATE_STYLES[state] ?? STATE_STYLES[state.toUpperCase()] ?? 'bg-warning text-warning-fg border-warning-border';
-  return (
-    <span className={clsx('inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium', style)}>
-      {state.toLowerCase()}
-    </span>
-  );
-}
 
 /** Reads the `extra` JSON object defensively — corrupt rows must not break the table. */
 function extraOf(row: { extra?: Record<string, unknown> }): Record<string, unknown> {
@@ -967,7 +905,7 @@ function buildApp(row: ContainerRow, liveStats?: Record<string, LiveContainerSta
 function NetworkChip({ net }: { net: ContainerNetwork }) {
   const tip = [net.name, net.driver ? `driver: ${net.driver}` : '', ...(net.subnets ?? [])].filter(Boolean).join(' · ');
   return (
-    <span title={tip} className="inline-flex items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-[11px] leading-4 text-accent-sky-fg">
+    <span title={tip} className="inline-flex items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-xs leading-4 text-accent-sky-fg">
       {net.name}
     </span>
   );
@@ -977,7 +915,7 @@ function NetworkChip({ net }: { net: ContainerNetwork }) {
 function IpChip({ ip }: { ip: string }) {
   const isV6 = ip.includes(':');
   return (
-    <span className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-4', isV6 ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')}>
+    <span className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-xs leading-4', isV6 ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')}>
       {ip}
     </span>
   );
@@ -996,7 +934,7 @@ function NetworkCell({ row }: { row: ContainerRow }) {
       {nets.length > 0 && (
         <span className="flex flex-wrap gap-x-1 gap-y-0.5">
           {nets.slice(0, 4).map((n) => <NetworkChip key={n.name} net={n} />)}
-          {nets.length > 4 && <span className="text-[11px] text-faint" title={nets.map((n) => n.name).join(', ')}>+{nets.length - 4}</span>}
+          {nets.length > 4 && <span className="text-xs text-faint" title={nets.map((n) => n.name).join(', ')}>+{nets.length - 4}</span>}
         </span>
       )}
     </div>
@@ -1057,7 +995,7 @@ function AppCell({ row }: { row?: ContainerRow }) {
     <div className="flex flex-col gap-0.5">
       <span className="font-medium text-foreground">{row.name}</span>
       {isCustom && (
-        <span className="text-[10px] uppercase tracking-wide text-faint">custom</span>
+        <span className="text-xs uppercase tracking-wide text-faint">custom</span>
       )}
     </div>
   );
@@ -1129,7 +1067,7 @@ function ContainerNodeActions({ node, ctx }: { node: TreeNode; ctx: ChildActionC
           aria-label={`Open console in ${node.service ?? ''}`}
           title={`Open an interactive shell inside ${node.service ?? 'this container'} (docker exec over SSH)`}
           onClick={() => ctx.openContainerConsole?.(node)}
-          className="rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground"
+          className={btnIconCls}
         >
           <TerminalIcon size={13} />
         </button>
@@ -1139,11 +1077,11 @@ function ContainerNodeActions({ node, ctx }: { node: TreeNode; ctx: ChildActionC
 }
 
 /** Cell content for one column of an expanded child row — mirrors the top-level
- * column renders so children line up with the header. ONLY the name column is
- * indented (the hierarchy cue); every other cell aligns normally under its
- * header, exactly like a regular data row. Container rows fill most columns;
- * volume leaves only use the name column (indented one step deeper). */
-function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildActionContext, fmtDateTime?: (v: string) => string): ReactNode {
+ * column renders so children line up with the header. The hierarchy cue is the
+ * TreeToggle leading the first cell (see ChildRow); every cell aligns normally
+ * under its header, exactly like a regular data row. Container rows fill most
+ * columns; volume leaves only use the name column. */
+function nodeCell(key: string, node: TreeNode, actions?: ChildActionContext, fmtDateTime?: (v: string) => string): ReactNode {
   switch (key) {
     case 'name': {
       if (node.kind === 'container') {
@@ -1151,18 +1089,19 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
         // is lighter than the card in dark mode, where secondary text would drop
         // below readable contrast.
         return (
-          <span className="block truncate font-medium text-foreground" style={{ paddingLeft: 18 + depth * 14 }} title={node.service ?? undefined}>
+          <span className="block truncate font-medium text-foreground" title={node.service ?? undefined}>
             {node.service ?? '—'}
           </span>
         );
       }
-      // Volume leaf — the mount lives in the name column, indented under its container.
-      // A Browse icon (when the plugin supports 'filesystem' and a host path is known)
-      // opens the filesystem browser on this volume's HOST location.
+      // Volume leaf — the mount lives in the name column, under its container's
+      // tree node. A Browse icon (when the plugin supports 'filesystem' and a
+      // host path is known) opens the filesystem browser on this volume's HOST
+      // location.
       const browsable = !!actions?.canBrowse && node.volumeSource != null;
       return (
-        <span className="flex items-center gap-1" style={{ paddingLeft: 32 + depth * 14 }}>
-          <span className="block truncate font-mono text-[11px] text-muted-foreground" title={node.volumeText}>
+        <span className="flex items-center gap-1">
+          <span className="block truncate font-mono text-xs text-muted-foreground" title={node.volumeText}>
             {node.volumeText}
           </span>
           {browsable && (
@@ -1171,7 +1110,7 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
               aria-label={`Browse volume ${node.volumeSource}`}
               title={`Browse the files in this volume (${node.volumeSource})`}
               onClick={() => actions?.browseVolume?.(node)}
-              className="shrink-0 rounded-md p-1 text-secondary hover:bg-muted hover:text-foreground"
+              className={`shrink-0 ${btnIconCls}`}
             >
               <FolderOpen size={13} />
             </button>
@@ -1182,8 +1121,8 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
     case 'state': {
       // Fresh probe docker state wins over the cached inventory state — a
       // per-container start/stop flips its badge in ~3 s.
-      if (node.kind === 'container' && node.liveState) return <StateBadge state={node.liveState.toUpperCase()} />;
-      if (node.kind === 'container' && node.state) return <StateBadge state={node.state.toUpperCase()} />;
+      if (node.kind === 'container' && node.liveState) return <StateBadge state={node.liveState.toUpperCase()} styles={STATE_STYLES} />;
+      if (node.kind === 'container' && node.state) return <StateBadge state={node.state.toUpperCase()} styles={STATE_STYLES} />;
       return null;
     }
     case 'image': {
@@ -1199,7 +1138,7 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       if (node.kind !== 'container') return null;
       const tag = splitImage(node.image).tag;
       return tag ? (
-        <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-foreground" title={tag}>{tag}</span>
+        <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-foreground" title={tag}>{tag}</span>
       ) : (
         <span className="text-faint">—</span>
       );
@@ -1209,12 +1148,12 @@ function nodeCell(key: string, node: TreeNode, depth: number, actions?: ChildAct
       const parts: ReactNode[] = [];
       if (node.ip) {
         parts.push(
-          <span key="ip" className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-4', node.ip.includes(':') ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')} title="IP">
+          <span key="ip" className={clsx('inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-xs leading-4', node.ip.includes(':') ? 'border-accent-violet-border bg-accent-violet text-accent-violet-fg' : 'border-info-border bg-info text-info-fg')} title="IP">
             {node.ip}
           </span>
         );
       }
-      if (node.mac) parts.push(<span key="mac" className="font-mono text-[11px] text-muted-foreground" title="MAC address">MAC {node.mac}</span>);
+      if (node.mac) parts.push(<span key="mac" className="font-mono text-xs text-muted-foreground" title="MAC address">MAC {node.mac}</span>);
       if (parts.length === 0) return <span className="text-faint">—</span>;
       return <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">{parts}</span>;
     }
@@ -1261,28 +1200,28 @@ function ChildRow({ node, ctx, actions }: { node: TreeNode; ctx: ExpandChildCont
   // muted-panel shades instead (container rows lighter than volume leaves).
   return (
     <tr className={node.kind === 'volume' ? 'bg-background/60 dark:bg-muted/40' : 'bg-accent-sky/40 dark:bg-muted/70'}>
-      <td className="px-1 py-2 align-middle">
-        {ctx.hasChildren ? (
-          <button
-            type="button"
-            onClick={ctx.onToggle}
-            aria-expanded={ctx.expanded}
-            title={ctx.expanded ? 'Collapse volume mounts' : 'Show volume mounts'}
-            className="flex h-6 w-6 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
-          >
-            {ctx.expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-          </button>
-        ) : (
-          <span className="inline-block h-6 w-6" />
-        )}
-      </td>
       {/* Empty selection cell — the table is selectable, so parent rows carry a
-       * checkbox column between chevron and data. Children are NOT selectable,
-       * but without this cell every child's content shifts one column left. */}
+       * checkbox column before the data. Children are NOT selectable, but
+       * without this cell every child's content shifts one column left. */}
       {ctx.selectable && <td className="px-3 py-2" />}
-      {ctx.columns.map((col) => (
+      {ctx.columns.map((col, colIdx) => (
         <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-          {nodeCell(col.key, node, ctx.depth, actions, formatDateTime)}
+          {colIdx === 0 ? (
+            <span className="flex items-center gap-1.5">
+              <TreeToggle
+                level={ctx.depth + 1}
+                hasChildren={ctx.hasChildren}
+                expanded={ctx.expanded}
+                onToggle={ctx.onToggle}
+                childCount={ctx.childCount}
+                expandTitle="Show volume mounts"
+                collapseTitle="Collapse volume mounts"
+              />
+              <span className="min-w-0">{nodeCell(col.key, node, actions, formatDateTime)}</span>
+            </span>
+          ) : (
+            nodeCell(col.key, node, actions, formatDateTime)
+          )}
         </td>
       ))}
     </tr>
@@ -1313,22 +1252,7 @@ export default function Containers() {
     () => Array.from(new Set((containersQuery.data?.containers ?? []).map((r) => r.pluginId))),
     [containersQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  /** True when the plugin's advertised action catalog contains `actionId`. */
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds);
 
   // --- Create-app candidates ----------------------------------------------------
   // Any device whose assigned plugin advertises an install action (containers.install
@@ -1478,7 +1402,7 @@ export default function Containers() {
 
   // --- Bulk actions + YAML editor (plan-workflow backed) ---------------------
   /** In-session 2FA revalidation prompt (shown when a plan call returns 401). */
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
 
   // --- Filesystem browser (capability 'filesystem') ---------------------------
   // The Browse icon on volume leaves only renders when the owning plugin advertises
@@ -1528,15 +1452,12 @@ export default function Containers() {
   // the touched devices are force-refreshed once so states update immediately
   // (container state is inventory data that otherwise re-collects every ~15
   // min). Execution status/progress lives in the top-bar plans icon.
-  /** Plan id → the apps + devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  /** Track a plan created by this page so its devices refresh on settle. */
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['containers'],
+    onNotice: setNotice,
+    // Keep re-polling while apps transition — the settle watch below takes over.
+    onSettled: (_plan, entry) => { watchSettle(entry.deviceIds, entry.names ?? []); },
+  });
 
   // --- Settle watch (transitional states after a plan) -----------------------
   /** Apps still in an in-flight state (DEPLOYING / STOPPING / RESTARTING) after
@@ -1726,32 +1647,6 @@ export default function Containers() {
     return () => clearInterval(timer);
   }, [settleWatch, queryClient]);
 
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['containers'] });
-        watchSettle(entry.deviceIds, entry.names); // keep re-polling while apps transition
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
-
   // State sets used to filter which selected rows are eligible for an action.
   const STOPPED_STATES = useMemo(() => new Set(['STOPPED', 'STOPPING']), []);
   const RUNNING_STATES = useMemo(() => new Set(['RUNNING', 'DEPLOYING']), []);
@@ -1791,12 +1686,9 @@ export default function Containers() {
         });
       }
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** One-click row action — runs a single-app plan and tracks it so the row
@@ -1811,12 +1703,9 @@ export default function Containers() {
       }
       trackPlan(planId, [row.deviceId], [row.name]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** One-click PER-CONTAINER action — runs a single-member plan (`*-one`
@@ -1836,12 +1725,9 @@ export default function Containers() {
       }
       trackPlan(planId, [node.deviceId!], []);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Container bulk action — filters eligible rows by state, groups per device. */
@@ -1885,12 +1771,9 @@ export default function Containers() {
       }
       trackPlan(planId, [row.deviceId], []);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `${label} — ${row.name}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`${label} — ${row.name}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Image bulk pull/update — groups selected images per device by their ref.
@@ -2006,7 +1889,7 @@ export default function Containers() {
         const live = freshLiveStates(r.deviceId, r.pluginId);
         const ls = live ? liveStateOf(r, live) : null;
         // Uppercase — inventory states are uppercase; StateBadge is case-tolerant.
-        return <StateBadge state={(ls ?? r.state).toUpperCase()} />;
+        return <StateBadge state={(ls ?? r.state).toUpperCase()} styles={STATE_STYLES} />;
       },
     },
     {
@@ -2057,7 +1940,7 @@ export default function Containers() {
       render: (node) => {
         const tag = splitImage(node.row?.image).tag;
         return tag ? (
-          <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary" title={tag}>{tag}</span>
+          <span className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary" title={tag}>{tag}</span>
         ) : (
           <span className="text-faint">—</span>
         );
@@ -2212,9 +2095,9 @@ export default function Containers() {
           <span className="flex items-center gap-1.5" title={row.name}>
             <span className="block truncate font-mono text-xs text-secondary">{repo || row.name}</span>
             {tag && tag !== 'latest' ? (
-              <span className="inline-flex shrink-0 items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary">{tag}</span>
+              <span className="inline-flex shrink-0 items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary">{tag}</span>
             ) : (
-              tag === 'latest' && <span className="inline-flex shrink-0 items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-[11px] leading-4 text-accent-sky-fg">latest</span>
+              tag === 'latest' && <span className="inline-flex shrink-0 items-center rounded border border-accent-sky-border bg-accent-sky px-1.5 py-0.5 font-mono text-xs leading-4 text-accent-sky-fg">latest</span>
             )}
           </span>
         );
@@ -2246,9 +2129,9 @@ export default function Containers() {
         return (
           <span className="flex flex-wrap gap-x-1 gap-y-0.5" title={tags.join(', ')}>
             {tags.slice(0, 4).map((tag) => (
-              <span key={tag} className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] leading-4 text-secondary">{tag}</span>
+              <span key={tag} className="inline-flex items-center rounded border border-border bg-background px-1.5 py-0.5 font-mono text-xs leading-4 text-secondary">{tag}</span>
             ))}
-            {tags.length > 4 && <span className="text-[11px] text-faint">+{tags.length - 4}</span>}
+            {tags.length > 4 && <span className="text-xs text-faint">+{tags.length - 4}</span>}
           </span>
         );
       },
@@ -2381,7 +2264,7 @@ export default function Containers() {
               <button
                 type="button"
                 onClick={() => navigate('/containers/create-app?from=/containers')}
-                className="ml-auto inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
+                className={btnPrimaryCls}
               >
                 <Plus size={14} /> Create app
               </button>
@@ -2501,7 +2384,7 @@ export default function Containers() {
                       const p = (d.plugins ?? []).find((pp) => hasAction(pp.pluginId, 'images.pull'));
                       setPullTarget({ deviceId: d.id, deviceName: d.name, pluginId: p!.pluginId });
                     }}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 py-1 text-xs font-medium text-secondary hover:bg-muted"
+                    className={`shrink-0 ${btnSecondaryCls}`}
                   >
                     <Download size={13} /> Pull image
                   </button>
@@ -2552,17 +2435,7 @@ export default function Containers() {
       </div>
 
       {/* In-session 2FA revalidation (plan create/execute returned 401). */}
-      {reauth && (
-        <ReauthDialog
-          contextLabel={reauth.label}
-          onClose={() => setReauth(null)}
-          onSuccess={async () => {
-            const retry = reauth.retry;
-            setReauth(null);
-            await retry();
-          }}
-        />
-      )}
+      {dialog}
 
       {/* Custom-app compose YAML editor. */}
       {yamlApp && <YamlEditorDialog app={yamlApp} onClose={() => setYamlApp(null)} />}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ChevronDown, Copy, Eye, Pencil, Plus, Power, RefreshCw, Save, Settings2, Tag, Trash2, X } from 'lucide-react';
+import { Boxes, ChevronDown, Copy, Eye, Pencil, Plus, Power, RefreshCw, Save, Server, Settings2, Tag, Trash2, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { ChipInput } from '../components/ChipInput';
@@ -13,8 +13,11 @@ import { PluginAssignmentBuilder } from '../components/PluginAssignmentBuilder';
 import { api, Device, DeviceCreateRequest, DeviceModelEntry, DevicePluginAssignmentInput, DevicePluginAssignment, DeviceRefreshResult, Plugin } from '../api/client';
 import { OptionForm } from '../components/OptionForm';
 import { useNavLock } from '../components/NavLock';
+import { PageTabs } from '../components/PageTabs';
+import { DeviceGroupsPanel, type DeviceGroupsPanelHandle } from '../components/DeviceGroupsPanel';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldErrorCls, helpCls, labelCls } from '../components/styles';
 
 // Derive the list of selectable vendors from the discovered plugins so that
 // adding/renaming a plugin is reflected in the GUI without code changes.
@@ -47,6 +50,13 @@ export default function Devices() {
   // mutating action below additionally needs its own permission.
   const canWriteDevices = can('devices:write');
   const canManagePlugins = can('plugins:manage');
+  // The Devices page also hosts the device-groups tab (the standalone Groups
+  // page was merged in — /groups redirects here with ?tab=groups). Users with
+  // groups:read but no devices:read may open the page and are pinned to the
+  // groups tab; the devices tab and its queries need devices:read.
+  const canReadDevices = can('devices:read');
+  const canReadGroups = can('groups:read');
+  const canWriteGroups = can('groups:write');
   const [showForm, setShowForm] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -98,7 +108,10 @@ export default function Devices() {
   // Existing plugin assignments captured when entering edit mode.
   const [initialAssignments, setInitialAssignments] = useState<DevicePluginAssignment[]>([]);
 
-  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices, refetchInterval: 30_000 });
+  // Gated on devices:read — groups-only users skip the devices tab; polling a
+  // 403'd endpoint every 30 s would just spam the server. (The groups panel
+  // fetches devices itself for its member picker, as the old Groups page did.)
+  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices, enabled: canReadDevices, refetchInterval: 30_000 });
   // Reference data for the create/edit form — only fetched when the user may
   // actually write (the API gates these on plugins:read / secrets:read /
   // sites:read). Read-only users get a placeholder icon and empty pickers.
@@ -106,8 +119,10 @@ export default function Devices() {
   const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets, enabled: canWriteDevices && can('secrets:read') });
   // Site picker options (the Sites page owns creation; this is read-only here).
   const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites, enabled: can('sites:read') && canWriteDevices });
-  // Group picker options — the Groups page owns creation; this is read-only here.
-  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: can('groups:read') && canWriteDevices });
+  // Group picker options + the "Device groups" tab count — the groups panel
+  // owns creation; this is read-only here. Fetched for every reader (not just
+  // writers) so the tab badge can render for read-only users too.
+  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups, enabled: canReadGroups });
   // Layer registry — drives the manual topology-layer override select.
   const layersQuery = useQuery({ queryKey: ['layers'], queryFn: () => api.layers() });
 
@@ -116,6 +131,20 @@ export default function Devices() {
   // user can change the IP or other settings before saving. ?new=1 (from the
   // onboarding wizard) opens the empty create form instead.
   const [searchParams, setSearchParams] = useSearchParams();
+
+  // Active tab — URL-driven (?tab=groups) so the old /groups bookmark can
+  // deep-link here. Groups-only users (no devices:read) are pinned to the
+  // groups tab; the devices tab requires devices:read.
+  const tabParam = searchParams.get('tab');
+  const tab: 'devices' | 'groups' =
+    !canReadDevices ? 'groups' : tabParam === 'groups' && canReadGroups ? 'groups' : 'devices';
+  const setTab = (next: 'devices' | 'groups') => {
+    const p = new URLSearchParams(searchParams);
+    if (next === 'groups') p.set('tab', 'groups');
+    else p.delete('tab');
+    setSearchParams(p, { replace: true });
+  };
+  const groupsPanelRef = useRef<DeviceGroupsPanelHandle>(null);
   useEffect(() => {
     const editId = searchParams.get('edit');
     if (!editId || !devicesQuery.data) return;
@@ -515,7 +544,7 @@ export default function Devices() {
         if (!l) return <span className="text-xs text-faint">Auto</span>;
         return (
           <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide"
             style={{ color: l.color, backgroundColor: `${l.color}1a` }}
           >
             {l.name}
@@ -535,7 +564,7 @@ export default function Devices() {
           <span className="font-mono text-xs">
             {row.managementAddress}
             {secondaryCount > 0 && (
-              <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-secondary">+{secondaryCount}</span>
+              <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">+{secondaryCount}</span>
             )}
           </span>
         );
@@ -575,7 +604,7 @@ export default function Devices() {
           // ONLY the disabled tag.
           <span
             title="Telemetry polling disabled — live status hidden, historical data and last metrics are preserved"
-            className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary"
+            className="rounded-full bg-muted px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-secondary"
           >
             disabled
           </span>
@@ -625,7 +654,7 @@ export default function Devices() {
           <button
             aria-label={`View ${row.name}`}
             title="View details"
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
             onClick={() => navigate(`/devices/${row.id}`)}
           >
             <Eye className="h-4 w-4" />
@@ -634,7 +663,7 @@ export default function Devices() {
             <button
               aria-label={`Configure ${row.name}`}
               title="Open config page"
-              className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+              className={btnIconCls}
               onClick={() => navigate(`/devices/${row.id}/config`)}
             >
               <Settings2 className="h-4 w-4" />
@@ -645,7 +674,7 @@ export default function Devices() {
               <button
                 aria-label={`Refresh ${row.name}`}
                 title="Force refresh — re-poll metrics + inventory now (diagnostics)"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40"
+                className={btnIconCls}
                 onClick={() => handleRefresh(row)}
                 disabled={refreshDevices.isPending && refreshDevices.variables?.includes(row.id)}
               >
@@ -654,7 +683,7 @@ export default function Devices() {
               <button
                 aria-label={`Edit ${row.name}`}
                 title="Edit device"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                className={btnIconCls}
                 onClick={() => openEdit(row)}
               >
                 <Pencil className="h-4 w-4" />
@@ -662,7 +691,7 @@ export default function Devices() {
               <button
                 aria-label={`Clone ${row.name}`}
                 title="Clone device (reuses all settings)"
-                className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                className={btnIconCls}
                 onClick={() => handleClone(row)}
               >
                 <Copy className="h-4 w-4" />
@@ -684,25 +713,67 @@ export default function Devices() {
     },
   ];
 
+  // Tab bar — Devices is the default tab; "Device groups" hosts the former
+  // standalone Groups page (merged in as DeviceGroupsPanel). The tab lives in
+  // the URL (?tab=groups) so the old /groups redirect can deep-link here.
+  // Per-tab primary actions sit in the PageTabs actions slot (Dhcp/Mail pattern).
+  const deviceTabs = [
+    ...(canReadDevices
+      ? [{ id: 'devices' as const, label: 'Devices', icon: <Server className="h-3.5 w-3.5" />, count: devicesQuery.data?.length ?? null }]
+      : []),
+    ...(canReadGroups
+      ? [{ id: 'groups' as const, label: 'Device groups', icon: <Boxes className="h-3.5 w-3.5" />, count: groupsQuery.data?.length ?? null }]
+      : []),
+  ];
+
+  // Groups-only users (groups:read without devices:read) never see the devices
+  // tab — render just the groups panel. (All hooks above run unconditionally.)
+  if (tab === 'groups') {
+    return (
+      <Layout title="Devices">
+        <PageTabs
+          tabs={deviceTabs}
+          value={tab}
+          onChange={setTab}
+          actions={
+            canWriteGroups && (
+              <button
+                type="button"
+                className={btnPrimaryCls}
+                onClick={() => groupsPanelRef.current?.openCreate()}
+              >
+                <Plus className="h-4 w-4" /> New group
+              </button>
+            )
+          }
+        />
+        <DeviceGroupsPanel ref={groupsPanelRef} />
+      </Layout>
+    );
+  }
+
   return (
-    <Layout
-      title="Devices"
-      actions={
-        canWriteDevices && (
-          <button
-            type="button"
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover"
-            onClick={() => { setShowForm((v) => !v); if (showForm) resetForm(); }}
-          >
-            {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            {showForm ? 'Cancel' : editingId ? 'Edit Device' : 'Register Device'}
-          </button>
-        )
-      }
-    >
+    <Layout title="Devices">
+      <PageTabs
+        tabs={deviceTabs}
+        value={tab}
+        onChange={setTab}
+        actions={
+          canWriteDevices && (
+            <button
+              type="button"
+              className={btnPrimaryCls}
+              onClick={() => { setShowForm((v) => !v); if (showForm) resetForm(); }}
+            >
+              {showForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+              {showForm ? 'Cancel' : editingId ? 'Edit Device' : 'Register Device'}
+            </button>
+          )
+        }
+      />
 
       {deleteDevice.error && (
-        <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+        <div className={`mb-4 ${bannerDangerCls}`}>
           {(deleteDevice.error as Error).message}
         </div>
       )}
@@ -715,24 +786,24 @@ export default function Devices() {
             {editingId ? `Edit device` : 'Register device'}
           </h2>
           {formError && (
-            <div className="col-span-full rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+            <div className={`col-span-full ${bannerDangerCls}`}>
               {formError}
             </div>
           )}
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Name</label>
+            <label className={labelCls}>Name</label>
             <input
               required
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.name}
               onChange={(e) => setIdentity({ ...identity, name: e.target.value })}
             />
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Vendor</label>
+            <label className={labelCls}>Vendor</label>
             <select
               required
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.vendor}
               // Changing the vendor invalidates any model/firmware selection.
               onChange={(e) => setIdentity({ ...identity, vendor: e.target.value, model: '', firmwareVersion: '' })}
@@ -748,7 +819,7 @@ export default function Devices() {
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Device types</label>
+            <label className={labelCls}>Device types</label>
             <ChipInput
               values={identity.deviceTypes}
               onChange={(deviceTypes) => setIdentity({ ...identity, deviceTypes })}
@@ -756,17 +827,17 @@ export default function Devices() {
               placeholder="e.g. router, firewall — press Enter"
               ariaLabel="Device types"
             />
-            <p className="mt-1 text-xs text-faint">A device can have several roles (e.g. a routed switch is both).</p>
+            <p className={helpCls}>A device can have several roles (e.g. a routed switch is both).</p>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Tags</label>
+            <label className={labelCls}>Tags</label>
             <ChipInput
               values={identity.tags}
               onChange={(tags) => setIdentity({ ...identity, tags })}
               placeholder="e.g. dmz, lab — press Enter"
               ariaLabel="Device tags"
             />
-            <p className="mt-1 text-xs text-faint">Optional free-form labels for filtering and targeted changes.</p>
+            <p className={helpCls}>Optional free-form labels for filtering and targeted changes.</p>
           </div>
 
           {/* Model + Firmware — only offered when an assigned plugin advertises a
@@ -775,9 +846,9 @@ export default function Devices() {
           {modelEntries.length > 0 && (
             <>
               <div>
-                <label className="mb-1 block text-sm font-medium text-secondary">Model</label>
+                <label className={labelCls}>Model</label>
                 <select
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                  className={fieldCls}
                   value={identity.model}
                   onChange={(e) => {
                     const nextModel = e.target.value;
@@ -800,13 +871,13 @@ export default function Devices() {
                     </option>
                   ))}
                 </select>
-                <p className="mt-1 text-xs text-faint">Optional — enables firmware-specific data collection.</p>
+                <p className={helpCls}>Optional — enables firmware-specific data collection.</p>
               </div>
               {firmwareOptions.length > 0 && (
                 <div>
-                  <label className="mb-1 block text-sm font-medium text-secondary">Firmware version</label>
+                  <label className={labelCls}>Firmware version</label>
                   <select
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
+                    className={fieldCls}
                     value={identity.firmwareVersion}
                     onChange={(e) => setIdentity({ ...identity, firmwareVersion: e.target.value })}
                   >
@@ -824,9 +895,9 @@ export default function Devices() {
           {/* Manual topology-layer override — "Auto" lets the plugin suggestion /
               heuristic decide; picking a layer pins this device to that band. */}
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Topology layer</label>
+            <label className={labelCls}>Topology layer</label>
             <select
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.layerOverride}
               onChange={(e) => setIdentity({ ...identity, layerOverride: e.target.value })}
             >
@@ -837,17 +908,13 @@ export default function Devices() {
                 </option>
               ))}
             </select>
-            <p className="mt-1 text-xs text-faint">Which horizontal band the topology view draws this device in.</p>
+            <p className={helpCls}>Which horizontal band the topology view draws this device in.</p>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Primary IP / Address</label>
+            <label className={labelCls}>Primary IP / Address</label>
             <input
               required
-              className={`w-full rounded-md border px-3 py-2 text-sm ${
-                identity.managementAddress.trim() && !isValidAddress(identity.managementAddress)
-                  ? 'border-danger-border'
-                  : 'border-border'
-              }`}
+              className={identity.managementAddress.trim() && !isValidAddress(identity.managementAddress) ? fieldErrorCls : fieldCls}
               value={identity.managementAddress}
               onChange={(e) => setIdentity({ ...identity, managementAddress: e.target.value })}
               placeholder="10.0.0.1 or gw.local"
@@ -857,9 +924,9 @@ export default function Devices() {
             )}
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Site</label>
+            <label className={labelCls}>Site</label>
             <select
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.siteId}
               onChange={(e) => setIdentity({ ...identity, siteId: e.target.value })}
             >
@@ -873,9 +940,9 @@ export default function Devices() {
             </select>
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Group</label>
+            <label className={labelCls}>Group</label>
             <select
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.groupId}
               onChange={(e) => setIdentity({ ...identity, groupId: e.target.value })}
             >
@@ -890,18 +957,18 @@ export default function Devices() {
 
           {/* Per-device metrics poll window — overrides the plugin/system default. */}
           <div>
-            <label className="mb-1 block text-sm font-medium text-secondary">Metrics poll interval (seconds, optional)</label>
+            <label className={labelCls}>Metrics poll interval (seconds, optional)</label>
             <input
               type="number"
               min={5}
               max={3600}
               step={5}
-              className="w-full rounded-md border border-border px-3 py-2 text-sm"
+              className={fieldCls}
               value={identity.pollIntervalMs}
               onChange={(e) => setIdentity({ ...identity, pollIntervalMs: e.target.value })}
               placeholder="inherit default"
             />
-            <p className="mt-1 text-xs text-faint">
+            <p className={helpCls}>
               How often this device's metrics are collected. Leave empty to inherit the plugin or system default.
             </p>
           </div>
@@ -923,10 +990,10 @@ export default function Devices() {
           </div>
 
           <div className="col-span-full">
-            <label className="mb-1 block text-sm font-medium text-secondary">Additional IPs (optional)</label>
+            <label className={labelCls}>Additional IPs (optional)</label>
             <div className="flex gap-2">
               <input
-                className={`w-full rounded-md border px-3 py-2 text-sm ${ipError ? 'border-danger-border' : 'border-border'}`}
+                className={ipError ? fieldErrorCls : fieldCls}
                 value={newIpInput}
                 onChange={(e) => { setNewIpInput(e.target.value); setIpError(null); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSecondaryIp(); } }}
@@ -935,7 +1002,7 @@ export default function Devices() {
               <button
                 type="button"
                 onClick={addSecondaryIp}
-                className="rounded-md border border-border px-3 py-2 text-sm font-medium text-secondary hover:bg-background"
+                className={btnSecondaryCls}
               >
                 Add
               </button>
@@ -961,7 +1028,7 @@ export default function Devices() {
           </div>
 
           <div className="col-span-full">
-            <label className="mb-1 block text-sm font-medium text-secondary">
+            <label className={labelCls}>
               Plugins (each with its own credentials — the first becomes primary)
             </label>
             {/* No built-in submit button here — the single central Save bar at
@@ -994,7 +1061,7 @@ export default function Devices() {
               preserved and the central Save can still flush pending edits. */}
           {editingId && initialAssignments.length > 0 && (
             <div className="col-span-full space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-faint">Plugin settings (per-device overrides)</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-secondary">Plugin settings (per-device overrides)</h3>
               {initialAssignments.map((a) => {
                 const expanded = expandedOptions.has(a.pluginId);
                 return (
@@ -1049,7 +1116,7 @@ export default function Devices() {
               type="button"
               onClick={resetForm}
               disabled={createDevice.isPending || updateDevice.isPending}
-              className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-background disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
@@ -1070,7 +1137,7 @@ export default function Devices() {
                 builderRef.current?.submit();
               }}
               disabled={createDevice.isPending || updateDevice.isPending}
-              className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               <Save className="h-4 w-4" />
               {createDevice.isPending || updateDevice.isPending ? 'Saving…' : editingId ? 'Save Changes' : 'Create Device'}

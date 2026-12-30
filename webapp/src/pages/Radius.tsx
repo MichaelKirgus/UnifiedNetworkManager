@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldOff, Trash2, TriangleAlert, Upload } from 'lucide-react';
+import { Activity, Check, ChevronDown, ChevronRight, Copy, Download, Eye, Fingerprint, KeyRound, Loader2, Network, Pencil, Plus, RefreshCw, Router, Server, ShieldCheck, ShieldOff, Trash2, TriangleAlert, Upload } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { DialogShell } from '../components/DialogShell';
@@ -8,10 +8,14 @@ import { DataTable, DataTableColumn } from '../components/DataTable';
 import { useServerTable } from '../components/useServerTable';
 import { ReauthDialog } from '../components/ReauthDialog';
 import { CaInvitesPanel } from '../components/CaInvitesPanel';
-import { api, ApiError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, RadiusAuthLogRow, RadiusNasClient, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WifiClientCert } from '../api/client';
+import { SavedPlanBanner, ActionError } from '../components/Notices';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { PlanDeleteButton } from '../components/PlanDeleteButton';
+import { api, ApiError, isReauthError, CaStatus, CaKeyType, CaImportResult, CertIdentity, CaDnFields, CaRebootstrapResult, ClientCertTemplate, Device, RadiusAuthLogRow, RadiusNasClient, RadiusServerCertSummary, RadiusSlaveMonitorSnapshot, RadiusSlaveStatus, RadiusStatus, RadiusUserProfile, Secret, WlanMobileconfigSsid, WifiClientCert } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode } from '../executionMode';
+import { bannerDangerCls, bannerSuccessCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipDangerCls, chipNeutralCls, chipPrimaryCls, chipSuccessCls, chipWarningCls, fieldCls, fieldCompactCls, fieldErrorCls, helpCls, labelCls, labelStackedCls } from '../components/styles';
 
 /**
  * Every mutation on this page (NAS clients, user profiles, EAP-TLS client-cert
@@ -20,36 +24,6 @@ import { createAndExecuteSystemPlan, stepResultOf, waitForPlan, useExecutionMode
  * Plan mode it is saved without executing ("saved" notice); in Read-Only mode
  * nothing happens. A 401 (expired 2FA) opens the revalidation dialog and retries.
  */
-
-/** Inline "plan saved, not executed" notice for Plan mode. */
-function SavedPlanNotice({ text }: { text: string }) {
-  return (
-    <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-      <Check size={14} className="mt-0.5 shrink-0" />
-      {text}
-    </div>
-  );
-}
-
-/** Read-only banner for dialogs/forms when the global mode is readonly. */
-function ReadOnlyNotice() {
-  return (
-    <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-      <EyeOff size={14} className="mt-0.5 shrink-0" />
-      Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar.
-    </div>
-  );
-}
-
-/** Error box for a failed plan-based action. */
-function ActionError({ message }: { message: string }) {
-  return <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{message}</div>;
-}
-
-/** True when an error is a 401 (expired 2FA) — callers open the reauth dialog. */
-function isReauthError(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 401;
-}
 
 /** Triggers a browser download of an already-fetched blob under `name`. */
 function saveBlob(blob: Blob, name: string): void {
@@ -170,21 +144,21 @@ function useCopyState(): [boolean, (text: string) => void] {
 function P12PasswordPanel({ password }: { password: string }) {
   const [copied, copy] = useCopyState();
   return (
-    <div className="rounded-md border bg-background p-3">
-      <div className="mb-1 text-[10px] uppercase tracking-wide text-faint">Import password — enter this when the import dialog asks</div>
+    <div className="rounded-md border border-border bg-background p-3">
+      <div className={labelCls}>Import password — enter this when the import dialog asks</div>
       <div className="flex items-center gap-2">
         <code className="flex-1 select-all break-all rounded bg-muted/50 px-2 py-1.5 font-mono text-xs">{password}</code>
         <button
           type="button"
           onClick={() => copy(password)}
           title="Copy password"
-          className="inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1.5 text-[10px] font-medium hover:bg-muted/40"
+          className={`shrink-0 ${btnSecondaryCls}`}
         >
           {copied ? <Check className="h-3 w-3 text-success-fg" /> : <Copy className="h-3 w-3" />}
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <p className="mt-1.5 text-[10px] text-faint">This is the certificate's stable vault import password — the same one on every .p12 download. Reveal it any time from the password column (fresh 2FA, audited).</p>
+      <p className="mt-1.5 text-xs text-faint">This is the certificate's stable vault import password — the same one on every .p12 download. Reveal it any time from the password column (fresh 2FA, audited).</p>
     </div>
   );
 }
@@ -195,6 +169,7 @@ function P12PasswordPanel({ password }: { password: string }) {
  * get per-platform import steps + the P12 password.
  */
 function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () => void }) {
+  const { formatDate } = useTimeFormat();
   const [platformId, setPlatformId] = useState('windows');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -224,15 +199,15 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
   return (
     <DialogShell
       title={`Install certificate — ${row.name}`}
-      subtitle={`${row.cn} · valid until ${new Date(row.notAfter).toLocaleDateString()}`}
+      subtitle={`${row.cn} · valid until ${formatDate(row.notAfter)}`}
       icon={<KeyRound className="h-4 w-4" />}
       onClose={onClose}
       maxWidth="max-w-md"
     >
       <div className="space-y-3">
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Target platform
-          <select value={platformId} onChange={(e) => setPlatformId(e.target.value)} className="w-full rounded-md border bg-background px-2 py-1.5 text-xs normal-case tracking-normal">
+          <select value={platformId} onChange={(e) => setPlatformId(e.target.value)} className={fieldCls}>
             {INSTALL_PLATFORMS.map((p) => (
               <option key={p.id} value={p.id}>{p.label}</option>
             ))}
@@ -243,7 +218,7 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
           type="button"
           onClick={() => void download()}
           disabled={busy}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+          className={`w-full justify-center ${btnPrimaryCls}`}
         >
           <Download className={`h-3.5 w-3.5 ${busy ? 'animate-pulse' : ''}`} />
           {busy ? 'Preparing…' : `Download ${platform.format === 'p12' ? '.p12 file' : 'PEM bundle'}`}
@@ -254,7 +229,7 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
         {p12Password !== null && (
           <>
             <P12PasswordPanel password={p12Password} />
-            <ol className="list-decimal space-y-1 pl-4 text-[11px] text-secondary">
+            <ol className="list-decimal space-y-1 pl-4 text-xs text-secondary">
               {platform.steps.map((s) => (
                 <li key={s}>{s}</li>
               ))}
@@ -263,8 +238,160 @@ function WifiInstallDialog({ row, onClose }: { row: WifiClientCert; onClose: () 
         )}
 
         {p12Password === null && !error && (
-          <p className="text-[11px] text-faint">Pick the platform matching the device you are configuring, then download. The file contains the full certificate chain plus the private key.</p>
+          <p className="text-xs text-faint">Pick the platform matching the device you are configuring, then download. The file contains the full certificate chain plus the private key.</p>
         )}
+      </div>
+    </DialogShell>
+  );
+}
+
+/**
+ * Credential indicator for one SSID group (metadata only — never a secret
+ * value or id). An ABSENT credentialType reads as 'no credential' (Task 6
+ * Minor #2): eap-tls/open groups carry no credentialType key on the wire.
+ */
+function MobileconfigCredentialNote({ ssid }: { ssid: WlanMobileconfigSsid }) {
+  if (ssid.credentialConfigured) {
+    return (
+      <p className="text-xs text-success-fg">
+        Credential bound{ssid.credentialType ? ` (${ssid.credentialType})` : ''}
+      </p>
+    );
+  }
+  if (ssid.type === 'psk' || ssid.type === 'eap-peap') {
+    // No binding-creation UI exists in the webapp — point at the API instead
+    // of a dead link (Task 7 brief §3).
+    return (
+      <p className="text-xs text-warning-fg">
+        <span className="font-medium">Credential needed</span>
+        {' — '}
+        <span>configure a PSK secret via the API (wlanSsidCredentials binding); this UI has no binding editor.</span>
+      </p>
+    );
+  }
+  return <p className="text-xs text-faint">No credential needed.</p>;
+}
+
+/**
+ * SSID-selection dialog for the Apple .mobileconfig enrollment profile.
+ * Discovery is per-device (GET /wlan/mobileconfig-options?deviceId=), generation
+ * is per-cert (POST /ca/wifi-certs/:serial/mobileconfig). Every group the
+ * options route returns is listed — no disabled-SSID filtering (deferred).
+ */
+function WifiMobileconfigDialog({ row, devices, onClose }: { row: WifiClientCert; devices: Device[]; onClose: () => void }) {
+  // The options route is device-gated (the API 400s without a deviceId), so the
+  // dialog picks the SSID source device — defaulting to the first registered one.
+  const [deviceChoice, setDeviceChoice] = useState<string | null>(null);
+  const deviceId = deviceChoice ?? devices[0]?.id ?? '';
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const optionsQuery = useQuery({
+    queryKey: ['wlanMobileconfigOptions', deviceId],
+    queryFn: () => api.wlanMobileconfigOptions(deviceId),
+    enabled: deviceId !== '',
+  });
+  const ssids = optionsQuery.data?.ssids ?? [];
+
+  function toggleSsid(rawName: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(rawName)) next.delete(rawName);
+      else next.add(rawName);
+      return next;
+    });
+  }
+
+  async function generate() {
+    if (selected.size === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const blob = await api.caWifiMobileconfig(row.serial, Array.from(selected));
+      saveBlob(blob, `${row.cn}-wifi.mobileconfig`);
+      onClose();
+    } catch (err) {
+      // Typed errors (400/404/409, body { error, kind }) arrive as ApiError —
+      // surface the message; never fail silently.
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <DialogShell
+      title={`Enrollment profile — ${row.name}`}
+      subtitle={`${row.cn} · Apple .mobileconfig WiFi enrollment`}
+      icon={<Network className="h-4 w-4" />}
+      onClose={onClose}
+      maxWidth="max-w-lg"
+    >
+      <div className="space-y-3">
+        {devices.length > 0 ? (
+          <label className={labelStackedCls}>
+            SSID source device
+            <select
+              value={deviceId}
+              onChange={(e) => { setDeviceChoice(e.target.value); setSelected(new Set()); setError(null); }}
+              className={fieldCls}
+            >
+              {devices.map((d) => (
+                <option key={d.id} value={d.id}>{d.name}</option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="text-xs text-faint">No devices registered — SSID discovery needs at least one device with a WLAN plugin.</p>
+        )}
+
+        {optionsQuery.isLoading && <p className="text-xs text-faint">Discovering SSID groups…</p>}
+        {optionsQuery.isError && (
+          <div className="text-xs text-danger-fg">{(optionsQuery.error as Error).message}</div>
+        )}
+
+        {ssids.length > 0 && (
+          <ul className="space-y-1.5">
+            {ssids.map((s) => (
+              <li key={s.rawName} className="flex items-start gap-2 rounded border border-border px-2.5 py-2">
+                <input
+                  type="checkbox"
+                  aria-label={`Include SSID ${s.rawName}`}
+                  checked={selected.has(s.rawName)}
+                  onChange={() => toggleSsid(s.rawName)}
+                  disabled={busy}
+                  className="mt-0.5"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-xs font-semibold">{s.rawName}</span>
+                    <span className={chipNeutralCls}>{s.type}</span>
+                    <span className={chipNeutralCls}>{s.encryptionType}</span>
+                    {s.hidden && <span className={chipWarningCls}>hidden</span>}
+                  </div>
+                  <MobileconfigCredentialNote ssid={s} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {deviceId !== '' && ssids.length === 0 && !optionsQuery.isLoading && !optionsQuery.isError && (
+          <p className="text-xs text-faint">No SSID groups discovered for this device.</p>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void generate()}
+          disabled={busy || selected.size === 0 || deviceId === ''}
+          className={`w-full justify-center ${btnPrimaryCls}`}
+        >
+          <Download className={`h-3.5 w-3.5 ${busy ? 'animate-pulse' : ''}`} />
+          {busy ? 'Generating…' : `Confirm${selected.size > 0 ? ` & download (${selected.size})` : ''}`}
+        </button>
+
+        {error && <div className="text-xs text-danger-fg">{error}</div>}
       </div>
     </DialogShell>
   );
@@ -285,10 +412,10 @@ function ChainChip({ label, iso }: { label: string; iso?: string | null }) {
   if (d === null) return <span className="text-xs text-faint">{label}: unknown</span>;
   const cls = d < 0 ? 'bg-danger/15 text-danger-fg' : d <= 365 ? 'bg-warning/15 text-warning-fg' : 'bg-success/15 text-success-fg';
   return (
-    <span className="inline-flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5">
+    <span className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
       <span className="text-xs font-medium">{label}</span>
-      <span className="font-mono text-[11px] text-secondary">{formatDate(iso!)}</span>
-      <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${cls}`}>
+      <span className="font-mono text-xs text-secondary">{formatDate(iso!)}</span>
+      <span className={`rounded px-1.5 py-0.5 font-mono text-xs font-semibold ${cls}`}>
         {d < 0 ? `expired ${-d}d ago` : `${d}d left`}
       </span>
     </span>
@@ -320,7 +447,7 @@ function WifiCertsSection() {
 
   if (!radiusLoaded && !forceShow) {
     return (
-      <section className="mb-6 rounded-lg border bg-card p-3">
+      <section className="mb-6 rounded-lg border border-border bg-card p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs text-secondary">
             <KeyRound className="h-4 w-4 shrink-0" />
@@ -332,7 +459,7 @@ function WifiCertsSection() {
           <button
             type="button"
             onClick={() => persistForceShow(true)}
-            className="rounded-md border px-2.5 py-1 text-[10px] font-medium hover:bg-muted/40"
+            className={btnSecondaryCls}
           >
             Show anyway (external RADIUS)
           </button>
@@ -350,12 +477,18 @@ function WifiCertsSection() {
 }
 
 /** The full EAP-TLS client-cert section body — CA chain health, enrollment form, table. */
-function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHide: () => void }) {
+export function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHide: () => void }) {
+  const { formatDate } = useTimeFormat();
   const queryClient = useQueryClient();
   const canManage = can('ca:manage');
+  // Deleting a revoked cert destroys its stored private key permanently —
+  // gated by its OWN permission (ca:certs:delete), not ca:manage.
+  const canDelete = can('ca:certs:delete');
 
   // Install dialog target (a full table row, or a minimal one right after enrollment).
   const [installRow, setInstallRow] = useState<WifiClientCert | null>(null);
+  // Mobileconfig enrollment dialog target (an issued row).
+  const [mobileconfigRow, setMobileconfigRow] = useState<WifiClientCert | null>(null);
 
   const statusQuery = useQuery({
     queryKey: ['caStatus'],
@@ -545,6 +678,35 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
     await doRevoke(row.serial, row.name);
   };
 
+  /** Permanently delete one REVOKED cert (ca.client-cert.delete) — frees its name for re-enrollment. */
+  async function doDelete(serial: string, label: string) {
+    if (isReadOnly) return; // Read-Only — safety net.
+    setBusy(true);
+    setError(null);
+    const attempt = async () => {
+      const planId = await createAndExecuteSystemPlan('ca.client-cert.delete', { serial }, mode);
+      if (isPlanMode) {
+        setNotice(`Delete of ${label} saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`);
+        return;
+      }
+      await waitForPlan(planId);
+      void queryClient.invalidateQueries({ queryKey: ['caWifiCerts'] });
+    };
+    try {
+      await attempt();
+    } catch (err) {
+      if (isReauthError(err)) setReauth({ label: `Delete ${label}`, retry: () => doDelete(serial, label) });
+      else setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const deleteWifi = async (row: WifiClientCert) => {
+    if (!window.confirm(`Delete "${row.name}" (${row.cn})? The certificate record and its stored private key are destroyed permanently — this cannot be undone. The name becomes available for a new enrollment, the serial stays on the RADIUS revocation list (the old certificate can never authenticate again), and its RADIUS reply profile and any pending enrollment invites are removed.`)) return;
+    await doDelete(row.serial, row.name);
+  };
+
   const renewMutation = useMutation({
     mutationFn: () => api.caRenewIntermediate(),
     onSuccess: () => {
@@ -591,7 +753,6 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
 
   const status: CaStatus | undefined = statusQuery.data?.status;
   const certs = wifiQuery.data?.certificates ?? [];
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
 
   const certColumns: DataTableColumn<WifiClientCert>[] = [
     {
@@ -602,20 +763,20 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
       render: (row) => (
         <div>
           <div className="font-medium">{row.name}</div>
-          {row.cn !== row.name && <div className="font-mono text-[10px] text-secondary">CN: {row.cn}</div>}
+          {row.cn !== row.name && <div className="font-mono text-xs text-secondary">CN: {row.cn}</div>}
           {(row.organization || row.organizationalUnit) && (
-            <div className="text-[10px] text-faint">{[row.organization, row.organizationalUnit].filter(Boolean).join(' / ')}</div>
+            <div className="text-xs text-faint">{[row.organization, row.organizationalUnit].filter(Boolean).join(' / ')}</div>
           )}
         </div>
       ),
     },
-    { header: 'Key', key: 'keyType', width: 120, render: (row) => <span className="font-mono text-[11px]">{row.keyType}</span> },
+    { header: 'Key', key: 'keyType', width: 120, render: (row) => <span className="font-mono text-xs">{row.keyType}</span> },
     {
       header: 'Serial',
       key: 'serial',
       width: 160,
       exportValue: (row) => row.serial,
-      render: (row) => <span className="font-mono text-[10px]" title={row.serial}>{row.serial.length > 16 ? `${row.serial.slice(0, 13)}…` : row.serial}</span>,
+      render: (row) => <span className="font-mono text-xs" title={row.serial}>{row.serial.length > 16 ? `${row.serial.slice(0, 13)}…` : row.serial}</span>,
     },
     {
       header: 'Validity',
@@ -627,7 +788,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
         const d = daysUntil(row.notAfter);
         const validCls = row.status === 'revoked' ? 'text-faint' : d !== null && d < 0 ? 'bg-danger/15 text-danger-fg' : d !== null && d <= 30 ? 'bg-warning/15 text-warning-fg' : 'bg-success/15 text-success-fg';
         return (
-          <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${validCls}`}>
+          <span className={`rounded px-1.5 py-0.5 font-mono text-xs font-semibold ${validCls}`}>
             {row.status === 'revoked' ? 'revoked' : d !== null && d < 0 ? `expired ${-d}d ago` : `${d}d left`}
           </span>
         );
@@ -639,9 +800,9 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
       width: 100,
       render: (row) =>
         row.status === 'revoked' ? (
-          <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-danger-fg">revoked</span>
+          <span className={chipDangerCls}>revoked</span>
         ) : (
-          <span className="rounded bg-success/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-success-fg">issued</span>
+          <span className={chipSuccessCls}>issued</span>
         ),
     },
     ...(canReadPasswords
@@ -660,7 +821,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
                   aria-label={`Reveal P12 password for ${row.name}`}
                   onClick={() => void revealPassword(row.serial)}
                   title="Reveal the stored P12 import password (fresh 2FA + audited)"
-                  className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+                  className={btnIconCls}
                 >
                   <Eye className="h-4 w-4" />
                 </button>
@@ -668,26 +829,45 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
           },
         ]
       : []),
-    ...(canManage
+    ...(canManage || canDelete
       ? [
           {
             header: 'Actions',
             key: 'actions',
-            width: 96,
+            width: 128,
             sortable: false,
             filterable: false,
             excludeFromExport: true,
             render: (row: WifiClientCert) =>
-              row.status !== 'revoked' ? (
-                <div className="flex gap-1">
-                  <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
-                    <Download className="h-4 w-4" />
-                  </button>
-                  <button type="button" aria-label={`Revoke certificate ${row.name}`} onClick={() => void revokeWifi(row)} title="Revoke this certificate" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg">
-                    <ShieldOff className="h-4 w-4" />
-                  </button>
-                </div>
-              ) : null,
+              row.status === 'revoked'
+                ? (canDelete ? (
+                    // Revoked certs have nothing else to do — deletion is the
+                    // only remaining lifecycle step (frees the name, destroys
+                    // the stored key). The serial stays on the RADIUS
+                    // enforcement list, so the old cert can never re-auth.
+                    <button
+                      type="button"
+                      aria-label={`Delete certificate ${row.name}`}
+                      onClick={() => void deleteWifi(row)}
+                      title="Delete this revoked certificate permanently — the name becomes available for a new enrollment"
+                      className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  ) : null)
+                : (canManage ? (
+                    <div className="flex gap-1">
+                      <button type="button" aria-label={`Download certificate ${row.name}`} onClick={() => setInstallRow(row)} title="Download for Windows / Android / iOS / macOS (.p12) or PEM bundle" className={btnIconCls}>
+                        <Download className="h-4 w-4" />
+                      </button>
+                      <button type="button" aria-label={`Enrollment profile for ${row.name}`} onClick={() => setMobileconfigRow(row)} title="Enrollment profile (.mobileconfig) — generate an Apple WiFi enrollment profile embedding this certificate and the selected SSIDs" className={btnIconCls}>
+                        <Network className="h-4 w-4" />
+                      </button>
+                      <button type="button" aria-label={`Revoke certificate ${row.name}`} onClick={() => void revokeWifi(row)} title="Revoke this certificate" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg">
+                        <ShieldOff className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : null),
           },
         ]
       : []),
@@ -696,9 +876,9 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
   return (
     <div className="space-y-3">
       {revealedPw && (
-        <div className="rounded-md border p-2">
+        <div className="rounded-md border border-border p-2">
           <P12PasswordPanel password={revealedPw.password} />
-          <button type="button" onClick={() => setRevealedPw(null)} className="mt-1 text-[10px] font-medium text-secondary hover:text-foreground">
+          <button type="button" onClick={() => setRevealedPw(null)} className="mt-1 text-xs font-medium text-secondary hover:text-foreground">
             Hide password
           </button>
         </div>
@@ -706,17 +886,17 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {!radiusLoaded && (
-            <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">no RADIUS plugin</span>
+            <span className={chipWarningCls}>no RADIUS plugin</span>
           )}
           {!radiusLoaded && (
-            <button type="button" onClick={onHide} title="Hide this section again — it reappears automatically when a RADIUS plugin is loaded" className="rounded-md border px-2.5 py-1 text-[10px] font-medium hover:bg-muted/40">
+            <button type="button" onClick={onHide} title="Hide this section again — it reappears automatically when a RADIUS plugin is loaded" className={btnSecondaryCls}>
               Hide
             </button>
           )}
         </div>
         {canManage && (
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => setTemplatesOpen(true)} title="Reusable enrollment presets — fill the form with one click" className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
+            <button type="button" onClick={() => setTemplatesOpen(true)} title="Reusable enrollment presets — fill the form with one click" className={btnSecondaryCls}>
               <KeyRound className="h-3.5 w-3.5" /> Templates{templates.length ? ` (${templates.length})` : ''}
             </button>
             <div className="inline-flex items-center gap-1">
@@ -725,13 +905,13 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
                 onChange={(e) => setRootFormat(e.target.value as 'pem' | 'cer' | 'p7b')}
                 aria-label="Root bundle format"
                 title="Root certificate format: PEM text, DER (.cer — Windows import dialog) or PKCS#7 (.p7b — RADIUS trust stores / mobile profiles)"
-                className="rounded-md border bg-background px-1.5 py-1.5 text-xs"
+                className={fieldCompactCls}
               >
                 <option value="pem">PEM</option>
                 <option value="cer">DER (.cer)</option>
                 <option value="p7b">PKCS#7 (.p7b)</option>
               </select>
-              <button type="button" onClick={downloadRoot} className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">
+              <button type="button" onClick={downloadRoot} className={btnSecondaryCls}>
                 <Download className="h-3.5 w-3.5" /> Root bundle
               </button>
             </div>
@@ -740,7 +920,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
               onClick={() => renewMutation.mutate()}
               disabled={renewMutation.isPending}
               title="Renew the intermediate CA now — same key, new validity window clamped to the root expiry minus 7 days (the chain can never break)"
-              className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40 disabled:opacity-50"
+              className={btnSecondaryCls}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${renewMutation.isPending ? 'animate-spin' : ''}`} />
               {renewMutation.isPending ? 'Renewing… (up to 90s)' : 'Renew intermediate'}
@@ -755,7 +935,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
           <>
             <ChainChip label="Root" iso={status.rootNotAfter} />
             <ChainChip label="Intermediate" iso={status.intermediateNotAfter ?? null} />
-            <span className="font-mono text-[10px] text-faint">step-ca {status.version}</span>
+            <span className="font-mono text-xs text-faint">step-ca {status.version}</span>
           </>
         ) : (
           <span className="text-xs text-warning-fg">{statusQuery.isError ? 'CA unreachable — chain status unknown' : 'Loading CA status…'}</span>
@@ -764,11 +944,11 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
 
       {/* Enrollment form. */}
       {canManage && (
-        <div className="rounded-lg border bg-card p-3">
+        <div className="rounded-lg border border-border bg-card p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-xs font-medium">Enroll a new client certificate</span>
             {canManage && (
-              <button type="button" onClick={() => setTemplatesOpen(true)} className="inline-flex items-center gap-1 text-[10px] font-medium text-primary underline-offset-2 hover:underline">
+              <button type="button" onClick={() => setTemplatesOpen(true)} className="inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-2 hover:underline">
                 Manage templates…
               </button>
             )}
@@ -776,18 +956,18 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
             {canManage && (
               <>
-                <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+                <label className={labelStackedCls}>
                   Template
-                  <select value={templateId} onChange={(e) => applyTemplate(e.target.value)} disabled={!templates.length} title={templates.length ? undefined : 'No templates yet — create one via "Manage templates"'} className={`${inputCls} disabled:opacity-50`}>
+                  <select value={templateId} onChange={(e) => applyTemplate(e.target.value)} disabled={!templates.length} title={templates.length ? undefined : 'No templates yet — create one via "Manage templates"'} className={fieldCls}>
                     <option value="">Custom (no template)</option>
                     {templates.map((t) => (
                       <option key={t.id} value={t.id}>{t.name}</option>
                     ))}
                   </select>
                 </label>
-                <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+                <label className={labelStackedCls}>
                   Fill from host
-                  <select value="" onChange={(e) => applyHost(e.target.value)} title="Pick a known device or documented host to pre-fill name + CN" className={inputCls}>
+                  <select value="" onChange={(e) => applyHost(e.target.value)} title="Pick a known device or documented host to pre-fill name + CN" className={fieldCls}>
                     <option value="">— pick a host —</option>
                     {hostOptions.map((h) => (
                       <option key={`${h.label}:${h.value}`} value={h.value}>{h.label}</option>
@@ -796,29 +976,29 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
                 </label>
               </>
             )}
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Name *
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-ap-01" className={inputCls} />
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-ap-01" className={fieldCls} />
             </label>
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               CN (defaults to name)
-              <input value={cn} onChange={(e) => setCn(e.target.value)} placeholder={name || 'office-ap-01'} className={inputCls} />
+              <input value={cn} onChange={(e) => setCn(e.target.value)} placeholder={name || 'office-ap-01'} className={fieldCls} />
             </label>
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Organization (O)
-              <input value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="Acme Corp" className={inputCls} />
+              <input value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="Acme Corp" className={fieldCls} />
             </label>
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Organizational unit (OU)
-              <input value={organizationalUnit} onChange={(e) => setOrganizationalUnit(e.target.value)} placeholder="IT" className={inputCls} />
+              <input value={organizationalUnit} onChange={(e) => setOrganizationalUnit(e.target.value)} placeholder="IT" className={fieldCls} />
             </label>
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Extra SANs (comma-separated)
-              <input value={sans} onChange={(e) => setSans(e.target.value)} placeholder="ap01.lan, ap01.example.com" className={inputCls} />
+              <input value={sans} onChange={(e) => setSans(e.target.value)} placeholder="ap01.lan, ap01.example.com" className={fieldCls} />
             </label>
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Key type
-              <select value={keyType} onChange={(e) => setKeyType(e.target.value as CaKeyType)} className={inputCls}>
+              <select value={keyType} onChange={(e) => setKeyType(e.target.value as CaKeyType)} className={fieldCls}>
                 <option value="ec-p256">ECDSA P-256 (default)</option>
                 <option value="ec-p384">ECDSA P-384</option>
                 <option value="rsa-2048">RSA 2048</option>
@@ -826,9 +1006,9 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
                 <option value="rsa-4096">RSA 4096</option>
               </select>
             </label>
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Validity (days)
-              <input value={days} onChange={(e) => setDays(e.target.value)} placeholder="default 3 years" inputMode="numeric" className={inputCls} />
+              <input value={days} onChange={(e) => setDays(e.target.value)} placeholder="default 3 years" inputMode="numeric" className={fieldCls} />
             </label>
             <div className="flex items-end justify-end">
               <button
@@ -836,21 +1016,21 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
                 onClick={() => void submitEnroll()}
                 disabled={!name.trim() || busy || isReadOnly}
                 title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+                className={btnPrimaryCls}
               >
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
                 {isPlanMode ? 'Save as plan' : busy ? 'Enrolling…' : 'Enroll'}
               </button>
             </div>
           </div>
-          <p className="mt-2 text-[11px] text-faint">
+          <p className="mt-2 text-xs text-faint">
             The validity is clamped to the CA chain expiry minus a 7-day safety margin — issued certificates can never outlive their issuer.
             Post-quantum key types (e.g. ML-DSA) are not offered yet: current supplicant/EAP-TLS stacks do not accept them; ECDSA P-256 is the default.
           </p>
-          {isReadOnly && <div className="mt-2"><ReadOnlyNotice /></div>}
+          {isReadOnly && <div className="mt-2"><ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." /></div>}
           {savedPlan && (
             <div className="mt-2">
-              <SavedPlanNotice text={`Enrollment of ${name.trim() || 'the certificate'} saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
+              <SavedPlanBanner icon={Check} text={`Enrollment of ${name.trim() || 'the certificate'} saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
             </div>
           )}
           {error && !reauth && <div className="mt-2"><ActionError message={error} /></div>}
@@ -886,7 +1066,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
       />
 
       {renewMutation.isSuccess && (
-        <p className="text-xs text-success-fg">Intermediate renewed — now valid until {renewMutation.data.intermediateNotAfter ? new Date(renewMutation.data.intermediateNotAfter).toLocaleDateString() : 'a later date'}.</p>
+        <p className="text-xs text-success-fg">Intermediate renewed — now valid until {renewMutation.data.intermediateNotAfter ? formatDate(renewMutation.data.intermediateNotAfter) : 'a later date'}.</p>
       )}
       {renewMutation.isError && (
         <p className="text-xs text-danger-fg">{(renewMutation.error as Error).message}</p>
@@ -894,7 +1074,7 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
 
       {/* Plan-mode notice for revokes (enroll has its own inline notice). */}
       {notice && !savedPlan && (
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <Check size={14} className="mt-0.5 shrink-0" />
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
@@ -903,6 +1083,15 @@ function WifiCertsPanel({ radiusLoaded, onHide }: { radiusLoaded: boolean; onHid
 
       {/* Install dialog — platform picker + P12 password. */}
       {installRow && <WifiInstallDialog row={installRow} onClose={() => setInstallRow(null)} />}
+
+      {/* Mobileconfig enrollment dialog — SSID picker + profile download. */}
+      {mobileconfigRow && (
+        <WifiMobileconfigDialog
+          row={mobileconfigRow}
+          devices={devicesQuery.data ?? []}
+          onClose={() => setMobileconfigRow(null)}
+        />
+      )}
 
       {/* Enrollment templates manager (metadata CRUD — not plan-gated). */}
       {templatesOpen && canManage && (
@@ -965,7 +1154,6 @@ function TemplatesDialog({
   onEdit: (t: ClientCertTemplate) => void;
   onDelete: (t: ClientCertTemplate) => void;
 }) {
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
   return (
     <DialogShell
       title="Enrollment templates"
@@ -975,10 +1163,10 @@ function TemplatesDialog({
       maxWidth="max-w-xl"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onNew} className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+          <button type="button" onClick={onNew} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" /> New template
           </button>
-          <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Done</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Done</button>
         </div>
       }
     >
@@ -989,20 +1177,20 @@ function TemplatesDialog({
       ) : (
         <div className="space-y-1.5">
           {templates.map((t) => (
-            <div key={t.id} className="flex items-center gap-2 rounded-md border bg-background px-2.5 py-2">
+            <div key={t.id} className="flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-2">
               <div className="min-w-0 flex-1">
                 <div className="truncate text-xs font-medium">{t.name}</div>
-                <div className="truncate font-mono text-[10px] text-faint">
+                <div className="truncate font-mono text-xs text-faint">
                   {[t.cn && `CN ${t.cn}`, t.organization, t.organizationalUnit && `OU ${t.organizationalUnit}`].filter(Boolean).join(' · ') || 'subject from enrollment name'}
                   {t.sans.length > 0 && ` · +${t.sans.length} SAN${t.sans.length === 1 ? '' : 's'}`}
                 </div>
               </div>
-              <span className="shrink-0 font-mono text-[10px] text-secondary">{t.keyType}</span>
-              <span className="shrink-0 font-mono text-[10px] text-faint">{t.days == null ? 'CA default' : `${t.days}d`}</span>
-              <button type="button" onClick={() => onEdit(t)} title={`Edit "${t.name}"`} className="inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[10px] font-medium hover:bg-muted/40">
+              <span className="shrink-0 font-mono text-xs text-secondary">{t.keyType}</span>
+              <span className="shrink-0 font-mono text-xs text-faint">{t.days == null ? 'CA default' : `${t.days}d`}</span>
+              <button type="button" onClick={() => onEdit(t)} title={`Edit "${t.name}"`} className={`shrink-0 ${btnSecondaryCls}`}>
                 <Pencil className="h-3 w-3" /> Edit
               </button>
-              <button type="button" onClick={() => onDelete(t)} title={`Delete "${t.name}"`} className="inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[10px] font-medium text-danger-fg hover:bg-danger/10">
+              <button type="button" onClick={() => onDelete(t)} title={`Delete "${t.name}"`} className={`shrink-0 ${btnSecondaryCls}`}>
                 <Trash2 className="h-3 w-3" /> Delete
               </button>
             </div>
@@ -1050,7 +1238,6 @@ function TemplateFormDialog({
     onSuccess: onSaved,
   });
 
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
   const nameClash = template ? existingNames.includes(name.trim()) : false;
 
   return (
@@ -1063,15 +1250,15 @@ function TemplateFormDialog({
       footer={
         <div className="flex items-center justify-end gap-2">
           {mutation.isError && (
-            <span className="mr-auto text-[11px] text-danger-fg">{(mutation.error as Error).message}</span>
+            <span className="mr-auto text-xs text-danger-fg">{(mutation.error as Error).message}</span>
           )}
-          <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button
             type="button"
             onClick={() => mutation.mutate()}
             disabled={!name.trim() || nameClash || mutation.isPending}
             title={nameClash ? 'A template with this name already exists' : undefined}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {mutation.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {template ? 'Save changes' : 'Create template'}
@@ -1080,29 +1267,29 @@ function TemplateFormDialog({
       }
     >
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Name *
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-wifi" className={`${inputCls}${nameClash ? ' border-danger' : ''}`} />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-wifi" className={nameClash ? fieldErrorCls : fieldCls} />
         </label>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           CN (empty = enrollment name)
-          <input value={cn} onChange={(e) => setCn(e.target.value)} placeholder="" className={inputCls} />
+          <input value={cn} onChange={(e) => setCn(e.target.value)} placeholder="" className={fieldCls} />
         </label>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Organization (O)
-          <input value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="Acme Corp" className={inputCls} />
+          <input value={organization} onChange={(e) => setOrganization(e.target.value)} placeholder="Acme Corp" className={fieldCls} />
         </label>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Organizational unit (OU)
-          <input value={organizationalUnit} onChange={(e) => setOrganizationalUnit(e.target.value)} placeholder="IT" className={inputCls} />
+          <input value={organizationalUnit} onChange={(e) => setOrganizationalUnit(e.target.value)} placeholder="IT" className={fieldCls} />
         </label>
-        <label className="flex flex-col gap-1 sm:col-span-2 text-[10px] uppercase tracking-wide text-faint">
+        <label className={`sm:col-span-2 ${labelStackedCls}`}>
           Extra SANs (comma-separated)
-          <input value={sans} onChange={(e) => setSans(e.target.value)} placeholder="ap01.lan, ap01.example.com" className={inputCls} />
+          <input value={sans} onChange={(e) => setSans(e.target.value)} placeholder="ap01.lan, ap01.example.com" className={fieldCls} />
         </label>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Key type
-          <select value={keyType} onChange={(e) => setKeyType(e.target.value as CaKeyType)} className={inputCls}>
+          <select value={keyType} onChange={(e) => setKeyType(e.target.value as CaKeyType)} className={fieldCls}>
             <option value="ec-p256">ECDSA P-256 (default)</option>
             <option value="ec-p384">ECDSA P-384</option>
             <option value="rsa-2048">RSA 2048</option>
@@ -1110,9 +1297,9 @@ function TemplateFormDialog({
             <option value="rsa-4096">RSA 4096</option>
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Validity (days, empty = CA default)
-          <input value={days} onChange={(e) => setDays(e.target.value)} inputMode="numeric" placeholder="default" className={inputCls} />
+          <input value={days} onChange={(e) => setDays(e.target.value)} inputMode="numeric" placeholder="default" className={fieldCls} />
         </label>
       </div>
     </DialogShell>
@@ -1127,23 +1314,102 @@ const CLIENT_KIND_LABEL: Record<string, string> = {
 /**
  * Shared "Client" column for the auth-log and slave-events tables — both are
  * RadiusAuthLogRow, so one definition serves both. Shows the inventory name
- * (from read-time enrichment) with a kind badge and a detail tooltip; an
- * unmatched row renders a faint dash. Badge classes mirror the Result column's
- * chip pattern (muted/secondary tone — identity, not accept/reject).
+ * (from read-time enrichment) with a kind badge and a detail tooltip; the raw
+ * Calling-Station-Id (client MAC) renders beneath as a faint mono line, since
+ * for unknown clients the MAC is the only handle. A row with neither name nor
+ * MAC renders a faint dash. Badge classes mirror the Result column's chip
+ * pattern (muted/secondary tone — identity, not accept/reject).
  */
 const clientColumn: DataTableColumn<RadiusAuthLogRow> = {
   key: 'clientName',
   header: 'Client',
   width: 220,
-  render: (r) => r.clientName ? (
+  render: (r) => (
     <span title={r.clientDetail ?? undefined}>
-      {r.clientName}{' '}
-      <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-secondary">
-        {CLIENT_KIND_LABEL[r.clientKind ?? ''] ?? r.clientKind ?? ''}
-      </span>
+      {r.clientName && (
+        <>
+          {r.clientName}{' '}
+          <span className={chipNeutralCls}>
+            {CLIENT_KIND_LABEL[r.clientKind ?? ''] ?? r.clientKind ?? ''}
+          </span>
+        </>
+      )}
+      {r.callingStationId && <span className="block font-mono text-xs text-faint">{r.callingStationId}</span>}
+      {!r.clientName && !r.callingStationId && <span className="text-faint">—</span>}
     </span>
-  ) : <span className="text-faint">—</span>,
-  exportValue: (r) => r.clientName ?? '',
+  ),
+  exportValue: (r) => [r.clientName, r.callingStationId].filter(Boolean).join(' / '),
+};
+
+/**
+ * Split a Called-Station-Id into BSSID / SSID parts for the auth-log columns.
+ * AP firmware reports it in whatever shape it likes — "BSSID:SSID" (dash or
+ * colon), Cisco dot notation (0212.3456.789a), bare 12-hex, SSID-only, an IP
+ * or a hostname. Only a LEADING MAC is split (anchored — no bogus mid-string
+ * splits); everything else yields nulls and the NAS column falls back to the
+ * raw value, so nothing a NAS reported is ever hidden. The BSSID comes back
+ * in the reported shape (copy/paste-comparable against the AP config), never
+ * normalized.
+ */
+export function parseCalledStationId(value: string | null | undefined): { bssid: string | null; ssid: string | null } {
+  if (!value) return { bssid: null, ssid: null };
+  const m = value.match(
+    /^(?:([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|([0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}|[0-9a-fA-F]{12}(?=[:.\-\s]|$))/,
+  );
+  if (!m) return { bssid: null, ssid: null };
+  const bssid = m[0];
+  const ssid = value.slice(bssid.length).replace(/^[:-]/, '');
+  return { bssid, ssid: ssid || null };
+}
+
+// BSSID / SSID / NAS-name split of Called-Station-Id — shared by the auth-log
+// and slave-events tables. Unparseable shapes (SSID-only, hostname, IP) show
+// a faint dash in the BSSID/SSID columns; the NAS column then renders the raw
+// Called-Station-Id instead, so unresolved identifiers stay visible.
+const bssidColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'bssid',
+  header: 'BSSID',
+  width: 150,
+  exportValue: (row) => parseCalledStationId(row.calledStationId).bssid ?? '',
+  render: (row) => {
+    const { bssid } = parseCalledStationId(row.calledStationId);
+    return bssid
+      ? <span className="font-mono text-xs text-secondary">{bssid}</span>
+      : <span className="text-faint">—</span>;
+  },
+};
+
+const ssidColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'ssid',
+  header: 'SSID',
+  width: 130,
+  exportValue: (row) => parseCalledStationId(row.calledStationId).ssid ?? '',
+  render: (row) => {
+    const { ssid } = parseCalledStationId(row.calledStationId);
+    return ssid
+      ? <span className="text-secondary">{ssid}</span>
+      : <span className="text-faint">—</span>;
+  },
+};
+
+const nasColumn: DataTableColumn<RadiusAuthLogRow> = {
+  key: 'nasName',
+  header: 'NAS name',
+  width: 160,
+  exportValue: (row) => row.nasName ?? row.calledStationId ?? '',
+  render: (row) =>
+    row.nasName ? (
+      <span className="font-medium">{row.nasName}</span>
+    ) : row.calledStationId ? (
+      <span
+        className="font-mono text-xs text-faint"
+        title="Not mapped to a NAS client — add its BSSID (or name/IP) under RADIUS → NAS clients"
+      >
+        {row.calledStationId}
+      </span>
+    ) : (
+      <span className="text-faint">—</span>
+    ),
 };
 
 /**
@@ -1220,51 +1486,40 @@ function RadiusStatusSection() {
       width: 110,
       render: (row) =>
         row.result === 'reject' ? (
-          <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-danger-fg">rejected</span>
+          <span className={chipDangerCls}>rejected</span>
         ) : row.result === 'accept' ? (
-          <span className="rounded bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-success-fg">accepted</span>
+          <span className={chipSuccessCls}>accepted</span>
         ) : (
           <span className="text-faint">{row.result ?? '—'}</span>
         ),
     },
     clientColumn,
-    {
-      header: 'NAS / client',
-      key: 'calledStationId',
-      width: 240,
-      exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => (
-        <span className="font-mono text-[10px] text-secondary">
-          {row.calledStationId}
-          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
-          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
-          {!row.calledStationId && !row.callingStationId ? '—' : null}
-        </span>
-      ),
-    },
+    bssidColumn,
+    ssidColumn,
+    nasColumn,
   ];
 
   // Probe chip — ok is the expected steady state (Access-Reject IS healthy).
   const probeChip = !probe ? (
-    <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-secondary">no data yet</span>
+    <span className={chipNeutralCls}>no data yet</span>
   ) : probe.outcome === 'ok' ? (
-    <span className="inline-flex items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-success-fg" title={probe.detail ?? undefined}>
+    <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`} title={probe.detail ?? undefined}>
       <Activity className="h-3 w-3" /> {probe.packetType} · {probe.latencyMs != null ? `${probe.latencyMs}ms` : ''}
     </span>
   ) : (
-    <span className="inline-flex items-center gap-1 rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-danger-fg" title={probe.detail ?? undefined}>
+    <span className={`inline-flex items-center gap-1 ${chipDangerCls}`} title={probe.detail ?? undefined}>
       {probe.outcome === 'bad-auth' ? 'secret out of sync' : 'unreachable'}
     </span>
   );
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3">
         {probeChip}
         {!status?.enabled && (
-          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">RADIUS disabled</span>
+          <span className={chipWarningCls}>RADIUS disabled</span>
         )}
-        <span className="text-[11px] text-secondary" title={probe?.detail ?? undefined}>
+        <span className="text-xs text-secondary" title={probe?.detail ?? undefined}>
           {status?.enabled === false
             ? 'The RADIUS server is switched off — no probe runs while it stays off.'
             : !probe
@@ -1274,18 +1529,18 @@ function RadiusStatusSection() {
                 : probe.detail ?? 'Probe failing.'}
         </span>
         {probe && probe.lastProbeAt && (
-          <span className="text-[10px] text-faint" title={probe.detail ?? undefined}>
+          <span className="text-xs text-faint" title={probe.detail ?? undefined}>
             last probe {formatDateTime(probe.lastProbeAt)}
           </span>
         )}
-        <span className="ml-auto flex items-center gap-2 text-[10px] text-faint">
+        <span className="ml-auto flex items-center gap-2 text-xs text-faint">
           last 24h: <span className="font-medium text-secondary">{status?.last24h.accepts ?? 0} accepted</span> ·{' '}
           <span className={status && status.last24h.rejects > 0 ? 'font-medium text-warning-fg' : 'text-secondary'}>{status?.last24h.rejects ?? 0} rejected</span>
         </span>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[11px] text-faint">
+        <p className="text-xs text-faint">
           Authentication log — one row per completed EAP-TLS attempt (accept and reject). Failed logins raise a notification; rows are kept for the
           configured retention period.
         </p>
@@ -1295,7 +1550,7 @@ function RadiusStatusSection() {
               key={f}
               type="button"
               onClick={() => setFilter(f)}
-              className={`rounded-md px-2 py-1 text-[10px] font-medium ${filter === f ? 'bg-primary text-white' : 'border hover:bg-muted/40'}`}
+              className={`rounded-md px-2 py-1 text-xs font-medium ${filter === f ? 'bg-primary text-white' : 'border border-border hover:bg-muted/40'}`}
             >
               {f}
             </button>
@@ -1375,34 +1630,34 @@ function RadiusSlavesSection() {
   const syncPill = (s: RadiusSlaveStatus) => {
     if (s.lastSyncStatus === 'ok')
       return (
-        <span className="rounded bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-success-fg" title={s.lastSyncAt ? `Last sync ${formatDateTime(s.lastSyncAt)}` : undefined}>
+        <span className={chipSuccessCls} title={s.lastSyncAt ? `Last sync ${formatDateTime(s.lastSyncAt)}` : undefined}>
           synced{s.intervalMinutes != null ? ` every ${s.intervalMinutes}m` : ''}
         </span>
       );
     if (s.lastSyncStatus === 'error')
-      return <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-danger-fg" title={s.lastSyncAt ? `Last sync ${formatDateTime(s.lastSyncAt)}` : undefined}>sync failed</span>;
-    return <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-secondary">never synced</span>;
+      return <span className={chipDangerCls} title={s.lastSyncAt ? `Last sync ${formatDateTime(s.lastSyncAt)}` : undefined}>sync failed</span>;
+    return <span className={chipNeutralCls}>never synced</span>;
   };
 
   // Status chip — the monitor worker's latest poll of this slave.
   const statusChip = (m: RadiusSlaveMonitorSnapshot | null) => {
-    if (!m) return <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-secondary">no data yet</span>;
+    if (!m) return <span className={chipNeutralCls}>no data yet</span>;
     if (!m.reachable)
       return (
-        <span className="inline-flex items-center gap-1 rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-danger-fg" title={m.error ?? undefined}>
+        <span className={`inline-flex items-center gap-1 ${chipDangerCls}`} title={m.error ?? undefined}>
           <Server className="h-3 w-3" /> unreachable
         </span>
       );
-    if (m.radiusEnabled === false) return <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">RADIUS off on slave</span>;
+    if (m.radiusEnabled === false) return <span className={chipWarningCls}>RADIUS off on slave</span>;
     if (m.probeOutcome === 'ok')
       return (
-        <span className="inline-flex items-center gap-1 rounded bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-success-fg" title={m.detail ?? undefined}>
+        <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`} title={m.detail ?? undefined}>
           <Activity className="h-3 w-3" /> radiusd alive{m.latencyMs != null ? ` · ${m.latencyMs}ms` : ''}
         </span>
       );
-    if (m.probeOutcome === 'bad-auth') return <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-danger-fg" title={m.detail ?? undefined}>secret out of sync</span>;
-    if (m.probeOutcome === 'timeout') return <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-danger-fg" title={m.detail ?? undefined}>radiusd unreachable</span>;
-    return <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-secondary">no probe data</span>;
+    if (m.probeOutcome === 'bad-auth') return <span className={chipDangerCls} title={m.detail ?? undefined}>secret out of sync</span>;
+    if (m.probeOutcome === 'timeout') return <span className={chipDangerCls} title={m.detail ?? undefined}>radiusd unreachable</span>;
+    return <span className={chipNeutralCls}>no probe data</span>;
   };
 
   const eventColumns: DataTableColumn<RadiusAuthLogRow>[] = [
@@ -1420,43 +1675,32 @@ function RadiusSlavesSection() {
       width: 110,
       render: (row) =>
         row.result === 'reject' ? (
-          <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-danger-fg">rejected</span>
+          <span className={chipDangerCls}>rejected</span>
         ) : row.result === 'accept' ? (
-          <span className="rounded bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-success-fg">accepted</span>
+          <span className={chipSuccessCls}>accepted</span>
         ) : (
           <span className="text-faint">{row.result ?? '—'}</span>
         ),
     },
     clientColumn,
-    {
-      header: 'NAS / client',
-      key: 'calledStationId',
-      width: 240,
-      exportValue: (row) => [row.calledStationId, row.callingStationId].filter(Boolean).join(' / '),
-      render: (row) => (
-        <span className="font-mono text-[10px] text-secondary">
-          {row.calledStationId}
-          {row.nasName ? <span className="text-faint"> ({row.nasName})</span> : null}
-          {row.callingStationId ? ` / ${row.callingStationId}` : ''}
-          {!row.calledStationId && !row.callingStationId ? '—' : null}
-        </span>
-      ),
-    },
+    bssidColumn,
+    ssidColumn,
+    nasColumn,
   ];
 
   return (
     <div className="space-y-3">
       {slavesQuery.data && (
-        <p className="text-[10px] text-faint">
+        <p className="text-xs text-faint">
           Polled every 60s by the monitor worker · mirror of each slave's auth log (best-effort).
         </p>
       )}
 
       {slaves.length === 0 ? (
-        <div className="rounded-lg border p-3 text-[11px] text-secondary">
+        <div className="rounded-lg border border-border p-3 text-xs text-secondary">
           No failover slaves configured. A slave is a replication target on the{' '}
           <a href="/backups" className="font-medium text-primary underline-offset-2 hover:underline">Backups</a> page (push direction) whose sections include{' '}
-          <code className="rounded bg-muted px-1 font-mono text-[10px]">radius</code> — it receives the NAS allowlist, user profiles and CA trust automatically.
+          <code className="rounded bg-muted px-1 font-mono text-xs">radius</code> — it receives the NAS allowlist, user profiles and CA trust automatically.
         </div>
       ) : (
         <div className="space-y-2">
@@ -1464,22 +1708,22 @@ function RadiusSlavesSection() {
             const m = s.monitor;
             const isOpen = openTargetId === s.targetId;
             return (
-              <div key={s.targetId} className="rounded-lg border p-3">
+              <div key={s.targetId} className="rounded-lg border border-border p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold">{s.name}</span>
-                  <span className="font-mono text-[10px] text-faint" title={s.baseUrl}>
+                  <span className="font-mono text-xs text-faint" title={s.baseUrl}>
                     {s.baseUrl}
                   </span>
                   {syncPill(s)}
                   {statusChip(m)}
-                  <span className="ml-auto flex items-center gap-2 text-[10px] text-faint">
+                  <span className="ml-auto flex items-center gap-2 text-xs text-faint">
                     last 24h: <span className="font-medium text-secondary">{m?.accepts24h ?? 0} accepted</span> ·{' '}
                     <span className={m && m.rejects24h > 0 ? 'font-medium text-warning-fg' : 'text-secondary'}>{m?.rejects24h ?? 0} rejected</span>
                   </span>
                 </div>
-                {m && !m.reachable && m.error && <p className="mt-1.5 text-[10px] text-danger-fg">{m.error}</p>}
+                {m && !m.reachable && m.error && <p className="mt-1.5 text-xs text-danger-fg">{m.error}</p>}
                 {m?.lastCheckAt && (
-                  <p className="mt-1.5 text-[10px] text-faint">
+                  <p className="mt-1.5 text-xs text-faint">
                     last checked {formatDateTime(m.lastCheckAt)}
                     {m.radiusEnabled === false ? ' — RADIUS is disabled on this slave, so no probe or counters are collected there.' : ''}
                   </p>
@@ -1487,7 +1731,7 @@ function RadiusSlavesSection() {
                 <button
                   type="button"
                   onClick={() => setOpenTargetId(isOpen ? null : s.targetId)}
-                  className="mt-2 inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium hover:bg-muted/40"
+                  className={`mt-2 ${btnSecondaryCls}`}
                 >
                   {isOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />} Recent attempts on this slave
                 </button>
@@ -1583,7 +1827,8 @@ function RadiusNasClientsSection() {
 
   const clientColumns: DataTableColumn<RadiusNasClient>[] = [
     { header: 'Name', key: 'name', width: 180, exportValue: (row) => row.name ?? '', render: (row) => <span className="font-medium">{row.name || <span className="text-faint">—</span>}</span> },
-    { header: 'IP address', key: 'ip', width: 160, render: (row) => <span className="font-mono text-[11px]">{row.ip}</span> },
+    { header: 'IP address', key: 'ip', width: 160, render: (row) => <span className="font-mono text-xs">{row.ip}</span> },
+    { header: 'BSSID', key: 'bssid', width: 150, exportValue: (row) => row.bssid ?? '', render: (row) => row.bssid ? <span className="font-mono text-xs">{row.bssid}</span> : <span className="text-faint">—</span> },
     {
       header: 'Shared secret',
       key: 'secretLabel',
@@ -1594,10 +1839,10 @@ function RadiusNasClientsSection() {
           <span className="inline-flex items-center gap-1.5" title={row.secretType ?? undefined}>
             <KeyRound className="h-3 w-3 text-faint" />
             <span>{row.secretLabel || row.secretId}</span>
-            {row.secretType && <span className="rounded bg-muted px-1 py-0.5 font-mono text-[9px] uppercase tracking-wide text-secondary">{row.secretType}</span>}
+            {row.secretType && <span className={`${chipNeutralCls} font-mono`}>{row.secretType}</span>}
           </span>
         ) : (
-          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-warning-fg">no secret</span>
+          <span className={chipWarningCls}>no secret</span>
         ),
     },
     ...(canWrite
@@ -1609,14 +1854,26 @@ function RadiusNasClientsSection() {
             sortable: false,
             filterable: false,
             excludeFromExport: true,
-            render: (row: RadiusNasClient) => (
-              <div className="flex gap-1">
-                <button type="button" aria-label={`Edit NAS client ${row.name || row.ip}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this NAS client" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
-                  <Pencil className="h-4 w-4" />
-                </button>
-                <RadiusDeleteButton id={row.id} label={`${row.name || row.ip}`} onError={(msg) => setRowError(msg)} />
-              </div>
-            ),
+            render: (row: RadiusNasClient) => {
+              const label = `${row.name || row.ip}`;
+              return (
+                <div className="flex gap-1">
+                  <button type="button" aria-label={`Edit NAS client ${row.name || row.ip}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this NAS client" className={btnIconCls}>
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <PlanDeleteButton
+                    actionId="radius.nas-client.delete"
+                    invalidateKey="radiusNasClients"
+                    id={row.id}
+                    onError={(msg) => setRowError(msg)}
+                    ariaLabel={`Remove NAS client ${label}`}
+                    confirmText={`Remove NAS client "${label}"? It will no longer be able to authenticate.`}
+                    executeTitle="Remove this NAS client"
+                    reauthContextLabel={`Remove NAS client ${label}`}
+                  />
+                </div>
+              );
+            },
           },
         ]
       : []),
@@ -1627,24 +1884,24 @@ function RadiusNasClientsSection() {
       {(!radiusLoaded || canWrite) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           {!radiusLoaded && (
-            <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">no RADIUS plugin</span>
+            <span className={chipWarningCls}>no RADIUS plugin</span>
           )}
           {canWrite && (
-            <button type="button" onClick={() => setDialog({ mode: 'create' })} className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={() => setDialog({ mode: 'create' })} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" /> Add NAS client
             </button>
           )}
         </div>
       )}
 
-      <p className="text-[11px] text-faint">
+      <p className="text-xs text-faint">
         Access points and gateways allowed to send RADIUS requests (EAP-TLS) to the UNM RADIUS server. The shared secret is picked from your installed
         credentials — single-value secrets (API key, PSK) are used directly; for multi-field types the password/secret half applies. Changes apply live
         without a restart. A localhost entry with a stable dev secret is always present for testing.
       </p>
 
       {rowError && (
-        <div className="flex items-start gap-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+        <div className={`text-danger-fg ${bannerDangerCls}`}>
           <span>{rowError}</span>
           <button type="button" onClick={() => setRowError(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
         </div>
@@ -1676,7 +1933,7 @@ function RadiusNasClientsSection() {
       />
 
       {bulkNotice && (
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <Check size={14} className="mt-0.5 shrink-0" />
           <span>{bulkNotice}</span>
           <button type="button" onClick={() => setBulkNotice(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
@@ -1708,65 +1965,6 @@ function RadiusNasClientsSection() {
   );
 }
 
-/** Delete with confirm — runs through a system plan (radius.nas-client.delete).
- *  Icon-only button; failures surface via `onError` (section-level banner) or the reauth dialog. */
-function RadiusDeleteButton({ id, label, onError }: { id: string; label: string; onError?: (msg: string) => void }) {
-  const queryClient = useQueryClient();
-  const { mode } = useExecutionMode();
-  const [busy, setBusy] = useState(false);
-  const [reauth, setReauth] = useState(false);
-
-  async function doDelete() {
-    if (mode === 'readonly') return; // Read-Only — safety net.
-    setBusy(true);
-    const attempt = async () => {
-      const planId = await createAndExecuteSystemPlan('radius.nas-client.delete', { id }, mode);
-      if (mode !== 'plan') {
-        await waitForPlan(planId);
-        void queryClient.invalidateQueries({ queryKey: ['radiusNasClients'] });
-      }
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else onError?.((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        aria-label={`Remove NAS client ${label}`}
-        onClick={() => {
-          if (!window.confirm(`Remove NAS client "${label}"? It will no longer be able to authenticate.`)) return;
-          void doDelete();
-        }}
-        disabled={busy || mode === 'readonly'}
-        title={mode === 'readonly' ? 'Read-only mode — switch to Plan or Execute to make changes' : mode === 'plan' ? 'Save removal as plan (not executed)' : 'Remove this NAS client'}
-        className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg disabled:opacity-50"
-      >
-        {busy ? <Loader2 size={16} className="animate-spin" /> : <Trash2 className="h-4 w-4" />}
-      </button>
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Remove NAS client ${label}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await doDelete(); } catch { /* error surfaced via onError */ }
-            }}
-          />
-        </div>
-      )}
-    </>
-  );
-}
-
 /** Add / edit dialog — IP + name + secret picker (same pattern as device forms).
  *  Submits through a system plan (radius.nas-client.create | .update). */
 export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: RadiusNasClient | null; secrets: Secret[]; onClose: () => void }) {
@@ -1776,6 +1974,7 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
   const isReadOnly = mode === 'readonly';
   const [name, setName] = useState(initial?.name ?? '');
   const [ip, setIp] = useState(initial?.ip ?? '');
+  const [bssid, setBssid] = useState(initial?.bssid ?? '');
   const [secretId, setSecretId] = useState(initial?.secretId ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1787,8 +1986,8 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
     setBusy(true);
     setError(null);
     const input: Record<string, unknown> = initial
-      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), secretId: secretId || null }
-      : { name: name.trim() || null, ip: ip.trim(), secretId: secretId || null };
+      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null }
+      : { name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null };
     const attempt = async () => {
       const planId = await createAndExecuteSystemPlan(initial ? 'radius.nas-client.update' : 'radius.nas-client.create', input, mode);
       if (isPlanMode) {
@@ -1808,7 +2007,6 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
     }
   }
 
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
 
   // Plan mode: the plan was saved without executing — offer to close.
   if (saved) {
@@ -1818,12 +2016,12 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <SavedPlanNotice text={`NAS client change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
+        <SavedPlanBanner icon={Check} text={`NAS client change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
       </DialogShell>
     );
   }
@@ -1838,13 +2036,13 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
         maxWidth="max-w-md"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
             <button
               type="submit"
               form="nas-client-form"
               disabled={!ip.trim() || busy || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Check className="h-3.5 w-3.5" />}
               {isPlanMode ? 'Save as plan' : busy ? 'Saving…' : initial ? 'Save changes' : 'Add client'}
@@ -1860,17 +2058,25 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
           }}
           className="space-y-3"
         >
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           IP address *
-          <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="192.168.1.50" className={`${inputCls} font-mono`} />
+          <input value={ip} onChange={(e) => setIp(e.target.value)} placeholder="192.168.1.50" className={`${fieldCls} font-mono`} />
         </label>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Name (optional)
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-ap-01" className={inputCls} />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-ap-01" className={fieldCls} />
         </label>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
+          BSSID / radio MAC (optional)
+          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="02-12-34-56-78-9A" className={`${fieldCls} font-mono`} />
+          <span className={helpCls}>
+            The access point's wireless MAC. Shows the NAS name in the auth log and reject notifications when the AP identifies itself as
+            BSSID:SSID (e.g. "02-12-34-56-78-9A:SampleNET") instead of its IP address.
+          </span>
+        </label>
+        <label className={labelStackedCls}>
           Shared secret *
-          <select value={secretId} onChange={(e) => setSecretId(e.target.value)} className={inputCls}>
+          <select value={secretId} onChange={(e) => setSecretId(e.target.value)} className={fieldCls}>
             <option value="">No credentials</option>
             {secrets.map((s) => (
               <option key={s.id} value={s.id}>{s.label || s.id} [{s.type}]</option>
@@ -1878,13 +2084,13 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
           </select>
         </label>
         {secrets.length === 0 && can('secrets:read') && (
-          <p className="text-[11px] text-warning-fg">No credentials are visible to you — create one on the Secrets page first.</p>
+          <p className="text-xs text-warning-fg">No credentials are visible to you — create one on the Secrets page first.</p>
         )}
-        <p className="text-[11px] text-faint">
+        <p className="text-xs text-faint">
           Single-value secrets (API key, PSK) are used directly as the RADIUS shared secret; for multi-field types the password/secret half applies. The
           value is resolved from the credentials provider at render time — it never leaves UNM in plaintext here.
         </p>
-        {isReadOnly && <ReadOnlyNotice />}
+        {isReadOnly && <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />}
         {error && !reauth && <ActionError message={error} />}
       </form>
       </DialogShell>
@@ -1970,7 +2176,7 @@ function RadiusUserProfilesSection() {
       render: (row) => (
         <div>
           <div className="font-medium">{row.certName || row.name || 'unknown cert'}</div>
-          <div className="font-mono text-[10px] text-faint" title={`serial ${row.serial}`}>{row.serial.slice(0, 24)}…</div>
+          <div className="font-mono text-xs text-faint" title={`serial ${row.serial}`}>{row.serial.slice(0, 24)}…</div>
         </div>
       ),
     },
@@ -1980,7 +2186,7 @@ function RadiusUserProfilesSection() {
       width: 90,
       render: (row) =>
         row.vlanId ? (
-          <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">{row.vlanId}</span>
+          <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs font-semibold text-primary">{row.vlanId}</span>
         ) : (
           <span className="text-faint">—</span>
         ),
@@ -1990,7 +2196,7 @@ function RadiusUserProfilesSection() {
       key: 'framedIp',
       width: 180,
       exportValue: (row) => [row.framedIp, row.framedIpv6].filter(Boolean).join(' / '),
-      render: (row) => <span className="font-mono text-[11px]">{[row.framedIp, row.framedIpv6].filter(Boolean).join(' / ') || <span className="text-faint">—</span>}</span>,
+      render: (row) => <span className="font-mono text-xs">{[row.framedIp, row.framedIpv6].filter(Boolean).join(' / ') || <span className="text-faint">—</span>}</span>,
     },
     {
       header: 'Session limits',
@@ -1998,7 +2204,7 @@ function RadiusUserProfilesSection() {
       width: 170,
       exportValue: (row) => [row.sessionTimeoutSec ? `re-auth ${Math.round(row.sessionTimeoutSec / 60)}m` : null, row.idleTimeoutSec ? `idle ${Math.round(row.idleTimeoutSec / 60)}m` : null].filter(Boolean).join(' · '),
       render: (row) => (
-        <span className="text-[11px]">
+        <span className="text-xs">
           {row.sessionTimeoutSec ? `re-auth ${Math.round(row.sessionTimeoutSec / 60)}m` : null}
           {row.sessionTimeoutSec && row.idleTimeoutSec ? ' · ' : ''}
           {row.idleTimeoutSec ? `idle ${Math.round(row.idleTimeoutSec / 60)}m` : null}
@@ -2015,14 +2221,26 @@ function RadiusUserProfilesSection() {
             sortable: false,
             filterable: false,
             excludeFromExport: true,
-            render: (row: RadiusUserProfile) => (
-              <div className="flex gap-1">
-                <button type="button" aria-label={`Edit profile ${row.certName || row.name || row.serial.slice(0, 16)}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this profile" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground">
-                  <Pencil className="h-4 w-4" />
-                </button>
-                <RadiusProfileDeleteButton id={row.id} label={row.certName || row.name || row.serial.slice(0, 16)} onError={(msg) => setRowError(msg)} />
-              </div>
-            ),
+            render: (row: RadiusUserProfile) => {
+              const label = row.certName || row.name || row.serial.slice(0, 16);
+              return (
+                <div className="flex gap-1">
+                  <button type="button" aria-label={`Edit profile ${row.certName || row.name || row.serial.slice(0, 16)}`} onClick={() => setDialog({ mode: 'edit', row })} title="Edit this profile" className={btnIconCls}>
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <PlanDeleteButton
+                    actionId="radius.profile.delete"
+                    invalidateKey="radiusUserProfiles"
+                    id={row.id}
+                    onError={(msg) => setRowError(msg)}
+                    ariaLabel={`Remove profile ${label}`}
+                    confirmText={`Remove the RADIUS profile for "${label}"? The client will get plain access again.`}
+                    executeTitle="Remove this profile"
+                    reauthContextLabel={`Remove RADIUS profile ${label}`}
+                  />
+                </div>
+              );
+            },
           },
         ]
       : []),
@@ -2033,24 +2251,24 @@ function RadiusUserProfilesSection() {
       {(!radiusLoaded || canWrite) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           {!radiusLoaded && (
-            <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-warning-fg">no RADIUS plugin</span>
+            <span className={chipWarningCls}>no RADIUS plugin</span>
           )}
           {canWrite && (
-            <button type="button" onClick={() => setDialog({ mode: 'create' })} className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={() => setDialog({ mode: 'create' })} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" /> Add profile
             </button>
           )}
         </div>
       )}
 
-      <p className="text-[11px] text-faint">
+      <p className="text-xs text-faint">
         Per-client RADIUS reply attributes for 802.1X / EAP-TLS sessions (WiFi and wired alike) — keyed by the client certificate's serial.
         A VLAN ID is sent as Tunnel-Type=IEEE-802 + Tunnel-Medium-Type=IEEE-802 + Tunnel-Private-Group-ID; static IPs and session limits are
         applied to that session only, on top of whatever the NAS would assign otherwise. No profile = plain access.
       </p>
 
       {rowError && (
-        <div className="flex items-start gap-2 rounded-md border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">
+        <div className={`text-danger-fg ${bannerDangerCls}`}>
           <span>{rowError}</span>
           <button type="button" onClick={() => setRowError(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
         </div>
@@ -2082,7 +2300,7 @@ function RadiusUserProfilesSection() {
       />
 
       {bulkNotice && (
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
+        <div className={`text-success-fg ${bannerSuccessCls}`}>
           <Check size={14} className="mt-0.5 shrink-0" />
           <span>{bulkNotice}</span>
           <button type="button" onClick={() => setBulkNotice(null)} className="ml-auto shrink-0 font-medium underline-offset-2 hover:underline">Dismiss</button>
@@ -2111,66 +2329,6 @@ function RadiusUserProfilesSection() {
         </div>
       )}
     </div>
-  );
-}
-
-/** Delete with confirm — runs through a system plan (radius.profile.delete). */
-/** Delete with confirm — runs through a system plan (radius.profile.delete).
- *  Icon-only button; failures surface via `onError` (section-level banner) or the reauth dialog. */
-function RadiusProfileDeleteButton({ id, label, onError }: { id: string; label: string; onError?: (msg: string) => void }) {
-  const queryClient = useQueryClient();
-  const { mode } = useExecutionMode();
-  const [busy, setBusy] = useState(false);
-  const [reauth, setReauth] = useState(false);
-
-  async function doDelete() {
-    if (mode === 'readonly') return; // Read-Only — safety net.
-    setBusy(true);
-    const attempt = async () => {
-      const planId = await createAndExecuteSystemPlan('radius.profile.delete', { id }, mode);
-      if (mode !== 'plan') {
-        await waitForPlan(planId);
-        void queryClient.invalidateQueries({ queryKey: ['radiusUserProfiles'] });
-      }
-    };
-    try {
-      await attempt();
-    } catch (err) {
-      if (isReauthError(err)) setReauth(true);
-      else onError?.((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <button
-        type="button"
-        aria-label={`Remove profile ${label}`}
-        onClick={() => {
-          if (!window.confirm(`Remove the RADIUS profile for "${label}"? The client will get plain access again.`)) return;
-          void doDelete();
-        }}
-        disabled={busy || mode === 'readonly'}
-        title={mode === 'readonly' ? 'Read-only mode — switch to Plan or Execute to make changes' : mode === 'plan' ? 'Save removal as plan (not executed)' : 'Remove this profile'}
-        className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg disabled:opacity-50"
-      >
-        {busy ? <Loader2 size={16} className="animate-spin" /> : <Trash2 className="h-4 w-4" />}
-      </button>
-      {reauth && (
-        <div onClick={(e) => e.stopPropagation()}>
-          <ReauthDialog
-            contextLabel={`Remove RADIUS profile ${label}`}
-            onClose={() => setReauth(false)}
-            onSuccess={async () => {
-              setReauth(false);
-              try { await doDelete(); } catch { /* error surfaced via onError */ }
-            }}
-          />
-        </div>
-      )}
-    </>
   );
 }
 
@@ -2232,7 +2390,6 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
     }
   }
 
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
 
   // Plan mode: the plan was saved without executing — offer to close.
   if (saved) {
@@ -2242,12 +2399,12 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <SavedPlanNotice text={`Profile change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
+        <SavedPlanBanner icon={Check} text={`Profile change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).`} />
       </DialogShell>
     );
   }
@@ -2262,13 +2419,13 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
       maxWidth="max-w-md"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs font-medium hover:bg-muted/40">Cancel</button>
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>Cancel</button>
           <button
             type="submit"
             form="radius-user-profile-form"
             disabled={!serial.trim() || busy || isReadOnly}
             title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Check className="h-3.5 w-3.5" />}
             {isPlanMode ? 'Save as plan' : busy ? 'Saving…' : initial ? 'Save changes' : 'Add profile'}
@@ -2285,65 +2442,65 @@ export function RadiusUserProfileDialog({ initial, wifiCerts, onClose }: { initi
         className="space-y-3"
       >
         {!initial && (
-          <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+          <label className={labelStackedCls}>
             Client certificate *
             {wifiCerts.length > 0 ? (
-              <select value={serial} onChange={(e) => setSerial(e.target.value)} className={inputCls}>
+              <select value={serial} onChange={(e) => setSerial(e.target.value)} className={fieldCls}>
                 <option value="">Select a certificate…</option>
                 {wifiCerts.map((c) => (
                   <option key={c.serial} value={c.serial}>{c.name} — {c.cn}</option>
                 ))}
               </select>
             ) : (
-              <input value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="cert serial (lowercase hex, no 0x prefix)" className={`${inputCls} font-mono`} />
+              <input value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="cert serial (lowercase hex, no 0x prefix)" className={`${fieldCls} font-mono`} />
             )}
           </label>
         )}
         {initial && (
-          <div className="rounded-md border bg-background/60 px-2 py-1.5 text-[11px]">
+          <div className="rounded-md border border-border bg-transparent px-2 py-1.5 text-xs">
             <span className="font-medium">{initial.certName || initial.name}</span>{' '}
             <span className="font-mono text-faint" title={initial.serial}>{initial.serial.slice(0, 32)}…</span>
           </div>
         )}
         {wifiCerts.length > 0 && !knownSerials.has(serial.trim().toLowerCase()) && serial.trim() !== '' && (
-          <p className="text-[11px] text-warning-fg">This serial is not an enrolled UNM EAP-TLS cert — make sure it matches the client's certificate.</p>
+          <p className="text-xs text-warning-fg">This serial is not an enrolled UNM EAP-TLS cert — make sure it matches the client's certificate.</p>
         )}
 
         <div className="grid grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+          <label className={labelStackedCls}>
             VLAN ID (1–4094)
-            <input value={vlanId} onChange={(e) => setVlanId(e.target.value)} placeholder="e.g. 20" inputMode="numeric" className={`${inputCls} font-mono`} />
+            <input value={vlanId} onChange={(e) => setVlanId(e.target.value)} placeholder="e.g. 20" inputMode="numeric" className={`${fieldCls} font-mono`} />
           </label>
-          <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+          <label className={labelStackedCls}>
             Static IPv4
-            <input value={framedIp} onChange={(e) => setFramedIp(e.target.value)} placeholder="192.168.50.10" className={`${inputCls} font-mono`} />
+            <input value={framedIp} onChange={(e) => setFramedIp(e.target.value)} placeholder="192.168.50.10" className={`${fieldCls} font-mono`} />
           </label>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+          <label className={labelStackedCls}>
             Static IPv6
-            <input value={framedIpv6} onChange={(e) => setFramedIpv6(e.target.value)} placeholder="fd00::50:10" className={`${inputCls} font-mono`} />
+            <input value={framedIpv6} onChange={(e) => setFramedIpv6(e.target.value)} placeholder="fd00::50:10" className={`${fieldCls} font-mono`} />
           </label>
           <div className="grid grid-cols-2 gap-3">
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Re-auth (sec)
-              <input value={sessionTimeoutSec} onChange={(e) => setSessionTimeoutSec(e.target.value)} placeholder="86400" inputMode="numeric" className={`${inputCls} font-mono`} />
+              <input value={sessionTimeoutSec} onChange={(e) => setSessionTimeoutSec(e.target.value)} placeholder="86400" inputMode="numeric" className={`${fieldCls} font-mono`} />
             </label>
-            <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+            <label className={labelStackedCls}>
               Idle (sec)
-              <input value={idleTimeoutSec} onChange={(e) => setIdleTimeoutSec(e.target.value)} placeholder="3600" inputMode="numeric" className={`${inputCls} font-mono`} />
+              <input value={idleTimeoutSec} onChange={(e) => setIdleTimeoutSec(e.target.value)} placeholder="3600" inputMode="numeric" className={`${fieldCls} font-mono`} />
             </label>
           </div>
         </div>
-        <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-faint">
+        <label className={labelStackedCls}>
           Reply message (optional)
-          <input value={replyMessage} onChange={(e) => setReplyMessage(e.target.value)} placeholder='"IoT device — VLAN 20"' maxLength={256} className={inputCls} />
+          <input value={replyMessage} onChange={(e) => setReplyMessage(e.target.value)} placeholder='"IoT device — VLAN 20"' maxLength={256} className={fieldCls} />
         </label>
-        <p className="text-[11px] text-faint">
+        <p className="text-xs text-faint">
           All fields optional — empty means the NAS default applies. The VLAN is sent as Tunnel-Type=IEEE-802 +
           Tunnel-Medium-Type=IEEE-802 + Tunnel-Private-Group-ID; re-auth adds Termination-Action=RESTART.
         </p>
-        {isReadOnly && <ReadOnlyNotice />}
+        {isReadOnly && <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />}
         {error && !reauth && <ActionError message={error} />}
       </form>
     </DialogShell>
@@ -2443,6 +2600,7 @@ function formatCertDn(dn: string): string {
 
 /** One CA-chain certificate (root or intermediate): subject DN, SHA-256 fingerprint, expiry. */
 function CaCertCard({ label, cert }: { label: string; cert: CertIdentity | null | undefined }) {
+  const { formatDateTime } = useTimeFormat();
   if (!cert) {
     return (
       <div className="rounded-md border border-border bg-card p-3">
@@ -2457,10 +2615,10 @@ function CaCertCard({ label, cert }: { label: string; cert: CertIdentity | null 
     <div className="rounded-md border border-border bg-card p-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-secondary">{label}</span>
-        <span className="text-[10px] text-muted-foreground" title={cert.notAfter}>expires {cert.notAfter}</span>
+        <span className="text-xs text-muted-foreground" title={formatDateTime(cert.notAfter)}>expires {formatDateTime(cert.notAfter)}</span>
       </div>
-      <div className="mt-1.5 break-all font-mono text-[11px]">{formatCertDn(cert.subject)}</div>
-      <div className="mt-1 break-all font-mono text-[10px] text-muted-foreground" title={`Serial ${cert.serial}`}>
+      <div className="mt-1.5 break-all font-mono text-xs">{formatCertDn(cert.subject)}</div>
+      <div className="mt-1 break-all font-mono text-xs text-muted-foreground" title={`Serial ${cert.serial}`}>
         SHA-256 {cert.fingerprint256}
       </div>
     </div>
@@ -2540,6 +2698,13 @@ export function CaSection() {
     queryFn: () => api.caImportStatus(),
     enabled: canRead || canManage,
   });
+  // The RADIUS server TLS identity rendered onto the shared volume (self-signed
+  // fallback vs CA-issued) — backs the server-identity card below.
+  const serverCertQuery = useQuery({
+    queryKey: ['caRadiusServerCert'],
+    queryFn: () => api.caRadiusServerCertStatus(),
+    enabled: canRead,
+  });
 
   // null = "not edited yet" → show the configured name; typing seeds local state.
   const [caName, setCaName] = useState<string | null>(null);
@@ -2572,6 +2737,22 @@ export function CaSection() {
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removeNote, setRemoveNote] = useState<string | null>(null);
+  // --- RADIUS server TLS identity (GET/POST /ca/radius-server-cert) ----------
+  // The identity FreeRADIUS presents to EAP-TLS clients + the additive issue/
+  // re-issue action. No 2FA/reauth: the POST route is ca:manage-only and
+  // fail-safe (a CA error writes nothing; radius keeps its current cert).
+  const [serverCertBusy, setServerCertBusy] = useState(false);
+  const [serverCertError, setServerCertError] = useState<string | null>(null);
+  const [serverCertResult, setServerCertResult] = useState<
+    (RadiusServerCertSummary & { ok: boolean }) | null
+  >(null);
+  // Identity customization (CN + extra SANs) — prefilled from the currently
+  // rendered cert; empty fields = library defaults (unm-radius + localhost).
+  // The touched flag stops the prefill from clobbering user edits on status
+  // refetches.
+  const [serverCertCn, setServerCertCn] = useState('');
+  const [serverCertSans, setServerCertSans] = useState('');
+  const [serverCertIdentityTouched, setServerCertIdentityTouched] = useState(false);
   const pollDeadlineRef = useRef(0);
   /** When the current status watch started. GET /ca/import-status data with an
    *  older dataUpdatedAt predates the import POST and can still hold the
@@ -2726,6 +2907,46 @@ export function CaSection() {
     }
   }
 
+  // Prefill the identity fields from the rendered server cert (CN from the
+  // subject DN; extra SANs = everything beyond CN and localhost). Only while
+  // untouched, so a status refetch after issuing cannot clobber edits.
+  useEffect(() => {
+    if (serverCertIdentityTouched) return;
+    const d = serverCertQuery.data;
+    if (!d || !d.present || d.parseError) return;
+    const cn = /(?:^|,)\s*CN=([^,]+)/i.exec(d.subject ?? '')?.[1]?.trim() ?? '';
+    setServerCertCn(cn);
+    setServerCertSans((d.sanDns ?? []).filter((s: string) => s !== cn && s !== 'localhost').join(', '));
+  }, [serverCertQuery.data, serverCertIdentityTouched]);
+
+  /** Issue/re-issue the RADIUS server certificate from UNM's CA. Additive and
+   *  fail-safe (the route writes nothing on CA error — a broken CA can never
+   *  take RADIUS auth down); on success the status query refetches so the card
+   *  flips to the CA-issued state. Not 2FA-gated (the POST route is
+   *  ca:manage-only), so no ReauthDialog retry path here. */
+  async function doIssueServerCert() {
+    if (isReadOnly) return;
+    setServerCertBusy(true);
+    setServerCertError(null);
+    setServerCertResult(null);
+    try {
+      // Empty fields = no override → no body → API/library defaults apply.
+      const cn = serverCertCn.trim();
+      const sans = serverCertSans.split(',').map((s: string) => s.trim()).filter(Boolean);
+      const body =
+        cn !== '' || sans.length > 0
+          ? { ...(cn !== '' ? { cn } : {}), ...(sans.length > 0 ? { sans } : {}) }
+          : undefined;
+      const res = await api.caRadiusServerCertIssue(body);
+      setServerCertResult(res);
+      void serverCertQuery.refetch();
+    } catch (err) {
+      setServerCertError((err as Error).message);
+    } finally {
+      setServerCertBusy(false);
+    }
+  }
+
   // Watch the import channel while an import is in flight or queued: refetch
   // GET /ca/import-status until a terminal state or the give-up horizon.
   useEffect(() => {
@@ -2787,7 +3008,6 @@ export function CaSection() {
 
   if (!canRead && !canManage) return null;
 
-  const inputCls = 'w-full rounded-md border bg-background px-2 py-1.5 text-xs';
   const identity = identityQuery.data?.identity;
   const provenance = identityQuery.data;
   const isImported = provenance?.source === 'imported';
@@ -2802,8 +3022,8 @@ export function CaSection() {
             <span
               className={
                 isImported
-                  ? 'rounded bg-primary/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-primary'
-                  : 'rounded bg-muted px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground'
+                  ? chipPrimaryCls
+                  : chipNeutralCls
               }
               title={
                 isImported
@@ -2819,13 +3039,13 @@ export function CaSection() {
           type="button"
           onClick={() => void identityQuery.refetch()}
           title="Refresh CA identity"
-          className="rounded-md border p-1.5 hover:bg-muted/40"
+          className={btnSecondaryCls}
         >
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {isReadOnly && <ReadOnlyNotice />}
+      {isReadOnly && <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />}
 
       {identityQuery.isLoading && (
         <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
@@ -2855,7 +3075,7 @@ export function CaSection() {
             <CaRootExpiry value={provenance?.rootNotAfter} />
           </div>
           {importStatusQuery.data?.marker?.note && (
-            <div className="flex items-start gap-2 text-[11px] text-warning-fg">
+            <div className="flex items-start gap-2 text-xs text-warning-fg">
               <TriangleAlert size={13} className="mt-0.5 shrink-0" />
               <span>{importStatusQuery.data.marker.note}</span>
             </div>
@@ -2874,14 +3094,14 @@ export function CaSection() {
       {canManage && (
         <div className="rounded-md border border-border bg-card p-3">
           <div className="text-xs font-semibold text-secondary">CA name</div>
-          <p className="mt-1 text-[11px] text-muted-foreground">
+          <p className="mt-1 text-xs text-muted-foreground">
             By default step-ca derives the certificate subjects from this name: <span className="font-mono">O=&lt;name&gt;, CN=&lt;name&gt; Root CA</span> and <span className="font-mono">CN=&lt;name&gt; Intermediate CA</span>. The optional attributes below customize the subject — Organization replaces the default O=, and empty fields omit their attribute. Renaming or changing attributes requires a re-bootstrap, which replaces the entire chain and re-issues every enrolled client certificate from its stored key.
           </p>
           <div className="mt-2">
-            <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-name-input">Name</label>
+            <label className="mb-1 block text-xs text-muted-foreground" htmlFor="ca-name-input">Name</label>
             <input
               id="ca-name-input"
-              className={inputCls}
+              className={fieldCls}
               value={nameValue}
               onChange={(e) => setCaName(e.target.value)}
               maxLength={128}
@@ -2891,27 +3111,27 @@ export function CaSection() {
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
             <div>
-              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-org-input">Organization (O)</label>
-              <input id="ca-org-input" className={inputCls} value={orgValue} onChange={(e) => setCaOrg(e.target.value)} maxLength={64} autoComplete="off" />
+              <label className="mb-1 block text-xs text-muted-foreground" htmlFor="ca-org-input">Organization (O)</label>
+              <input id="ca-org-input" className={fieldCls} value={orgValue} onChange={(e) => setCaOrg(e.target.value)} maxLength={64} autoComplete="off" />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-ou-input">Organizational unit (OU)</label>
-              <input id="ca-ou-input" className={inputCls} value={ouValue} onChange={(e) => setCaOu(e.target.value)} maxLength={64} autoComplete="off" />
+              <label className="mb-1 block text-xs text-muted-foreground" htmlFor="ca-ou-input">Organizational unit (OU)</label>
+              <input id="ca-ou-input" className={fieldCls} value={ouValue} onChange={(e) => setCaOu(e.target.value)} maxLength={64} autoComplete="off" />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-country-input">Country (C)</label>
-              <input id="ca-country-input" className={inputCls} value={countryValue} onChange={(e) => setCaCountry(e.target.value)} maxLength={3} placeholder="DE" autoComplete="off" />
+              <label className="mb-1 block text-xs text-muted-foreground" htmlFor="ca-country-input">Country (C)</label>
+              <input id="ca-country-input" className={fieldCls} value={countryValue} onChange={(e) => setCaCountry(e.target.value)} maxLength={3} placeholder="DE" autoComplete="off" />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-province-input">State / province (ST)</label>
-              <input id="ca-province-input" className={inputCls} value={provinceValue} onChange={(e) => setCaProvince(e.target.value)} maxLength={64} autoComplete="off" />
+              <label className="mb-1 block text-xs text-muted-foreground" htmlFor="ca-province-input">State / province (ST)</label>
+              <input id="ca-province-input" className={fieldCls} value={provinceValue} onChange={(e) => setCaProvince(e.target.value)} maxLength={64} autoComplete="off" />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-muted-foreground" htmlFor="ca-locality-input">Locality (L)</label>
-              <input id="ca-locality-input" className={inputCls} value={localityValue} onChange={(e) => setCaLocality(e.target.value)} maxLength={64} autoComplete="off" />
+              <label className="mb-1 block text-xs text-muted-foreground" htmlFor="ca-locality-input">Locality (L)</label>
+              <input id="ca-locality-input" className={fieldCls} value={localityValue} onChange={(e) => setCaLocality(e.target.value)} maxLength={64} autoComplete="off" />
             </div>
           </div>
-          <p className="mt-1 text-[11px] text-muted-foreground">Applied on re-bootstrap — empty omits the attribute.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Applied on re-bootstrap — empty omits the attribute.</p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -2922,11 +3142,11 @@ export function CaSection() {
             >
               <RefreshCw className="h-3.5 w-3.5" /> Re-bootstrap CA…
             </button>
-            <span className="text-[10px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               Destructive — replaces the whole chain. Requires two-factor.
             </span>
             {isImported && (
-              <span className="text-[10px] font-medium text-warning-fg">
+              <span className="text-xs font-medium text-warning-fg">
                 Blocked while the CA runs an imported chain — remove import mode first (chain-import card below).
               </span>
             )}
@@ -2938,21 +3158,21 @@ export function CaSection() {
         <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
           <div>
             <div className="text-xs font-semibold text-secondary">Import external CA chain</div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className="mt-1 text-xs text-muted-foreground">
               Replace the current chain with a chain (root + optional intermediate, optional root key) stored in a <span className="font-mono">caChain</span> secret. Every enrolled client certificate is re-issued automatically from its stored key, and the RADIUS server identity is re-issued too. If the import fails validation the existing CA keeps serving — nothing is half-applied. Requires two-factor.
             </p>
           </div>
 
           {isImported && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted/30 px-3 py-2">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 Import mode is active — re-bootstrap is blocked until it is removed. The imported chain keeps serving.
               </span>
               <button
                 type="button"
                 disabled={isReadOnly || removeBusy}
                 onClick={() => setConfirmRemoveOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-danger/10 px-2.5 py-1 text-[11px] font-medium text-danger-fg hover:bg-danger/20 disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-md border border-danger-border bg-danger/10 px-2.5 py-1 text-xs font-medium text-danger-fg hover:bg-danger/20 disabled:opacity-40"
               >
                 {removeBusy && <Loader2 className="h-3 w-3 animate-spin" />} Remove import mode
               </button>
@@ -2960,7 +3180,7 @@ export function CaSection() {
           )}
 
           {caChainSecrets.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               No <span className="font-mono">caChain</span> secrets yet — create one on the{' '}
               <a href="/secrets" className="font-medium text-primary underline-offset-2 hover:underline">
                 Secrets
@@ -2969,7 +3189,7 @@ export function CaSection() {
             </p>
           ) : (
             <select
-              className={inputCls}
+              className={fieldCls}
               value={importSecretId}
               onChange={(e) => setImportSecretId(e.target.value)}
               disabled={isReadOnly || importBusy}
@@ -2990,13 +3210,13 @@ export function CaSection() {
               type="button"
               disabled={isReadOnly || importBusy || !importSecretId || caChainSecrets.length === 0}
               onClick={() => setConfirmImportOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+              className={btnPrimaryCls}
             >
               {importBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               {importBusy ? 'Importing…' : 'Import chain…'}
             </button>
             {importBusy && (
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 The CA fetches, validates and seeds the chain — this can take a couple of minutes.
                 {importBusy && liveStatus && liveStatus.state === 'running' && liveStatus.detail ? ` ${liveStatus.detail}` : ''}
               </span>
@@ -3004,23 +3224,23 @@ export function CaSection() {
           </div>
 
           {removeNote && (
-            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-xs text-success-fg">
               {removeNote}
             </div>
           )}
           {removeError && (
-            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-[11px] text-danger-fg">
+            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-xs text-danger-fg">
               {removeError}
             </div>
           )}
 
           {importQueued && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-[11px] text-warning-fg">
+            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
               {importPolling && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />}
               <div className="space-y-1">
                 <div>{importQueued}</div>
                 {importPolling && (
-                  <div className="text-[10px] text-faint">
+                  <div className="text-xs text-faint">
                     Watching import status
                     {liveStatus ? ` — ${liveStatus.state}${liveStatus.detail ? `: ${liveStatus.detail}` : ''}` : ''}
                     … the CA retries automatically every ~5 minutes; this card updates on its own.
@@ -3031,13 +3251,13 @@ export function CaSection() {
           )}
 
           {importCompleted && (
-            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-[11px] text-success-fg">
+            <div className="rounded border border-success-border bg-success/5 px-3 py-2 text-xs text-success-fg">
               {importCompleted}
             </div>
           )}
 
           {importError && (
-            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-[11px] text-danger-fg">
+            <div className="rounded border border-danger-border bg-danger/10 px-3 py-2 text-xs text-danger-fg">
               {importError}
             </div>
           )}
@@ -3045,7 +3265,7 @@ export function CaSection() {
           {importResult && (
             <div className="rounded-md border border-success-border bg-success/5 p-3 text-xs">
               <div className="font-semibold">External CA chain imported.</div>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px]">
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs">
                 <li>
                   New root fingerprint:{' '}
                   <span className="break-all font-mono">{importResult.identity.root?.fingerprint256 ?? '—'}</span>
@@ -3066,14 +3286,127 @@ export function CaSection() {
                 </li>
               </ul>
               {importResult.reissue && importResult.reissue.failed.length > 0 && (
-                <div className="mt-1.5 text-[11px] text-danger-fg">
+                <div className="mt-1.5 text-xs text-danger-fg">
                   Failed: {importResult.reissue.failed.map((f) => `${f.name} (${f.error})`).join('; ')}
                 </div>
               )}
-              {importResult.note && <div className="mt-1.5 text-[11px] text-muted-foreground">{importResult.note}</div>}
-              <div className="mt-2 text-[10px] text-faint">
+              {importResult.note && <div className="mt-1.5 text-xs text-muted-foreground">{importResult.note}</div>}
+              <div className="mt-2 text-xs text-faint">
                 Devices keep their existing keys — re-download the client certificate bundle so it chains to the new CA.
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(canRead || canManage) && (
+        <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
+          <div>
+            <div className="text-xs font-semibold text-secondary">RADIUS server TLS identity</div>
+            <p className={helpCls}>
+              The certificate FreeRADIUS presents to EAP-TLS clients. Clients trust it only when it chains to the root they imported — the self-signed fallback (or a certificate from a previous CA generation) is rejected out of the box. Issuing is additive and fail-safe: on any CA error nothing is written and radius keeps its current certificate.
+            </p>
+          </div>
+
+          {canRead && serverCertQuery.isLoading && (
+            <div className="text-xs text-muted-foreground">Loading server identity…</div>
+          )}
+          {canRead && serverCertQuery.data && (serverCertQuery.data.selfSigned || !serverCertQuery.data.present) && (
+            <div className={bannerWarningCls}>
+              Serving the self-signed fallback — clients that imported the UNM root will not trust it until a CA-issued certificate is rendered.
+            </div>
+          )}
+          {canRead && serverCertQuery.data && serverCertQuery.data.present && !serverCertQuery.data.selfSigned && !serverCertQuery.data.parseError && (
+            <div className={bannerSuccessCls}>
+              CA-issued — issuer <span className="font-mono">{serverCertQuery.data.issuer}</span> · serial{' '}
+              <span className="font-mono">{serverCertQuery.data.serial}</span> · valid to{' '}
+              {formatDateTime(serverCertQuery.data.notAfter)}
+            </div>
+          )}
+          {canRead && serverCertQuery.data?.parseError && (
+            <div className={bannerWarningCls}>
+              The rendered server certificate could not be parsed — check the API logs; issuing below replaces it.
+            </div>
+          )}
+
+          {canManage && (
+            <>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label className={labelCls} htmlFor="server-cert-cn">
+                    Display name (CN)
+                  </label>
+                  <input
+                    id="server-cert-cn"
+                    className={fieldCls}
+                    value={serverCertCn}
+                    onChange={(e) => {
+                      setServerCertCn(e.target.value);
+                      setServerCertIdentityTouched(true);
+                    }}
+                    placeholder="unm-radius"
+                    spellCheck={false}
+                  />
+                  <p className={helpCls}>
+                    Subject CN of the server certificate — what clients that name-match see. Always added to the SANs.
+                  </p>
+                </div>
+                <div>
+                  <label className={labelCls} htmlFor="server-cert-sans">
+                    Extra SANs
+                  </label>
+                  <input
+                    id="server-cert-sans"
+                    className={fieldCls}
+                    value={serverCertSans}
+                    onChange={(e) => {
+                      setServerCertSans(e.target.value);
+                      setServerCertIdentityTouched(true);
+                    }}
+                    placeholder="radius.lan, radius-01.lan"
+                    spellCheck={false}
+                  />
+                  <p className={helpCls}>
+                    Comma-separated dNSNames added alongside the CN and localhost. Leave both fields empty for defaults.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isReadOnly || serverCertBusy}
+                  onClick={() => void doIssueServerCert()}
+                  className={btnPrimaryCls}
+                >
+                  {serverCertBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  )}
+                  {serverCertBusy
+                    ? 'Issuing…'
+                    : serverCertQuery.data && serverCertQuery.data.present && !serverCertQuery.data.selfSigned
+                      ? 'Re-issue from UNM CA'
+                      : 'Issue from UNM CA'}
+                </button>
+                <span className="text-xs text-muted-foreground">
+                  FreeRADIUS adopts the new certificate with a full restart (briefly interrupting EAP-TLS auth).
+                </span>
+              </div>
+            </>
+          )}
+
+          {serverCertResult && (
+            <div className={bannerSuccessCls}>
+              Server certificate issued — serial <span className="font-mono">{serverCertResult.serial}</span>, issuer{' '}
+              <span className="font-mono">{serverCertResult.issuer}</span>, valid to{' '}
+              {formatDateTime(serverCertResult.notAfter)}.
+              {serverCertResult.clamped && ' Validity was clamped to the CA chain expiry.'}
+            </div>
+          )}
+          {serverCertError && (
+            <div className={bannerDangerCls}>
+              {serverCertError}
             </div>
           )}
         </div>
@@ -3086,7 +3419,7 @@ export function CaSection() {
       {result && (
         <div className="rounded-md border border-success-border bg-success/5 p-3 text-xs">
           <div className="font-semibold">CA re-bootstrapped under “{nameValue.trim()}”.</div>
-          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px]">
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs">
             <li>
               New root fingerprint:{' '}
               <span className="break-all font-mono">{result.identity.root?.fingerprint256 ?? '—'}</span>
@@ -3102,12 +3435,12 @@ export function CaSection() {
             </li>
           </ul>
           {result.reissue && result.reissue.failed.length > 0 && (
-            <div className="mt-1.5 text-[11px] text-danger-fg">
+            <div className="mt-1.5 text-xs text-danger-fg">
               Failed: {result.reissue.failed.map((f) => `${f.name} (${f.error})`).join('; ')}
             </div>
           )}
-          {result.note && <div className="mt-1.5 text-[11px] text-muted-foreground">{result.note}</div>}
-          <div className="mt-2 text-[10px] text-faint">
+          {result.note && <div className="mt-1.5 text-xs text-muted-foreground">{result.note}</div>}
+          <div className="mt-2 text-xs text-faint">
             Devices keep their existing keys — re-download the client certificate bundle so it chains to the new CA.
           </div>
         </div>
@@ -3131,7 +3464,7 @@ export function CaSection() {
                 Subject attributes: <span className="font-mono">{attrSummary}</span>
               </p>
             )}
-            <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
+            <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
               <li>The old root + intermediate are destroyed; the old chain is no longer trusted.</li>
 <li>Every enrolled client certificate is re-issued from its stored key (same key, new issuer).</li>
               <li>FreeRADIUS is fully restarted and the trust bundle is rebuilt from the new chain.</li>
@@ -3142,7 +3475,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => setConfirmOpen(false)}
                 disabled={busy}
-                className="rounded-md border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+                className={btnSecondaryCls}
               >
                 Cancel
               </button>
@@ -3172,7 +3505,7 @@ export function CaSection() {
             <p className="text-secondary">
               The current chain will be <strong>replaced</strong> by the imported chain:
             </p>
-            <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
+            <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
               <li>Every enrolled client certificate is re-issued automatically from its stored key (same key, new issuer).</li>
               <li>The RADIUS server identity is re-issued under the imported chain.</li>
               <li>If validation fails, the existing CA keeps serving — nothing is half-applied.</li>
@@ -3183,7 +3516,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => setConfirmImportOpen(false)}
                 disabled={importBusy}
-                className="rounded-md border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+                className={btnSecondaryCls}
               >
                 Cancel
               </button>
@@ -3191,7 +3524,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => void doImport()}
                 disabled={importBusy || isReadOnly || !importSecretId}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:opacity-40"
+                className={btnPrimaryCls}
               >
                 {importBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Import now
@@ -3213,7 +3546,7 @@ export function CaSection() {
             <p className="text-secondary">
               This leaves <strong>import mode</strong> — the imported chain is <strong>not</strong> removed:
             </p>
-            <ul className="list-disc space-y-1 pl-4 text-[11px] text-muted-foreground">
+            <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
               <li>The imported chain keeps serving; nothing is regenerated.</li>
               <li>Re-bootstrap becomes available again (it would replace the chain under the configured name).</li>
               <li>The import-mode marker is deleted, so the CA is no longer tracked as externally managed.</li>
@@ -3224,7 +3557,7 @@ export function CaSection() {
                 type="button"
                 onClick={() => setConfirmRemoveOpen(false)}
                 disabled={removeBusy}
-                className="rounded-md border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-background disabled:opacity-40"
+                className={btnSecondaryCls}
               >
                 Cancel
               </button>

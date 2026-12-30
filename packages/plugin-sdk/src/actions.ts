@@ -97,6 +97,65 @@ export function isValidInput(schema: InputSchema, value: Record<string, unknown>
 }
 
 // ---------------------------------------------------------------------------
+// Permission-prefix validation (additive — only runs when a plugin opts in
+// via createRegistry's `permissionPrefix`; plugins without one keep the
+// pre-existing behavior untouched)
+// ---------------------------------------------------------------------------
+
+/**
+ * Mechanical floor of the D1 destructive tier: an action id containing any of
+ * these verbs must declare its own per-action permission
+ * (`${prefix}:${id}`) instead of hiding behind a shared domain id. The
+ * semantic ceiling (review of genuinely destructive operations) lives in the
+ * audit; this pattern is the fail-closed first line.
+ */
+export const DESTRUCTIVE_ID_PATTERN = /(delete|destroy|kill|wipe|purge|remove|reset|unmount|unassign|decommission|terminate|detach)/i;
+
+/** True when the action id contains a destructive verb (case-insensitive). */
+export function isDestructiveActionId(id: string): boolean {
+  return DESTRUCTIVE_ID_PATTERN.test(id);
+}
+
+/**
+ * Validates a plugin's permission declarations against its own namespace,
+ * fail-fast at plugin startup. Active only when called with a non-empty
+ * `prefix`. Throws ONE Error listing every offending action id + reason when:
+ *  1. a non-empty `requiredPermission` does not start with `${prefix}:`;
+ *  2. a `riskLevel: 'dangerous'` action does not declare exactly
+ *     `${prefix}:${action.id}`;
+ *  3. a non-read action whose id matches DESTRUCTIVE_ID_PATTERN does not
+ *     declare exactly `${prefix}:${action.id}` (fail closed: an undefined
+ *     riskLevel counts as non-read — false positives fail closed).
+ * Rules (2)+(3) are the D1 invariant: a shared domain id (`<prefix>:write`)
+ * on a dangerous or destructive action is a startup violation, not a lint.
+ */
+export function validatePermissionDeclarations(
+  prefix: string,
+  actions: Array<{ id: string; riskLevel?: string; requiredPermission?: string }>,
+): void {
+  if (!prefix) return;
+  const expected = `${prefix}:`;
+  const problems: string[] = [];
+
+  for (const action of actions) {
+    const { id, riskLevel, requiredPermission } = action;
+    const declared = requiredPermission ? `'${requiredPermission}'` : 'nothing';
+
+    if (requiredPermission && !requiredPermission.startsWith(expected)) {
+      problems.push(`${id}: requiredPermission ${declared} is outside the '${expected}' namespace`);
+    } else if (riskLevel === 'dangerous' && requiredPermission !== `${expected}${id}`) {
+      problems.push(`${id}: riskLevel 'dangerous' must declare exactly '${expected}${id}' (got ${declared})`);
+    } else if (isDestructiveActionId(id) && riskLevel !== 'read' && requiredPermission !== `${expected}${id}`) {
+      problems.push(`${id}: destructive action id must declare exactly '${expected}${id}' (got ${declared})`);
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(`Permission declarations violate the '${expected}' namespace contract:\n- ${problems.join('\n- ')}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Registry factory
 // ---------------------------------------------------------------------------
 
@@ -115,6 +174,12 @@ export interface ActionDescriptor<Context = unknown> {
   deviceCount: 1 | 'N';
   /** Per-action timeout override (ms) for long-running ops. */
   timeoutMs?: number;
+  /**
+   * Permission id the API's plans gate requires for this action (declared by
+   * the plugin, enforced from the persisted catalog — the API core never
+   * hardcodes vendor permissions). Absent = no extra permission.
+   */
+  requiredPermission?: string;
   /**
    * When false, the plan executor never re-dispatches this action after a failed
    * attempt (flapping guard for power / firmware-flash / config-restore actions).
@@ -136,7 +201,23 @@ export interface ActionRegistry<Context = unknown> {
   listCatalog(): CatalogEntry[];
 }
 
-export function createRegistry<Context = unknown>(actions: ActionDescriptor<Context>[]): ActionRegistry<Context> {
+/**
+ * Options for `createRegistry`. `permissionPrefix` is the plugin's permission
+ * namespace (e.g. 'npm'): when set, `validatePermissionDeclarations` runs at
+ * construction — a plugin whose actions declare permissions outside their
+ * namespace, or dangerous/destructive actions sharing a domain-level id,
+ * fails fast at startup instead of drifting into the persisted catalog.
+ * Omitting it (or the whole opts object) leaves behavior byte-identical to
+ * before — additive only.
+ */
+export interface RegistryOptions {
+  permissionPrefix?: string;
+}
+
+export function createRegistry<Context = unknown>(actions: ActionDescriptor<Context>[], opts?: RegistryOptions): ActionRegistry<Context> {
+  if (opts?.permissionPrefix) {
+    validatePermissionDeclarations(opts.permissionPrefix, actions);
+  }
   const byId = new Map<string, ActionDescriptor<Context>>(actions.map((a) => [a.id, a]));
   return {
     listActions: () => actions,
@@ -153,6 +234,7 @@ export function createRegistry<Context = unknown>(actions: ActionDescriptor<Cont
         // the plan API enforces exact counts only for numeric values.
         deviceCount: a.deviceCount,
         timeoutMs: a.timeoutMs,
+        requiredPermission: a.requiredPermission,
         retryOnDispatchFailure: a.retryOnDispatchFailure,
         inputSchema: a.inputSchema,
       })),

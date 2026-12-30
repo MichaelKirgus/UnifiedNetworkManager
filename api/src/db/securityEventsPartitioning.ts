@@ -87,10 +87,35 @@ export async function ensureSecurityEventsPartitioning(p: Pool): Promise<void> {
   // Dedupe semantics are preserved: vendorEventId is a plugin-computed stable
   // hash of host+ts+message, so a re-sent batch carries the same tsMs (still
   // deduped) and a different ts hashes to a different vendorEventId anyway.
-  // DROP-then-CREATE (instead of bare IF NOT EXISTS) also replaces an older
-  // 2-column version of the index that survives on unconverted installs —
-  // the ingest conflict target now includes tsMs.
-  await p.query(`DROP INDEX IF EXISTS uq_security_events_vendor`);
+  // The DROP-then-CREATE exists ONLY to replace the older 2-column version of
+  // the index that survives on unconverted installs (the ingest conflict target
+  // now includes tsMs). It must be gated on the live index shape: an
+  // unconditional DROP forces a FULL rebuild of the unique index across ALL
+  // daily partitions on EVERY boot — minutes on large installs (the same
+  // security_events heap that caused the 2026-12 pool-starvation incident).
+  // Steady state (index already carries the partition-key shape) skips the
+  // drop entirely; the CREATE below is then a name-check no-op. A failing
+  // shape probe falls back to the old unconditional drop (safe direction).
+  let uqCols: string[] | undefined;
+  try {
+    const uqShape = await p.query(
+      `SELECT array_agg(a.attname ORDER BY k.ord) AS cols
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indexrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+        WHERE c.relname = 'uq_security_events_vendor' AND n.nspname = 'public'
+        GROUP BY c.oid`
+    );
+    uqCols = uqShape.rows[0]?.cols as string[] | undefined;
+  } catch {
+    uqCols = undefined; // probe failed — treat as "shape unknown", drop defensively
+  }
+  const uqCurrent = Array.isArray(uqCols) && uqCols.join(',') === 'pluginId,vendorEventId,tsMs';
+  if (!uqCurrent) {
+    await p.query(`DROP INDEX IF EXISTS uq_security_events_vendor`);
+  }
   await p.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_security_events_vendor
       ON security_events ("pluginId", "vendorEventId", "tsMs")`);

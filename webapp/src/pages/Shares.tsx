@@ -1,16 +1,25 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { CheckCircle2, ChevronDown, ChevronUp, EyeOff, FolderTree, HardDrive, Loader2, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, FolderTree, HardDrive, Loader2, Pencil, Plus, Trash2, Users, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Layout } from '../components/Layout';
 import { DialogShell } from '../components/DialogShell';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
+import { TypeBadge } from '../components/TypeBadge';
 import { formatDuration } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, ShareRow, ShareSessionRow } from '../api/client';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, isReauthError, ShareRow, ShareSessionRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
+import { btnIconCls, btnPrimaryCls, fieldCls } from '../components/styles';
+import { SavedPlanBanner } from '../components/Notices';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { groupByDevice } from '../utils/grouping';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Badges + helpers (same visual language as the Storage page)
@@ -30,61 +39,6 @@ const TYPE_LABELS: Record<string, string> = {
   iscsi: 'iSCSI',
   nvmeof: 'NVMe-oF',
 };
-
-function TypeBadge({ type }: { type: string }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {TYPE_LABELS[type] ?? type}
-    </span>
-  );
-}
-
-/** "—" for empty/unknown values (the API stores '' / null for unknown fields). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Storage page)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background; in Plan mode it is saved WITHOUT executing and only its id is
- * returned — callers surface a "saved" notice instead of tracking execution.
- * Throws on failure — callers catch ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
-}
 
 // ---------------------------------------------------------------------------
 // Share CRUD → action-id mapping (GENERIC contract)
@@ -196,7 +150,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -212,15 +166,12 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Share change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Share change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -240,7 +191,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
               disabled={saving || (mode === 'edit' && !row) || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : mode === 'edit' ? 'Save changes' : 'Create share'}
@@ -251,10 +202,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this change cannot be saved or executed. Switch to Plan or Execute in the top bar." />
           )}
           {error && !reauth && (
             <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -267,7 +215,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
               <select
                 value={form.type}
                 onChange={(e) => setType(e.target.value)}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                className={fieldCls}
               >
                 <option value="smb">SMB / CIFS</option>
                 <option value="nfs">NFS</option>
@@ -288,7 +236,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder={form.type === 'smb' ? 'public' : form.type === 'iscsi' ? 'iqn.2024-01.org.unm:tank' : 'nqn.2024-01.org.unm:tank'}
-                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+                className={`${fieldCls} font-mono`}
               />
             </div>
           )}
@@ -303,10 +251,10 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
               value={form.path}
               onChange={(e) => setForm((f) => ({ ...f, path: e.target.value }))}
               placeholder="/mnt/tank/public"
-              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+              className={`${fieldCls} font-mono`}
             />
             {!isNfs && form.type !== 'smb' && (
-              <p className="mt-1 text-[11px] text-faint">Optional — leave empty to create the target/subsystem without a LUN.</p>
+              <p className="mt-1 text-xs text-faint">Optional — leave empty to create the target/subsystem without a LUN.</p>
             )}
           </div>
 
@@ -319,7 +267,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
                 value={form.comment}
                 onChange={(e) => setForm((f) => ({ ...f, comment: e.target.value }))}
                 placeholder="Optional description"
-                className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-faint"
+                className={fieldCls}
               />
             </div>
           )}
@@ -334,7 +282,7 @@ function ShareDialog({ mode, type, row, onClose }: { mode: 'create' | 'edit'; ty
                   value={form.hostsText}
                   onChange={(e) => setForm((f) => ({ ...f, hostsText: e.target.value }))}
                   placeholder="Leave empty for all hosts, or list IPs/CIDRs (comma-separated)"
-                  className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+                  className={`${fieldCls} font-mono`}
                 />
               </div>
               <label className="flex items-center gap-2 text-xs text-secondary">
@@ -379,65 +327,23 @@ export default function Shares() {
     queryFn: () => api.shares(),
     refetchInterval: 30_000,
   });
-  const queryClient = useQueryClient();
 
   // --- Action catalogs (drive per-row action availability GENERICALLY) -------
   const catalogPluginIds = useMemo(
     () => Array.from(new Set((sharesQuery.data?.shares ?? []).map((r) => r.pluginId))),
     [sharesQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'shares', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'shares');
 
   // --- Plan tracking → auto-refresh -------------------------------------------
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog: reauthDialog } = useReauthAction();
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
-  /** Plan id → the devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['shares'] });
-        if (p.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: `A share plan finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['shares'],
+    onNotice: setNotice,
+    errorMessage: 'A share plan finished with errors — check the Plans page.',
+  });
 
   // --- Single-share delete (per-row trash button) -----------------------------
   async function singleDelete(row: ShareRow) {
@@ -457,12 +363,9 @@ export default function Shares() {
       }
       trackPlan(planId, [row.deviceId]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: `Delete ${key}`, retry: attempt });
-      else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(`Delete ${key}`, attempt, (err) =>
+      setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk delete (selection bar) --------------------------------------------
@@ -498,12 +401,9 @@ export default function Shares() {
           setNotice({ kind: 'ok', text: `Delete selected shares: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
         }
       };
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Delete selected shares', retry: attempt });
-        else setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth('Delete selected shares', attempt, (err) =>
+        setNotice({ kind: 'error', text: `Delete failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     }
   }
 
@@ -535,7 +435,7 @@ export default function Shares() {
             aria-label={`Edit ${row.name}`}
             title={`Edit this ${TYPE_LABELS[row.type] ?? row.type} share`}
             onClick={() => setDialog({ mode: 'edit', type: row.type, row })}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
           >
             <Pencil size={14} />
           </button>
@@ -567,7 +467,7 @@ export default function Shares() {
       header: 'Protocol',
       key: 'type',
       width: 110,
-      render: (row) => <TypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={TYPE_STYLES} labels={TYPE_LABELS} uppercase={false} />,
     },
     {
       header: 'Path / Dataset',
@@ -625,7 +525,7 @@ export default function Shares() {
       header: 'Protocol',
       key: 'type',
       width: 100,
-      render: (row) => <TypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={TYPE_STYLES} labels={TYPE_LABELS} uppercase={false} />,
     },
     {
       header: 'Share',
@@ -753,7 +653,7 @@ export default function Shares() {
             <button
               type="button"
               onClick={() => setDialog({ mode: 'create', type: 'smb' })}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90"
+              className={btnPrimaryCls}
             >
               <Plus size={14} /> New share
             </button>
@@ -845,16 +745,7 @@ export default function Shares() {
         {dialog && <ShareDialog mode={dialog.mode} type={dialog.type} row={dialog.row} onClose={() => setDialog(null)} />}
 
         {/* 2FA revalidation (plan create/execute returned 401) */}
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              setReauth(null);
-              await reauth.retry();
-            }}
-          />
-        )}
+        {reauthDialog}
       </div>
     </Layout>
   );

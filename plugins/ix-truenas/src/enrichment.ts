@@ -53,6 +53,51 @@ export interface ServiceNetDetail {
   networks: string[];
   /** Volume mounts declared for this service (compose `volumes`), host→container. */
   volumes: ContainerVolume[];
+  /** Container-side listen ports declared in compose (`ports`/`expose`,
+   *  container-side segment; short + long syntax). [] when undeclared. */
+  exposedPorts: number[];
+}
+
+/** Container-side listen ports declared for ONE compose service: the
+ *  container-side segment of `ports` entries ("8080:80" → 80; short-syntax
+ *  strings/numbers, long-syntax objects via `target`) plus `expose` entries.
+ *  Ranges and junk are skipped, never guessed. Sorted, deduped. */
+export function exposedPortsFromComposeService(svc: Record<string, unknown>): number[] {
+  const out = new Set<number>();
+  const addEntry = (v: unknown): void => {
+    if (v && typeof v === 'object') {
+      addEntry((v as Record<string, unknown>)['target']); // long syntax
+      return;
+    }
+    if (typeof v === 'number') {
+      if (Number.isInteger(v) && v > 0 && v <= 65535) out.add(v);
+      return;
+    }
+    if (typeof v !== 'string') return;
+    const last = v.split(':').pop() ?? '';
+    const port = last.split('/')[0];
+    if (!port || port.includes('-')) return;
+    const n = Number(port);
+    if (Number.isInteger(n) && n > 0 && n <= 65535) out.add(n);
+  };
+  const ports = svc['ports'];
+  if (Array.isArray(ports)) for (const p of ports) addEntry(p);
+  const expose = svc['expose'];
+  if (Array.isArray(expose)) for (const e of expose) addEntry(e);
+  return [...out].sort((a, b) => a - b);
+}
+
+/** Union of per-source exposed-port lists (SSH inspect, compose declaration,
+ *  used_ports container sides): validity-checked, deduped, sorted. */
+export function unionExposedPorts(lists: (number[] | undefined)[]): number[] {
+  const out = new Set<number>();
+  for (const l of lists) {
+    if (!Array.isArray(l)) continue;
+    for (const n of l) {
+      if (Number.isInteger(n) && n > 0 && n <= 65535) out.add(n);
+    }
+  }
+  return [...out].sort((a, b) => a - b);
 }
 
 /**
@@ -108,7 +153,7 @@ export function serviceNetDetails(cfg: Record<string, unknown> | undefined): Ser
         volumes.push({ source, ...(target ? { target } : {}), ...(mode ? { mode } : {}) });
       }
     }
-    out.push({ hostname, ips: Array.from(ips).sort(), networks: networks.sort(), volumes });
+    out.push({ hostname, ips: Array.from(ips).sort(), networks: networks.sort(), volumes, exposedPorts: exposedPortsFromComposeService(s) });
   }
   return out;
 }
@@ -136,6 +181,9 @@ export interface DockerContainerInfo {
   startedAt?: string;
   /** One entry per attached network with a real MAC. */
   nets: DockerContainerNet[];
+  /** Container-side listen ports from the image EXPOSE (`docker inspect`
+   *  Config.ExposedPorts), sorted + deduped; [] when the image declares none. */
+  exposedPorts: number[];
 }
 
 /** Caps the container list (defensive — a runaway box must not bloat the command). */
@@ -147,13 +195,15 @@ const MAX_CONTAINERS = 400;
  * parseDockerStats):
  *   <64-hex-id>|<name>|<state>|<startedAt>     one line per container
  *   NET|<network>|<mac>|<ip>                   one line per attached network
+ *   EXPOSE|<port>/<proto>                      one line per image-EXPOSE port
  *   STAT|<name>|<cpu%>|<memUsed/memLimit>|<netRx/netTx>|<blkRead/blkWrite>
  *                                              one line per container (docker stats)
  */
 function buildDockerInspectCommand(ids: string[]): string {
   const fmt =
     "{{.Id}}|{{.Name}}|{{.State.Status}}|{{.State.StartedAt}}" +
-    '{{range $n, $v := .NetworkSettings.Networks}}\nNET|{{$n}}|{{$v.MacAddress}}|{{$v.IPAddress}}{{end}}';
+    '{{range $n, $v := .NetworkSettings.Networks}}\nNET|{{$n}}|{{$v.MacAddress}}|{{$v.IPAddress}}{{end}}' +
+    '{{range $p, $c := .Config.ExposedPorts}}\nEXPOSE|{{$p}}{{end}}';
   // Known ids from app.query (exact set UNM tracks); fall back to `docker ps`
   // when the API gave none (e.g. custom apps without container_details).
   const list =
@@ -187,6 +237,14 @@ export function parseDockerInspect(stdout: string): DockerContainerInfo[] {
       if (net && MAC_RE.test(mac)) cur.nets.push({ network: net, mac, ip });
       continue;
     }
+    if (line.startsWith('EXPOSE|')) {
+      if (!cur) continue; // EXPOSE line before any container header — skip
+      const port = line.slice('EXPOSE|'.length).split('/')[0];
+      if (!port || port.includes('-')) continue; // ranges/junk skipped, never guessed
+      const n = Number(port);
+      if (Number.isInteger(n) && n > 0 && n <= 65535) cur.exposedPorts.push(n);
+      continue;
+    }
     const parts = line.split('|');
     // Container header: 64-hex id first. Anything else is noise — ignore.
     if (parts.length >= 3 && /^[0-9a-f]{64}$/.test(parts[0] ?? '')) {
@@ -196,11 +254,16 @@ export function parseDockerInspect(stdout: string): DockerContainerInfo[] {
         state: (parts[2] ?? '').toLowerCase(),
         startedAt: parts[3] && parts[3].trim() !== '' ? parts[3].trim() : undefined,
         nets: [],
+        exposedPorts: [],
       };
       out.push(cur);
     } else {
       cur = null; // malformed line — detach any dangling NET lines
     }
+  }
+  // Sort + dedupe each container's EXPOSE list (contract: sorted, deduped).
+  for (const info of out) {
+    info.exposedPorts = [...new Set(info.exposedPorts)].sort((a, b) => a - b);
   }
   return out;
 }
@@ -611,6 +674,12 @@ export interface ProbeVmState {
   name: string;
   /** Lowercase libvirt state ('running', 'shut off', 'paused', …). */
   status: string;
+  /** Live uptime in seconds from ONE batched `ps -o pid=,etimes=` over the
+   * QEMU pids of the same vm.query (the TrueNAS API exposes no VM uptime —
+   * the process start time IS the boot time). Absent when no ssh slot is
+   * bound, nothing is running, or the ps pass failed — the webapp then falls
+   * back to the inventory stamp. */
+  uptimeSeconds?: number;
 }
 
 /**
@@ -823,6 +892,12 @@ export interface VmEnrichmentState {
   /** NIC MAC (lowercase) → best live IP (IPv4 preferred, else first address). */
   ipsByMac?: Map<string, string>;
   atVmIps?: number;
+  /** VM name → live uptime in seconds. ONE batched `ps -o pid=,etimes=` over
+   * the QEMU pids from vm.query — the process start time IS the VM's boot
+   * time (the TrueNAS public API exposes no VM uptime; same trick as the
+   * containers' docker inspect StartedAt enrichment). */
+  uptimeByVmName?: Map<string, number>;
+  atVmUptime?: number;
 }
 
 /** Candidate libvirt socket paths probed when the stock `virsh` cannot reach its
@@ -968,16 +1043,90 @@ async function collectVmIpsViaSsh(
   }
 }
 
+/** Parses batched `ps -o pid=,etimes=` output ("  1234 189282" per line) into
+ * pid → elapsed seconds since process start. Malformed lines are skipped.
+ * Exported for unit tests. */
+export function parsePsEtimes(stdout: string): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const line of stdout.split('\n')) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 2) continue;
+    const pid = Number(parts[0]);
+    const secs = Number(parts[1]);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (!Number.isFinite(secs) || secs < 0) continue;
+    out.set(pid, Math.floor(secs));
+  }
+  return out;
+}
+
+/** pid → VM name for every RUNNING vm.query row with a numeric status.pid —
+ * the input for the batched `ps etimes` uptime collection. Exported for tests. */
+export function extractRunningVmPids(vms: Record<string, unknown>[]): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const v of vms) {
+    if (!v || typeof v !== 'object') continue;
+    const name = typeof v['name'] === 'string' ? (v['name'] as string).trim() : '';
+    if (!name) continue;
+    const status = (v['status'] ?? {}) as Record<string, unknown>;
+    const st = typeof status['state'] === 'string' ? (status['state'] as string).toUpperCase() : '';
+    if (st !== 'RUNNING') continue;
+    const pid = status['pid'];
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) out.set(pid, name);
+  }
+  return out;
+}
+
+/** Collects live VM uptime (seconds) over SSH (null when no slot / on failure).
+ * ONE batched `ps -o pid=,etimes= -p <pids>` over the QEMU process ids from
+ * THIS poll's vm.query — the process start time IS the VM's boot time (same
+ * trick as the containers' docker inspect StartedAt enrichment; the TrueNAS
+ * public API exposes no VM uptime). A pid that died between the API call and
+ * the ps simply has no row and keeps its previous stamp. Shared by the
+ * 15-minute enrichment wave and the 3-second probe fast path. */
+export async function collectVmUptimeViaSsh(
+  host: string,
+  sshCreds: ReturnType<typeof resolveSshCredentials>,
+  pidToName: Map<number, string>,
+  log?: (level: 'info' | 'warn', message: string) => void
+): Promise<Map<string, number> | null> {
+  if (!sshCreds) return null; // no ssh slot bound — API-only mode
+  if (pidToName.size === 0) return null; // nothing running — nothing to collect
+  try {
+    const port = hostSshPort(host);
+    const client = await sshPool.get(host, port, sshCreds, { hostKeyVerifier: dynamicSshHostVerifier(host, port) });
+    const pids = [...pidToName.keys()].join(',');
+    const r = await client.exec(`ps -o pid=,etimes= -p ${pids} 2>/dev/null`, sshCreds);
+    if (r.code !== 0 && !r.stdout) {
+      log?.('warn', `SSH VM uptime collection on ${host} failed (exit ${r.code}): ${r.stderr.slice(0, 200)}`);
+      return null;
+    }
+    const byPid = parsePsEtimes(r.stdout);
+    const out = new Map<string, number>();
+    for (const [pid, secs] of byPid) {
+      const name = pidToName.get(pid);
+      if (name !== undefined) out.set(name, secs);
+    }
+    return out;
+  } catch (e) {
+    if (e instanceof SshError) log?.('warn', `SSH VM uptime collection on ${host} failed: ${e.message}`);
+    else log?.('warn', `SSH VM uptime collection on ${host} unexpected error: ${(e as Error).message}`);
+    return null; // best-effort — keep previous data, never sink the poll
+  }
+}
+
 /**
- * Schedules a background refresh of live VM guest IPs when stale and returns
- * immediately — /monitoring NEVER awaits the work. Safe to call on every poll:
- * fresh parts are skipped, in-flight parts dedupe. No-op when no ssh slot is
- * bound or the appliance reports no VM NIC MACs at all (nothing to enrich).
+ * Schedules a background refresh of live VM guest IPs and uptimes when stale
+ * and returns immediately — /monitoring NEVER awaits the work. Safe to call on
+ * every poll: fresh parts are skipped, in-flight parts dedupe. No-op when no
+ * ssh slot is bound; the IP part additionally needs at least one VM NIC MAC,
+ * the uptime part at least one RUNNING VM with a pid.
  */
 export function ensureVmEnrichment(args: {
   host: string;
   sshCreds?: ReturnType<typeof resolveSshCredentials>;
-  /** Fresh vm.query rows — used only to detect whether any NIC MAC exists. */
+  /** Fresh vm.query rows — NIC MACs gate the IP part; RUNNING status.pids
+   * feed the uptime part (`ps etimes` over the QEMU processes). */
   vms: Record<string, unknown>[];
   log?: (level: 'info' | 'warn', message: string) => void;
 }): void {
@@ -995,23 +1144,37 @@ export function ensureVmEnrichment(args: {
     }
     if (hasNicMac) break;
   }
-  if (!hasNicMac) return;
+
+  // Uptime part: RUNNING VMs with a pid from THIS poll's vm.query rows (the
+  // public API exposes no VM uptime — the QEMU process etimes is the real one).
+  const pidToName = extractRunningVmPids(vms);
 
   const state = vmEnrichmentCache.get(host);
-  if (state?.atVmIps && Date.now() - state.atVmIps < ENRICHMENT_TTL_MS) return; // fresh
+  const needIps = hasNicMac && !(state?.atVmIps && Date.now() - state.atVmIps < ENRICHMENT_TTL_MS);
+  const needUptime = pidToName.size > 0 && !(state?.atVmUptime && Date.now() - state.atVmUptime < ENRICHMENT_TTL_MS);
+  if (!needIps && !needUptime) return; // everything fresh
   if (vmInFlight.has(host)) return; // already running — dedupe
   vmInFlight.add(host);
-  void collectVmIpsViaSsh(host, sshCreds, log)
-    .then((ips) => {
-      const s = vmEnrichmentCache.get(host) ?? {};
+  void (async () => {
+    const s = vmEnrichmentCache.get(host) ?? {};
+    if (needIps) {
+      const ips = await collectVmIpsViaSsh(host, sshCreds, log);
       // Only overwrite on SUCCESS — a failed cycle keeps the last good data.
       if (ips !== null) {
         s.ipsByMac = ips;
         s.atVmIps = Date.now();
-        vmEnrichmentCache.set(host, s);
       }
-    })
-    .catch((e) => log?.('warn', `SSH virsh refresh for ${host} crashed: ${(e as Error).message}`))
+    }
+    if (needUptime) {
+      const uptime = await collectVmUptimeViaSsh(host, sshCreds, pidToName, log);
+      if (uptime !== null) {
+        s.uptimeByVmName = uptime;
+        s.atVmUptime = Date.now();
+      }
+    }
+    vmEnrichmentCache.set(host, s);
+  })()
+    .catch((e) => log?.('warn', `SSH VM enrichment refresh for ${host} crashed: ${(e as Error).message}`))
     .finally(() => vmInFlight.delete(host));
 }
 

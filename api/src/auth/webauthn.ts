@@ -53,6 +53,15 @@ export function generateWebauthnNonce(): string {
  * passkeys may be used). `nonceOverride` pins the challenge to an externally
  * generated nonce (the API generates it so the provider can bind it to its
  * in-memory challenge entry for replay protection).
+ *
+ * The challenge MUST survive on the wire as the EXACT nonce the caller bound:
+ * the basic-auth plugin stores the raw nonce (plugins/basic-auth/src/index.ts:348)
+ * and verifies assertions with `expectedChallenge === nonce`
+ * (plugins/basic-auth/src/index.ts:430). Note @simplewebauthn/server
+ * re-encodes string challenges as base64url(utf8), which would diverge from
+ * the bound nonce — so we pin it back afterwards (same as
+ * buildUsernamelessAuthenticationOptions). Any divergence is silent total
+ * breakage (plan invariant §2).
  */
 export async function buildAuthenticationOptions(params: {
   userId: string;
@@ -61,8 +70,9 @@ export async function buildAuthenticationOptions(params: {
   nonceOverride?: string;
 }) {
   const cfg = getWebauthnConfig();
-  return await generateAuthenticationOptions({
-    challenge: params.nonceOverride ?? generateWebauthnNonce(),
+  const challenge = params.nonceOverride ?? generateWebauthnNonce();
+  const opts = await generateAuthenticationOptions({
+    challenge,
     rpID: cfg.rpId,
     // userVerification 'discouraged' — this is a 2FA step on top of the
     // password; we don't want to force a PIN/biometric prompt that some
@@ -72,6 +82,33 @@ export async function buildAuthenticationOptions(params: {
     timeout: 60_000,
     allowCredentials: (params.allowCredentials ?? []).map((credentialId) => ({ id: credentialId })),
   });
+  return { ...opts, challenge };
+}
+
+/**
+ * Builds authentication options for usernameless (discovery) login — no user
+ * is known yet, so no allowCredentials are sent and the authenticator offers
+ * discoverable credentials. UV is REQUIRED here: this is the primary login
+ * (Task 8 broker), not a 2FA step.
+ *
+ * The challenge MUST survive on the wire as the EXACT nonce string passed in:
+ * the plugin binds the raw nonce and verifies assertions with
+ * `expectedChallenge === nonce` (see basic-auth webauthn.ts), and the webapp
+ * base64url-decodes `options.challenge` into bytes for the browser. Note
+ * @simplewebauthn/server re-encodes string challenges as base64url(utf8),
+ * which would diverge from the bound nonce — so we pin it back afterwards.
+ * Any divergence is silent total breakage (plan invariant §2).
+ */
+export async function buildUsernamelessAuthenticationOptions(nonce: string) {
+  const cfg = getWebauthnConfig();
+  const opts = await generateAuthenticationOptions({
+    challenge: nonce,
+    rpID: cfg.rpId,
+    userVerification: 'required',
+    timeout: 60_000,
+    allowCredentials: [],
+  });
+  return { ...opts, challenge: nonce };
 }
 
 /**

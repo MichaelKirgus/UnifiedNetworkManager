@@ -57,11 +57,15 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // Editing/enabling/disabling/deleting firewall rules (and the apply step that
   // commits staged changes) is a plan-workflow write — gated separately from reading.
   'firewall:write': 'Edit, enable/disable and delete firewall rules (plan-workflow write)',
+  // LLM inference gateways (LiteLLM plugin) — deployment block/unblock and
+  // connection tests are plan-workflow writes, gated separately from reading.
+  'llm:write': 'Manage LLM gateway deployments, fallbacks and keys (plan-workflow write)',
   'certificates:read': 'View the Certificates page (TLS certs + SSH host keys across devices)',
   // Accepting a CHANGED certificate/host key re-pins it for strict pinning — a
   // security-relevant action, so it is gated separately from reading.
   'certificates:write': 'Accept changed certificates / SSH host keys (re-pin endpoints)',
   'wifi:read': 'View the WiFi page (SSIDs, spectrum and neighbors)',
+  'wifi:write': 'Import WLAN configuration from controllers into the UNM registry (phase 0: import + drift; device-side changes go through the plan/config workflow)',
   'storage:read': 'View the Storage page (filesystems, pools/datasets and physical disks across devices)',
   // File-share exports (SMB/CIFS, NFS, iSCSI, NVMe-oF) + live client sessions.
   // Shares are managed through the plan/config workflow (configs:apply), so this
@@ -73,6 +77,16 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'time:read': 'View the Time page (device clocks, timezones and clock drift across devices)',
   'containers:read': 'View the Containers page (Apps/container workloads across devices)',
   'vms:read': 'View the VMs page (virtual machines and their NICs across devices)',
+  // Applications — the durable app/workload identity layer (container/VM apps
+  // auto-seeded from the image catalog). apps:read gates the Applications page +
+  // read API; apps:write gates future per-app/profile mutations (plan workflow);
+  // applogs:read gates the collected app-log viewer (added with the log tier).
+  'apps:read': 'View the Applications page (app workloads with health, profiles and logs)',
+  'apps:write': 'Create, edit and remove app profiles and per-app settings (plan-workflow write)',
+  'applogs:read': 'View collected application logs (per-app access/error logs)',
+  // appmetrics:read gates the per-app metric sample viewer (added with the
+  // metric tier — Plan 3b), mirroring applogs:read.
+  'appmetrics:read': 'View collected application metrics (per-app metric samples)',
   // Central file repository — device-independent store of ISOs, firmware images,
   // config backups and scripts. Files live on a volume only the API mounts;
   // metadata + usage audit trail in Postgres. Plugins access it through the
@@ -94,6 +108,13 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // device-to-device pairs. Read-only; collector configuration is global
   // (env-driven) in v1.
   'flows:read': 'View the Flows page (traffic flows between devices and to the internet)',
+  // Security-finding suppressions (Flows → Security): rules that declare
+  // known-good devices (Tor relays, snowflake proxies, monitoring agents)
+  // fine so their findings stop alerting. Deliberately separate from
+  // system:write — suppression is security policy, grantable without
+  // global-settings write (design 2026-12-28 §3). Admin role picks it up
+  // automatically (ADMIN_PERMISSIONS = all catalog entries).
+  'flows:write': 'Create, edit and delete security-finding suppression rules (Flows → Security)',
   // Actions & Schedules — ITTT-style automation rules (triggers + actions).
   // Read gates viewing rules/runs; write gates creating/editing/deleting them
   // and test-running. Firing itself is worker-driven (no per-firing gate);
@@ -126,6 +147,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'notifications:write': 'Change personal notification visibility settings',
   'configs:apply': 'Submit configuration jobs to devices (requires 2FA)',
   'plugins:manage': 'Change global plugin settings',
+  'plugins:delete': 'Remove a plugin from the registry (purges the permission grants it sourced exclusively)',
   'secrets:read': 'View secrets (metadata only — values stay encrypted)',
   'secrets:write': 'Create and update secrets',
   'secrets:delete': 'Delete secrets',
@@ -162,6 +184,7 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   'ca:read': 'View the certificate authority status and issued certificates',
   'ca:manage': 'Manage the certificate authority (revoke certificates)',
   'ca:passwords:read': 'Reveal the stored PKCS#12 import passwords of issued EAP-TLS certificates (fresh 2FA required, every reveal audited)',
+  'ca:certs:delete': 'Delete revoked EAP-TLS client certificates and their stored private keys (irreversible; the serial stays revoked for RADIUS authentication)',
   // RADIUS server (unm-radius sidecar — FreeRADIUS EAP-TLS): the dedicated
   // /radius page — self-monitoring probe + auth-fail audit trail, the NAS client
   // allowlist (IP + shared-secret reference) and per-user reply profiles.
@@ -191,3 +214,117 @@ export const KNOWN_ROLES: string[] = ['admin'];
 
 /** Username of the initial seeded admin — protected from deletion/demotion. */
 export const INITIAL_ADMIN_USERNAME = 'admin';
+
+// --- Plugin-declared permissions (ruling C8, 2026-12-22) -----------------------
+// Vendor plugins declare the permissions their mutating actions require in their
+// /discover catalog (`ActionDescriptor.requiredPermission`); the API enforces
+// them generically from the persisted `plugins.actionDescriptors` column (see
+// db.ts: getEffectivePermissions / resolveActionRequiredPermission). The core
+// catalog above therefore NEVER hardcodes vendor permission ids — these pure
+// parsers are the only bridge, kept DB-free so they stay trivially testable.
+
+/** Parse a persisted actionDescriptors JSON blob; tolerate garbage (returns []). */
+function parseDescriptors(json: string): Array<Record<string, unknown>> {
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((e): e is Record<string, unknown> => !!e && typeof e === 'object' && !Array.isArray(e));
+  } catch {
+    return [];
+  }
+}
+
+/** The permission an action declares in the catalog (null when absent/unknown/malformed). */
+export function extractRequiredPermission(actionDescriptorsJson: string, actionId: string): string | null {
+  const entry = parseDescriptors(actionDescriptorsJson).find((e) => e.id === actionId);
+  const rp = entry?.requiredPermission;
+  return typeof rp === 'string' && rp.length > 0 ? rp : null;
+}
+
+/** Distinct permission ids declared across one plugin's catalog (deduped, stable order). */
+export function collectDeclaredPermissions(actionDescriptorsJson: string): string[] {
+  const out: string[] = [];
+  for (const entry of parseDescriptors(actionDescriptorsJson)) {
+    const rp = entry.requiredPermission;
+    if (typeof rp === 'string' && rp.length > 0 && !out.includes(rp)) out.push(rp);
+  }
+  return out;
+}
+
+/**
+ * Permission ids a plugin's catalog NEWLY declares after a /discover upsert
+ * (present in the new catalog, absent from the previously stored one). Drives
+ * the discovery-time admin resync (ruling C8 addendum, 2026-12-22): new
+ * declarations flow into the built-in admin role/user immediately instead of
+ * waiting for an API restart. Routine polls with unchanged catalogs diff to
+ * empty, so the hot path never touches the roles/users tables.
+ */
+export function diffDeclaredPermissions(
+  oldDescriptorsJson: string | null,
+  newDescriptorsJson: string | null,
+): string[] {
+  const before = new Set(collectDeclaredPermissions(oldDescriptorsJson ?? ''));
+  return collectDeclaredPermissions(newDescriptorsJson ?? '').filter((p) => !before.has(p));
+}
+
+/**
+ * Partition `submitted` ids into known vs unknown: the ids that appear in
+ * NEITHER the effective catalog NOR the row's already-stored permissions.
+ * Tolerant validation (fine-grained RBAC): an id the row already carries stays
+ * acceptable even when it vanished from the catalog — e.g. the plugin that
+ * declared it was uninstalled — so the role/user remains editable instead of
+ * being locked out by an orphan grant. Only genuinely NEW unknown ids are
+ * rejected. Pure: callers feed it the effective catalog + stored ids.
+ */
+export function splitKnownFromUnknown(
+  submitted: string[],
+  effective: string[],
+  alreadyStored: string[],
+): string[] {
+  const known = new Set([...effective, ...alreadyStored]);
+  return submitted.filter((id) => !known.has(id));
+}
+
+/**
+ * Permission ids whose provenance rows are ALL for `pluginId` — i.e. no other
+ * plugin declares them. Removing `pluginId` must purge exactly these grants;
+ * an id also sourced by another plugin survives (the grant still resolves).
+ * Pure: the DB wrapper feeds it the permission_sources rows.
+ */
+export function exclusiveSourceIds(
+  rows: Array<{ permissionId: string; sourcePluginId: string }>,
+  pluginId: string,
+): string[] {
+  const sources = new Map<string, Set<string>>();
+  for (const row of rows) {
+    let set = sources.get(row.permissionId);
+    if (!set) {
+      set = new Set();
+      sources.set(row.permissionId, set);
+    }
+    set.add(row.sourcePluginId);
+  }
+  const out: string[] = [];
+  for (const [permissionId, set] of sources) {
+    if (set.size === 1 && set.has(pluginId)) out.push(permissionId);
+  }
+  return out;
+}
+
+/**
+ * Re-serialize a JSON grant array (users.permissions / roles.permissions)
+ * without `ids`. Returns `null` when nothing would change — or the stored
+ * value is not a JSON array — so the caller skips the UPDATE entirely.
+ */
+export function filterOutPermissions(jsonText: string, ids: Set<string>): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const kept = parsed.filter((p) => !(typeof p === 'string' && ids.has(p)));
+  if (kept.length === parsed.length) return null;
+  return JSON.stringify(kept);
+}

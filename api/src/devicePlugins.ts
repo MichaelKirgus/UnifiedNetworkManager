@@ -6,10 +6,15 @@ import {
   CredentialSlotDescriptor,
   ExtraCredentials,
   parseExtraCredentials,
-  slotAcceptsType,
 } from './types/credentialSlots';
+import { AssignmentError, validateExtraCredentials } from './utils/credentialBinding';
 import type { CapabilityEvaluation, DeviceSupport } from './types/deviceSupport';
 import { evaluateDeviceSupport } from '@unm/plugin-sdk';
+
+// AssignmentError + validateExtraCredentials moved to utils/credentialBinding
+// (shared with the application binding broker). Re-exported so existing
+// importers (e.g. routes/devices.ts) keep working untouched.
+export { AssignmentError, validateExtraCredentials };
 
 /**
  * Device ↔ plugin assignment broker.
@@ -84,15 +89,6 @@ export interface DevicePluginAssignmentView extends DevicePluginAssignment {
   effectiveCapabilities?: CapabilityEvaluation[];
   /** Intents allowed on THIS device per the plugin's support matrix. */
   effectiveIntents?: CapabilityEvaluation[];
-}
-
-/** Error carrying an HTTP status so routes can map it directly. */
-export class AssignmentError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
 }
 
 const ONLINE_WINDOW_MS = 5 * 60_000;
@@ -179,53 +175,6 @@ export async function reorderAssignments(deviceId: string, orderedPluginIds: str
   });
 
   return (await orderedSiblings(deviceId)).map(toAssignment);
-}
-
-/**
- * Validates a proposed extra-credentials map against the plugin's declared
- * slots. Throws AssignmentError(400) on unknown slot names or secret-type
- * mismatches; returns the validated map (empty object when nothing bound).
- */
-async function validateExtraCredentials(
-  pluginId: string,
-  input: Record<string, string | null> | undefined
-): Promise<ExtraCredentials> {
-  if (!input || Object.keys(input).length === 0) return {};
-
-  const plugin = await db.query.plugins.findFirst({
-    where: (plugins, { eq }) => eq(plugins.id, pluginId),
-  });
-  let slots: CredentialSlotDescriptor[] = [];
-  if (plugin?.credentialSlots) {
-    try {
-      const parsed = JSON.parse(plugin.credentialSlots);
-      if (Array.isArray(parsed)) slots = parsed as CredentialSlotDescriptor[];
-    } catch {
-      /* malformed cache — treat as no slots */
-    }
-  }
-
-  const out: ExtraCredentials = {};
-  for (const [name, secretId] of Object.entries(input)) {
-    if (!secretId) continue; // explicit null/empty clears the slot
-    const slot = slots.find((s) => s.name === name);
-    if (!slot) {
-      throw new AssignmentError(400, `Plugin does not declare a credential slot named "${name}"`);
-    }
-    const secret = await db.query.secrets.findFirst({
-      where: (secrets, { eq }) => eq(secrets.id, secretId),
-    });
-    if (!secret) throw new AssignmentError(404, `Referenced credentials for slot "${name}" not found`);
-    if (!slotAcceptsType(slot, secret.type)) {
-      const allowed = (Array.isArray(slot.secretTypes) && slot.secretTypes.length > 0 ? slot.secretTypes : [slot.secretType]).join(' | ');
-      throw new AssignmentError(
-        400,
-        `Credential slot "${name}" requires a secret of type ${allowed}, but the selected secret is of type "${secret.type}"`
-      );
-    }
-    out[name] = secretId;
-  }
-  return out;
 }
 
 /** All assignments for a device in their stored order (primary first). */
@@ -427,24 +376,43 @@ async function latestTelemetryForPairs(deviceIds: string[]): Promise<Map<string,
   // The pairs live in device_plugins (core instance); the snapshots in
   // telemetry (tier-2 instance since the split). The old LEFT JOIN LATERAL
   // spanned both tables in ONE statement — impossible across instances now,
-  // so: pairs from core, latest-per-pair from tier-2 (DISTINCT ON over the
-  // (deviceId, pluginId, collectedAt) index), merged in process. Pairs with
-  // no snapshot get no map entry — same as the old all-NULL skip.
+  // so: pairs from core, latest-per-pair from tier-2, merged in process.
+  // The tier-2 probe is ONE LATERAL index seek per pair over unnest() of the
+  // parallel pair arrays (cost is flat in telemetry-table size). A previous
+  // rewrite used a single DISTINCT ON statement instead: the mixed-direction
+  // ORDER BY can't use the btree index for the trailing collectedAt key, so
+  // PG scanned EVERY telemetry row of the in-scope devices and sorted it —
+  // measured 1.9 s @300k rows vs 4 ms for the per-pair seeks (2026-12-19),
+  // which stalled GET /devices for minutes at prod size (3.77M rows / 8.8 GB).
   const pairs = await db.query.devicePlugins.findMany({
     where: inArray(schema.devicePlugins.deviceId, deviceIds),
     columns: { deviceId: true, pluginId: true },
   });
   if (pairs.length === 0) return out;
-  const pairDeviceIds = Array.from(new Set(pairs.map((p) => p.deviceId)));
+  const pairDeviceIds = pairs.map((p) => p.deviceId);
+  const pairPluginIds = pairs.map((p) => p.pluginId);
   const { rows } = await poolTelemetry.query(
-    `SELECT DISTINCT ON ("deviceId", "pluginId")
-            "deviceId", "pluginId", metrics, "metricDescriptors", "collectedAt"
-       FROM telemetry
-      WHERE "deviceId" = ANY($1::text[])
-      ORDER BY "deviceId", "pluginId", "collectedAt" DESC`,
-    pairDeviceIds,
+    `SELECT p."deviceId" AS "deviceId", p."pluginId" AS "pluginId",
+            t.metrics, t."metricDescriptors", t."collectedAt"
+       FROM unnest($1::text[], $2::text[]) AS p("deviceId", "pluginId")
+       LEFT JOIN LATERAL (
+         SELECT metrics, "metricDescriptors", "collectedAt"
+           FROM telemetry
+          WHERE "deviceId" = p."deviceId" AND "pluginId" = p."pluginId"
+          ORDER BY "collectedAt" DESC
+          LIMIT 1
+       ) t ON true`,
+    // Two WRAPPED array parameters: node-postgres binds the values array
+    // POSITIONALLY ($1 = deviceIds, $2 = pluginIds) — an unwrapped string[]
+    // would expand into N parameters ("bind message supplies N parameters,
+    // but prepared statement requires M"). Pinned by
+    // devicePlugins.telemetryBind.test.ts.
+    [pairDeviceIds, pairPluginIds],
   );
   for (const r of rows) {
+    // LEFT JOIN LATERAL: pairs without a snapshot come back all-NULL — skip
+    // them so they get no map entry (same semantics as the old all-NULL skip).
+    if (r['metrics'] == null && r['metricDescriptors'] == null && r['collectedAt'] == null) continue;
     out.set(`${r['deviceId']}|${r['pluginId']}`, r as TelemetryRow);
   }
   return out;
@@ -692,4 +660,24 @@ export async function updateAssignment(
 export async function hasAssignment(deviceId: string, pluginId: string): Promise<boolean> {
   const row = await findAssignment(deviceId, pluginId);
   return row !== undefined;
+}
+
+/**
+ * Resolves which plugin serves a device: an explicit (non-empty) pluginId
+ * wins WITHOUT a database query; otherwise the row flagged isPrimary wins,
+ * else the first assignment row. Returns null when the device has no
+ * assignments — callers keep their own error shape (400 "Device has no
+ * plugin assignment" in routes/devices.ts, DeviceConsoleError(400, …) in
+ * deviceConsole.ts).
+ *
+ * Extracted from four byte-identical copies: GET /devices/:id/state,
+ * GET /devices/:id/probe and POST /devices/:id/filesystem (routes/devices.ts)
+ * and resolveConsoleTarget (deviceConsole.ts). An empty-string pluginId is
+ * treated as "not provided", matching the original falsy checks.
+ */
+export async function resolvePrimaryAssignment(deviceId: string, pluginId?: string): Promise<string | null> {
+  if (pluginId) return pluginId;
+  const assignments = await db.query.devicePlugins.findMany({ where: eq(schema.devicePlugins.deviceId, deviceId) });
+  const primary = assignments.find((a) => a.isPrimary) ?? assignments[0];
+  return primary ? primary.pluginId : null;
 }

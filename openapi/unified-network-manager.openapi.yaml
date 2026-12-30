@@ -36,6 +36,7 @@ tags:
   - name: Certificate Authority
   - name: Device Groups
   - name: Diagnostics
+  - name: Applications
 paths:
   /device-groups:
     get:
@@ -236,6 +237,11 @@ paths:
                     enum: [password, oauth2, ldap, saml]
                   # True when the active provider supports passkey (WebAuthn) step-2.
                   supportsPasskey: { type: boolean }
+                  # True when usernameless passkey PRIMARY login is offered:
+                  # the `passkeyLoginEnabled` setting is on AND the active
+                  # provider is the basic-auth provider (same condition as
+                  # supportsPasskey).
+                  passkeyLogin: { type: boolean }
                   # Instance display name (global `instanceName` setting) for the window title.
                   instanceName: { type: string }
         '503':
@@ -348,7 +354,11 @@ paths:
         Step 2b of passkey sign-in. Verifies the browser's assertion against
         one of the user's enrolled credentials (nonce must match the one bound
         in /auth/webauthn/assertion-options) and mints the session JWT — same
-        response shape as /auth/2fa/verify, with amr ['pwd','webauthn'].
+        response shape as /auth/2fa/verify, with amr ['pwd','webauthn']. The
+        credential policy is enforced before minting: when the policy does not
+        accept 'webauthn' as a step-2 method (e.g. TOTP-only), the attempt is
+        rejected with 403 `second_factor_policy_violation` (the challenge is
+        already consumed — retry the login from the start).
       security: []
       requestBody:
         required: true
@@ -371,6 +381,92 @@ paths:
                 $ref: '#/components/schemas/LoginSessionResponse'
         '401':
           description: Invalid/expired challenge, nonce mismatch, or assertion rejected
+        '403':
+          description: >-
+            Credential policy requires a different second factor
+            (`second_factor_policy_violation`) — e.g. a TOTP-only policy
+            completed via the passkey step-2 path.
+
+  # --- Usernameless passkey primary login (passkeyLoginEnabled setting) -----
+
+  /auth/passkey/login/options:
+    post:
+      tags: [Authentication]
+      summary: Fetch usernameless passkey login options
+      description: >-
+        Step 1 of passkey-primary sign-in. The API generates a fresh nonce,
+        arms the provider's burn-on-attempt nonce store with it, and builds
+        discovery (usernameless) assertion options with the WebAuthn challenge
+        pinned to that nonce. Responds 403 `passkey_login_disabled` when the
+        `passkeyLoginEnabled` setting is off (server-side guard — Review Focus
+        #4). Public route; rate-limited with the other /auth endpoints.
+      security: []
+      responses:
+        '200':
+          description: Discovery assertion options + nonce
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebauthnAssertionOptionsResponse'
+        '403':
+          description: Passkey login is not enabled (error code `passkey_login_disabled`)
+        '429':
+          description: Too many login attempts
+        '503':
+          description: No identity provider available
+
+  /auth/passkey/login/verify:
+    post:
+      tags: [Authentication]
+      summary: Complete passkey-primary login using a usernameless assertion
+      description: >-
+        Step 2 of passkey-primary sign-in. The provider burns the nonce FIRST,
+        proves the assertion (generic 401s on every failure path — no
+        enumeration), and the API decides the post-assertion outcome from the
+        user's credential policy: a session (LoginSessionResponse — same shape
+        as /auth/2fa/verify), a TOTP step ({ challengeToken, twoFactorRequired }
+        — shape-identical to /auth/login's 2FA arm), or 403 `no_2fa_enrolled`.
+        Deliberately does NOT check password expiry (design D7): an expired
+        password must not lock a user out of the passkey path.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [response, nonce]
+              properties:
+                # PublicKeyCredentialAuthenticationResponse from the browser.
+                response: { type: object }
+                nonce: { type: string }
+      responses:
+        '200':
+          description: Session minted, or TOTP step required (policy decision)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LoginSessionResponse'
+                  - type: object
+                    required: [challengeToken, twoFactorRequired]
+                    properties:
+                      challengeToken: { type: string }
+                      twoFactorRequired: { type: boolean }
+        '400':
+          description: Malformed request body
+        '401':
+          description: Assertion rejected (generic — no enumeration), or the user no longer exists
+        '403':
+          description: >-
+            Passkey login is not enabled (`passkey_login_disabled`), the
+            account is disabled (`user_disabled`), it is service-only without
+            interactive login (`no_interactive_login`), or no enrolled second
+            factor satisfies the credential policy (`no_2fa_enrolled`).
+        '429':
+          description: Too many login attempts
+        '503':
+          description: No identity provider available
 
   # --- In-session two-factor re-validation ---------------------------------
   # A session whose 2FA `amr` has expired is rejected by require2FA-gated
@@ -1080,6 +1176,8 @@ paths:
           description: Missing devices:write permission
         '404':
           description: Device not found
+        '409':
+          description: The new managementAddress is already registered as a secondary IP of this device
     delete:
       tags: [Devices]
       summary: Delete a device
@@ -2739,7 +2837,7 @@ paths:
       description: >-
         Requires permission `configs:apply` (no 2FA-completed session — creation
         is staging; execution stays 2FA-gated) AND the action's domain permission
-        (`radius:write` or `ca:manage`). Unlike POST /plans this needs NO device
+        (`radius:write`, `ca:manage` or `ca:certs:delete`). Unlike POST /plans this needs NO device
         and NO plugin — the step is executed by the API's own plan executor
         (local mutation). The plan lands as 'ready' with sentinel plugin/device
         ids; execution goes through the same 2FA-gated POST /plans/{id}/execute.
@@ -2762,14 +2860,16 @@ paths:
                   description: >-
                     One of radius.nas-client.create|update|delete|bulk-delete,
                     radius.profile.create|update|delete|bulk-delete,
-                    ca.client-cert.enroll|revoke|bulk-revoke. Step input shapes —
+                    ca.client-cert.enroll|revoke|bulk-revoke|delete. Step input shapes —
                     create/update/delete: RadiusNasClientCreateRequest /
                     RadiusNasClientUpdateRequest (+ { id }) for nas-client actions;
                     RadiusUserProfileCreateRequest / RadiusUserProfileUpdateRequest
                     (+ { id }) for profile actions; bulk-delete variants take
                     { ids: string[] } (1..500); ca.client-cert.enroll takes
                     CaEnrollRequest; ca.client-cert.revoke takes { serial };
-                    ca.client-cert.bulk-revoke takes { serials: string[] }.
+                    ca.client-cert.bulk-revoke takes { serials: string[] };
+                    ca.client-cert.delete takes { serial } (the certificate must
+                    already be revoked; requires permission `ca:certs:delete`).
                 inputs:
                   type: object
                   description: Step input for a single-step plan (mutually exclusive with `steps`).
@@ -3695,6 +3795,46 @@ paths:
         '404':
           description: Secret not found
 
+  /plugins/{id}:
+    delete:
+      tags: [Plugins]
+      summary: Remove a plugin from the registry
+      description: >-
+        Requires 2FA-completed session and permission `plugins:delete`.
+        Deletes the plugin row, its device assignments and its settings in one
+        transaction, then purges the permission grants the plugin sourced
+        exclusively (grants shared with other plugins survive). Plans
+        referencing the plugin are never auto-deleted or auto-cancelled - they
+        fail with 409 at execute/retry time until removed. The server does not
+        block removal of a running plugin; stop it first.
+      x-2fa-required: true
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Plugin removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, purgedPermissions, removedDeviceAssignments, removedSettings]
+                properties:
+                  ok: { type: boolean }
+                  purgedPermissions:
+                    type: array
+                    items: { type: string }
+                  removedDeviceAssignments: { type: integer }
+                  removedSettings: { type: integer }
+        '401':
+          description: Authentication required (or 2FA-completed session missing)
+        '403':
+          description: Missing required permission
+        '404':
+          description: Plugin not found
+
   /plugins/{id}/icon:
     get:
       tags: [Plugins]
@@ -3918,7 +4058,7 @@ paths:
   /plugins/{id}/actions/execute:
     post:
       tags: [Plugins]
-      summary: Run one single-device READ action against a device's assignment
+      summary: Run one single-device READ action against a device assignment or an application binding
       description: >-
         The "peek" path for pages that need live appliance data without creating
         a plan (e.g. the Containers page reading a custom app's current compose
@@ -3926,6 +4066,11 @@ paths:
         executed here — write/dangerous actions MUST flow through the plan workflow
         (2FA + audit trail), so this route can never mutate a device. The read-only
         restriction is enforced against the persisted catalog, not the caller's claim.
+        The body carries EXACTLY ONE of `deviceId` (device-scoped dispatch — the
+        device's assignment) or `applicationId` (application-scoped dispatch — the
+        application's plugin binding supplies the credentials; the device secret is
+        never used as a fallback, and the plugin receives an `application` context
+        with the instance's ips/ports).
       parameters:
         - in: path
           name: id
@@ -3937,9 +4082,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [deviceId, actionId]
+              required: [actionId]
               properties:
                 deviceId: { type: string }
+                applicationId: { type: string }
                 actionId: { type: string }
                 input: { type: object, additionalProperties: true }
       responses:
@@ -3953,7 +4099,7 @@ paths:
                 properties:
                   details: { type: object, additionalProperties: true }
         '400':
-          description: Missing fields or unknown single-device action
+          description: Missing fields, both or neither of deviceId/applicationId, or unknown single-device action
         '401':
           description: Authentication required
         '403':
@@ -3963,7 +4109,7 @@ paths:
         '409':
           description: The plugin reported the action failed (e.g. no editable compose)
         '502':
-          description: Device/assignment/plugin missing or dispatch failed
+          description: Device/assignment/application/binding/plugin missing or dispatch failed
 
   /plugins/{id}/tls/renew:
     post:
@@ -4542,7 +4688,7 @@ paths:
         - name: x-file-provider
           in: header
           required: false
-          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default.
+          description: File-repo plugin id to store the bytes in (multi-segment repos). Omitted = default; an unknown instance id is rejected with 400 (no silent fallback).
           schema: { type: string }
         - name: x-file-tags
           in: header
@@ -4568,7 +4714,7 @@ paths:
                     $ref: '#/components/schemas/RepoFileEntry'
                   deduplicated: { type: boolean }
         '400':
-          description: Missing x-file-name header or JSON body sent instead of octet-stream
+          description: Missing x-file-name header, JSON body sent instead of octet-stream, or an `x-file-provider` naming an id that is not a registered file-repo plugin (hard 400 — no silent fallback)
         '401':
           description: Authentication required (requires files:write)
 
@@ -4581,9 +4727,14 @@ paths:
         state, plus `defaultProviderId` — the effective default repository for new
         uploads (system setting `fileRepoDefaultProviderId`, else env baseline,
         else auto-resolved; null = no provider available). Files are stored by a
-        plugin; the API keeps all metadata in Postgres. Requires permission
-        `files:read`. Feeds a multi-repo picker — uploads can target a specific
-        backend via the optional `x-file-provider` header on POST /files.
+        plugin; the API keeps all metadata in Postgres. Reachable by any
+        authenticated session (no files:read required): the webapp action-form
+        and rule-builder pickers render for plugins:read-level users, and the
+        payload is plugin-registration metadata only (id, name, endpoint, online
+        state, default — no file names, sizes or paths), the same visibility
+        class GET /plugins returns under plugins:read. Feeds a multi-repo picker
+        — uploads can target a specific backend via the optional
+        `x-file-provider` header on POST /files.
       responses:
         '200':
           description: File-repo backends (online first)
@@ -4607,7 +4758,7 @@ paths:
                     nullable: true
                     description: Effective default repository for new uploads (null = no provider available)
         '401':
-          description: Authentication required (requires files:read)
+          description: Authentication required
 
   /files/retention-policies:
     get:
@@ -5287,8 +5438,10 @@ paths:
         only portable sections are accepted — liveInventory & co. are rejected with 400.
         Optional `secretsPassphrase` unlocks the passphrase-encrypted `secrets`
         section (RADIUS failover slaves need the NAS shared secrets); optional
-        `caRootPem` is adopted into the receiver's radiusTrustedCaPem setting when
-        the archive carries the `radius` section.
+        `caChainPem` (public root + intermediate certs) is adopted into the
+        receiver's radiusTrustedCaPem setting when the archive carries the
+        `radius` section. The legacy `caRootPem` field (root only) is still
+        accepted for backward compatibility with older senders.
       requestBody:
         required: true
         content:
@@ -5302,7 +5455,8 @@ paths:
                   type: object
                   additionalProperties:
                     $ref: '#/components/schemas/BackupSectionData'
-                caRootPem: { type: string, description: Public CA root PEM (RADIUS failover trust anchor) }
+                caChainPem: { type: string, description: Public CA chain PEM — root + intermediate concatenated (RADIUS failover trust chain; client certs chain THROUGH the intermediate) }
+                caRootPem: { type: string, description: "DEPRECATED — use caChainPem. Public CA root PEM only (RADIUS failover trust anchor); accepted from older senders" }
                 secretsPassphrase: { type: string, description: Passphrase for the secrets envelope — required when data contains a `secrets` section }
       responses:
         '200':
@@ -5328,8 +5482,11 @@ paths:
       summary: Portable export for pull-mode peers
       description: >-
         Requires permission `instance:backup`. Returns the portable sections of
-        this instance as `{ manifest, data }` (liveInventory is never included).
-        Peers in pull mode fetch this and merge it locally.
+        this instance as `{ manifest, data }` (liveInventory is never included),
+        plus `caChainPem` (public root + intermediate certs) when the export
+        carries the `radius` section — pull-mode slaves adopt it into their
+        radiusTrustedCaPem setting. Peers in pull mode fetch this and merge it
+        locally.
       parameters:
         - name: sections
           in: query
@@ -5350,6 +5507,8 @@ paths:
                     type: object
                     additionalProperties:
                       $ref: '#/components/schemas/BackupSectionData'
+                  caChainPem: { type: string, description: Public CA chain PEM — root + intermediate concatenated (RADIUS failover trust chain), present when the export includes the `radius` section }
+                  caRootPem: { type: string, description: "DEPRECATED — use caChainPem. Present only from older senders" }
         '401':
           description: Authentication required (requires instance:backup)
 
@@ -6493,6 +6652,14 @@ paths:
           name: status
           required: false
           schema: { type: string, enum: [open, resolved, all], default: open }
+        - in: query
+          name: suppressed
+          required: false
+          schema: { type: string, enum: [exclude, include, only], default: exclude }
+          description: >-
+            Suppression visibility. 'exclude' (default) hides rows stamped by a
+            suppression rule, 'include' shows everything, 'only' shows just the
+            suppressed rows.
       responses:
         '200':
           description: Findings (newest lastSeenAt first) + worker status
@@ -6561,6 +6728,141 @@ paths:
           description: Authentication required
         '503':
           description: Baseline reload failed (see API logs)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+
+  /flows/security/suppressions:
+    get:
+      tags: [Flows]
+      summary: List security-finding suppression rules
+      description: >-
+        Rules that declare known-good devices (Tor relays, snowflake proxies,
+        monitoring agents) fine so their findings stop alerting. Each listing
+        carries the per-rule count of findings stamped by the rule within the
+        findings retention window (includes resolved rows not yet aged out).
+        Gated on `flows:read`.
+      responses:
+        '200':
+          description: All rules (enabled and disabled) with stamp counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppressions:
+                    type: array
+                    items: { $ref: '#/components/schemas/SecuritySuppressionListing' }
+        '401':
+          description: Authentication required
+    post:
+      tags: [Flows]
+      summary: Create a security-finding suppression rule
+      description: >-
+        Validate → insert → reload the worker rule cache → reconcile all open
+        findings in the same request, so matching rows (including the one the
+        dialog was opened from) hide immediately. At least one identity
+        dimension is required — a kinds-only rule would silence the whole
+        fleet and is rejected. Gated on `flows:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecuritySuppressionInput' }
+      responses:
+        '201':
+          description: Rule created; open findings reconciled in the same request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppression: { $ref: '#/components/schemas/SecuritySuppression' }
+        '400':
+          description: Validation failed (offending value named)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '401':
+          description: Authentication required
+
+  /flows/security/suppressions/{id}:
+    put:
+      tags: [Flows]
+      summary: Update a security-finding suppression rule (full object)
+      description: >-
+        Whole-object update — the UI sends the complete rule (dimensions,
+        kinds, includeIocHits, enabled, name, note). Same validation as
+        creation. Reloads the worker cache and reconciles all open findings in
+        the same request. Gated on `flows:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SecuritySuppressionInput' }
+      responses:
+        '200':
+          description: Rule updated; open findings reconciled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suppression: { $ref: '#/components/schemas/SecuritySuppression' }
+        '400':
+          description: Validation failed (offending value named)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '401':
+          description: Authentication required
+        '404':
+          description: Rule not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+    delete:
+      tags: [Flows]
+      summary: Delete a security-finding suppression rule
+      description: >-
+        Deletes the rule, reloads the worker cache and reconciles all open
+        findings — rows that no longer match an enabled rule lose their stamp
+        (this subsumes a dedicated bulk-clear UPDATE). Gated on `flows:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Rule deleted; open findings reconciled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+        '401':
+          description: Authentication required
+        '404':
+          description: Rule not found
           content:
             application/json:
               schema:
@@ -7246,6 +7548,74 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/DnsRow'
+        '401':
+          description: Authentication required
+
+  /dns/zones:
+    get:
+      tags: [Inventory]
+      summary: List authoritative DNS zones across devices
+      description: >-
+        Cross-device view of the `device_dns_zones` inventory table — the
+        AUTHORITATIVE side of DNS (vendor zone APIs), fed by the telemetry
+        worker from the canonical `dnsZones` metric of any DNS-provider plugin
+        (netcup-dns is the first producer). Same lifecycle as `/dns` entries:
+        upsert per poll, delete-on-absent, stale sweep. Rows carry the SOA
+        serial (change token), TTL/refresh/retry/expire, the vendor DNSSEC
+        status, per-type record counts (from `device_dns_records`), recent
+        change events (from `device_dns_zone_events`, newest first, max 10)
+        and a `stale` flag. Response rows are loose objects — fields may grow.
+      parameters:
+        - in: query
+          name: deviceId
+          required: false
+          schema: { type: string }
+          description: Filter to one device
+        - in: query
+          name: siteId
+          required: false
+          schema: { type: string }
+          description: Filter to devices belonging to a site
+      responses:
+        '200':
+          description: DNS zone rows (SOA + DNSSEC + record counts + recent change events)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '401':
+          description: Authentication required
+
+  /dns/zones/{domain}/records:
+    get:
+      tags: [Inventory]
+      summary: List all records of one authoritative DNS zone
+      description: >-
+        Drill-down into `device_dns_records` for one zone (exact match after
+        the same normalization as ingest: lowercased, trailing dot stripped).
+        Rows are flat per device+plugin — two providers may legitimately
+        report the same zone. Response rows are loose objects.
+      parameters:
+        - in: path
+          name: domain
+          required: true
+          schema: { type: string }
+          description: Zone apex (e.g. kirgus-it.de)
+      responses:
+        '200':
+          description: Zone record rows (hostname, type, priority, destination, TTL, state, vendorRecordId)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '400':
+          description: Domain missing
         '401':
           description: Authentication required
 
@@ -9147,6 +9517,69 @@ paths:
         '401':
           description: Authentication required
 
+  /gateway-groups:
+    get:
+      tags: [Inventory]
+      summary: List gateway groups across devices
+      description: >-
+        Every stored gateway group (OPNsense routing/groupsettings), one row per
+        group per device — no cross-device merge. Each row carries its tier
+        structure with the appliance's per-member live health pre-joined at
+        collection time (tiers[tierIdx][] = member objects). Filters narrow by
+        device or site.
+      parameters:
+        - name: deviceId
+          in: query
+          required: false
+          description: Filter to a single device (exact UUID)
+          schema: { type: string }
+        - name: siteId
+          in: query
+          required: false
+          description: Filter to devices in one site (UUID); combined with deviceId, returns empty when the device is not in the site
+          schema: { type: string }
+      responses:
+        '200':
+          description: Gateway group rows (empty array when no device matches)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/GatewayGroupRow' }
+        '401':
+          description: Authentication required
+
+  /gateways:
+    get:
+      tags: [Inventory]
+      summary: List gateways across devices
+      description: >-
+        Every stored gateway (OPNsense System > Routing > Gateways), one row per
+        gateway per device — no cross-device merge. Feeds the read-time
+        gateway/reply-to verdicts on firewall rules (see FirewallRuleRow.
+        gatewayVerdict / replyToVerdict). Filters narrow by device or site.
+      parameters:
+        - name: deviceId
+          in: query
+          required: false
+          description: Filter to a single device (exact UUID)
+          schema: { type: string }
+        - name: siteId
+          in: query
+          required: false
+          description: Filter to devices in one site (UUID); combined with deviceId, returns empty when the device is not in the site
+          schema: { type: string }
+      responses:
+        '200':
+          description: Gateway rows (empty array when no device matches)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/GatewayRow' }
+        '401':
+          description: Authentication required
+
   /host-states:
     get:
       tags: [Inventory]
@@ -9215,6 +9648,290 @@ paths:
                 $ref: '#/components/schemas/WifiOverview'
         '401':
           description: Authentication required
+
+  /wlan/overview:
+    get:
+      tags: [Inventory]
+      summary: Per-device WLAN configuration overview (Managed WLAN tab)
+      description: >-
+        Returns the canonical `wlan_*` mirror rows for one device — SSIDs
+        (`wlan_ssids`), radio profiles (`wlan_radio_profiles`) and AP-to-
+        profile assignments (`wlan_assignments`) — as mirrored by the
+        read-only import service, plus the latest import row (any status)
+        and a drift summary (added/removed/changed counts + total vs. the
+        previous import). Phase 0 is read-only against devices: this route
+        never touches the device. Requires permission `wifi:read` and device
+        access scope.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose WLAN configuration to show
+      responses:
+        '200':
+          description: WLAN overview (rows + last import + drift summary)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanOverview'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+
+  /wlan/imports:
+    get:
+      tags: [Inventory]
+      summary: WLAN import history for one device (newest first)
+      description: >-
+        Returns the `wlan_imports` rows for one device, newest first —
+        id/importedAt/importedBy/status/counts plus the drift total vs. the
+        previous import (the drift column stores the added/removed/changed
+        ARRAY shape; only its total is surfaced here). Requires permission
+        `wifi:read` and device access scope.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose import history to list
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 10 }
+          description: Maximum rows to return (default 10, capped at 200)
+      responses:
+        '200':
+          description: Import history (newest first)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanImportRow'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+
+  /wlan/drift:
+    get:
+      tags: [Inventory]
+      summary: WLAN drift events for one device (newest first)
+      description: >-
+        Returns the `wlan_drift_events` rows for one device, newest first —
+        one append-only row per detected change (added/removed object or
+        changed field) computed between consecutive imports. Requires
+        permission `wifi:read` and device access scope.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose drift timeline to list
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+          description: Maximum events to return (default 50, capped at 200)
+      responses:
+        '200':
+          description: Drift events (newest first)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanDriftEvent'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+
+  /wlan/import:
+    post:
+      tags: [Inventory]
+      summary: Trigger a read-only WLAN configuration import
+      description: >-
+        Runs the read-only import for one device: dispatches the device's
+        LANCOM LCOS plugin `wlan.wlc.read` action, maps the result into the
+        canonical `wlan_*` tables and computes drift vs. the previous
+        import. Phase 0 is read-only against the device — this route never
+        writes device config (device-side changes go through the plan/config
+        workflow). Requires permission `wifi:write` and device access scope;
+        no 2FA in phase 0 (no device mutation). Answers 409 while an import
+        for the device is already in flight (same-process in-flight guard).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId:
+                  type: string
+                  description: Device whose WLAN configuration to import
+      responses:
+        '200':
+          description: >-
+            Import summary — status 'ok' or 'failed'; a failed import
+            persists its row + sanitized error text (ids/counts only).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanImportSummary'
+        '400':
+          description: Invalid payload (missing/empty deviceId)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission, or device outside the caller's access scope
+        '409':
+          description: A WLAN import for this device is already in flight
+
+  /wlan/ssid-credentials:
+    get:
+      tags: [Inventory]
+      summary: List SSID-to-secret credential bindings (metadata only)
+      description: >-
+        Returns every SSID-to-secret binding as metadata: ssidKey,
+        credentialType, secretId and the bound secret's label, never decrypted
+        values. The binding table is not per-device; deviceId is an access gate
+        (the caller must have access to that device). Requires permission
+        `wifi:read` and device access scope; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose access gates this listing
+      responses:
+        '200':
+          description: All SSID-to-secret bindings (metadata only)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+    put:
+      tags: [Inventory]
+      summary: Create or update the credential binding for one SSID
+      description: >-
+        Upserts the SSID-to-secret binding (the unique index on ssidKey makes
+        PUT an upsert). The secretId must reference an existing secret in the
+        secrets-provider plugin (404 otherwise); the secret itself is never
+        stored, logged or returned here, only the binding is. Requires
+        permission `wifi:write`; no 2FA in this phase.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssidKey, secretId, credentialType]
+              properties:
+                ssidKey:
+                  type: string
+                  description: The SSID (rawName) to bind
+                secretId:
+                  type: string
+                  description: Existing secret to bind (404 if it does not exist)
+                credentialType:
+                  type: string
+                  enum: [psk, peap]
+      responses:
+        '200':
+          description: The stored binding (metadata only, including the secret label)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanSsidCredential'
+        '400':
+          description: Invalid payload (missing/empty ssidKey or secretId, or credentialType not psk|peap)
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: The referenced secretId does not exist
+    delete:
+      tags: [Inventory]
+      summary: Remove the credential binding for one SSID
+      description: >-
+        Deletes the SSID-to-secret binding (the secret itself is left
+        untouched in the secrets-provider plugin). Requires permission
+        `wifi:write`; no 2FA in this phase.
+      parameters:
+        - in: query
+          name: ssidKey
+          required: true
+          schema: { type: string }
+          description: The SSID whose binding to remove
+      responses:
+        '204':
+          description: SSID credential binding deleted
+        '400':
+          description: Missing ssidKey
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:write permission
+        '404':
+          description: No binding exists for this ssidKey
+
+  /wlan/mobileconfig-options:
+    get:
+      tags: [Inventory]
+      summary: SSID discovery for the .mobileconfig generator (metadata only)
+      description: >-
+        Returns the device's SSID groups (detected from the wlanSsids registry,
+        grouped by broadcast rawName) augmented with credential-binding
+        metadata: whether a credential is bound (credentialConfigured) and of
+        what kind (credentialType 'psk' or 'peap'). Secret values and secret
+        references NEVER appear in this response (ruling C4). credentialType
+        is null for eap-tls and open groups — they need no credential, and a
+        stray binding on them never surfaces (ruling C8). trustedServerNames
+        is always [] here: RADIUS trust anchors are resolved server-side at
+        generation time (POST /ca/wifi-certs/{serial}/mobileconfig), so
+        discovery never hard-fails on trust resolution (ruling C3). deviceId
+        is an access gate. Requires permission wifi:read; no 2FA in this
+        phase.
+      parameters:
+        - in: query
+          name: deviceId
+          required: true
+          schema: { type: string }
+          description: Device whose SSID groups to enumerate
+      responses:
+        '200':
+          description: SSID groups with credential-binding metadata (never secrets)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WlanMobileconfigOptions'
+        '400':
+          description: Missing deviceId
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing wifi:read permission, or device outside the caller's access scope
+        '500':
+          description: Internal server error (class-only message; never leaks details)
 
   /storage:
     get:
@@ -10938,8 +11655,8 @@ paths:
       description: >-
         The registered plugin instances advertising `capability` (fileRepo or
         webFetch) with their online state — feeds the comboboxes of settings
-        flagged `pluginCapability` in GET /settings (autoBackupProviderId,
-        fileRepoDefaultProviderId, updateFeedWebFetchProviderId). An empty
+        flagged `pluginCapability` in GET /settings (fileRepoDefaultProviderId,
+        updateFeedWebFetchProviderId). An empty
         setting value keeps its auto-resolve meaning. Requires permission
         `system:read`.
       parameters:
@@ -11589,13 +12306,34 @@ paths:
       summary: Issue/re-issue the RADIUS server certificate from UNM's CA
       description: >-
         Issues a server-auth leaf from UNM's CA for the RADIUS server identity
-        (CN=unm-radius, SANs unm-radius + localhost) and renders it onto the
-        shared radius config volume, replacing the container's self-signed
-        server.crt. Writes the FreeRADIUS restart marker so the new identity is
-        adopted immediately. Clients that already trust the UNM root then validate
-        the server out of the box. ADDITIVE and fail-safe: on any CA error nothing
-        is written and radius keeps its self-signed fallback. Requires
-        `ca:manage`. Also re-issued automatically on CA re-bootstrap.
+        (defaults: CN=unm-radius, SANs unm-radius + localhost; the optional body
+        customizes the CN and extra SANs) and renders it onto the shared radius
+        config volume, replacing the container's self-signed server.crt. Writes
+        the FreeRADIUS restart marker so the new identity is adopted immediately.
+        Clients that already trust the UNM root then validate the server out of
+        the box. ADDITIVE and fail-safe: on any CA error nothing is written and
+        radius keeps its self-signed fallback. Requires `ca:manage`. Also
+        re-issued automatically on CA re-bootstrap / chain import, preserving
+        the currently deployed CN/SANs.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cn:
+                  type: string
+                  description: >-
+                    Subject CN for the server identity (default: unm-radius).
+                    1-64 chars of [A-Za-z0-9._-]; always added to the SANs.
+                sans:
+                  type: array
+                  items: { type: string }
+                  description: >-
+                    Extra SAN dNSNames beyond the CN and localhost (default:
+                    none). Same character rules; CN and localhost are always
+                    merged in and duplicates collapse.
       responses:
         '200':
           description: Server certificate issued
@@ -11614,6 +12352,8 @@ paths:
                   certPath: { type: string }
                   keyPath: { type: string }
                   clamped: { type: boolean, description: "true when validity was reduced to fit the CA chain expiry" }
+        '400':
+          description: Invalid cn/sans in the body (nothing was written)
         '401':
           description: Authentication required
         '403':
@@ -11743,6 +12483,16 @@ paths:
   # through the 2FA-gated plan workflow. Per-serial outcomes land in each step's
   # result.
 
+  # NOTE: there is deliberately NO direct delete route for WiFi client certs
+  # either. Deletion of a REVOKED cert is plan-gated via POST /plans/system with
+  # intentActionId `ca.client-cert.delete` (step input { serial }), executed
+  # through the 2FA-gated plan workflow, and requires the dedicated permission
+  # `ca:certs:delete` (not ca:manage). The executor refuses serials that are not
+  # revoked; deleting frees the cert's name for re-enrollment, destroys its
+  # stored private key + P12 password, removes its reply profile and revokes any
+  # pending enrollment invites — while the serial STAYS on the RADIUS revocation
+  # enforcement list, so the deleted certificate can never authenticate again.
+
   /ca/wifi-certs/{serial}/download:
     get:
       tags: [Certificate Authority]
@@ -11789,6 +12539,72 @@ paths:
           description: No WiFi client certificate with this serial
         '409':
           description: Certificate is revoked — download disabled
+
+  /ca/wifi-certs/{serial}/mobileconfig:
+    post:
+      tags: [Certificate Authority]
+      summary: Generate an Apple .mobileconfig enrollment profile for a WiFi certificate
+      description: >-
+        Builds an Apple .mobileconfig profile embedding the certificate's
+        PKCS#12 identity (client cert + key + stable vault password) plus
+        Wi-Fi payloads for the selected SSIDs. Body: { ssids: string[] } —
+        the selected broadcast rawNames (from GET /wlan/mobileconfig-options);
+        secrets are NEVER accepted in the body (ruling C4) — PSK/PEAP
+        credentials resolve server-side from the wlanSsidCredentials bindings
+        at build time. Trust anchors (TLSTrustedServerNames + CA bundle) also
+        resolve server-side; limitation (ruling C2): the builder takes a
+        single build-wide trusted-server-names override — per-network trust
+        anchors are not expressible in the plan's { ssids } body shape.
+        Revoked certificates are refused (409). Requires permission ca:manage.
+        Typed assembler errors map to explicit 4xx carrying the kind
+        identifier (never secret material): ssid-secret-not-found → 404;
+        ssid-secret-not-configured, ssid-secret-type-mismatch,
+        radius-trust-unresolvable → 409 — never a 500, never a half-profile.
+        Every successful generation is audited (mobileconfig-generate;
+        identifiers only).
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9a-fA-F]{1,64}$' }
+          description: Hex serial number of the certificate (no 0x prefix)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ssids]
+              properties:
+                ssids:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+                  description: >-
+                    The selected SSID broadcast rawNames (from
+                    GET /wlan/mobileconfig-options). Secret-shaped extra
+                    fields are ignored, never read — credentials resolve
+                    server-side from the bindings (ruling C4).
+      responses:
+        '200':
+          description: >-
+            Apple .mobileconfig enrollment profile (plist body).
+            Content-Type application/x-apple-asax-mobileconfig;
+            Content-Disposition attachment; filename "<cn>-wifi.mobileconfig";
+            no caching.
+          content:
+            application/x-apple-asax-mobileconfig:
+              schema: { type: string, format: binary }
+        '400':
+          description: Invalid serial format; missing/empty/non-string ssids; or none of the selected SSIDs exist in the registry
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing ca:manage permission
+        '404':
+          description: No WiFi client certificate with this serial; or a bound secret is missing (kind ssid-secret-not-found)
+        '409':
+          description: Certificate is revoked — profile generation is disabled; or assembly refused (kinds ssid-secret-not-configured, ssid-secret-type-mismatch, radius-trust-unresolvable)
 
   /ca/root-bundle:
     get:
@@ -12445,7 +13261,7 @@ paths:
         - in: query
           name: search
           schema: { type: string }
-          description: "Substring match on the username"
+          description: "Substring match on the username, Called-Station-Id (BSSID/SSID) or Calling-Station-Id (client MAC)"
         - in: query
           name: limit
           schema: { type: integer, minimum: 1, maximum: 500 }
@@ -12833,6 +13649,303 @@ paths:
           description: Missing automations:read permission
         '404':
           description: Rule not found
+
+  /applications:
+    get:
+      tags: [Applications]
+      summary: List applications
+      description: >-
+        Returns every durable application identity (seeded from device
+        container/VM inventory by the auto-seed worker), with resolved profile
+        and device names. Requires permission `apps:read`.
+      responses:
+        '200':
+          description: Application list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Application'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:read permission
+  /applications/{id}:
+    get:
+      tags: [Applications]
+      summary: Get one application
+      description: >-
+        A single durable application identity with resolved profile and device
+        names. Requires permission `apps:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+      responses:
+        '200':
+          description: The application
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Application' }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:read permission
+        '404':
+          description: Application not found
+  /applications/{id}/logs:
+    get:
+      tags: [Applications]
+      summary: Application log rows (newest first)
+      description: >-
+        Keyset-paginated read over the tier-2 app log store (`app_log_micro`).
+        The `before` cursor is the last row's `tsMs`; rows sharing the exact
+        boundary timestamp may repeat across pages (documented v1 limitation).
+        Requires permission `applogs:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+        - name: from
+          in: query
+          schema: { type: string }
+          description: "Lower time bound — epoch ms or any Date.parse-acceptable string"
+        - name: to
+          in: query
+          schema: { type: string }
+          description: "Upper time bound — epoch ms or any Date.parse-acceptable string"
+        - name: before
+          in: query
+          schema: { type: string }
+          description: "Keyset cursor — only rows with tsMs < this value"
+        - name: level
+          in: query
+          schema: { type: string }
+          description: Exact log level match
+        - name: q
+          in: query
+          schema: { type: string }
+          description: Substring filter on message (ILIKE, metacharacters escaped)
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 1000 }
+          description: Page size (default 100, max 1000)
+      responses:
+        '200':
+          description: Log page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplicationLogPage' }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing applogs:read permission
+        '404':
+          description: Application not found
+  /applications/{id}/metrics:
+    get:
+      tags: [Applications]
+      summary: Application metric samples (newest first)
+      description: >-
+        Metric samples collected for one application from the profiles'
+        `metrics` declarations (`app_metric_samples`, core store). Requires
+        permission `appmetrics:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+        - name: from
+          in: query
+          schema: { type: string }
+          description: "Lower time bound — epoch ms or Date.parse string, normalized to ISO-8601 UTC"
+        - name: to
+          in: query
+          schema: { type: string }
+          description: "Upper time bound — epoch ms or Date.parse string, normalized to ISO-8601 UTC"
+        - name: limit
+          in: query
+          schema: { type: integer, default: 120, maximum: 1000 }
+          description: Page size (default 120 ≈ 2h of 60s samples, max 1000)
+      responses:
+        '200':
+          description: Metric sample page
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApplicationMetricPage' }
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing appmetrics:read permission
+        '404':
+          description: Application not found
+  /applications/{id}/plugins:
+    get:
+      tags: [Applications]
+      summary: List an application's plugin bindings
+      description: >-
+        Returns every plugin bound to the application, each with its own
+        credential source and the plugin's declared credential slots resolved
+        (slot name, bound secret label, bound flag). Requires permission
+        `apps:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+      responses:
+        '200':
+          description: Bindings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApplicationPluginBindingView'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:read permission
+        '404':
+          description: Application not found
+    post:
+      tags: [Applications]
+      summary: Bind a plugin to an application
+      description: >-
+        Adds a plugin binding. `secretId` is the optional credential source
+        (null or "" = no credentials); `extraCredentials` binds the plugin's
+        declared credential slots (slot name → secrets.id, validated per slot
+        type). Binding a plugin that is already bound returns 409. Requires
+        permission `apps:write`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationPluginBindingInput'
+      responses:
+        '201':
+          description: Binding created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationPluginBinding'
+        '400':
+          description: Missing pluginId or credential slot validation failed
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:write permission
+        '404':
+          description: Application, plugin or credentials not found
+        '409':
+          description: Plugin is already bound to this application
+  /applications/{id}/plugins/{pluginId}:
+    patch:
+      tags: [Applications]
+      summary: Update a plugin binding (credential source and/or slots)
+      description: >-
+        Updates an existing (application, plugin) binding. The request body
+        is optional; omitted fields are unchanged:
+          - `secretId: "..." | null` → change the credential source (null or
+            "" clears it);
+          - `extraCredentials: { slotName: secretId }` → replace bound
+            credential slots (validated against the plugin's declared slots;
+            400 on type mismatch).
+        Requires permission `apps:write`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+        - name: pluginId
+          in: path
+          required: true
+          schema: { type: string }
+          description: Plugin id
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationPluginBindingUpdate'
+      responses:
+        '200':
+          description: Updated binding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationPluginBinding'
+        '400':
+          description: Credential slot validation failed
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:write permission
+        '404':
+          description: Application not found or plugin is not bound to it
+    delete:
+      tags: [Applications]
+      summary: Remove a plugin binding from an application
+      description: >-
+        Removes the (application, plugin) binding together with its bound
+        credential slots. Requires permission `apps:write`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Application id
+        - name: pluginId
+          in: path
+          required: true
+          schema: { type: string }
+          description: Plugin id
+      responses:
+        '204':
+          description: Binding removed
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:write permission
+        '404':
+          description: Application not found or plugin is not bound to it
+  /app-profiles:
+    get:
+      tags: [Applications]
+      summary: List app catalog profiles
+      description: >-
+        Builtin presets plus user-created/edited profiles (DB rows win by id),
+        used for image→profile matching and the observability declarations
+        (health checks, log sources, metrics, credential schema). Requires
+        permission `apps:read`.
+      responses:
+        '200':
+          description: Profile catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AppProfile'
+        '401':
+          description: Authentication required
+        '403':
+          description: Missing apps:read permission
 
 components:
   securitySchemes:
@@ -13245,6 +14358,11 @@ components:
         sourceDeviceId: { type: [string, 'null'], description: "Elected HA source member (must be a member; null = none)" }
         sourceDeviceName: { type: [string, 'null'] }
         memberCount: { type: integer, description: "Number of devices currently in the group" }
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceGroupMember'
+          description: "Member devices (included by the list and detail endpoints)"
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
 
@@ -13342,6 +14460,10 @@ components:
           type: array
           items: { type: string }
           description: "Explicitly visible device ids"
+        groupIds:
+          type: array
+          items: { type: string }
+          description: "Visible devices belonging to ANY of these device groups"
 
     User:
       type: object
@@ -13741,6 +14863,7 @@ components:
           type: string
           enum: [system, device, plugin]
           description: "system = the API itself (plans/config jobs); device = mirrored from telemetry; plugin = pushed by a plugin"
+        kind: { type: [string, 'null'], nullable: true, description: "Security-alert family (NOTIFICATION_KINDS catalog); null for non-security notifications" }
         pluginId: { type: [string, 'null'] }
         pluginName: { type: [string, 'null'], description: "Display name of the producing plugin instance" }
         deviceId: { type: [string, 'null'] }
@@ -13864,6 +14987,10 @@ components:
         sources:
           type: array
           items: { type: string, enum: [system, device, plugin] }
+        kinds:
+          type: array
+          items: { type: string, enum: [new-destination, port-scan, egress-baseline, beacon, ioc-hit, dns-ioc-hit, dga, dns-tunnel, log-rule, cve, seccheck, radius-auth-fail] }
+          description: "Any-match against the notification kind; rows without a kind never match a non-empty list. Empty/absent = unconstrained."
         deviceTags:
           type: array
           items: { type: string }
@@ -14199,6 +15326,66 @@ components:
         lastSeenAt: { type: string, format: date-time }
         occurrences: { type: integer }
         status: { type: string, enum: [open, resolved] }
+        suppressedBy:
+          type: [string, 'null']
+          description: >-
+            Suppression rule id that hides this row (null = visible). Suppressed rows are still stored and counted —
+            they never notify and never fire automation triggers.
+    # Security-finding suppression rule (GET/POST /flows/security/suppressions,
+    # PUT/DELETE /flows/security/suppressions/{id}). Rules declare known-good
+    # devices fine; the flow-security worker's upsert gate stamps matching
+    # findings instead of notifying. First match in created_at order wins;
+    # IOC kinds ('ioc-hit', 'dns-ioc-hit') are exempt unless includeIocHits.
+    SecuritySuppression:
+      type: object
+      required: [id, name, enabled, kinds, includeIocHits, note, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, description: 'Display name (1-200 chars)' }
+        enabled: { type: boolean }
+        deviceId: { type: [string, 'null'], description: 'Match findings whose collector device id equals this' }
+        deviceTag: { type: [string, 'null'], description: 'Match findings whose device carries this tag' }
+        srcIp: { type: [string, 'null'], description: 'Exact source IP match' }
+        srcCidr: { type: [string, 'null'], description: 'Source CIDR match (v4+v6)' }
+        dstIp: { type: [string, 'null'], description: 'Exact destination IP match (never matches port-scan rows — they have no single destination)' }
+        dstCidr: { type: [string, 'null'], description: 'Destination CIDR match (v4+v6)' }
+        hostname: { type: [string, 'null'], description: 'Case-insensitive hostname match (context.hostname ?? context.srcHostname ?? context.client)' }
+        kinds:
+          type: array
+          items: { type: string, enum: [new-destination, port-scan, egress-baseline, beacon, ioc-hit, dns-ioc-hit, dga, dns-tunnel, log-rule] }
+          description: 'Detector kinds this rule suppresses; empty = all kinds'
+        includeIocHits: { type: boolean, description: 'Also suppress IOC-hit kinds (off by default — IOC hits stay visible)' }
+        note: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    SecuritySuppressionInput:
+      type: object
+      description: 'At least one identity dimension required — a kinds-only rule would silence the whole fleet (400).'
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        enabled: { type: boolean, default: true }
+        deviceId: { type: [string, 'null'] }
+        deviceTag: { type: [string, 'null'] }
+        srcIp: { type: [string, 'null'] }
+        srcCidr: { type: [string, 'null'] }
+        dstIp: { type: [string, 'null'] }
+        dstCidr: { type: [string, 'null'] }
+        hostname: { type: [string, 'null'] }
+        kinds:
+          type: array
+          items: { type: string, enum: [new-destination, port-scan, egress-baseline, beacon, ioc-hit, dns-ioc-hit, dga, dns-tunnel, log-rule] }
+        includeIocHits: { type: boolean, default: false }
+        note: { type: string, maxLength: 2000 }
+
+    SecuritySuppressionListing:
+      type: object
+      required: [rule, suppressedCount, lastSuppressedAt]
+      properties:
+        rule: { $ref: '#/components/schemas/SecuritySuppression' }
+        suppressedCount: { type: integer, description: 'Findings stamped by this rule within the findings retention window (includes resolved rows not yet aged out by the retention sweep)' }
+        lastSuppressedAt: { type: [string, 'null'], format: date-time, description: 'Newest lastSeenAt among the stamped rows (null = none)' }
 
     FlowTalker:
       type: object
@@ -15493,6 +16680,10 @@ components:
           items: { type: string }
           description: "SAN DNS names + IPs as reported by the certificate; empty for ssh rows"
         serialNumber: { type: string, description: "Serial number (hex); empty for ssh rows" }
+        meta:
+          type: ['object', 'null']
+          additionalProperties: true
+          description: 'Vendor-supplied metadata for display (e.g. NPM provider/nice_name); null when the reporting plugin sent none. Never key material.'
         valid: { type: [boolean, 'null'], description: "Chain-validation verdict — every cert in the served chain inside its validity window AND signatures verify. Null when no cert could be read." }
         invalidReason: { type: [string, 'null'], description: "Human-readable reason when valid === false (e.g. expired issuer), else null" }
         daysToExpiry: { type: [integer, 'null'], description: "Days until the LEAF expires (negative = already expired); null when n/a" }
@@ -15809,6 +17000,8 @@ components:
         enabled: { type: boolean, description: "Whether the rule is active on the device" }
         description: { type: string, description: "Rule description / comment; '' = none" }
         scope: { type: string, description: "Where the rule applies (OPNsense interface, RouterOS chain + iface lists)" }
+        gateway: { type: string, description: "Rule's gateway reference (gateway name; '' = unset)" }
+        replyTo: { type: string, description: "Rule's reply-to override (gateway name; '' = unset)" }
         ipVersion:
           type: string
           enum: [v4, v6, both]
@@ -15833,6 +17026,18 @@ components:
             - $ref: '#/components/schemas/FirewallAddressResolution'
           nullable: true
           description: "Cross-device resolution of the destination address against the networks + hosts inventory (null when nothing matched)"
+        gatewayVerdict:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/GatewayVerdict'
+          nullable: true
+          description: "Read-time health verdict for the gateway reference, computed against the device's gateway-group + gateway inventory (null = unset or no gateway data; 'unresolved' only when data exists but the name matches nothing)"
+        replyToVerdict:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/GatewayVerdict'
+          nullable: true
+          description: "Read-time health verdict for the reply-to override (same null semantics as gatewayVerdict)"
 
     FirewallResolvedHost:
       type: object
@@ -16565,6 +17770,293 @@ components:
         channel: { type: [number, 'null'] }
         signalDbm: { type: [number, 'null'], description: "Received signal strength (dBm) at the scanning device" }
 
+    # --- WLAN (canonical wlan_* mirror — Managed WLAN tab, phase 0) ---------
+
+    WlanSsidRecord:
+      type: object
+      required: [id, deviceId, vendorSsidId, name, enabled]
+      properties:
+        id: { type: string }
+        deviceId: { type: string }
+        vendorSsidId: { type: string, description: "Vendor-stable id: wlan:<plugin>:<objectType>:<vendorName>" }
+        name: { type: string }
+        enabled: { type: boolean }
+        hidden: { type: [string, 'null'] }
+        bands:
+          type: array
+          description: "Bands the SSID is enabled on (e.g. 2.4 / 5 / 6)"
+          items: { type: string }
+        vlanMode: { type: [string, 'null'] }
+        vlanId: { type: [number, 'null'] }
+        tunnelMode: { type: [string, 'null'] }
+        security: { type: [string, 'null'] }
+        wpaVersions:
+          type: array
+          items: { type: string }
+        radiusProfile: { type: [string, 'null'], description: "RADIUS profile name; null = none" }
+        clientIsolation: { type: [boolean, 'null'] }
+        maxClients: { type: [number, 'null'] }
+        minRssi: { type: [number, 'null'], description: "RSSI threshold; null = not configured" }
+        disassocRssi: { type: [number, 'null'], description: "RSSI threshold; null = not configured" }
+        timeframe: { type: [string, 'null'] }
+        rawName: { type: [string, 'null'], description: "Name as it appears in the vendor config (pre-normalization)" }
+        vendorExt:
+          type: object
+          description: "Unmapped vendor columns; passphrase-like values never land here"
+          additionalProperties: { type: string }
+        importedAt: { type: integer, description: "Epoch ms — when an import last wrote this row" }
+        updatedAt: { type: integer, description: "Epoch ms — last change to this row" }
+
+    WlanRadioProfileRecord:
+      type: object
+      required: [id, deviceId, name]
+      properties:
+        id: { type: string }
+        deviceId: { type: string }
+        name: { type: string }
+        country: { type: [string, 'null'] }
+        channelProfile: { type: [string, 'null'] }
+        mgmtVlanId: { type: [number, 'null'] }
+        clientSteering: { type: [string, 'null'] }
+        txPower: { type: [string, 'null'] }
+        bandsEnabled:
+          type: array
+          items: { type: string }
+        rawName: { type: [string, 'null'] }
+        vendorExt:
+          type: object
+          additionalProperties: { type: string }
+        importedAt: { type: integer, description: "Epoch ms — when an import last wrote this row" }
+
+    WlanAssignmentRecord:
+      type: object
+      required: [id, deviceId, targetType, targetRef, profileName]
+      properties:
+        id: { type: string }
+        deviceId: { type: string }
+        targetType: { type: string, enum: [ap, default], description: "'ap' = one Accesspoints row; 'default' = site-wide default" }
+        targetRef: { type: string, description: "AP MAC address, or the assignment-group name for 'default' rows" }
+        targetLabel: { type: [string, 'null'] }
+        profileName: { type: string }
+        ssidRefs:
+          type: array
+          description: "Ordered logical-network vendorSsidIds referenced by the WLAN profile"
+          items: { type: string }
+        radioProfileName: { type: [string, 'null'] }
+        apActive: { type: [boolean, 'null'] }
+        importedAt: { type: integer }
+
+    WlanDriftEvent:
+      type: object
+      required: [id, tsMs, deviceId, importId, kind, objectType, objectName]
+      properties:
+        id: { type: string }
+        tsMs: { type: integer, description: "Epoch ms — when the drift was detected" }
+        deviceId: { type: string }
+        importId: { type: string, description: "wlan_imports row the drift was computed against" }
+        kind: { type: string, enum: [added, removed, changed] }
+        objectType: { type: string, description: "'ssid' | 'radioProfile' | 'assignment'" }
+        objectName: { type: string }
+        field: { type: [string, 'null'], description: "For kind 'changed': the field that differs" }
+        before: { type: [string, 'null'] }
+        after: { type: [string, 'null'] }
+
+    WlanImportCounts:
+      type: object
+      required: [ssids, radioProfiles, assignments]
+      description: "Per-family row counts of one import; null on failed imports"
+      properties:
+        ssids: { type: integer }
+        radioProfiles: { type: integer }
+        assignments: { type: integer }
+
+    WlanImportRow:
+      type: object
+      required: [id, importedAt, status]
+      description: "One wlan_imports row as surfaced by GET /wlan/imports + WlanOverview.lastImport"
+      properties:
+        id: { type: string }
+        importedAt: { type: integer, description: "Epoch ms — when the import ran" }
+        importedBy: { type: [string, 'null'] }
+        status: { type: string, enum: [ok, failed] }
+        counts:
+          oneOf:
+            - $ref: '#/components/schemas/WlanImportCounts'
+            - type: 'null'
+        driftTotal: { type: [number, 'null'], description: "Drift total vs. the previous import; null when the row has no drift" }
+        error: { type: [string, 'null'], description: "Sanitized failure text (class/ids only); null on success" }
+
+    WlanDriftCounts:
+      type: object
+      required: [added, removed, changed, total]
+      description: "Drift counts between two consecutive snapshots (WlanOverview.driftSummary)"
+      properties:
+        added: { type: integer, description: "Objects added since the previous import" }
+        removed: { type: integer }
+        changed: { type: integer }
+        total: { type: integer }
+
+    WlanDriftDiff:
+      type: object
+      required: [added, removed, changed, total]
+      description: "Drift between two consecutive snapshots — the ARRAY shape stored in wlan_imports.drift"
+      properties:
+        added:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+        removed:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string }
+              name: { type: string }
+        changed:
+          type: array
+          items:
+            type: object
+            required: [objectType, objectName, field]
+            properties:
+              objectType: { type: string }
+              objectName: { type: string }
+              field: { type: string }
+              before: { type: [string, 'null'] }
+              after: { type: [string, 'null'] }
+        total: { type: integer }
+
+    WlanImportSummary:
+      type: object
+      required: [importId, status]
+      description: "Response of POST /wlan/import — the import service's summary (ids/counts only, never payloads)"
+      properties:
+        importId: { type: string }
+        status: { type: string, enum: [ok, failed] }
+        counts:
+          oneOf:
+            - $ref: '#/components/schemas/WlanImportCounts'
+            - type: 'null'
+        drift:
+          oneOf:
+            - $ref: '#/components/schemas/WlanDriftDiff'
+            - type: 'null'
+          description: "Drift vs. the previous successful import (ARRAY shape); null on failed imports"
+        capturedAt: { type: [string, 'null'], description: "Timestamp the device config was captured at; null on failed imports" }
+        error: { type: [string, 'null'], description: "Sanitized failure text (class/ids only); null on success" }
+
+    WlanOverview:
+      type: object
+      required: [ssids, radioProfiles, assignments]
+      description: "Response of GET /wlan/overview"
+      properties:
+        ssids:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanSsidRecord'
+        radioProfiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanRadioProfileRecord'
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanAssignmentRecord'
+        lastImport:
+          oneOf:
+            - $ref: '#/components/schemas/WlanImportRow'
+            - type: 'null'
+          description: "Latest import row (any status); null when the device has no imports"
+        driftSummary:
+          oneOf:
+            - $ref: '#/components/schemas/WlanDriftCounts'
+            - type: 'null'
+          description: "Drift counts vs. the previous import (from the latest successful import); null when none"
+
+    WlanSsidCredential:
+      type: object
+      required: [ssidKey, credentialType, secretId, secretLabel]
+      description: >-
+        One SSID-to-secret credential binding as metadata (Task 4). The actual
+        PSK/PEAP secret lives only in the secrets-provider plugin and is
+        referenced by secretId; this record never carries decrypted values.
+        secretLabel is the bound secret's label (metadata), null when unset.
+      properties:
+        ssidKey:
+          type: string
+          description: The SSID (rawName) this binding applies to
+        credentialType:
+          type: string
+          enum: [psk, peap]
+          description: Credential kind; psk resolves to the apiKeyNoSecret secret type and peap to usernamePassword (consumed at assembly time, Task 5)
+        secretId:
+          type: string
+          description: Reference to secrets.id (the secret itself lives in the secrets-provider plugin)
+        secretLabel:
+          type: [string, 'null']
+          description: Label of the bound secret (metadata only); null when unset
+
+    # SSID discovery for the .mobileconfig generator (Task 6, plan
+    # 2026-12-18-wifi-mobileconfig): one entry per broadcast rawName,
+    # augmented with credential-binding metadata. Secret values and secret
+    # references NEVER appear here (ruling C4).
+    WlanMobileconfigSsid:
+      type: object
+      required: [rawName, type, encryptionType, hidden, radiusProfile, memberLogicalNetworks, credentialConfigured]
+      properties:
+        rawName:
+          type: string
+          description: Broadcast SSID (wlanSsids.rawName, exact case) — the selection key sent to POST /ca/wifi-certs/{serial}/mobileconfig
+        type:
+          type: string
+          enum: [eap-tls, eap-peap, psk, open]
+          description: Detected network type (psk wins over a vestigial RADIUS entry; a RADIUS profile means EAP — UNM's own → eap-tls, else eap-peap)
+        encryptionType:
+          type: string
+          enum: [None, WPA2, WPA3, Any]
+          description: Union of the member networks' WPA versions (WPA3 present → WPA3, else WPA2, else None)
+        hidden:
+          type: boolean
+          description: True when any member network is broadcast hidden
+        radiusProfile:
+          type: [string, 'null']
+          description: Stored RADIUS profile value, mirrored faithfully (may be vestigial on psk rows)
+        memberLogicalNetworks:
+          type: array
+          items: { type: string }
+          description: Logical network names (wlanSsids.name) sharing this broadcast SSID
+        credentialConfigured:
+          type: boolean
+          description: >-
+            True when a wlanSsidCredentials binding exists for this SSID and
+            it needs a credential (psk/eap-peap). Always false for eap-tls and
+            open groups — a stray binding on those never surfaces (ruling C8).
+        credentialType:
+          type: [string, 'null']
+          description: >-
+            Kind of the bound credential: 'psk' or 'peap'. Null for eap-tls
+            and open groups (no credential needed) and for unbound SSIDs
+            (ruling C8). Never the secret value itself (ruling C4).
+    WlanMobileconfigOptions:
+      type: object
+      required: [ssids, trustedServerNames]
+      properties:
+        ssids:
+          type: array
+          items:
+            $ref: '#/components/schemas/WlanMobileconfigSsid'
+        trustedServerNames:
+          type: array
+          items: { type: string }
+          description: >-
+            Always [] on discovery: RADIUS trust anchors resolve server-side
+            at generation time (POST /ca/wifi-certs/{serial}/mobileconfig), so
+            this route never hard-fails on trust resolution (ruling C3).
+
     # One plugin's monitoring snapshot for a device (a device can have several).
     PluginTelemetrySnapshot:
       type: object
@@ -16730,6 +18222,85 @@ components:
           type: object
           additionalProperties: true
 
+    GatewayGroupMember:
+      type: object
+      required: [name, tier, status, loss, delay, statusTranslated, label]
+      properties:
+        name: { type: string, description: "Member name (gateway name as referenced by the tier)" }
+        tier: { type: integer, description: "0-based tier position (plain gateways are tier 0)" }
+        status: { type: string, description: "Raw appliance status ('online'/'down'/'loss'/...; '' = unknown)" }
+        loss: { type: [number, 'null'], description: "Packet loss percentage (null when not reported)" }
+        delay: { type: [number, 'null'], description: "RTT in ms (null when not reported)" }
+        statusTranslated: { type: string, description: "Appliance's human-readable verdict ('Online'/'Offline'/...)" }
+        label: { type: string, description: "Appliance health label ('success'/'warning'/'danger'/'default'; '' = n/a)" }
+
+    GatewayGroupRow:
+      type: object
+      required: [deviceId, pluginId, name, trigger, poolopts, descr, tiers, collectedAt]
+      properties:
+        deviceId: { type: string, description: "Owning device UUID" }
+        pluginId: { type: string, description: "Plugin that collected the row" }
+        name: { type: string, description: "Group name (referenced by firewall rule gateway/reply-to fields)" }
+        trigger: { type: string, description: "Trigger level (down | downloss | downlatency | downlosslatency; '' = unknown)" }
+        poolopts: { type: string, description: "Load-balancing mode ('' = default | roundrobin | roundrobinsticky)" }
+        descr: { type: string, description: "Group description" }
+        tiers:
+          type: array
+          description: "tiers[tierIdx] = members of that tier (empty array = tier without members); per-member live health pre-joined at collection time"
+          items:
+            type: array
+            items: { $ref: '#/components/schemas/GatewayGroupMember' }
+        collectedAt: { type: string, format: date-time, description: "Collection timestamp" }
+        deviceName: { type: [string, 'null'], description: "Device display name, or null when the device was deleted" }
+        managementAddress: { type: [string, 'null'], description: "Device management address, or null" }
+        siteName: { type: [string, 'null'], description: "Device's site name, or null" }
+        pluginName: { type: [string, 'null'], description: "Plugin's display name, or null" }
+
+    GatewayVerdictMember:
+      type: object
+      required: [name, tier, status, loss, delay, statusTranslated, label]
+      properties:
+        name: { type: string, description: "Member name (gateway or group tier entry)" }
+        tier: { type: integer, description: "0-based tier position (plain gateways are tier 0)" }
+        status: { type: string, description: "Raw appliance status ('' = unknown)" }
+        loss: { type: [number, 'null'], description: "Packet loss percentage (null when not reported)" }
+        delay: { type: [number, 'null'], description: "RTT in ms (null when not reported)" }
+        statusTranslated: { type: string, description: "Appliance's human-readable verdict" }
+        label: { type: string, description: "Appliance health label ('' = n/a)" }
+
+    GatewayVerdict:
+      type: object
+      required: [state, kind, note, members]
+      properties:
+        state:
+          type: string
+          enum: [ok, degraded, unavailable, empty, unresolved]
+          description: "ok = all members online; degraded = some online; unavailable = none online (or administratively disabled); empty = no members configured; unresolved = the reference matches no group/gateway despite inventory data"
+        kind: { type: string, enum: [group, gateway], description: "What the rule field referenced" }
+        note: { type: string, description: "Human-readable summary ('N/M members online; first unhealthy member', disabled-gateway note, or unresolved note)" }
+        members:
+          type: array
+          description: "Member snapshot (capped; empty when no member data applies)"
+          items: { $ref: '#/components/schemas/GatewayVerdictMember' }
+
+    GatewayRow:
+      type: object
+      required: [deviceId, pluginId, name, iface, gateway, ipProtocol, disabled, extra, collectedAt]
+      properties:
+        deviceId: { type: string, description: "Owning device UUID" }
+        pluginId: { type: string, description: "Plugin that collected the row" }
+        name: { type: string, description: "Gateway name (referenced by firewall rule gateway/reply-to fields)" }
+        iface: { type: string, description: "Interface the gateway lives on" }
+        gateway: { type: string, description: "Gateway address" }
+        ipProtocol: { type: string, description: "IP family (inet | inet6)" }
+        disabled: { type: boolean, description: "Administratively disabled — cannot carry policy-routed traffic" }
+        extra: { type: object, additionalProperties: true, description: "Raw appliance extra fields (live monitor probe: status, loss, delay, statusTranslated, ...)" }
+        collectedAt: { type: string, format: date-time, description: "Collection timestamp" }
+        deviceName: { type: [string, 'null'], description: "Device display name, or null when the device was deleted" }
+        managementAddress: { type: [string, 'null'], description: "Device management address, or null" }
+        siteName: { type: [string, 'null'], description: "Device's site name, or null" }
+        pluginName: { type: [string, 'null'], description: "Plugin's display name, or null" }
+
     FilesystemRequest:
       type: object
       required: [op]
@@ -16855,16 +18426,17 @@ components:
       required: [sweptAt, totalDeleted, perPolicy]
       properties:
         sweptAt: { type: string, format: date-time }
-        totalDeleted: { type: integer }
+        totalDeleted: { type: integer, description: "files + backups deleted" }
         perPolicy:
           type: array
           items:
             type: object
-            required: [policyId, name, deleted]
+            required: [policyId, name, deleted, backupsDeleted]
             properties:
               policyId: { type: string }
               name: { type: string }
               deleted: { type: integer }
+              backupsDeleted: { type: integer }
 
     RepoFileUse:
       type: object
@@ -17863,6 +19435,7 @@ components:
         id: { type: string }
         name: { type: string, nullable: true, description: "Display name (e.g. office-ap-01)" }
         ip: { type: string, description: "IPv4 or IPv6 literal of the NAS device" }
+        bssid: { type: string, nullable: true, description: "Optional radio BSSID as reported by the AP (00:11:22:33:44:55, 00-11-22-33-44-55, 0011.2233.4455 or bare 12-hex) — resolves the NAS name in the auth log when the AP reports Called-Station-Id as BSSID:SSID instead of its address" }
         secretId: { type: string, nullable: true, description: "Reference to secrets.id holding the shared secret; null = not configured" }
         secretLabel: { type: string, nullable: true, description: "Display label of the referenced secret (metadata only)" }
         secretType: { type: string, nullable: true, description: "The secret's type (e.g. apiKeyNoSecret, tunnelPsk)" }
@@ -17874,6 +19447,7 @@ components:
       properties:
         name: { type: string, nullable: true, description: "Optional display name" }
         ip: { type: string, description: "IPv4 or IPv6 literal (unique)" }
+        bssid: { type: string, nullable: true, description: "Optional radio BSSID (MAC-like: colon/dash pairs, Cisco dot notation or bare 12-hex)" }
         secretId: { type: string, nullable: true, description: "Reference to an existing secret holding the shared secret" }
 
     RadiusNasClientUpdateRequest:
@@ -17881,6 +19455,7 @@ components:
       properties:
         name: { type: string, nullable: true, description: "New display name (empty/null clears it)" }
         ip: { type: string, description: "New IPv4 or IPv6 literal (must stay unique)" }
+        bssid: { type: string, nullable: true, description: "New radio BSSID (empty/null clears it)" }
         secretId: { type: string, nullable: true, description: "New secret reference; null clears the credential" }
 
     RadiusUserProfile:
@@ -18305,7 +19880,10 @@ components:
         providerId: { type: string, description: File-repo plugin instance id (required for destination=repo) }
         passphrase:
           type: string
-          description: "Required when sections contains 'secrets' — encrypts the decrypted credentials into a portable envelope (scrypt + AES-256-GCM). Never stored; needed again to restore on another instance. The secrets section is in no preset and never crosses replication."
+          description: "Required when sections contains 'secrets' — encrypts the decrypted credentials into a portable envelope (scrypt + AES-256-GCM). Never stored; needed again to restore on another instance. The secrets section is in no preset and never crosses replication. (legacy — prefer secretsPassphraseSecretId/secretsPassphrase)"
+        retentionPolicyId: { type: string, nullable: true, description: "Assigned retention policy (unknown id → 400; disabled policies accepted — kept until re-enabled)" }
+        secretsPassphraseSecretId: { type: string, description: "Existing backupPassphrase secret to use for the secrets envelope (read server-side)" }
+        secretsPassphrase: { type: string, description: "TRANSIENT, write-only — provisions a backupPassphrase secret; never stored, never returned" }
     BackupEntry:
       type: object
       required: [id, name, scope, sections, sizeBytes, sha256, source, createdAt]
@@ -18321,6 +19899,9 @@ components:
         source: { type: string, enum: [local, repo] }
         providerId: { type: string, nullable: true, description: Bound file-repo instance (repo backups) }
         providerName: { type: string, nullable: true, description: Display name of the bound instance; "unknown provider <id>" when deregistered }
+        retentionPolicyId: { type: string, nullable: true, description: Retention policy assigned when the backup was created; null/absent = keep forever }
+        automationId: { type: string, nullable: true, description: Automation whose internal backup action produced this backup; null for manual/API-created backups }
+        secretsPassphraseSecretId: { type: string, nullable: true, description: backupPassphrase secret linked to this backup's secrets envelope; null when the backup is unencrypted or the secret was reclaimed }
         fileMissing: { type: boolean, description: Local bytes deleted out-of-band (metadata row remains) }
         createdAt: { type: string, format: date-time }
     BackupManifest:
@@ -18472,11 +20053,12 @@ components:
       description: >-
         Which devices a trigger/action applies to. "Any rule matches" semantics —
         empty/absent = every device; otherwise the device qualifies when it
-        matches ANY provided list (site id, tag or explicit id).
+        matches ANY provided list (site id, tag, group or explicit id).
       properties:
         siteIds: { type: array, items: { type: string } }
         tags: { type: array, items: { type: string } }
         deviceIds: { type: array, items: { type: string } }
+        groupIds: { type: array, items: { type: string } }
 
     AutomationScheduleSpec:
       oneOf:
@@ -18704,8 +20286,12 @@ components:
         type: { type: string, enum: [internal] }
         kind: { type: string, enum: [backup, replicationSync, retentionSweep], description: "retentionSweep runs the file-repo retention sweep on demand (no additional fields)" }
         preset: { type: string, enum: [config, planned, all], description: "backup only (default config)" }
-        sections: { type: array, items: { type: string }, description: "backup only — explicit section list overrides preset" }
-        destination: { type: string, enum: [local, repo], default: local, description: "backup only (v1 stores local)" }
+        sections: { type: array, items: { type: string }, description: "backup only — explicit section list overrides the preset bundle; keys validated against SECTION_KEYS; a 'secrets' section requires a passphrase binding (secretsPassphraseSecretId)" }
+        destination: { type: string, enum: [local, repo], default: local, description: "backup only — 'local' (default) stores on the API-local volume; 'repo' stores on the selected file-repo instance (providerId required)" }
+        providerId: { type: string, maxLength: 128, description: "backup only, destination=repo — REQUIRED at save time (the save route rejects a repo destination without a providerId with 400) and at fire time (registered file-repo plugin instance; strict binding, no fallback; a missing/blank id fails the run with an actionable error, predicted by dry-run)" }
+        nameTemplate: { type: string, maxLength: 256, nullable: true, description: "backup only — optional archive-name template rendered with the engine tokens {{run.at}}, {{trigger.type}}, {{automation.name}}, {{device.name}}; trimmed, max 256 chars; empty/absent → automation-backup-<preset>-YYYY-MM-DD" }
+        retentionPolicyId: { type: string, nullable: true, description: "backup only — assigned retention policy; null/absent = keep forever; dangling id at fire time → backup kept + run warning" }
+        secretsPassphraseSecretId: { type: string, nullable: true, description: "backup only — id of the provisioned UNM secret (type `backupPassphrase`; legacy `automation_backup_passphrase` secrets remain readable and reclaimable) holding the secrets-section passphrase; the route provisions/updates it from the transient write-only secretsPassphrase input on save and stores only this id; the plaintext is never part of the rule JSON and never served" }
         targetId: { type: string, description: "replicationSync only — replication_targets.id" }
 
     AutomationDraft:
@@ -18828,6 +20414,7 @@ components:
         context: { type: object, additionalProperties: true, description: "Trigger context at firing time" }
         status: { type: string, enum: [succeeded, failed, partial, skipped] }
         error: { type: string, nullable: true }
+        warning: { type: string, nullable: true, description: "Non-fatal advisory from the firing (e.g. dangling retention policy); status stays succeeded" }
         planIds: { type: array, items: { type: string }, description: "Plans created by intent actions" }
 
     AutomationRunResponse:
@@ -19203,3 +20790,156 @@ components:
               proto: { type: string }
               count: { type: integer }
           description: "Protocol mix by packet count"
+
+    Application:
+      type: object
+      required: [id, name, sourceKind, status, healthReasons, ips, ports, exposedPorts]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        profileId: { type: string, nullable: true, description: "Catalog profile id; null = no match yet" }
+        profileName: { type: string, nullable: true, description: "Resolved profile name" }
+        deviceName: { type: string, nullable: true, description: "Resolved source-device name" }
+        sourceKind: { type: string, description: "container | vm | service" }
+        status: { type: string, description: "UNKNOWN | HEALTHY | UNHEALTHY | STALE" }
+        healthReasons:
+          type: array
+          items: { type: string }
+          description: "Human-readable health-check verdicts"
+        image: { type: string, nullable: true, description: "Normalized image ref (containers)" }
+        lastSeenAt: { type: string, nullable: true, description: "ISO-8601 UTC of the last successful health pass" }
+        staleSince: { type: string, nullable: true, description: "Set when the workload went STALE; cleared when it reappears" }
+        ips: { type: array, items: { type: string }, description: "Live inventory IPs (containers join); empty when no row matches" }
+        ports: { type: array, items: { type: string }, description: "Published host ports; health `{port}` first choice" }
+        exposedPorts: { type: array, items: { type: string }, description: "Container-side image-EXPOSE ports; `{port}` fallback when ports is empty" }
+        containerState: { type: string, nullable: true, description: "Container state at collection time; null when no row matches" }
+    AppProfile:
+      type: object
+      required: [id, name, kind, imageMatchers, healthChecks, logSources, metrics, credentialSchema, builtin]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, description: "container | vm | service" }
+        imageMatchers:
+          type: array
+          items: { type: string }
+          description: "Regex sources matched against the normalized image ref and its basename"
+        healthChecks:
+          type: array
+          items: {}
+          description: "Declarative health-check specs (Plan 2 collectors)"
+        logSources:
+          type: array
+          items: {}
+          description: "Declarative log-collection specs (Plan 3)"
+        metrics:
+          type: array
+          items: {}
+          description: "Declarative metric-collection specs (Plan 3b)"
+        credentialSchema:
+          type: array
+          items: {}
+          description: "Credential fields the workload access path may need"
+        builtin: { type: boolean, description: "true for shipped presets; false for user-created/edited profiles" }
+    ApplicationLogRow:
+      type: object
+      description: >-
+        One tier-2 app log row. Columns vary by parser/source; the declared
+        fields are the stable ones — the full row carries the remaining
+        source columns (id, deviceId, pluginId, srcIp, user, method, path, extra).
+      properties:
+        applicationId: { type: string }
+        tsMs: { type: integer, nullable: true, description: "Epoch ms" }
+        level: { type: string, nullable: true }
+        message: { type: string, nullable: true }
+        status: { type: integer, nullable: true, description: "HTTP-ish status when the source provides one" }
+        bytes: { type: integer, nullable: true }
+    ApplicationLogPage:
+      type: object
+      required: [rows, nextBefore, hasMore]
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationLogRow'
+        nextBefore:
+          type: integer
+          nullable: true
+          description: "Keyset cursor — tsMs of the last returned row (null when empty)"
+        hasMore: { type: boolean, description: "true when more (older) rows exist" }
+    ApplicationMetricSample:
+      type: object
+      required: [collectedAt, metrics]
+      properties:
+        collectedAt: { type: string, description: "ISO-8601 UTC collection timestamp" }
+        metrics:
+          type: object
+          additionalProperties: { type: number }
+          description: "Metric key → value, per the profile's metrics declarations"
+    ApplicationMetricPage:
+      type: object
+      required: [rows, hasMore]
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationMetricSample'
+        hasMore: { type: boolean, description: "true when more (older) samples exist" }
+    # One (application, plugin) binding row — the plain shape returned by
+    # POST/PATCH. GET returns ApplicationPluginBindingView (row + enrichment).
+    ApplicationPluginBinding:
+      type: object
+      required: [id, applicationId, pluginId, secretId, extraCredentials, createdAt]
+      properties:
+        id: { type: string }
+        applicationId: { type: string }
+        pluginId: { type: string }
+        secretId: { type: [string, 'null'], description: "Credential source for this binding (null = no credentials)" }
+        extraCredentials:
+          type: object
+          additionalProperties: { type: string }
+          description: "Bound extra credential slots: slot name → secrets.id"
+        createdAt: { type: string, format: date-time }
+    # GET view of a binding: the row enriched with the plugin name, the bound
+    # secret's label, and the plugin's declared credential slots resolved.
+    ApplicationPluginBindingView:
+      allOf:
+        - $ref: '#/components/schemas/ApplicationPluginBinding'
+        - type: object
+          required: [pluginName, secretLabel, slots]
+          properties:
+            pluginName: { type: [string, 'null'], description: "Plugin display name (null when the plugin row is gone)" }
+            secretLabel: { type: [string, 'null'], description: "Label of the bound secret (null when unbound or the secret row is gone)" }
+            slots:
+              type: array
+              items:
+                type: object
+                required: [name, secretLabel, bound]
+                properties:
+                  name: { type: string, description: "Credential slot name as declared by the plugin" }
+                  secretLabel: { type: [string, 'null'], description: "Label of the secret bound to this slot (null when unbound)" }
+                  bound: { type: boolean, description: "true when a secret is bound to this slot" }
+              description: "The plugin's declared credential slots with their bound secrets resolved"
+    # Body for POST /applications/{id}/plugins.
+    ApplicationPluginBindingInput:
+      type: object
+      required: [pluginId]
+      properties:
+        pluginId: { type: string }
+        secretId: { type: [string, 'null'], description: "Credential source for this binding (null or \"\" = no credentials)" }
+        extraCredentials:
+          type: object
+          additionalProperties: { type: [string, 'null'] }
+          description: "Credential slots to bind (slot name → secrets.id; null clears a slot). Validated against the plugin's declared slots."
+    # Optional body for PATCH /applications/{id}/plugins/{pluginId}. Omitted
+    # fields are unchanged; no isPrimary/order fields — those stay dormant
+    # (table defaults) until a later plan wires them up.
+    ApplicationPluginBindingUpdate:
+      type: object
+      maxProperties: 2
+      properties:
+        secretId: { type: [string, 'null'], description: "New credential source; null or \"\" clears it" }
+        extraCredentials:
+          type: object
+          additionalProperties: { type: [string, 'null'] }
+          description: "Replace bound slot secrets (validated per slot type); provided = full replacement of the slot map"

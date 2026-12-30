@@ -166,14 +166,14 @@ async function main(): Promise<void> {
     return false;
   }
 
-  console.log(`\n== dns.rename @ WLC01 (${OLD_NAME} → ${NEW_NAME}) ==`);
+  console.log(`\n== dns.rename @ WLC_DEMO (${OLD_NAME} → ${NEW_NAME}) ==`);
 
   // --- 0. Precondition: clean slate ---------------------------------------------
   await refresh();
   const pre = (await (await authed('GET', `/dns?deviceId=${DEVICE_ID}`)).json()) as Array<{ name: string; ips: string[] }>;
   for (const n of [OLD_NAME, NEW_NAME]) {
     if (pre.some((x) => x.name === n)) {
-      console.error(`  !! ${n} already exists on WLC01 — cleaning up first`);
+      console.error(`  !! ${n} already exists on WLC_DEMO — cleaning up first`);
       await runAction('dns.delete', { name: n });
       await refresh();
     }

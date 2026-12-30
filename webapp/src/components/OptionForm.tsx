@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import { RotateCcw, Save } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError, PluginOptionDescriptor, StringOption, IntegerOption } from '../api/client';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /** Imperative handle so a parent with ONE central Save button can trigger this
  * form's validating save (or reset) programmatically. */
@@ -102,7 +103,7 @@ function OptionControl({ opt, value, error, onChange }: {
         value={value === null || value === undefined ? '' : String(value)}
         placeholder={opt.default !== undefined ? `default: ${String(opt.default)}` : 'optional'}
         onChange={(e) => { const raw = e.target.value; onChange(raw === '' ? null : Number(raw)); }}
-        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-border')} />
+        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')} />
     );
   }
   // String option: combobox when the descriptor declares a closed value set.
@@ -111,11 +112,23 @@ function OptionControl({ opt, value, error, onChange }: {
     return (
       <select id={id} value={(value as string | undefined) ?? ''}
         onChange={(e) => onChange(e.target.value)}
-        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-border')}>
+        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')}>
         {s.enumOptions.map((v) => (
           <option key={v} value={v}>{v}</option>
         ))}
       </select>
+    );
+  }
+  // Multiline hint: "one per line" values need a textarea — an <input type="text">
+  // cannot hold newlines (HTML value sanitization strips CR/LF), so without this
+  // multi-source values (e.g. logSources) are impossible to enter in the UI.
+  if (s.multiline) {
+    return (
+      <textarea id={id} rows={4}
+        value={(value as string | undefined) ?? ''}
+        placeholder={opt.default !== undefined ? `default: ${String(opt.default)}` : 'optional'}
+        onChange={(e) => onChange(e.target.value)}
+        className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')} />
     );
   }
   return (
@@ -123,7 +136,7 @@ function OptionControl({ opt, value, error, onChange }: {
       value={(value as string | undefined) ?? ''}
       placeholder={opt.default !== undefined ? `default: ${String(opt.default)}` : 'optional'}
       onChange={(e) => onChange(e.target.value)}
-      className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-border')} />
+      className={clsx('w-full rounded-md border px-3 py-2 text-sm', error ? 'border-danger-border' : 'border-strong')} />
   );
 }
 
@@ -305,7 +318,7 @@ export const OptionForm = forwardRef<OptionFormHandle, OptionFormProps>(function
           </div>
         )}
         {formError && (
-          <div className="mx-1 mt-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+          <div className={`mx-1 mt-3 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
         )}
       </div>
     );
@@ -346,7 +359,7 @@ export const OptionForm = forwardRef<OptionFormHandle, OptionFormProps>(function
       )}
 
       {formError && (
-        <div className="mx-1 mt-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`mx-1 mt-3 text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
       {savedAt && !formError && options.length > 0 && (
         <p className="mx-1 mt-3 text-xs font-medium text-success-fg">Saved.</p>
@@ -358,7 +371,7 @@ export const OptionForm = forwardRef<OptionFormHandle, OptionFormProps>(function
             type="button"
             onClick={handleReset}
             disabled={saving}
-            className="flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background disabled:opacity-50"
+            className={btnSecondaryCls}
           >
             <RotateCcw className="h-4 w-4" />
             {scoped ? 'Reset to inherited' : 'Reset to defaults'}
@@ -366,7 +379,7 @@ export const OptionForm = forwardRef<OptionFormHandle, OptionFormProps>(function
           <button
             type="submit"
             disabled={saving}
-            className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             <Save className="h-4 w-4" />
             {saving ? 'Saving…' : 'Save settings'}

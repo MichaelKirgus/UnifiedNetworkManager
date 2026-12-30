@@ -77,6 +77,16 @@ export interface ScpServerLiveInfo {
   cpuCount?: number | null;
   cpuMaxCount?: number | null;
   machineType?: string | null;
+  /**
+   * Whether the server runs the LATEST QEMU stack (true) or an older one
+   * (false). netcup updates the host virtualization regularly; a running
+   * server keeps the old (possibly vulnerable) QEMU process until a FULL
+   * power cycle (stop + start) — a guest-internal reboot does not apply it.
+   * `false` on a RUNNING server is the "vendor wants a power cycle" signal
+   * (cf. the CVE-2026-137688 advisory); monitoring.ts surfaces it as an
+   * updates row so automations can act on it.
+   */
+  latestQemu?: boolean | null;
 }
 
 /** Full server object (list fields + optional live info). */
@@ -284,7 +294,7 @@ export class ScpClient {
   readonly baseUrl: string;
   /** Static Bearer token (apiKeyNoSecret secret) — used verbatim when set. */
   private staticToken?: string;
-  /** Refresh token (scpRefreshToken secret) — exchanged on demand when no static token is bound. */
+  /** Refresh token (oauth2RefreshToken secret) — exchanged on demand when no static token is bound. */
   private refreshToken?: string;
   private tokenEndpoint: string;
   private timeoutMs: number;

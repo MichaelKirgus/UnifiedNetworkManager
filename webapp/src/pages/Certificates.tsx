@@ -3,9 +3,12 @@ import { Check, History, ShieldAlert } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { TypeBadge } from '../components/TypeBadge';
 import { api, CertificateRow, CertificateHistoryRow } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
+import { btnPrimaryCls, chipDangerCls, chipNeutralCls, chipSuccessCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 /** Short fingerprint for inline display ("SHA256:abc…xyz"). */
 function shortFp(fp?: string | null): string {
@@ -49,11 +52,11 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
 
       <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
         <div>
-          <div className="text-[10px] uppercase tracking-wide text-faint">Trusted (pinned)</div>
+          <div className="text-xs uppercase tracking-wide text-secondary">Trusted (pinned)</div>
           <span className="font-mono text-xs break-all">{row.trustedFingerprint ?? '—'}</span>
         </div>
         <div>
-          <div className="text-[10px] uppercase tracking-wide text-faint">Observed now</div>
+          <div className="text-xs uppercase tracking-wide text-secondary">Observed now</div>
           <span className="font-mono text-xs break-all text-danger-fg">{row.fingerprint ?? '—'}</span>
         </div>
       </div>
@@ -65,7 +68,7 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
             onClick={() => acceptMutation.mutate(undefined)}
             disabled={acceptMutation.isPending}
             title="Set the trusted fingerprint to the key currently presented by the endpoint"
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             <Check className="h-3.5 w-3.5" />
             {acceptMutation.isPending ? 'Accepting…' : 'Accept new key (re-pin)'}
@@ -80,7 +83,7 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
       )}
 
       <div>
-        <div className="mb-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-faint">
+        <div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-wide text-secondary">
           <History className="h-3.5 w-3.5" /> Fingerprint history (newest first)
         </div>
         {historyQuery.isLoading && <span className="text-xs text-secondary">Loading…</span>}
@@ -90,7 +93,7 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
         {history.length > 0 && (
           <div className="overflow-x-auto rounded border border-border">
             <table className="w-full text-left text-xs">
-              <thead className="bg-background/60 text-[10px] uppercase tracking-wide text-faint">
+              <thead className="bg-background/60 text-xs uppercase tracking-wide text-faint">
                 <tr>
                   <th className="px-2 py-1.5 font-medium">Fingerprint</th>
                   <th className="px-2 py-1.5 font-medium">Key</th>
@@ -101,16 +104,16 @@ function MismatchDetail({ row }: { row: CertificateRow }) {
               <tbody className="divide-y divide-border">
                 {history.map((h: CertificateHistoryRow) => (
                   <tr key={h.fingerprint} className={h.fingerprint === row.trustedFingerprint ? 'bg-success/10' : h.fingerprint === row.fingerprint ? 'bg-danger/10' : undefined}>
-                    <td className="px-2 py-1.5 font-mono text-[11px] break-all">
+                    <td className="px-2 py-1.5 font-mono text-xs break-all">
                       {shortFp(h.fingerprint)}
                       {h.fingerprint === row.trustedFingerprint && (
-                        <span className="ml-1.5 rounded bg-success/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-success-fg">trusted</span>
+                        <span className={`ml-1.5 ${chipSuccessCls}`}>trusted</span>
                       )}
                       {h.fingerprint !== row.trustedFingerprint && h.fingerprint === row.fingerprint && (
-                        <span className="ml-1.5 rounded bg-danger/20 px-1 py-0.5 text-[9px] font-semibold uppercase text-danger-fg">observed</span>
+                        <span className={`ml-1.5 ${chipDangerCls}`}>observed</span>
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-2 py-1.5 font-mono text-[11px]">{h.keyAlgorithm || '—'}{h.keySizeBits ? ` ${h.keySizeBits}` : ''}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 font-mono text-xs">{h.keyAlgorithm || '—'}{h.keySizeBits ? ` ${h.keySizeBits}` : ''}</td>
                     <td className="whitespace-nowrap px-2 py-1.5 text-secondary">{formatDateTime(h.firstSeenAt)}</td>
                     <td className="whitespace-nowrap px-2 py-1.5 text-secondary">{formatDateTime(h.lastSeenAt)}</td>
                   </tr>
@@ -131,19 +134,6 @@ const TYPE_STYLES: Record<CertificateRow['type'], string> = {
   mtls: 'bg-accent-violet text-accent-violet-fg',
 };
 
-function TypeBadge({ type }: { type: CertificateRow['type'] }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
-
-/** "—" for empty/unknown values. */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
-
 /**
  * Expiry cell for the LEAF cert. Red when expired, amber within `warnDays`,
  * green otherwise. Also flags an EXPIRED ISSUER (chainDaysToExpiry < 0) even
@@ -162,7 +152,7 @@ function ExpiryCell({ row, warnDays = 30 }: { row: CertificateRow; warnDays?: nu
       <div className="flex flex-col gap-0.5">
         <span className="text-xs font-medium text-danger-fg">issuer expired {-chain}d ago</span>
         {leaf !== null && leaf !== undefined && (
-          <span className="font-mono text-[11px] text-secondary">leaf: {formatDate(row.notAfter)}</span>
+          <span className="font-mono text-xs text-secondary">leaf: {formatDate(row.notAfter)}</span>
         )}
       </div>
     );
@@ -174,7 +164,7 @@ function ExpiryCell({ row, warnDays = 30 }: { row: CertificateRow; warnDays?: nu
   return (
     <div className="flex flex-col gap-0.5">
       <span className={`font-mono text-xs font-medium ${cls}`}>{label}</span>
-      <span className="text-[11px] text-secondary">{formatDate(row.notAfter)}</span>
+      <span className="text-xs text-secondary">{formatDate(row.notAfter)}</span>
     </div>
   );
 }
@@ -184,17 +174,17 @@ function ValidBadge({ row }: { row: CertificateRow }) {
   if (row.type === 'ssh') return <span className="text-faint">—</span>;
   if (row.revoked) {
     return (
-      <span title={row.invalidReason ?? undefined} className="inline-flex cursor-help rounded bg-danger/15 px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-danger-fg">
+      <span title={row.invalidReason ?? undefined} className={`inline-flex cursor-help ${chipDangerCls}`}>
         revoked
       </span>
     );
   }
   if (row.valid === true) {
-    return <span className="inline-flex rounded bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success-fg">valid</span>;
+    return <span className={`inline-flex ${chipSuccessCls}`}>valid</span>;
   }
   if (row.valid === false) {
     return (
-      <span title={row.invalidReason ?? undefined} className="inline-flex cursor-help rounded bg-danger/15 px-1.5 py-0.5 text-xs font-medium uppercase tracking-wide text-danger-fg">
+      <span title={row.invalidReason ?? undefined} className={`inline-flex cursor-help ${chipDangerCls}`}>
         invalid
       </span>
     );
@@ -209,6 +199,33 @@ function keyLabel(row: CertificateRow): string {
   if (row.curveName) return `${alg} ${row.curveName}`;
   if (row.keySizeBits) return `${alg} ${row.keySizeBits}`;
   return alg;
+}
+
+/**
+ * Detail lines for the hidden-by-default "Details" column: everything the
+ * row knows beyond the primary columns, in display order. Pure + exported so
+ * the page test can assert it directly. Tolerates malformed `meta` (null,
+ * arrays, non-string values) — vendor plugins must not be able to break the
+ * table.
+ */
+export function certDetailsLines(row: CertificateRow): Array<[string, string]> {
+  const meta = row.meta && typeof row.meta === 'object' && !Array.isArray(row.meta) ? row.meta : {};
+  const lines: Array<[string, string]> = [];
+  if (row.serialNumber) lines.push(['Serial', row.serialNumber]);
+  if (row.sanNames && row.sanNames.length > 0) {
+    lines.push(['SANs', row.sanNames.slice(0, 3).join(', ') + (row.sanNames.length > 3 ? ` +${row.sanNames.length - 3} more` : '')]);
+  }
+  if (typeof meta['provider'] === 'string' && meta['provider']) lines.push(['Provider', meta['provider']]);
+  if (typeof meta['nice_name'] === 'string' && meta['nice_name']) lines.push(['Nice name', meta['nice_name']]);
+  if (row.subject) lines.push(['Subject', row.subject]);
+  if (row.notBefore) lines.push(['Not before', row.notBefore]);
+  if (row.signatureAlgorithm) lines.push(['Signature', row.signatureAlgorithm]);
+  return lines;
+}
+
+/** CSV/JSON export text for the Details column: "; "-joined `k=v` pairs. */
+export function certDetailsExport(row: CertificateRow): string {
+  return certDetailsLines(row).map(([k, v]) => `${k}=${v}`).join('; ');
 }
 
 /** At-a-glance security overview: total endpoints, expiring soon, expired, invalid chains. */
@@ -273,7 +290,7 @@ export default function Certificates() {
       width: 150,
       render: (row) => (
         <div className="flex items-center gap-2">
-          <TypeBadge type={row.type} />
+          <TypeBadge type={row.type} styles={TYPE_STYLES} />
           <span className="font-mono text-xs">{row.name}</span>
         </div>
       ),
@@ -310,7 +327,7 @@ export default function Certificates() {
             {orDash(row.issuer)}
           </span>
           {row.selfSigned && row.type === 'https' && (
-            <span className="inline-flex w-fit rounded bg-muted px-1 py-0.5 text-[10px] uppercase tracking-wide text-secondary">self-signed</span>
+            <span className={`inline-flex w-fit ${chipNeutralCls}`}>self-signed</span>
           )}
         </div>
       ),
@@ -347,18 +364,38 @@ export default function Certificates() {
             {row.fingerprintMismatch && (
               <span
                 title={`Trusted ${row.trustedFingerprint} — observed ${row.fingerprint}. Strict pinning refuses connections until the new key is accepted.`}
-                className="inline-flex w-fit cursor-help items-center gap-1 rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-danger-fg"
+                className={`inline-flex w-fit cursor-help items-center gap-1 ${chipDangerCls}`}
               >
                 <ShieldAlert className="h-3 w-3" /> key changed
               </span>
             )}
-            <span className="font-mono text-[11px] break-all" title={row.fingerprint}>
+            <span className="font-mono text-xs break-all" title={row.fingerprint}>
               {row.fingerprint.length > 28 ? `${row.fingerprint.slice(0, 25)}…` : row.fingerprint}
             </span>
           </div>
         ) : (
           <span className="text-faint">—</span>
         ),
+    },
+    {
+      header: 'Details',
+      key: 'details',
+      width: 240,
+      hiddenByDefault: true,
+      exportValue: certDetailsExport,
+      render: (row) => {
+        const lines = certDetailsLines(row);
+        if (lines.length === 0) return <span className="text-faint">—</span>;
+        return (
+          <div className="flex flex-col gap-0.5 text-xs">
+            {lines.map(([k, v]) => (
+              <div key={k} className="truncate" title={v}>
+                <span className="text-muted-foreground">{k}:</span> <span className="font-mono">{v}</span>
+              </div>
+            ))}
+          </div>
+        );
+      },
     },
     {
       header: 'Collected',
@@ -379,7 +416,9 @@ export default function Certificates() {
         <>
           <SummaryStrip rows={certsQuery.data} />
           <p className="mb-3 max-w-4xl text-xs text-muted-foreground">
-            TLS certificates served by device management endpoints and SSH host keys, collected per inventory poll. The chain is validated for
+            TLS certificates served by device management endpoints and SSH host keys, collected per inventory poll.
+            Application-managed certificates (e.g. Nginx Proxy Manager) ingest in observe mode — expiry + fingerprint
+            audit without pinning alerts. The chain is validated for
             expiry of every element — an expired issuer is flagged even when the leaf itself is still valid. Expiry/invalidity also raises a
             notification (auto-resolved once renewed). Violet <span className="font-medium uppercase">mtls</span> rows are UNM's own CA-issued
             leaves (plugins, api, mcp) from the certificate registry — they have no device and refresh on each metrics poll. RADIUS / 802.1X client

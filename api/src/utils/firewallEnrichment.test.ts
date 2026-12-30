@@ -69,7 +69,7 @@ describe('enrichFirewallAddress — hostname/FQDN tokens', () => {
   });
 
   test('matches a prod-shaped FQDN alias member against a hostname row', () => {
-    const fqdn = '01-static-bonding-gwst04.management.kirgus-it.de';
+    const fqdn = '01-static-bonding-gwdemo.management.example.internal';
     const index = buildFirewallInventoryIndex([], [
       hostRow({ mac: 'aa:bb:cc:dd:ee:03', ip: '10.10.0.4', hostname: fqdn }),
     ]);

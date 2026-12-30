@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ScrollText, X } from 'lucide-react';
 import { ContainerLogsView } from '../components/ContainerLogs';
+import { btnIconCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * Standalone full-window container-log viewer — the destination of the LogsDialog's
@@ -30,7 +31,7 @@ export default function ContainerLogsPage() {
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-3 bg-background text-sm text-muted-foreground">
         Missing console parameters — open this page from the Containers page.
-        <button type="button" onClick={() => navigate(-1)} className="rounded-md border border-border px-3 py-1.5 font-medium text-secondary hover:bg-muted">Go back</button>
+        <button type="button" onClick={() => navigate(-1)} className={btnSecondaryCls}>Go back</button>
       </div>
     );
   }
@@ -46,7 +47,7 @@ export default function ContainerLogsPage() {
             <p className="mt-0.5 truncate text-xs text-muted-foreground">{app.deviceName ?? deviceId}</p>
           </div>
         </div>
-        <button type="button" aria-label="Close logs window" title="Close (ends the session)" onClick={closeWindow} className="rounded p-1 text-faint hover:bg-muted">
+        <button type="button" aria-label="Close logs window" title="Close (ends the session)" onClick={closeWindow} className={btnIconCls}>
           <X size={16} />
         </button>
       </header>

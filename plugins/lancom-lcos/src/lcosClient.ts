@@ -148,7 +148,7 @@ export interface LcosDnsEntry {
 
 /** One DHCP static host / reservation from lcsSetupDhcpHostTable (11.2.10.9, Setup/DHCP/Hosts). */
 export interface LcosDhcpHost {
-  mac: string; // bare lowercase hex "00a0574c1acf" — the form LCOS stores and `add` accepts
+  mac: string; // bare lowercase hex "021122334455" — the form LCOS stores and `add` accepts
   ip: string; // IP-Address ('' when unset)
   hostname: string; // Hostname ('' when unset)
   networkName: string; // Network-name — the DHCP pool the mapping is scoped to (upper-cased by LCOS)
@@ -772,7 +772,7 @@ function parseDnsList(out: Map<string, SnmpValue>): LcosDnsEntry[] {
 /**
  * Parses the DHCP static-host table (11.2.10.9 — Setup/DHCP/Hosts). Column-first,
  * index = COMPOSITE [MAC text, network-name text], both length-prefixed — the MAC
- * is BARE lowercase hex ("00a0574c1acf", no colons) and the trailing network part
+ * is BARE lowercase hex ("021122334455", no colons) and the trailing network part
  * mirrors column 5 (verified live on LCOS 10.94, physical box + vRouter, 2026-10). The
  * table is a CONFIG mirror: it lists exactly what `cd /Setup/DHCP/Hosts` shows.
  * Absent or empty on devices without reservations → empty array (the combined

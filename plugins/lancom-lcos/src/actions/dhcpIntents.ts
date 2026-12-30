@@ -11,7 +11,7 @@
  *   add <bareMac> <NetworkName> <ip> "" ""     (TAB-HEADER column order!)
  *   del Setup/DHCP/Hosts/<bareMac>             (single-key table, from root prompt)
  * Key facts that shape the actions below:
- *  - The MAC is BARE lowercase hex ("00a0574c1acf") — no colons. UNM stores and
+ *  - The MAC is BARE lowercase hex ("021122334455") — no colons. UNM stores and
  *    sends colon form; we normalize before writing.
  *  - `add` takes values in TAB-HEADER order [MAC, Network-name, IP-Address,
  *    Hostname, Image-alias] — NOT the numeric column order shown under the

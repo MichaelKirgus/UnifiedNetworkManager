@@ -379,3 +379,223 @@ describe('config backup / restore actions (stub file repo)', () => {
     }
   });
 });
+
+// --- file-repo instance selection (providerId) -------------------------------------
+// The optional `providerId` input contract for shelly.config.backup:
+//  - explicit providerId → forwarded to the repo upload; the entry's ACTUAL
+//    hosting instance is reported as details.repoProviderId; a rejected upload
+//    FAILS the action naming the instance (never success-with-warning).
+//  - absent/empty providerId → today's behavior byte-for-byte (default
+//    resolution; on repo failure the honest success:false error shape stays).
+describe('shelly.config.backup — file-repo instance selection (providerId)', () => {
+  /** Stub repo recording upload meta; echoes the instance ACTUALLY hosting the bytes. */
+  function providerStubRepo(opts: { failUpload?: string } = {}): { uploads: Array<{ name: string; category?: string; tags?: string[]; providerId?: string }> } {
+    const uploads: Array<{ name: string; category?: string; tags?: string[]; providerId?: string }> = [];
+    __setFileRepoForTests({
+      async upload(data: Buffer, meta: { name: string; category?: string; tags?: string[]; providerId?: string }) {
+        uploads.push(meta);
+        if (opts.failUpload) throw new Error(opts.failUpload);
+        return { id: 'stub-file-p', name: meta.name, category: meta.category ?? 'other', tags: [], sizeBytes: data.length, sha256: 'stub', uploadedBy: null, createdAt: new Date().toISOString(), providerId: meta.providerId ?? null };
+      },
+      async get() { throw new Error('unreachable'); },
+      async getMeta() { return null; },
+      async recordUse() { return { ok: true }; },
+    } as any);
+    return { uploads };
+  }
+
+  const backupAction = shellyActions.getAction('shelly.config.backup')!;
+  const restoreAction = shellyActions.getAction('shelly.config.restore')!;
+
+  afterEach(() => {
+    __setFileRepoForTests(undefined);
+  });
+
+  it('declares the shared providerId input on the backup action — and NOT on config.restore', () => {
+    expect(backupAction.inputSchema['providerId']).toBeDefined();
+    expect((backupAction.inputSchema['providerId'] as { dynamicOptions?: string }).dynamicOptions).toBe('fileRepoProviders');
+    // Restore reads auto-route through the repo — it must never grow the input.
+    expect('providerId' in restoreAction.inputSchema).toBe(false);
+  });
+
+  it('forwards an explicit providerId to the repo upload and reports the hosting instance', async () => {
+    const { uploads } = providerStubRepo();
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), { providerId: 'p-site-b' });
+      expect(r.success).toBe(true);
+      expect(uploads).toHaveLength(1);
+      expect(uploads[0].providerId).toBe('p-site-b');
+      expect((r.details as Record<string, unknown>).repoProviderId).toBe('p-site-b');
+      expect((r.details as Record<string, unknown>).repoFileId).toMatch(/^stub-file-/);
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('omits providerId when the input is absent — default resolution untouched', async () => {
+    const { uploads } = providerStubRepo();
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), {});
+      expect(r.success).toBe(true);
+      expect(uploads).toHaveLength(1);
+      expect(uploads[0].providerId).toBeUndefined();
+      // Default provider → the row carries no explicit instance → null.
+      expect((r.details as Record<string, unknown>).repoProviderId).toBe(null);
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('trims an explicit providerId and treats a blank one as absent', async () => {
+    const { uploads } = providerStubRepo();
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const trimmed = await backupAction.execute(ctxFor(dev.port, GEN1), { providerId: '  p-site-b  ' });
+      expect(trimmed.success).toBe(true);
+      expect(uploads[0].providerId).toBe('p-site-b');
+      const blank = await backupAction.execute(ctxFor(dev.port, GEN1), { providerId: '   ' });
+      expect(blank.success).toBe(true);
+      expect(uploads[1].providerId).toBeUndefined();
+      expect((blank.details as Record<string, unknown>).repoProviderId).toBe(null);
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('FAILS naming the instance when an explicitly selected provider rejects the upload', async () => {
+    providerStubRepo({ failUpload: 'HTTP 400: unknown file-repo provider' });
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), { providerId: 'p-gone' });
+      // Explicit selection must never degrade to success-with-warning.
+      expect(r.success).toBe(false);
+      expect(r.error).toBe('Could not store the backup in file-repo instance "p-gone": HTTP 400: unknown file-repo provider');
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it("preserves today's honest failure when no instance is selected and the repo rejects", async () => {
+    providerStubRepo({ failUpload: 'repo is down' });
+    const dev = await startFakeDevice({ settings: { wifi_sta: { ssid: 'A', password: 'SUPER-SECRET-P' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), {});
+      // Shelly's existing no-instance failure shape (success:false + details.error),
+      // byte-for-byte — and still no base64 leak of the config.
+      expect(r.success).toBe(false);
+      expect(String((r.details as any)?.error ?? '')).toMatch(/^Backup downloaded \(\d+ bytes\) but could NOT be stored in the UNM file repository: repo is down$/);
+      expect(JSON.stringify(r)).not.toContain('SUPER-SECRET-P');
+    } finally {
+      await dev.close();
+    }
+  });
+});
+
+// --- retention policy selection (retentionPolicyId) ---------------------------------
+// Same contract as the instance picker: explicit → forwarded to the upload meta
+// (x-file-retention-policy header) and reported back as details.repoRetentionPolicyId
+// (the row's ACTUAL policy); an explicitly selected policy rejecting the upload
+// FAILS the action naming the policy (provider branch still fires first when both
+// are set); absent/empty → default resolution untouched (honest failure shape).
+describe('shelly.config.backup — retention policy selection (retentionPolicyId)', () => {
+  /** Stub repo recording upload meta; echoes the policy ACTUALLY assigned to the row. */
+  function retentionStubRepo(opts: { failUpload?: string } = {}): { uploads: Array<{ name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string }> } {
+    const uploads: Array<{ name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string }> = [];
+    __setFileRepoForTests({
+      async upload(data: Buffer, meta: { name: string; category?: string; tags?: string[]; providerId?: string; retentionPolicyId?: string }) {
+        uploads.push(meta);
+        if (opts.failUpload) throw new Error(opts.failUpload);
+        return { id: 'stub-file-p', name: meta.name, category: meta.category ?? 'other', tags: [], sizeBytes: data.length, sha256: 'stub', uploadedBy: null, createdAt: new Date().toISOString(), providerId: meta.providerId ?? null, retentionPolicyId: meta.retentionPolicyId ?? null };
+      },
+      async get() { throw new Error('unreachable'); },
+      async getMeta() { return null; },
+      async recordUse() { return { ok: true }; },
+    } as any);
+    return { uploads };
+  }
+
+  const backupAction = shellyActions.getAction('shelly.config.backup')!;
+  const restoreAction = shellyActions.getAction('shelly.config.restore')!;
+
+  afterEach(() => {
+    __setFileRepoForTests(undefined);
+  });
+
+  it('declares the shared retentionPolicyId input on the backup action — and NOT on config.restore', () => {
+    expect(backupAction.inputSchema['retentionPolicyId']).toBeDefined();
+    expect((backupAction.inputSchema['retentionPolicyId'] as { dynamicOptions?: string }).dynamicOptions).toBe('retentionPolicies');
+    // Restore reads are unaffected by assignment — it must never grow the input.
+    expect('retentionPolicyId' in restoreAction.inputSchema).toBe(false);
+  });
+
+  it('forwards an explicit retentionPolicyId to the repo upload and reports the assigned policy', async () => {
+    const { uploads } = retentionStubRepo();
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), { retentionPolicyId: 'pol-1' });
+      expect(r.success).toBe(true);
+      expect(uploads).toHaveLength(1);
+      expect(uploads[0].retentionPolicyId).toBe('pol-1');
+      expect((r.details as Record<string, unknown>).repoRetentionPolicyId).toBe('pol-1');
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('omits retentionPolicyId when the input is absent — default resolution untouched', async () => {
+    const { uploads } = retentionStubRepo();
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), {});
+      expect(r.success).toBe(true);
+      expect(uploads[0].retentionPolicyId).toBeUndefined();
+      // No policy assigned → the row carries null (kept forever).
+      expect((r.details as Record<string, unknown>).repoRetentionPolicyId).toBe(null);
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('trims an explicit retentionPolicyId and treats a blank one as absent', async () => {
+    const { uploads } = retentionStubRepo();
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const trimmed = await backupAction.execute(ctxFor(dev.port, GEN1), { retentionPolicyId: '  pol-1  ' });
+      expect(trimmed.success).toBe(true);
+      expect(uploads[0].retentionPolicyId).toBe('pol-1');
+      const blank = await backupAction.execute(ctxFor(dev.port, GEN1), { retentionPolicyId: '   ' });
+      expect(blank.success).toBe(true);
+      expect(uploads[1].retentionPolicyId).toBeUndefined();
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('FAILS naming the policy when an explicitly selected policy rejects the upload', async () => {
+    retentionStubRepo({ failUpload: 'HTTP 400: Retention policy "pol-gone" not found' });
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), { retentionPolicyId: 'pol-gone' });
+      // Explicit selection must never degrade to success-with-warning.
+      expect(r.success).toBe(false);
+      expect(r.error).toBe('Could not store the backup with retention policy "pol-gone": HTTP 400: Retention policy "pol-gone" not found');
+    } finally {
+      await dev.close();
+    }
+  });
+
+  it('the PROVIDER branch fires first when both an instance and a policy are selected and the upload rejects', async () => {
+    retentionStubRepo({ failUpload: 'HTTP 400: unknown file-repo provider' });
+    const dev = await startFakeDevice({ settings: { wifi_sta: { enabled: true, ssid: 'A' } } });
+    try {
+      const r = await backupAction.execute(ctxFor(dev.port, GEN1), { providerId: 'p-gone', retentionPolicyId: 'pol-1' });
+      expect(r.success).toBe(false);
+      // Review Focus 5: error attribution — the instance error wins.
+      expect(r.error).toBe('Could not store the backup in file-repo instance "p-gone": HTTP 400: unknown file-repo provider');
+    } finally {
+      await dev.close();
+    }
+  });
+});

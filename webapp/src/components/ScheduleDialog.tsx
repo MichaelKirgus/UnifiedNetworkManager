@@ -4,6 +4,7 @@ import { CalendarClock } from 'lucide-react';
 import { api, ApiError, Plan } from '../api/client';
 import { useTimeFormat } from '../utils/time';
 import { DialogShell } from './DialogShell';
+import { bannerDangerCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from './styles';
 
 /**
  * Reusable "schedule this plan" dialog — used by the Plans list (single + bulk)
@@ -85,8 +86,6 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
   function describeDue(): string {
     const dueMs = dueIso();
     if (typeof dueMs !== 'number' || Number.isNaN(dueMs)) return '';
-    const d = new Date(dueMs);
-    const when = d.toLocaleString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     const diffMin = Math.round((dueMs - Date.now()) / 60_000);
     return diffMin >= 1 ? `in ~${diffMin} min` : '';
   }
@@ -132,13 +131,13 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
       zIndex="z-[70]"
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-muted">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             Cancel
           </button>
           <button
             type="submit"
             disabled={busy || !validDue}
-            className="flex items-center gap-1.5 rounded-md bg-primary px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+            className={btnPrimaryCls}
           >
             <CalendarClock className="h-4 w-4" />
             {busy ? 'Scheduling…' : isBulk ? `Schedule ${plans.length} plans` : 'Schedule'}
@@ -197,7 +196,7 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
                   max={525600}
                   value={customMinutes}
                   onChange={(e) => setCustomMinutes(e.target.value)}
-                  className="w-24 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  className="w-24 rounded-md border border-strong bg-transparent px-2 py-1 text-sm"
                 />
                 minutes from now
               </label>
@@ -207,7 +206,7 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
               type="datetime-local"
               value={absoluteValue}
               onChange={(e) => setAbsoluteValue(e.target.value)}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+              className={fieldCls}
             />
           )}
 
@@ -250,7 +249,7 @@ export function ScheduleDialog({ plan, plans = [], onClose, onSaved }: ScheduleD
         </div>
 
         {error && (
-          <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+          <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
 
     </DialogShell>

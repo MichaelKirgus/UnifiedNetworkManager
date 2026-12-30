@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import { btnPrimaryCls } from './styles';
 
 interface LoadingBarProps {
   /** Known progress 0..1 → determinate fill; omit for the indeterminate marquee sweep. */
@@ -22,7 +23,7 @@ export function LoadingBar({ progress, label, className }: LoadingBarProps) {
       <span className="relative h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
         {pct != null ? (
           <span
-            className="absolute inset-y-0 left-0 rounded-full bg-primary transition-[width] duration-300"
+            className={btnPrimaryCls}
             style={{ width: `${pct}%` }}
           />
         ) : (

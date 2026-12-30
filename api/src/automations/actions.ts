@@ -17,10 +17,12 @@ import { isCanonicalIntent } from '@unm/plugin-sdk';
 import { db } from '../db';
 import * as schema from '../db/schema';
 import { emitNotification } from '../notifications';
-import { sweepFileRepoRetention } from '../fileRepoRetention';
+import { sweepFileRepoRetention, getRetentionPolicy } from '../fileRepoRetention';
+import { listFileRepoProviders } from '../fileRepoBroker';
 import { catalogDeviceCount, createPlanCore, PlanBuildError } from '../utils/createPlanCore';
 import { enqueuePlanExecution } from '../workers/planExecutor';
-import { PRESETS, buildArchive, gzipArchive, scopeForSections, storeLocalBackup } from '../backup';
+import { PRESETS, buildArchive, gzipArchive, resolveBoundProvider, scopeForSections, storeLocalBackup, storeRepoBackup } from '../backup';
+import { readBackupPassphrase } from './passphraseSecrets';
 import { runTargetSync } from '../replication';
 import { deleteSecret } from '../secretsProvider';
 import { parseJsonField, renderTemplate, templateVarsFor } from './engine';
@@ -32,6 +34,8 @@ export interface ActionResult {
   error?: string;
   /** Set when the action was deliberately skipped (e.g. requireNoReboot guard) — not a failure. */
   skipped?: string | null;
+  /** Non-fatal advisory (e.g. a dangling retention policy) — the run stays 'succeeded'. */
+  warning?: string;
   /** Plan ids created by an intent action (empty for other types). */
   planIds: string[];
 }
@@ -79,6 +83,8 @@ export async function executeAction(automationId: string, automationName: string
     metricKey: ctx.metric?.key ?? null,
     metricValue: ctx.metric?.value ?? null,
     logMessage: ctx.logMessage ?? null,
+    logApplication: ctx.logApplication ?? null,
+    applicationName: ctx.applicationName ?? null,
     flowIp: ctx.flow?.ip ?? null,
     flowBytes: ctx.flow?.estBytes ?? null,
     updateKind: ctx.update?.kind ?? null,
@@ -145,14 +151,66 @@ export async function executeAction(automationId: string, automationName: string
 
       case 'internal': {
         if (action.kind === 'backup') {
-          // v1 stores to the local volume only — repo destinations need a bound
-          // file-repo provider id which the action block does not carry yet.
           const preset = action.preset ?? 'config';
           const sections = action.sections?.length ? action.sections : [...(PRESETS[preset] ?? PRESETS['config'])];
-          const archive = await buildArchive(sections);
+          // Secrets envelope: the passphrase lives in a UNM secret (provisioned at rule save), never
+          // in the rule JSON. Selecting `secrets` without a passphrase secret is a hard failure —
+          // buildArchive would throw anyway; fail before building so nothing partial is stored.
+          let passphrase: string | undefined;
+          if (sections.includes('secrets')) {
+            if (!(typeof action.secretsPassphraseSecretId === 'string' && action.secretsPassphraseSecretId.trim())) {
+              return { ok: false, error: 'secrets section requires a passphrase secret', planIds: [] };
+            }
+            passphrase = await readBackupPassphrase(action);
+          }
+          const archive = await buildArchive(sections, passphrase ? { passphrase } : {});
           const { buffer, sha256, sizeBytes } = gzipArchive(archive);
           const id = randomUUID();
-          const name = `automation-backup-${preset}-${new Date().toISOString().slice(0, 10)}`;
+          // Name: rendered nameTemplate when set ({{…}} tokens, 256-char cap), else the dated default.
+          const defaultName = `automation-backup-${preset}-${new Date().toISOString().slice(0, 10)}`;
+          const nameTemplate = typeof action.nameTemplate === 'string' ? action.nameTemplate.trim() : '';
+          const name = (nameTemplate ? renderTemplate(nameTemplate, vars).trim().slice(0, 256) : '') || defaultName;
+
+          // Retention-policy binding (resolved BEFORE the insert so BOTH branches carry it):
+          // a DISABLED policy still keeps the binding; a DANGLING policy never fails the
+          // action (D3) — the backup is kept forever and the advisory rides back as warning.
+          let policyId: string | null = action.retentionPolicyId ?? null;
+          let retentionWarning: string | undefined;
+          if (policyId) {
+            const policy = await getRetentionPolicy(policyId);
+            if (!policy) {
+              policyId = null;
+              retentionWarning = `Retention policy ${action.retentionPolicyId} no longer exists — backup kept forever (no policy assigned)`;
+            }
+          }
+
+          if (action.destination === 'repo') {
+            // Mirror POST /backups (routes/backups.ts): strict providerId binding —
+            // "no fallback to siblings". Store the bytes FIRST, insert the row
+            // second, so a failed store leaves NO orphan row (same ordering as
+            // the manual path). A gone/unresolvable instance throws from
+            // resolveBoundProvider and surfaces via the catch below.
+            const providerId = typeof action.providerId === 'string' && action.providerId.trim() !== '' ? action.providerId.trim().slice(0, 128) : null;
+            if (!providerId) return { ok: false, error: 'Repo backup destination requires a providerId', planIds: [] };
+            const provider = await resolveBoundProvider(providerId); // 409-style failure when the instance is gone/offline
+            // The provider computed the content identity — trust it over our local hash.
+            const identity = await storeRepoBackup(provider, buffer);
+            await db.insert(schema.backups).values({
+              id,
+              name,
+              scope: scopeForSections(sections),
+              sections: JSON.stringify(sections),
+              sizeBytes: identity.sizeBytes,
+              sha256: identity.sha256,
+              source: 'repo',
+              providerId: provider.id,
+              retentionPolicyId: policyId,
+              automationId,
+              secretsPassphraseSecretId: action.secretsPassphraseSecretId ?? null,
+              createdAt: new Date().toISOString(),
+            });
+            return { ok: true, planIds: [], warning: retentionWarning };
+          }
 
           await storeLocalBackup(id, buffer);
           await db.insert(schema.backups).values({
@@ -164,9 +222,12 @@ export async function executeAction(automationId: string, automationName: string
             sha256,
             source: 'local',
             providerId: null,
+            retentionPolicyId: policyId,
+            automationId,
+            secretsPassphraseSecretId: action.secretsPassphraseSecretId ?? null,
             createdAt: new Date().toISOString(),
           });
-          return { ok: true, planIds: [] };
+          return { ok: true, planIds: [], warning: retentionWarning };
         }
 
         if (action.kind === 'replicationSync') {
@@ -343,6 +404,8 @@ export async function simulateAction(automationId: string, automationName: strin
     metricKey: ctx.metric?.key ?? null,
     metricValue: ctx.metric?.value ?? null,
     logMessage: ctx.logMessage ?? null,
+    logApplication: ctx.logApplication ?? null,
+    applicationName: ctx.applicationName ?? null,
     flowIp: ctx.flow?.ip ?? null,
     flowBytes: ctx.flow?.estBytes ?? null,
     updateKind: ctx.update?.kind ?? null,
@@ -401,7 +464,36 @@ export async function simulateAction(automationId: string, automationName: strin
     }
 
     case 'internal': {
-      if (action.kind === 'backup') return { id: action.id, type: 'internal', status: 'would-run', summary: `local backup (${action.preset ?? 'config'})` };
+      if (action.kind === 'backup') {
+        const preset = action.preset ?? 'config';
+        const hasSections = Array.isArray(action.sections) && action.sections.length > 0;
+        const sections = hasSections ? (action.sections as string[]) : [...(PRESETS[preset] ?? PRESETS['config'])];
+        const label = hasSections ? sections.join(', ') : preset;
+        // Predict the fire-time secrets failure: `secrets` selected (explicitly or via preset
+        // expansion) without a passphrase secret → the executor refuses to build.
+        if (sections.includes('secrets') && !(typeof action.secretsPassphraseSecretId === 'string' && action.secretsPassphraseSecretId.trim())) {
+          return { id: action.id, type: 'internal', status: 'error', summary: 'secrets section requires a passphrase secret', detail: 'Set a passphrase for the secrets section in the rule builder — it is stored as a UNM secret — or drop the section.' };
+        }
+        const secretsMark = sections.includes('secrets') ? ' — secrets passphrase set' : '';
+        // Preview the archive name exactly the way the executor will store it.
+        const defaultName = `automation-backup-${preset}-${new Date().toISOString().slice(0, 10)}`;
+        const nameTemplate = typeof action.nameTemplate === 'string' ? action.nameTemplate.trim() : '';
+        const namePreview = nameTemplate ? renderTemplate(nameTemplate, vars).trim().slice(0, 256) || defaultName : null;
+        const nameDetail = namePreview ? { detail: `archive name: ${namePreview}` } : {};
+        if (action.destination === 'repo') {
+          const providerId = typeof action.providerId === 'string' ? action.providerId.trim() : '';
+          // Predict the runtime failure exactly — a repo backup without an instance binding never runs.
+          if (!providerId) return { id: action.id, type: 'internal', status: 'error', summary: 'repo backup requires a providerId', detail: 'Repo backup destination requires a providerId' };
+          // Name the instance like the Backups list does; an unknown id falls back to the raw id.
+          let providerName = providerId;
+          try {
+            const providers = await listFileRepoProviders();
+            providerName = providers.find((p) => p.id === providerId)?.name ?? providerId;
+          } catch { /* broker unreachable — the raw id is still the truthful preview */ }
+          return { id: action.id, type: 'internal', status: 'would-run', summary: `backup (${label}) → repo (${providerName})${secretsMark}`, ...nameDetail };
+        }
+        return { id: action.id, type: 'internal', status: 'would-run', summary: `local backup (${label})${secretsMark}`, ...nameDetail };
+      }
       if (action.kind === 'replicationSync') return { id: action.id, type: 'internal', status: 'would-run', summary: `replication sync → target ${action.targetId ?? '?'}` };
       return { id: action.id, type: 'internal', status: 'error', summary: 'unknown internal kind', detail: String(action.kind) };
     }

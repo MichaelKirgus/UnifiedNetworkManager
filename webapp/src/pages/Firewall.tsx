@@ -1,19 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Activity, ListFilter, Loader2, Pencil, Plus, Power, PowerOff, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceChip } from '../components/DeviceChip';
+import { TypeBadge } from '../components/TypeBadge';
 import { PageTabs } from '../components/PageTabs';
 import { RuleAddressCell } from '../components/FirewallAddressCell';
 import { formatBytes } from '../components/formatMetric';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
-import { api, ApiError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device, GatewayVerdict } from '../api/client';
-import { useExecutionMode, runAction, READONLY_MESSAGE } from '../executionMode';
+import { api, isReauthError, CatalogEntry, FirewallRuleRow, FirewallSessionLiveRow, FirewallSessionsPagedResponse, Device, GatewayVerdict } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { useExecutionMode, createAndExecutePlan, READONLY_MESSAGE } from '../executionMode';
 import { can } from '../auth/permissions';
 import { RuleFormDialog, type RuleTarget } from './RuleFormDialog';
 import { ReauthDialog } from '../components/ReauthDialog';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
+import { btnPrimaryCls, btnSecondaryCls } from '../components/styles';
+import { orDash } from '../utils/format';
 
 /** Canonical intent ids (plugin-sdk) for firewall rule writes. */
 const INTENT_ADD = 'firewall.rule.add';
@@ -40,14 +46,6 @@ const TYPE_STYLES: Record<FirewallRuleRow['ruleType'], string> = {
   'one-to-one': 'bg-accent-purple text-accent-purple-fg',
   npt: 'bg-warning text-warning-fg',
 };
-
-function TypeBadge({ type }: { type: FirewallRuleRow['ruleType'] }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium uppercase ${TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
 
 /** Verdict pill — allow green, deny red, NAT/other slate. */
 const ACTION_STYLES: Record<FirewallRuleRow['action'], string> = {
@@ -93,11 +91,6 @@ function VerdictBadge({ verdict }: { verdict: GatewayVerdict | null | undefined 
       {verdict.state}
     </span>
   );
-}
-
-/** "—\" for empty/unknown values (the API stores '' for any/unknown). */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
 }
 
 /** IP-family pill — v4 blue, v6 violet, both slate. */
@@ -185,7 +178,6 @@ type FwTab = 'rules' | 'sessions';
  * each device's snapshot is. Gated by `firewall:read`.
  */
 export default function Firewall() {
-  const queryClient = useQueryClient();
   const { mode } = useExecutionMode();
   const isPlanMode = mode === 'plan';
   const isReadOnly = mode === 'readonly';
@@ -201,7 +193,7 @@ export default function Firewall() {
   // Action feedback (row edit/toggle/delete + new/bulk) — surfaces failures
   // without leaving the table.
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
-  const [reauth, setReauth] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+  const { reauth, setReauth, runWithReauth } = useReauthAction();
   // Per-row/bulk busy flags, keyed by row unique id (`rowKey`) or the bulk action id.
   const [busyKeys, setBusyKeys] = useState<Record<string, true>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -209,9 +201,7 @@ export default function Firewall() {
   const [copyRows, setCopyRows] = useState<FirewallRuleRow[] | null>(null);
   // Plans kicked off in Execute mode — polled until they settle so the touched
   // devices force-refresh and the table catches up.
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[]; names: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
+  const { trackPlan } = usePlanTracking({ invalidateKey: ['firewallRules'], onNotice: setNotice });
 
   function markBusy(id: string, busy: boolean) {
     setBusyKeys((prev) => {
@@ -221,35 +211,6 @@ export default function Firewall() {
       return next;
     });
   }
-
-  function trackPlan(planId: string, deviceIds: string[], names: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds, names } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!p || !['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['firewallRules'] });
-        if (p.status !== 'succeeded') {
-          const what = entry.names[0] ?? entry.deviceIds.join(', ');
-          setNotice({ kind: 'error', text: `A plan for ${what} finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
 
   // The API polls plugins every 30s and upserts these rows — refresh at the
   // same cadence so the view tracks live inventory.
@@ -269,22 +230,7 @@ export default function Firewall() {
     () => Array.from(new Set((allDevicesQuery.data ?? []).flatMap((d) => (d.plugins ?? []).map((p) => p.pluginId)))),
     [allDevicesQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'firewall', assignedPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        assignedPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: assignedPluginIds.length > 0,
-  });
-
-  /** True when the plugin's advertised action catalog contains `actionId`. */
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { catalogsQuery, hasAction } = usePluginActionCatalogs(assignedPluginIds, 'firewall');
 
   /** True when the plugin advertises the `firewall.apply` action — i.e. a
    * staged-write vendor whose mutation must end with an apply step. */
@@ -372,39 +318,13 @@ export default function Firewall() {
   }, [sessionSearchDraft]);
 
   // --- Rule write path (plan-based) ──────────────────────────────────────────
-  /** Create a plan for ONE plugin, executing it unless Plan mode (saved, unexecuted).
-   * For staged vendors the plan carries an extra `firewall.apply` step as its
-   * last step (same plugin, one step per mutation step) so the rule only becomes
-   * live after the operator explicitly confirms the apply. */
-  async function createAndExecutePlan(
-    pluginId: string,
-    actionId: string,
-    steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-    staged: boolean,
-  ): Promise<string> {
-    const first = steps[0];
-    const create = async () => {
-      const plan = await api.createPlan({
-        pluginId,
-        intentActionId: actionId,
-        inputs: first.input,
-        devices: [{ deviceId: first.deviceId }],
-      });
-      const extra: Array<{ deviceId: string; actionId: string; input: Record<string, unknown> }> = [];
-      for (const s of steps.slice(1)) {
-        extra.push({ deviceId: s.deviceId, actionId, input: s.input });
-      }
-      if (staged) {
-        for (const s of steps) {
-          extra.push({ deviceId: s.deviceId, actionId: INTENT_APPLY, input: {} });
-        }
-      }
-      if (extra.length > 0) {
-        await api.addPlanStepsBulk(plan.id, extra);
-      }
-      return plan;
-    };
-    return runAction(create, (id) => api.executePlan(id), mode);
+  /** Staged-vendor option for the SHARED createAndExecutePlan: when the
+   * plugin advertises firewall.apply, the plan carries one extra apply step
+   * per mutation step (INCLUDING the first, which rides on createPlan itself)
+   * so the rule only becomes live after the operator explicitly confirms the
+   * apply. Non-staged vendors get undefined — no apply steps, same as before. */
+  function stagedFor(pluginId: string): { applyActionId: string } | undefined {
+    return isStagedVendor(pluginId) ? { applyActionId: INTENT_APPLY } : undefined;
   }
 
   const rowIsBusy = (row: FirewallRuleRow) => Boolean(busyKeys[rowKey(row)]);
@@ -439,7 +359,9 @@ export default function Firewall() {
           row.pluginId,
           stepActionId,
           [{ deviceId: row.deviceId, input: buildInput() }],
-          isStagedVendor(row.pluginId),
+          mode,
+          undefined,
+          stagedFor(row.pluginId),
         );
         if (isPlanMode) {
           setNotice({ kind: 'ok', text: `${planNote}: saved as a plan — not executed. Open the Plans center to run it later.` });
@@ -450,12 +372,9 @@ export default function Firewall() {
         markBusy(busy, false);
       }
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Row-level enable/disable — immediate toggle, idempotent by contract. */
@@ -510,7 +429,9 @@ export default function Firewall() {
           pluginId,
           kind === 'delete' ? INTENT_DELETE : INTENT_TOGGLE,
           steps,
-          isStagedVendor(pluginId),
+          mode,
+          undefined,
+          stagedFor(pluginId),
         );
         created.push(planId);
       }
@@ -521,12 +442,9 @@ export default function Firewall() {
       const allDeviceIds = [...new Set(rows.map((r) => r.deviceId))];
       for (const planId of created) trackPlan(planId, allDeviceIds, [`Bulk ${kind} (${rows.length} rule(s))`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Bulk action', retry: attempt });
-      else setNotice({ kind: 'error', text: `Bulk ${kind} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Bulk action', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Bulk ${kind} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Bulk copy — one plan per target device per source row (same rule, distinct device).
@@ -580,7 +498,9 @@ export default function Firewall() {
         built.pluginId,
         INTENT_ADD,
         built.steps,
-        isStagedVendor(built.pluginId),
+        mode,
+        undefined,
+        stagedFor(built.pluginId),
       );
       if (isPlanMode) {
         setNotice({ kind: 'ok', text: `Copy of ${built.steps.length} rule(s) → ${target.name}: saved as a plan — not executed.` });
@@ -588,12 +508,9 @@ export default function Firewall() {
       }
       trackPlan(planId, [targetDeviceId], [`Copy → ${target.name}`]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Copy rules', retry: attempt });
-      else setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Copy rules', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   /** Copy rules to every writable member of a device group (one plan per target device). */
@@ -615,7 +532,9 @@ export default function Firewall() {
           built.pluginId,
           INTENT_ADD,
           built.steps,
-          isStagedVendor(built.pluginId),
+          mode,
+          undefined,
+          stagedFor(built.pluginId),
         );
         if (!isPlanMode) trackPlan(planId, [member.id], [`Copy → ${member.name}`]);
         plans.push(planId);
@@ -633,12 +552,9 @@ export default function Firewall() {
           : `Copy of ${copied} rule(s) → group ${group.name}: ${plans.length} plan(s).${failureNote}`,
       });
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label: 'Copy rules', retry: attempt });
-      else setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth('Copy rules', attempt, (err) =>
+      setNotice({ kind: 'error', text: `Copy failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Dialog-driven adds / edits ─────────────────────────────────────────────
@@ -661,7 +577,9 @@ export default function Firewall() {
           targetPlugin.pluginId,
           INTENT_ADD,
           [{ deviceId: targetDeviceId, input: values }],
-          isStagedVendor(targetPlugin.pluginId),
+          mode,
+          undefined,
+          stagedFor(targetPlugin.pluginId),
         );
         if (isPlanMode) {
           setNotice({ kind: 'ok', text: `Add rule to ${target.name}: saved as a plan — not executed. Open the Plans center to run it later.` });
@@ -670,7 +588,7 @@ export default function Firewall() {
         }
         setNewRuleOpen(false);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) { setReauth({ label: 'Add rule', retry: attempt }); return; }
+        if (isReauthError(err)) { setReauth({ label: 'Add rule', retry: attempt }); return; }
         setSubmitError(err instanceof Error ? err.message : String(err));
       } finally {
         markBusy('new', false);
@@ -697,7 +615,9 @@ export default function Firewall() {
           row.pluginId,
           INTENT_UPDATE,
           [{ deviceId: row.deviceId, input }],
-          isStagedVendor(row.pluginId),
+          mode,
+          undefined,
+          stagedFor(row.pluginId),
         );
         if (isPlanMode) {
           setNotice({ kind: 'ok', text: `Edit of ${row.description || 'rule'}: saved as a plan — not executed. Open the Plans center to run it later.` });
@@ -706,7 +626,7 @@ export default function Firewall() {
         }
         setEditingRule(null);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) { setReauth({ label, retry: attempt }); return; }
+        if (isReauthError(err)) { setReauth({ label, retry: attempt }); return; }
         setSubmitError(err instanceof Error ? err.message : String(err));
       } finally {
         markBusy(busyKey, false);
@@ -736,7 +656,7 @@ export default function Firewall() {
       header: 'Type',
       key: 'ruleType',
       width: 110,
-      render: (row) => <TypeBadge type={row.ruleType} />,
+      render: (row) => <TypeBadge type={row.ruleType} styles={TYPE_STYLES} />,
     },
     {
       // Order within the rule set on the device — shown as 1-based for humans.
@@ -864,7 +784,7 @@ export default function Firewall() {
           {!row.enabled && (
             <span
               title="Rule is disabled on the device — it never matches traffic"
-              className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide text-secondary"
+              className="shrink-0 rounded-full bg-muted px-1.5 py-px text-xs font-semibold uppercase tracking-wide text-secondary"
             >
               disabled
             </span>
@@ -897,7 +817,7 @@ export default function Firewall() {
                   type="button"
                   title={row.enabled ? 'Disable rule' : 'Enable rule'}
                   onClick={() => toggleRow(row)}
-                  className="rounded border border-border p-1.5 text-secondary hover:bg-muted"
+                  className={btnSecondaryCls}
                 >
                   {row.enabled ? <Power className="h-3.5 w-3.5" /> : <PowerOff className="h-3.5 w-3.5" />}
                 </button>
@@ -905,7 +825,7 @@ export default function Firewall() {
                   type="button"
                   title="Edit rule"
                   onClick={() => { setEditingRule(row); setSubmitError(null); }}
-                  className="rounded border border-border p-1.5 text-secondary hover:bg-muted"
+                  className={btnSecondaryCls}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
@@ -917,7 +837,7 @@ export default function Firewall() {
                       void deleteRow(row);
                     }
                   }}
-                  className="rounded border border-border p-1.5 text-danger-fg hover:bg-danger/10"
+                  className={btnSecondaryCls}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -1025,7 +945,7 @@ export default function Firewall() {
                     id="fw-device-filter"
                     value={deviceFilter}
                     onChange={(e) => setDeviceFilter(e.target.value)}
-                    className="w-64 rounded-md border border-border bg-background px-2 py-1.5 text-sm"
+                    className="w-64 rounded-md border border-strong bg-transparent px-2 py-1.5 text-sm"
                   >
                     <option value="">All firewalls ({ruleDevices.length})</option>
                     {ruleDevices.map(([id, name]) => (
@@ -1042,14 +962,14 @@ export default function Firewall() {
                   onClick={() => { setNewRuleOpen(true); setSubmitError(null); }}
                   disabled={isReadOnly || firewallTargets.length === 0}
                   title={isReadOnly ? READONLY_MESSAGE : 'Add a firewall rule on one of the selected firewalls'}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
+                  className={btnPrimaryCls}
                 >
                   <Plus className="h-4 w-4" />
                   New rule
                 </button>
               )}
               {mode !== 'readonly' && (
-                <span className="rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-secondary">
+                <span className="rounded-full border border-border px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-secondary">
                   {isPlanMode ? 'Plan mode — nothing executes' : 'Execute mode'}
                 </span>
               )}
@@ -1060,7 +980,7 @@ export default function Firewall() {
             <div
               className={clsx(
                 'mb-3 rounded-md px-3 py-2 text-sm',
-                notice.kind === 'ok' && 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+                notice.kind === 'ok' && 'bg-success/10 text-success-fg',
                 notice.kind === 'info' && 'bg-muted text-secondary',
                 notice.kind === 'error' && 'bg-danger/10 text-danger-fg',
               )}
@@ -1196,7 +1116,7 @@ export default function Firewall() {
                   )}
                 </div>
                 <div className="flex justify-end gap-2 border-t border-border px-5 py-3">
-                  <button onClick={() => { setCopyPickerOpen(false); setCopyRows(null); }} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background">Cancel</button>
+                  <button onClick={() => { setCopyPickerOpen(false); setCopyRows(null); }} className={btnSecondaryCls}>Cancel</button>
                 </div>
               </div>
             </div>
@@ -1210,7 +1130,7 @@ export default function Firewall() {
           <div className="mb-4 grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-3 shadow-sm sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-secondary">Device</label>
-              <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={sessionDevice} onChange={(e) => setSessionDevice(e.target.value)}>
+              <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={sessionDevice} onChange={(e) => setSessionDevice(e.target.value)}>
                 <option value="">All devices</option>
                 {sessionDevices.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -1223,7 +1143,7 @@ export default function Firewall() {
               <label className="mb-1 block text-xs font-medium text-secondary">Search</label>
               <input
                 type="text"
-                className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm"
+                className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm"
                 placeholder="Source/destination IP, state or protocol…"
                 value={sessionSearchDraft}
                 onChange={(e) => setSessionSearchDraft(e.target.value)}

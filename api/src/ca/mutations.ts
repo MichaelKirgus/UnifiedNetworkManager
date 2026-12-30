@@ -274,3 +274,92 @@ export async function revokeWifiCerts(serials: string[]): Promise<{
   }
   return { revoked, alreadyRevoked, failed, missing };
 }
+
+/**
+ * Permanently deletes a REVOKED WiFi client certificate.
+ *
+ * WHY: wifi_client_certs.name is UNIQUE, so a revoked cert would otherwise
+ * block re-enrollment of the same client name forever — and the revoked row
+ * keeps the encrypted private key + P12 password at rest indefinitely.
+ * Deleting destroys that key material and frees the name.
+ *
+ * Precondition: the cert's status is 'revoked' (an issued cert must be
+ * revoked first — deleting a live cert would silently lock a working client
+ * off the network).
+ *
+ * SECURITY INVARIANT — revoked_serials is NEVER touched here: it is the
+ * RADIUS sidecar's ONLY per-auth enforcement list (step-ca 0.30.x exposes no
+ * CRL/OCSP), and the reconciler (ca/revokeReconcile.ts) is insert-only.
+ * Keeping the row means the deleted — possibly still unexpired — cert can
+ * never authenticate again. step-ca's own revocation registry is likewise
+ * permanent; UNM's delete is about UNM's records + the key material.
+ *
+ * Also cleaned up in the same transaction: the ca_certificates registry
+ * mirror rows, the radius_user_profiles reply-profile row (keyed by the dead
+ * serial — it can never match again), and any PENDING wifi_cert_invites
+ * (they would dead-end at redemption; redeemed/revoked invites are history
+ * and stay).
+ */
+export async function deleteWifiCert(serial: string): Promise<{
+  serial: string;
+  name: string;
+  profileDeleted: boolean;
+  invitesRevoked: number;
+}> {
+  const s = String(serial ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f]{1,64}$/.test(s)) {
+    throw new Error(`Invalid certificate serial "${serial}"`);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const found = await client.query('SELECT * FROM wifi_client_certs WHERE lower(serial) = $1', [s]);
+    if (!found.rows.length) {
+      throw new Error(`No WiFi client certificate with serial ${s.toUpperCase()}`);
+    }
+    const row = found.rows[0] as { id: string; name: string; status: string };
+    if (row.status !== 'revoked') {
+      throw new Error(
+        `Certificate ${row.name} (${s.toUpperCase()}) is not revoked — revoke it before deleting`,
+      );
+    }
+
+    // The row itself: frees the UNIQUE name + destroys the encrypted key
+    // material (keyEncrypted, p12PasswordEncrypted) and the stored PEM chain.
+    await client.query('DELETE FROM wifi_client_certs WHERE id = $1', [row.id]);
+    // Unified leaf-registry mirror rows (kind='wifi', same serial).
+    await client.query('DELETE FROM ca_certificates WHERE lower(serial) = $1', [s]);
+    // Reply profile keyed by the dead serial — unreachable once the cert is
+    // gone (a re-enrollment gets a fresh serial and a fresh profile).
+    const profileDel = await client.query(
+      'DELETE FROM radius_user_profiles WHERE lower(serial) = $1',
+      [s],
+    );
+    // Pending invites for this serial would dead-end at redemption; mark them
+    // revoked with an explicit reason instead of leaving dead links.
+    const invDel = await client.query(
+      `UPDATE wifi_cert_invites SET status = 'revoked', "revokedAt" = NOW(), "revokedReason" = 'certificate deleted'
+       WHERE lower(serial) = $1 AND status = 'pending'`,
+      [s],
+    );
+
+    await client.query('COMMIT');
+    return {
+      serial: s,
+      name: row.name,
+      profileDeleted: (profileDel.rowCount ?? 0) > 0,
+      invitesRevoked: invDel.rowCount ?? 0,
+    };
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // A failed rollback must not mask the original error.
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}

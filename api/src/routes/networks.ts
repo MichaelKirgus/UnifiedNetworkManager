@@ -7,11 +7,13 @@ import { allowedDeviceIds } from '../deviceAccess';
 import { ipScope, subnetOf } from '@unm/plugin-sdk';
 import { consensusDrift } from '../workers/ntpReferences';
 import { suggestFreeRanges } from '../utils/networkCheck';
+import { sortAddresses } from '../utils/stringArrays';
 import { buildFirewallInventoryIndex, buildGatewayVerdict, enrichFirewallAddress, getCachedFirewallIndex } from '../utils/firewallEnrichment';
 import { loadGatewayRefIndex } from '../utils/gatewayRefIndex';
 import type { FirewallAddressResolution } from '../utils/firewallEnrichment';
 import { loadDeviceViews, loadPluginNames } from '../utils/deviceViews';
 import { envelopePage, hasPaginationParams, limitOffset, parsePagination, type ParsedPagination } from '../utils/pagination';
+import { buildDeviceScopeFilter } from '../utils/deviceScope';
 
 /** One stored row of the `networks` table (per device + plugin instance). */
 type StoredNetwork = typeof schema.networks.$inferSelect;
@@ -144,15 +146,6 @@ function normalizeVersion(v: string | null): 'v4' | 'v6' | null {
   if (v === 'v4' || v === 'ipv4') return 'v4';
   if (v === 'v6' || v === 'ipv6') return 'v6';
   return null;
-}
-
-/** Sorts address strings IPv4-first, then lexicographically. */
-function sortAddresses(addrs: string[]): string[] {
-  return [...addrs].sort((a, b) => {
-    const av = a.includes(':') ? 1 : 0;
-    const bv = b.includes(':') ? 1 : 0;
-    return av !== bv ? av - bv : a.localeCompare(b);
-  });
 }
 
 /** One interface as seen on one device — the grouping unit. */
@@ -392,42 +385,13 @@ export function mergeNetworkRows(rows: StoredNetwork[]): MergedNetwork[] {
 // Query params: deviceId (exact), siteId (filter by device's site).
 router.get('/networks', requireAuth, requirePermission('networks:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.networks });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.networks.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.networks.deviceId, deviceId);
-    } else if (siteId) {
-      // Subquery: devices belonging to the site.
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.networks.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.networks.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.networks.findMany({
       ...(where ? { where } : {}),
@@ -709,41 +673,13 @@ export function mergeDnsRows(rows: typeof schema.deviceDnsEntries.$inferSelect[]
 // carries one chip per device+plugin instance.
 router.get('/dns', requireAuth, requirePermission('dns:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsEntries });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.deviceDnsEntries.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.deviceDnsEntries.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.deviceDnsEntries.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.deviceDnsEntries.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.deviceDnsEntries.findMany({
       ...(where ? { where } : {}),
@@ -778,6 +714,192 @@ router.get('/dns', requireAuth, requirePermission('dns:read'), async (_req, res:
   }
 });
 
+// --- DNS zones (authoritative side — DNS page Zones tab) ----------------------
+// deviceDnsZones/deviceDnsRecords/deviceDnsZoneEvents are fed by the telemetry
+// worker's dnsZones/dnsRecords ingest (any DNS-provider plugin may emit the
+// canonical keys; netcup-dns is the first producer). Read surface only —
+// write actions (zone/record edits at the vendor) are a follow-up.
+
+const DNS_ZONE_STALE_MS = 24 * 60 * 60 * 1000; // same axis as the inventory stale sweep
+
+/** One zone row as returned by GET /dns/zones (pure assembly — testable). */
+export interface DnsZoneRow {
+  deviceId: string;
+  pluginId: string;
+  domain: string;
+  serial: string | null;
+  ttl: number | null;
+  refresh: number | null;
+  retry: number | null;
+  expire: number | null;
+  dnssec: string | null;
+  lastSeenAt: string;
+  stale: boolean;
+  /** Record count per type, e.g. { A: 2, AAAA: 1, MX: 1 } — empty when none. */
+  recordCounts: Record<string, number>;
+  /** Recent zone change events, newest first, max 10. */
+  recentEvents: { detectedAt: string; kind: string; serial: string | null; previousSerial: string | null }[];
+}
+
+/**
+ * Assemble zone rows from the three zone tables (pure — no db). Records are
+ * counted per type into recordCounts; events are grouped per zone and capped
+ * at 10 newest-first. `stale` marks zones whose last ingest is older than 24 h
+ * (the plugin stopped reporting — e.g. credentials gone).
+ */
+export function buildDnsZoneRows(
+  zones: typeof schema.deviceDnsZones.$inferSelect[],
+  records: typeof schema.deviceDnsRecords.$inferSelect[],
+  events: typeof schema.deviceDnsZoneEvents.$inferSelect[],
+  nowMs: number = Date.now()
+): DnsZoneRow[] {
+  const recCountByKey = new Map<string, Record<string, number>>();
+  for (const r of records) {
+    const key = `${r.deviceId}|${r.pluginId}|${r.domain}`;
+    let counts = recCountByKey.get(key);
+    if (!counts) {
+      counts = {};
+      recCountByKey.set(key, counts);
+    }
+    counts[r.type] = (counts[r.type] ?? 0) + 1;
+  }
+  const eventsByKey = new Map<string, DnsZoneRow['recentEvents']>();
+  // events arrive newest-first (route orders by detectedAt desc) — push order
+  // preserves that; the cap keeps the 10 newest per zone.
+  for (const e of events) {
+    const key = `${e.deviceId}|${e.pluginId}|${e.domain}`;
+    let list = eventsByKey.get(key);
+    if (!list) {
+      list = [];
+      eventsByKey.set(key, list);
+    }
+    if (list.length < 10) {
+      list.push({ detectedAt: e.detectedAt, kind: e.kind, serial: e.serial, previousSerial: e.previousSerial });
+    }
+  }
+  return zones
+    .map((z) => {
+      const key = `${z.deviceId}|${z.pluginId}|${z.domain}`;
+      return {
+        deviceId: z.deviceId,
+        pluginId: z.pluginId,
+        domain: z.domain,
+        serial: z.serial,
+        ttl: z.ttl,
+        refresh: z.refresh,
+        retry: z.retry,
+        expire: z.expire,
+        dnssec: z.dnssec,
+        lastSeenAt: z.collectedAt,
+        stale: nowMs - Date.parse(z.collectedAt) > DNS_ZONE_STALE_MS,
+        recordCounts: recCountByKey.get(key) ?? {},
+        recentEvents: eventsByKey.get(key) ?? [],
+      };
+    })
+    .sort((a, b) => a.domain.localeCompare(b.domain));
+}
+
+// GET /dns/zones - Authoritative DNS zones across devices (Zones tab).
+// Query params: deviceId (exact), siteId (filter by device's site) — same
+// scoping semantics as GET /dns. Rows carry record counts + recent change
+// events + device/plugin enrichment.
+export async function listDnsZones(_req: Request, res: Response): Promise<void> {
+  try {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsZones });
+    if (scope.empty) {
+      res.status(200).json([]);
+      return;
+    }
+    // Records + events live in sibling tables — the scope filter is per-table
+    // (its WHERE references that table's deviceId column), so rebuild it.
+    const [recordsScope, eventsScope] = await Promise.all([
+      buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsRecords }),
+      buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDnsZoneEvents }),
+    ]);
+    const [zones, records, events] = await Promise.all([
+      db.query.deviceDnsZones.findMany({
+        ...(scope.where ? { where: scope.where } : {}),
+        orderBy: [asc(schema.deviceDnsZones.domain)],
+      }),
+      db.query.deviceDnsRecords.findMany({
+        ...(recordsScope.where ? { where: recordsScope.where } : {}),
+      }),
+      db.query.deviceDnsZoneEvents.findMany({
+        ...(eventsScope.where ? { where: eventsScope.where } : {}),
+        orderBy: [desc(schema.deviceDnsZoneEvents.detectedAt)],
+      }),
+    ]);
+
+    const rows = buildDnsZoneRows(zones, records, events);
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        return {
+          ...r,
+          deviceName: device?.name ?? null,
+          managementAddress: device?.managementAddress ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+}
+router.get('/dns/zones', requireAuth, requirePermission('dns:read'), listDnsZones);
+
+// GET /dns/zones/:domain/records - All records of one zone (drill-down).
+// Domain matching is exact after the same normalization as ingest (lowercased,
+// trailing dot stripped). Rows are flat per device+plugin (no cross-device
+// merge — two providers may legitimately report the same zone).
+export async function listDnsZoneRecords(req: Request, res: Response): Promise<void> {
+  try {
+    const domain = String(req.params.domain ?? '').trim().toLowerCase().replace(/\.$/, '');
+    if (!domain) {
+      res.status(400).json({ error: 'domain is required' });
+      return;
+    }
+    const scope = await buildDeviceScopeFilter(req, { deviceTable: schema.deviceDnsRecords });
+    if (scope.empty) {
+      res.status(200).json([]);
+      return;
+    }
+    const rows = await db.query.deviceDnsRecords.findMany({
+      where: and(scope.where, eq(schema.deviceDnsRecords.domain, domain)),
+      orderBy: [asc(schema.deviceDnsRecords.hostname), asc(schema.deviceDnsRecords.type)],
+    });
+
+    const [deviceViews, pluginNames] = await Promise.all([
+      loadDeviceViews(Array.from(new Set(rows.map((r) => r.deviceId)))),
+      loadPluginNames(Array.from(new Set(rows.map((r) => r.pluginId)))),
+    ]);
+
+    res.status(200).json(
+      rows.map((r) => {
+        const device = deviceViews.get(r.deviceId);
+        return {
+          ...r,
+          deviceName: device?.name ?? null,
+          siteName: device?.siteName ?? null,
+          pluginName: pluginNames.get(r.pluginId) ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Internal server error' });
+  }
+}
+router.get('/dns/zones/:domain/records', requireAuth, requirePermission('dns:read'), listDnsZoneRecords);
+
 // GET /dhcp - Configured DHCP networks + static reservations across devices.
 // Query params: deviceId (exact), siteId (filter by device's site).
 // Returns { networks, reservations } — flat per-device rows (no cross-device merge;
@@ -785,41 +907,13 @@ router.get('/dns', requireAuth, requirePermission('dns:read'), async (_req, res:
 // here — they live in the hosts table (source 'dhcp') and the page joins them.
 router.get('/dhcp', requireAuth, requirePermission('dhcp:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.deviceDhcpNetworks });
+    if (scope.empty) {
       res.status(200).json({ networks: [], reservations: [] });
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json({ networks: [], reservations: [] });
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json({ networks: [], reservations: [] });
-        return;
-      }
-      where = eq(schema.deviceDhcpNetworks.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.deviceDhcpNetworks.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json({ networks: [], reservations: [] });
-        return;
-      }
-      where = inArray(schema.deviceDhcpNetworks.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.deviceDhcpNetworks.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const [networkRows, reservationRows] = await Promise.all([
       db.query.deviceDhcpNetworks.findMany({
@@ -1061,6 +1155,8 @@ function mapCaLeafToCertRow(r: typeof schema.caCertificates.$inferSelect): Recor
     chain: [],
     collectedAt: r.createdAt,
     revoked: r.status === 'revoked',
+    // mTLS/CA rows carry no vendor metadata.
+    meta: null,
   };
 }
 
@@ -1153,6 +1249,8 @@ router.get('/certificates', requireAuth, requirePermission('certificates:read'),
     res.status(200).json([
       ...rows.map((r) => {
         const device = deviceViews.get(r.deviceId);
+        // meta is a JSON object column or NULL — narrow at the boundary.
+        const meta = r.meta ? safeParseJson<unknown>(r.meta) : null;
         return {
           ...r,
           sanNames: safeParseJson<string[]>(r.sanNames),
@@ -1165,6 +1263,7 @@ router.get('/certificates', requireAuth, requirePermission('certificates:read'),
           managementAddress: device?.managementAddress ?? null,
           siteName: device?.siteName ?? null,
           pluginName: pluginNames.get(r.pluginId) ?? null,
+          meta: meta && typeof meta === 'object' && !Array.isArray(meta) ? (meta as Record<string, unknown>) : null,
         };
       }),
       ...mtlsRows,
@@ -1369,41 +1468,13 @@ router.get('/routes', requireAuth, requirePermission('routes:read'), async (_req
 // tiers[tierIdx][] = member objects shape.
 router.get('/gateway-groups', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.gatewayGroups });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.gatewayGroups.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.gatewayGroups.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.gatewayGroups.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.gatewayGroups.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.gatewayGroups.findMany({
       ...(where ? { where } : {}),
@@ -1446,41 +1517,13 @@ router.get('/gateway-groups', requireAuth, requirePermission('routes:read'), asy
 // Used to resolve rule.gateway/replyTo references that name plain gateways.
 router.get('/gateways', requireAuth, requirePermission('routes:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.gateways });
+    if (scope.empty) {
       res.status(200).json([]);
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json([]);
-      return;
-    }
-
-    let where;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json([]);
-        return;
-      }
-      where = eq(schema.gateways.deviceId, deviceId);
-    } else if (deviceId) {
-      where = eq(schema.gateways.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json([]);
-        return;
-      }
-      where = inArray(schema.gateways.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      where = inArray(schema.gateways.deviceId, [...allowed]);
-    }
+    const where = scope.where;
 
     const rows = await db.query.gateways.findMany({
       ...(where ? { where } : {}),
@@ -2782,41 +2825,13 @@ router.get('/ntp-references', requireAuth, requirePermission('time:read'), async
 // Query params: deviceId (exact), siteId (filter by device's site).
 router.get('/containers', requireAuth, requirePermission('containers:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.containers });
+    if (scope.empty) {
       res.status(200).json({ containers: [], images: [] });
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json({ containers: [], images: [] });
-      return;
-    }
-
-    let contWhere;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json({ containers: [], images: [] });
-        return;
-      }
-      contWhere = eq(schema.containers.deviceId, deviceId);
-    } else if (deviceId) {
-      contWhere = eq(schema.containers.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json({ containers: [], images: [] });
-        return;
-      }
-      contWhere = inArray(schema.containers.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      contWhere = inArray(schema.containers.deviceId, [...allowed]);
-    }
+    const contWhere = scope.where;
 
     const [rows, imageRows] = await Promise.all([
       db.query.containers.findMany({
@@ -2867,41 +2882,13 @@ router.get('/containers', requireAuth, requirePermission('containers:read'), asy
 // deviceId (exact), siteId (filter by device's site).
 router.get('/vms', requireAuth, requirePermission('vms:read'), async (_req, res: Response) => {
   try {
-    const { deviceId, siteId } = _req.query as Record<string, string | undefined>;
-
     // Device-level access control — scoped callers only see rows of their devices.
-    const allowed = await allowedDeviceIds(_req);
-    if (allowed !== null && allowed.size === 0) {
+    const scope = await buildDeviceScopeFilter(_req, { deviceTable: schema.vms });
+    if (scope.empty) {
       res.status(200).json({ vms: [] });
       return;
     }
-    if (deviceId && allowed !== null && !allowed.has(deviceId)) {
-      res.status(200).json({ vms: [] });
-      return;
-    }
-
-    let vmWhere;
-    if (deviceId && siteId) {
-      // Both filters: verify the device belongs to the site first.
-      const device = await db.query.devices.findFirst({ where: eq(schema.devices.id, deviceId) });
-      if (!device || device.siteId !== siteId) {
-        res.status(200).json({ vms: [] });
-        return;
-      }
-      vmWhere = eq(schema.vms.deviceId, deviceId);
-    } else if (deviceId) {
-      vmWhere = eq(schema.vms.deviceId, deviceId);
-    } else if (siteId) {
-      let deviceIds = (await db.query.devices.findMany({ where: eq(schema.devices.siteId, siteId) })).map((d) => d.id);
-      if (allowed !== null) deviceIds = deviceIds.filter((id) => allowed.has(id));
-      if (deviceIds.length === 0) {
-        res.status(200).json({ vms: [] });
-        return;
-      }
-      vmWhere = inArray(schema.vms.deviceId, deviceIds);
-    } else if (allowed !== null) {
-      vmWhere = inArray(schema.vms.deviceId, [...allowed]);
-    }
+    const vmWhere = scope.where;
 
     const rows = await db.query.vms.findMany({
       ...(vmWhere ? { where: vmWhere } : {}),

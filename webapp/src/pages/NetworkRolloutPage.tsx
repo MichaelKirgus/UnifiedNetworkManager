@@ -3,9 +3,12 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, Globe, Loader2, Settings2 } from 'lucide-react';
 import clsx from 'clsx';
-import { api, CatalogEntry, Device, DocumentedNetwork, NetworkCheckResultDto, NetworkLayer, PreflightInterfaceOptionDto, PreflightPortDto, PreflightResultDto, Site, TopologyResponse } from '../api/client';
+import { api, NetworkCheckResultDto, PreflightInterfaceOptionDto, PreflightPortDto, PreflightResultDto } from '../api/client';
 import { useExecutionMode } from '../executionMode';
 import { WizardLayout } from '../components/Wizard';
+import { ScopePicker } from '../components/ScopePicker';
+import { useDeviceScope } from '../hooks/useDeviceScope';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * NetworkRolloutPage — the fleet abstraction for "create Network XY with VLAN
@@ -19,8 +22,9 @@ import { WizardLayout } from '../components/Wizard';
  *      (read-only) with a live progress bar + per-plugin detail, then the user
  *      reviews/overrides per device and one plan per plugin is created.
  *
- * Reuses the shared <WizardLayout> shell so future wizards (WiFi rollout,
- * plugin-driven tasks) can adopt the same chrome.
+ * Reuses the shared <WizardLayout> shell and the same device-scope machinery
+ * (useDeviceScope + ScopePicker) as the DNS rollout page, so future wizards
+ * (WiFi rollout, plugin-driven tasks) can adopt the same chrome.
  */
 
 const INTENT_ID = 'network.create';
@@ -74,8 +78,8 @@ function InterfaceField({ r, value, onCommit }: { r?: PreflightResultDto; value:
   const all = [...extra, ...opts];
   return (
     <label className="block min-w-0 flex-1">
-      <span className="mb-0.5 block truncate text-[11px] font-medium uppercase tracking-wide text-faint">interface</span>
-      <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-border bg-background px-2 py-1 text-sm">
+      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-secondary">interface</span>
+      <select value={value} onChange={(e) => onCommit(e.target.value)} className="w-full rounded border border-strong bg-transparent px-2 py-1 text-sm">
         {all.map((o, i) => (
           <option key={`${o.name}-${i}`} value={o.name}>
             {o.kind ? `[${o.kind}] ` : ''}{o.name}{o.note ? ` — ${o.note}` : ''}
@@ -91,13 +95,13 @@ function PreflightField({ label, initial, onCommit }: { label: string; initial: 
   const [text, setText] = useState(typeof initial === 'string' ? initial : initial == null ? '' : String(initial));
   return (
     <label className="block min-w-0 flex-1">
-      <span className="mb-0.5 block truncate text-[11px] font-medium uppercase tracking-wide text-faint">{label}</span>
+      <span className="mb-0.5 block truncate text-xs font-medium uppercase tracking-wide text-secondary">{label}</span>
       <input
         type="text"
         value={text}
         onChange={(e) => setText(e.target.value)}
         onBlur={() => onCommit(text.trim())}
-        className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+        className="w-full rounded border border-strong bg-transparent px-2 py-1 text-sm"
       />
     </label>
   );
@@ -125,11 +129,11 @@ export default function NetworkRolloutPage() {
   function handleExit() { navigate(from); }
 
   // --- Step 1: scope -----------------------------------------------------------
-  const [siteId, setSiteId] = useState('');
-  const [groupId, setGroupId] = useState('');
-  const [tagInput, setTagInput] = useState('');
-  const [layerId, setLayerId] = useState('');
-  const tags = useMemo(() => tagInput.split(',').map((t) => t.trim()).filter(Boolean), [tagInput]);
+  // Device-scope selection (state, reference queries, filtering, capability
+  // grouping) is shared with the DNS rollout wizard: the hook owns it and
+  // <ScopePicker> renders it. Only what this page still uses is destructured.
+  const scope = useDeviceScope(INTENT_ID);
+  const { pluginGroups: groups, totalTargets, targetDevices, setSiteId, setLayerId } = scope;
 
   // --- Step 1: shared intent inputs (canonical network.create schema) -----------
   const [name, setName] = useState('');
@@ -149,99 +153,15 @@ export default function NetworkRolloutPage() {
   // Documented network to pre-fill from (the selector in the Network section).
   const [docNetId, setDocNetId] = useState('');
 
-  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices });
-  const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites });
-  const layersQuery = useQuery({ queryKey: ['layers'], queryFn: api.layers });
-  // Device groups — the rollout scope can target a whole group.
-  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: api.groups });
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
   // Documented networks — prefill selector (name collisions are checked server-side).
   const docNetsQuery = useQuery({ queryKey: ['documentedNetworks'], queryFn: () => api.documentedNetworks() });
   // Free-range suggestions from gaps in the live inventory (one-click fills).
   const suggestionsQuery = useQuery({ queryKey: ['networksSuggestions'], queryFn: api.networksSuggestions, staleTime: 60_000 });
-  // Topology gives the RESOLVED layer per device (override > suggestion > heuristic).
-  const topologyQuery = useQuery({ queryKey: ['topology'], queryFn: () => api.topology() as Promise<TopologyResponse> });
-
-  // Topology device node ids are prefixed `device:<deviceId>` — strip it to
-  // key the map by the raw device id.
-  const layerOfDevice = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const n of (topologyQuery.data?.nodes ?? [])) if (n.kind === 'device') m.set(n.id.replace(/^device:/, ''), n.layer);
-    return m;
-  }, [topologyQuery.data]);
-
-  // Devices matching the scope — every non-empty dimension must match.
-  const scopedDevices: Device[] = useMemo(() => {
-    const all = devicesQuery.data ?? [];
-    return all.filter((d) => {
-      if (siteId && d.siteId !== siteId) return false;
-      if (groupId && d.groupId !== groupId) return false;
-      if (layerId && layerOfDevice.get(d.id) !== layerId) return false;
-      if (tags.length > 0 && !tags.some((t) => d.tags.includes(t))) return false;
-      return true;
-    });
-  }, [devicesQuery.data, siteId, groupId, layerId, tags, layerOfDevice]);
-
-  // Manual selection: once the user touches it, only checked devices count.
-  const [manualMode, setManualMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const targetDevices = useMemo(() => {
-    if (!manualMode) return scopedDevices;
-    return scopedDevices.filter((d) => selectedIds.has(d.id));
-  }, [scopedDevices, manualMode, selectedIds]);
-
-  // Candidate plugins: every plugin assigned to a target device.
-  const candidatePluginIds = useMemo(() => {
-    const s = new Set<string>();
-    for (const d of targetDevices) for (const p of d.plugins ?? []) s.add(p.pluginId);
-    return [...s];
-  }, [targetDevices]);
-
-  // Catalog per candidate plugin — only plugins implementing network.create count.
-  // Own key family (stores one filtered entry per plugin, not full catalogs).
-  const catalogQueries = useQuery({
-    queryKey: ['pluginActionsIntent', INTENT_ID, candidatePluginIds.join('|')],
-    queryFn: async () => {
-      const out = new Map<string, CatalogEntry | null>();
-      for (const pluginId of candidatePluginIds) {
-        try {
-          const res = await api.pluginActions(pluginId);
-          out.set(pluginId, res.actions.find((a) => a.id === INTENT_ID) ?? null);
-        } catch {
-          out.set(pluginId, null);
-        }
-      }
-      return out;
-    },
-    enabled: candidatePluginIds.length > 0,
-  });
-
-  const supporting = useMemo(() => {
-    const m = catalogQueries.data;
-    if (!m) return new Map<string, CatalogEntry>();
-    const out = new Map<string, CatalogEntry>();
-    for (const [pluginId, entry] of m.entries()) if (entry) out.set(pluginId, entry);
-    return out;
-  }, [catalogQueries.data]);
-
-  // Target devices grouped by supporting plugin.
-  const groups = useMemo(() => {
-    const g = new Map<string, Device[]>();
-    for (const d of targetDevices) {
-      for (const p of d.plugins ?? []) {
-        if (!supporting.has(p.pluginId)) continue;
-        let list = g.get(p.pluginId);
-        if (!list) { list = []; g.set(p.pluginId, list); }
-        list.push(d);
-      }
-    }
-    return g;
-  }, [targetDevices, supporting]);
-
-  const skippedDevices = useMemo(
-    () => targetDevices.filter((d) => !d.plugins?.some((p) => supporting.has(p.pluginId))),
-    [targetDevices, supporting]
-  );
+  // The devices/sites/layers/groups/topology queries, scope filtering, manual
+  // selection and the capability chain (candidatePluginIds → catalogQueries →
+  // supporting → pluginGroups → skippedDevices → totalTargets) now live in
+  // useDeviceScope + ScopePicker — see the hook for the byte-identical logic.
 
   // --- Shared inputs object (sent to preflight + plans) --------------------------
   const sharedInputs = useMemo(() => {
@@ -476,10 +396,6 @@ export default function NetworkRolloutPage() {
     },
   });
 
-  const totalTargets = [...groups.values()].reduce((n, l) => n + l.length, 0);
-  const sites: Site[] = sitesQuery.data ?? [];
-  const layers: NetworkLayer[] = (layersQuery.data ?? []).slice().sort((a, b) => a.sort - b.sort);
-  const groupsList = groupsQuery.data ?? [];
   const pluginName = (id: string) => pluginsQuery.data?.find((p) => p.id === id)?.name ?? id;
 
   // --- Step 2 bulk controls -------------------------------------------------------
@@ -545,80 +461,20 @@ export default function NetworkRolloutPage() {
       onExit={handleExit}
     >
       {formError && (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* ================= STEP 1 — scope + shared inputs ================= */}
       {step === 1 && (
         <form onSubmit={handleResolve} className="space-y-4">
-          <section className="rounded-md border border-border bg-background p-3 sm:p-4">
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-secondary">Target scope</h3>
-              {scopedDevices.length > 0 && (
-                <button type="button" onClick={() => setManualMode((m) => !m)} className={clsx('rounded-md border px-2 py-1 text-xs', manualMode ? 'border-primary bg-primary/10 text-primary' : 'border-border text-secondary hover:bg-muted')}>
-                  {manualMode ? `Picking ${selectedIds.size}/${scopedDevices.length} manually` : 'Pick devices manually'}
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-secondary">Site</span>
-                <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
-                  <option value="">All sites</option>
-                  {sites.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
-                </select>
-              </label>
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-secondary">Group</span>
-                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
-                  <option value="">All groups</option>
-                  {groupsList.map((g) => (<option key={g.id} value={g.id}>{g.name} ({g.memberCount})</option>))}
-                </select>
-              </label>
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-secondary">Topology layer</span>
-                <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
-                  <option value="">All layers</option>
-                  {layers.map((l) => (<option key={l.id} value={l.id}>{l.name}</option>))}
-                </select>
-              </label>
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-secondary">Tags (comma-separated, OR)</span>
-                <input type="text" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="router, site-hq" className="w-full rounded-md border border-border px-2 py-2 text-sm" />
-              </label>
-            </div>
-
-            {manualMode && (
-              <div className="mt-3 max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-                {scopedDevices.map((d) => (
-                  <label key={d.id} className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(d.id)}
-                      onChange={(e) => setSelectedIds((prev) => { const next = new Set(prev); if (e.target.checked) next.add(d.id); else next.delete(d.id); return next; })}
-                    />
-                    <span className="text-foreground">{d.name}</span>
-                    <span className="text-xs text-faint">
-                      {layerOfDevice.get(d.id) ? `· ${layers.find((l) => l.id === layerOfDevice.get(d.id))?.name ?? ''}` : ''}
-                      {d.tags.length > 0 && ` · ${d.tags.join(', ')}`}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            )}
-
-            <p className="mt-2 text-xs text-faint">
-              {targetDevices.length} device{targetDevices.length === 1 ? '' : 's'} in scope — {totalTargets} target{totalTargets === 1 ? '' : 's'} on supporting plugin(s)
-              {skippedDevices.length > 0 && `, ${skippedDevices.length} skipped (no network.create support: ${skippedDevices.map((d) => d.name).join(', ')})`}.
-            </p>
-          </section>
+          <ScopePicker scope={scope} intentId={INTENT_ID} grid="dedicated" />
 
           <section className="rounded-md border border-border bg-background p-3 sm:p-4">
             <h3 className="mb-2 text-sm font-semibold text-secondary">Network</h3>
             {(docNetsQuery.data ?? []).length > 0 && (
               <label className="mb-3 block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Pre-fill from documented network (optional)</span>
-                <select value={docNetId} onChange={(e) => applyDocumentedNetwork(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
+                <select value={docNetId} onChange={(e) => applyDocumentedNetwork(e.target.value)} className="w-full rounded-md border border-strong px-2 py-2 text-sm">
                   <option value="">— none —</option>
                   {(docNetsQuery.data ?? []).map((n) => (
                     <option key={n.id} value={n.id}>
@@ -631,7 +487,7 @@ export default function NetworkRolloutPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Name *</span>
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="NET_XY" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="NET_XY" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 flex items-center justify-between font-medium text-secondary">VLAN ID (optional)
@@ -641,7 +497,7 @@ export default function NetworkRolloutPage() {
                     </button>
                   )}
                 </span>
-                <input type="number" min={1} max={4094} value={vlanId} onChange={(e) => setVlanId(e.target.value)} placeholder="42 — omit for L3-only on default VLAN" className="w-full rounded-md border border-border px-2 py-2 text-sm" />
+                <input type="number" min={1} max={4094} value={vlanId} onChange={(e) => setVlanId(e.target.value)} placeholder="42 — omit for L3-only on default VLAN" className="w-full rounded-md border border-strong px-2 py-2 text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 flex items-center justify-between font-medium text-secondary">L3 address IPv4 (CIDR, optional)
@@ -651,7 +507,7 @@ export default function NetworkRolloutPage() {
                     </button>
                   )}
                 </span>
-                <input type="text" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.42.0.1/24 — per-device override in step 2" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+                <input type="text" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="10.42.0.1/24 — per-device override in step 2" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 flex items-center justify-between font-medium text-secondary">L3 address IPv6 (CIDR, optional)
@@ -661,7 +517,7 @@ export default function NetworkRolloutPage() {
                     </button>
                   )}
                 </span>
-                <input type="text" value={cidrV6} onChange={(e) => setCidrV6(e.target.value)} placeholder="fd00:42::1/64 — dual-stack when both are set" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+                <input type="text" value={cidrV6} onChange={(e) => setCidrV6(e.target.value)} placeholder="fd00:42::1/64 — dual-stack when both are set" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
               </label>
             </div>
             <label className="mt-3 flex items-start gap-2 text-sm">
@@ -703,7 +559,7 @@ export default function NetworkRolloutPage() {
                 </div>
                 {/* Overall progress bar. */}
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} />
+                  <div className={btnPrimaryCls} style={{ width: `${progressPct}%` }} />
                 </div>
                 {/* Detail steps — one row per supporting plugin. */}
                 <ul className="mt-3 space-y-1">
@@ -724,7 +580,7 @@ export default function NetworkRolloutPage() {
                 </ul>
                 <p className="mt-3 text-xs text-faint">Probing device state is read-only and can take a while on large fleets — you can cancel at any time.</p>
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={cancelResolve} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+                  <button type="button" onClick={cancelResolve} className={btnSecondaryCls}>Cancel</button>
                 </div>
               </div>
             ) : (
@@ -746,7 +602,7 @@ export default function NetworkRolloutPage() {
             <>
               {/* Bulk controls — operate on every device of step 2 at once. */}
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background p-2 text-xs">
-                <span className="font-medium uppercase tracking-wide text-faint">Apply to all:</span>
+                <span className="font-medium uppercase tracking-wide text-secondary">Apply to all:</span>
                 <button type="button" onClick={() => bulkSetIp(true)} className={bulkBtnCls}>IP on</button>
                 <button type="button" onClick={() => bulkSetIp(false)} className={bulkBtnCls}>IP off (L2-only)</button>
                 {anyPortCapable && (<>
@@ -782,7 +638,7 @@ export default function NetworkRolloutPage() {
                                 type="button"
                                 aria-label={expanded ? 'Collapse' : 'Expand'}
                                 onClick={() => setExpandedIds((prev) => { const next = new Set(prev); if (next.has(d.id)) next.delete(d.id); else next.add(d.id); return next; })}
-                                className="rounded p-0.5 text-faint hover:bg-muted"
+                                className={btnIconCls}
                               >
                                 <ChevronDown className={clsx('h-4 w-4 transition-transform', !expanded && '-rotate-90')} />
                               </button>
@@ -835,7 +691,7 @@ export default function NetworkRolloutPage() {
                               <div className="space-y-2 border-t border-border px-3 py-2">
                                 {portCapable && r!.ports!.length > 0 && (
                                   <div>
-                                    <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">Ports carrying VLAN{st.portMode === 'custom' ? ' (click to toggle)' : ''}</p>
+                                    <p className="mb-1 text-xs font-medium uppercase tracking-wide text-secondary">Ports carrying VLAN{st.portMode === 'custom' ? ' (click to toggle)' : ''}</p>
                                     <div className="flex flex-wrap gap-1">
                                       {r!.ports!.map((p) => {
                                         const active = st.portMode !== 'custom' || st.customPorts.includes(p.name);
@@ -852,14 +708,14 @@ export default function NetworkRolloutPage() {
                                               {p.uplink && <span className="h-1.5 w-1.5 rounded-full bg-primary" title="marked uplink" />}
                                               {!p.uplink && p.trunk && <span className="h-1.5 w-1.5 rounded-full bg-warning" title="trunk/uplink port (live detection)" />}
                                               {p.name}
-                                              {p.pvid != null && <span className="text-[10px] text-faint">{p.pvid}</span>}
+                                              {p.pvid != null && <span className="text-xs text-faint">{p.pvid}</span>}
                                             </button>
                                             {/* Persistent role marker — survives across rollouts. */}
                                             <button
                                               type="button"
                                               onClick={(e) => { e.stopPropagation(); setRoleMenu(roleMenu === menuKey ? null : menuKey); }}
                                               title={p.uplink ? 'Marked uplink — click to change/clear' : p.trunk ? 'Trunk (live) — click to mark persistently' : 'Click to mark as uplink/trunk'}
-                                              className="rounded p-0.5 text-faint hover:bg-muted"
+                                              className={btnIconCls}
                                             >
                                               <Settings2 className={clsx('h-3 w-3', (p.uplink || p.trunk) && 'text-secondary')} />
                                             </button>
@@ -937,7 +793,7 @@ export default function NetworkRolloutPage() {
               })()}
 
               <div className="flex items-center gap-3">
-                <button type="button" onClick={handleBack} className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted">← Back</button>
+                <button type="button" onClick={handleBack} className={btnSecondaryCls}>← Back</button>
                 <button
                   type="button"
                   disabled={createPlans.isPending || isReadOnly}

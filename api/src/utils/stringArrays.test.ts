@@ -1,4 +1,4 @@
-import { readStringArray, parseStringArrayField } from './stringArrays';
+import { readStringArray, parseStringArrayField, mergeTagLists, sortAddresses } from './stringArrays';
 
 describe('readStringArray', () => {
   it('parses a stored JSON string array', () => {
@@ -58,5 +58,44 @@ describe('parseStringArrayField', () => {
     const res = parseStringArrayField([], 'tags');
     expect(res.error).toBeUndefined();
     expect(res.value).toEqual([]);
+  });
+});
+
+describe('mergeTagLists', () => {
+  it('returns the case-insensitive union, first occurrence casing wins', () => {
+    expect(mergeTagLists(['Web', 'ops'], ['web', 'Core'])).toEqual(['Web', 'ops', 'Core']);
+  });
+
+  it('dedupes case-insensitively even within a single list', () => {
+    expect(mergeTagLists(['a', 'A', 'a'], ['b'])).toEqual(['a', 'b']);
+  });
+
+  it('handles empty and missing lists', () => {
+    expect(mergeTagLists([], ['x'])).toEqual(['x']);
+    expect(mergeTagLists()).toEqual([]);
+    expect(mergeTagLists([], [])).toEqual([]);
+  });
+});
+
+describe('sortAddresses', () => {
+  it('sorts IPv4 before IPv6, then lexicographically', () => {
+    expect(sortAddresses(['fe80::1', '10.0.0.2', '192.168.1.10', '2001:db8::1', '10.0.0.10'])).toEqual([
+      '10.0.0.10',
+      '10.0.0.2',
+      '192.168.1.10',
+      '2001:db8::1',
+      'fe80::1',
+    ]);
+  });
+
+  it('does not mutate the input', () => {
+    const input = ['b', 'a'];
+    sortAddresses(input);
+    expect(input).toEqual(['b', 'a']);
+  });
+
+  it('handles empty and single-element lists', () => {
+    expect(sortAddresses([])).toEqual([]);
+    expect(sortAddresses(['10.0.0.1'])).toEqual(['10.0.0.1']);
   });
 });

@@ -24,7 +24,7 @@ const LCOS_PLUGIN_ID = '00000000-0000-4000-8000-000000000006';
 // vRouter — 203.0.113.20, LANCOM vRouter (no WLAN radio, TEST device).
 const DEVICE_WLC = '38cf30d7-e53e-47ae-9545-c79af2270751';
 // prod box — 203.0.113.1, LANCOM 1803VAW-5G (PRODUCTION — preflight reads only).
-const DEVICE_GWRALF = 'fb2f6114-f169-4ca0-b145-f741fec55f11';
+const DEVICE_GWALEX = 'fb2f6114-f169-4ca0-b145-f741fec55f11';
 
 const NET_NAME = 'UNM_E2E_NET';
 const NET_L3ONLY = 'UNM_E2E_L3O'; // L3-only network (no vlanId)
@@ -74,46 +74,46 @@ async function main(): Promise<void> {
   const sharedInputs = { name: NET_NAME, vlanId: VLAN_ID, cidr: CIDR };
 
   // --- 1. preflight on vRouter ---------------------------------------------------
-  console.log('\n[1] preflight WLC01 (read-only)');
+  console.log('\n[1] preflight WLC_DEMO (read-only)');
   const pfWlc = await authed('POST', '/plans/preflight', { pluginId: LCOS_PLUGIN_ID, intentActionId: 'network.create', inputs: sharedInputs, deviceIds: [DEVICE_WLC] });
-  check('preflight WLC01 → HTTP 200', pfWlc.status === 200);
+  check('preflight WLC_DEMO → HTTP 200', pfWlc.status === 200);
   const wlcRaw = await pfWlc.text();
   let wlcResults: PreflightResultDto[];
   try {
     wlcResults = ((JSON.parse(wlcRaw) as { results?: PreflightResultDto[] }).results) ?? [];
   } catch {
     console.error('     RAW BODY:', wlcRaw.slice(0, 1500));
-    throw new Error('preflight WLC01 returned non-JSON body');
+    throw new Error('preflight WLC_DEMO returned non-JSON body');
   }
   const wlcR = wlcResults.find((r) => r.deviceId === DEVICE_WLC);
-  check('preflight WLC01 → result for device', Boolean(wlcR), wlcResults);
+  check('preflight WLC_DEMO → result for device', Boolean(wlcR), wlcResults);
   if (wlcR) {
     console.log(`     values: ${JSON.stringify(wlcR.values, null, 2).replace(/\n/g, '\n     ')}`);
-    check('preflight WLC01 → not degraded', !wlcR.degraded, wlcR.error);
+    check('preflight WLC_DEMO → not degraded', !wlcR.degraded, wlcR.error);
     const iface = wlcR.values.find((v) => v.key === 'interface');
-    check('preflight WLC01 → interface suggestion present', Boolean(iface), wlcR.values.map((v) => v.key));
+    check('preflight WLC_DEMO → interface suggestion present', Boolean(iface), wlcR.values.map((v) => v.key));
     if (iface) {
       console.log(`     interface=${JSON.stringify(iface.value)} confidence=${iface.confidence} note=${iface.note ?? '-'}`);
-      check('preflight WLC01 → interface is a LAN-n name', /^LAN-\d+$/.test(String(iface.value)), iface.value);
+      check('preflight WLC_DEMO → interface is a LAN-n name', /^LAN-\d+$/.test(String(iface.value)), iface.value);
     }
     const vlanHint = wlcR.values.find((v) => v.key === 'vlanId');
-    check('preflight WLC01 → vlanId hint present', Boolean(vlanHint), wlcR.values.map((v) => v.key));
+    check('preflight WLC_DEMO → vlanId hint present', Boolean(vlanHint), wlcR.values.map((v) => v.key));
   }
 
   // --- 2. preflight on prod box (production, reads only) -------------------------
-  console.log('\n[2] preflight GW_Ralf (read-only, production)');
-  const pfGw = await authed('POST', '/plans/preflight', { pluginId: LCOS_PLUGIN_ID, intentActionId: 'network.create', inputs: sharedInputs, deviceIds: [DEVICE_GWRALF] });
-  check('preflight GW_Ralf → HTTP 200 (never an error status)', pfGw.status === 200);
+  console.log('\n[2] preflight GW_Alex (read-only, production)');
+  const pfGw = await authed('POST', '/plans/preflight', { pluginId: LCOS_PLUGIN_ID, intentActionId: 'network.create', inputs: sharedInputs, deviceIds: [DEVICE_GWALEX] });
+  check('preflight GW_Alex → HTTP 200 (never an error status)', pfGw.status === 200);
   const gwRaw = await pfGw.text();
   let gwResults: PreflightResultDto[];
   try {
     gwResults = ((JSON.parse(gwRaw) as { results?: PreflightResultDto[] }).results) ?? [];
   } catch {
     console.error('     RAW BODY:', gwRaw.slice(0, 1500));
-    throw new Error('preflight GW_Ralf returned non-JSON body');
+    throw new Error('preflight GW_Alex returned non-JSON body');
   }
-  const gwR = gwResults.find((r) => r.deviceId === DEVICE_GWRALF);
-  check('preflight GW_Ralf → result for device', Boolean(gwR), gwResults);
+  const gwR = gwResults.find((r) => r.deviceId === DEVICE_GWALEX);
+  check('preflight GW_Alex → result for device', Boolean(gwR), gwResults);
   if (gwR) {
     console.log(`     degraded=${Boolean(gwR.degraded)} error=${gwR.error ?? '-'} values: ${JSON.stringify(gwR.values)}`);
   }
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
   };
 
   // --- 4. execute on vRouter + verify + cleanup -----------------------------------
-  console.log('\n[4] execute on WLC01 (test device)');
+  console.log('\n[4] execute on WLC_DEMO (test device)');
   const exec = await authed('POST', `/plans/${plan.id}/execute`);
   check('execute → HTTP 2xx', exec.status === 200 || exec.status === 202, exec.status);
 
@@ -188,7 +188,7 @@ async function main(): Promise<void> {
   const verify = await runStep('vlan.networks.read', {});
   const rows = ((verify.details?.networks as Array<Record<string, unknown>>) ?? []);
   const netRow = rows.find((r) => String(r.name).toUpperCase() === NET_NAME);
-  check(`verify: ${NET_NAME} row exists on WLC01`, Boolean(netRow), { planStatus: verify.planStatus, error: verify.error, rows: rows.slice(0, 5) });
+  check(`verify: ${NET_NAME} row exists on WLC_DEMO`, Boolean(netRow), { planStatus: verify.planStatus, error: verify.error, rows: rows.slice(0, 5) });
   if (netRow) console.log(`     row: ${JSON.stringify(netRow)}`);
 
   // Cleanup — idempotent delete.

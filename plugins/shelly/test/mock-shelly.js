@@ -67,7 +67,7 @@ function startMockShelly(opts) {
     username: opts.username ?? 'admin',
     password: opts.password ?? 'mockpw',
     rssi: opts.rssi ?? -62,
-    ssid: opts.ssid ?? 'KirgusNET_IoT',
+    ssid: opts.ssid ?? 'SampleNET_IoT',
     rebootMs: opts.rebootMs ?? 700,
     // Relay states (index = relay id). Relay 0 starts ON like the status payloads.
     relays: [true],

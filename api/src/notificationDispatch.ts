@@ -31,6 +31,8 @@ export interface NotificationRuleFilter {
   severities?: string[];
   /** Only these sources fire (absent/empty = all). Values: system|device|plugin. */
   sources?: string[];
+  /** Any-match against the notification kind (spec §2 catalog); rows without a kind never match a non-empty list. */
+  kinds?: string[];
   /** Any-match against the device's user tags (requires a deviceId on the row). */
   deviceTags?: string[];
   /** Case-insensitive match against the device's vendor. */
@@ -178,7 +180,7 @@ async function loadDeviceInfo(deviceId: string | null): Promise<DeviceInfo | nul
 }
 
 /** True when the rule's filter matches the notification row (device joined lazily). */
-export function ruleMatches(filter: NotificationRuleFilter, row: { severity: string; source: string; title: string; message: string }, device: DeviceInfo | null): boolean {
+export function ruleMatches(filter: NotificationRuleFilter, row: { severity: string; source: string; title: string; message: string; kind?: string | null }, device: DeviceInfo | null): boolean {
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : []);
 
   const severities = list(filter.severities);
@@ -186,6 +188,11 @@ export function ruleMatches(filter: NotificationRuleFilter, row: { severity: str
 
   const sources = list(filter.sources);
   if (sources.length > 0 && !sources.includes(row.source)) return false;
+
+  const kinds = list(filter.kinds);
+  if (kinds.length > 0) {
+    if (!row.kind || !kinds.includes(row.kind)) return false;
+  }
 
   const tags = list(filter.deviceTags);
   if (tags.length > 0) {
@@ -223,13 +230,14 @@ export function ruleMatches(filter: NotificationRuleFilter, row: { severity: str
 }
 
 /** Builds the flat {{token}} map for one notification row (see renderTemplate). */
-export function buildNotificationVars(row: { title: string; message: string; severity: string; source: string; status: string; createdAt: string; lastSeenAt: string; occurrences: number }, device: DeviceInfo | null, pluginName: string | null, context: Record<string, unknown> | null): Record<string, string> {
+export function buildNotificationVars(row: { title: string; message: string; severity: string; source: string; status: string; createdAt: string; lastSeenAt: string; occurrences: number; kind?: string | null }, device: DeviceInfo | null, pluginName: string | null, context: Record<string, unknown> | null): Record<string, string> {
   const vars: Record<string, string> = {
     'notification.title': row.title,
     'notification.message': row.message,
     'notification.severity': row.severity,
     'notification.source': row.source,
     'notification.status': row.status,
+    'notification.kind': row.kind ?? '',
     'notification.createdAt': row.createdAt,
     'notification.lastSeenAt': row.lastSeenAt,
     'notification.occurrences': String(row.occurrences),
@@ -396,7 +404,7 @@ export async function dispatchNotification(notificationId: string): Promise<void
       const fanOutTypes = audience.fanOutTypes ?? [];
 
       const vars = buildNotificationVars(
-        { title: row.title, message: row.message ?? '', severity: row.severity, source: row.source, status: row.status, createdAt: row.createdAt, lastSeenAt: row.lastSeenAt, occurrences: row.occurrences ?? 1 },
+        { title: row.title, message: row.message ?? '', severity: row.severity, source: row.source, kind: row.kind, status: row.status, createdAt: row.createdAt, lastSeenAt: row.lastSeenAt, occurrences: row.occurrences ?? 1 },
         device,
         pluginName,
         (row.context as Record<string, unknown> | null) ?? null,

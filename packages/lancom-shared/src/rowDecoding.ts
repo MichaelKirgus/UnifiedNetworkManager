@@ -10,7 +10,7 @@
  *   "WLAN-1" → 6.87.76.65.78.45.49       (len=6, then ASCII bytes)
  * IP-address indices are the raw four decimal octets ("203.0.113.1" → 203.0.113.1);
  * MAC-address indices are the raw six decimal octets (no length prefix):
- *   00:A0:57:7F:7E:51 → 0.160.87.127.126.81
+ *   00:11:22:33:44:55 → 0.17.34.51.68.85
  * Index columns are not-accessible, so row keys can ONLY be recovered from the
  * OID suffix — every table in the LANCOM plugins has its index shape verified
  * against the MIB / live hardware.

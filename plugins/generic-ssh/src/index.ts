@@ -35,6 +35,7 @@ import {
   resolveSshPort,
   dynamicSshHostVerifier,
   resolveSshCredentials,
+  securityChecksWiring,
   buildDeviceTimeInfo,
   ianaZoneToOffsetMinutes,
   collectAndPushFileTailLines,
@@ -54,7 +55,7 @@ import { createElevatedBackend } from './client/privilege';
 import { collectLive, collectMonitoring, getInventory, resolveZone } from './monitoring';
 import { collectProbeStates, collectProbeStats, type ProbeContainerStat, type ProbeContainerState } from './containers';
 import { stateStore } from './stateStore';
-import { collectSecurityChecks, DEFAULT_WATCHED_FILES, type SecuritySettings } from './security';
+import { collectSecurityChecks, DEFAULT_WATCHED_FILES } from './security';
 import { collectAndPushFirewallEvents } from './firewallEvents';
 import { buildPlan, listCatalogWithIntents, PlanningError } from './plan';
 import type { PlanRequest } from './plan';
@@ -63,6 +64,7 @@ import { PREFLIGHT_RESOLVERS } from './actions/networkIntents';
 import type { ActionContext } from './actions/types';
 import { buildGenericSshState } from './state';
 import { registerDiagnosticsRoutes } from './diagnostics/routes';
+import { registerWorkloadRoutes } from './workload/routes';
 
 // Base UUID + shared state store live in ./stateStore so the monitoring path and
 // the security actions both bind to the SAME instance-scoped effective uuid.
@@ -128,7 +130,16 @@ const identity = resolvePluginIdentity({
   // refused) 502, validation/credential problems 400 before any SSH call.
   // Capture writes a device temp pcap, fetches it over SFTP, and always deletes
   // it — the pcap only leaves as the internal, capped `pcapBase64` field.
-  version: '0.6.0',
+  // 0.7.0 — workload access (app observability, capability 'workloadAccess'):
+  // POST /workload/resolve (`docker inspect <locator>` over the pooled SSH
+  // session → the shared SDK parseDockerInspect mapper) and POST
+  // /workload/exec (READ-ONLY `docker exec <locator> <argv…>`, shell-quoted,
+  // non-TTY, per-stream tail-cap 64 KB, caller timeoutMs default 10 s).
+  // 0.8.0 — Plan 3 (app log tier-2): POST /workload/logs (`docker logs --tail
+  // N [--since ts]`, merged streams, 256 KB tail-cap) and POST /workload/files
+  // (rotation-aware stat+read inside the container namespace via docker exec
+  // `sh -c`; inode reported for cursor bookkeeping). No app image modified.
+  version: '0.8.0',
   vendors: ['linux'],
   // monitoring + inventory: two-tier cadence collection over SSH (live metrics
   // every poll; interfaces/ARP/routes/filesystems/disks at the 15-min interval).
@@ -147,12 +158,17 @@ const identity = resolvePluginIdentity({
   //              (ping / port-check / traceroute / DNS check / route lookup /
   //              packet capture); the device is the vantage point, results are
   //              typed SDK shapes.
-  capabilities: ['monitoring', 'inventory', 'ssh', 'filesystem', 'probe', 'sshConsole', 'configuration', 'planning', 'updates', 'securityChecks', 'diagnostics'],
+  capabilities: ['monitoring', 'inventory', 'ssh', 'filesystem', 'probe', 'sshConsole', 'configuration', 'planning', 'updates', 'securityChecks', 'diagnostics', 'workloadAccess'],
   // Diagnostics descriptor (capability 'diagnostics'): which test types this
   // plugin serves + the limits the API validates against. Limits are pure
   // defaults — the API may override them per its own config; the plugin's
   // runtime re-enforces the capture caps regardless (Task 3).
   diagnostics: { types: ['ping', 'port-check', 'traceroute', 'dns-check', 'route-lookup', 'capture'] },
+  // Workload-access descriptor: resolve + exec + logs + files served over the
+  // pooled SSH session (read paths — no plan/2FA; exec is READ-ONLY by
+  // contract, gated by the API's appExecHealthEnabled setting; files reads are
+  // confined to the container's own mount namespace by docker exec).
+  workloadAccess: { resolve: true, logs: true, files: true, exec: true },
 });
 
 // Persistent file-integrity baselines live in UNM's database (plugin state store),
@@ -305,6 +321,7 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
     key: 'logSources',
     label: 'Log file sources (one per line)',
     type: 'string' as const,
+    multiline: true,
     default: '',
     description:
       'Plain log files to tail rotation-aware and push into UNM\'s security-events pipeline — for app logs that never reach stdout or the journal. One source per line: <absolute-path-or-glob> [label] [level]. Globs (* and recursive **) are expanded on the host, so subdirs scale: /var/log/nginx/*.log, /opt/app/logs/**/*.out app-x, /var/log/auth.log auth error. Compressed archives (.gz/.xz/…) and binary files (wtmp & co.) are skipped automatically — broad patterns like /var/log/*.log are safe; large files only ever contribute their newest lines or capped byte ranges per read. Empty = disabled.',
@@ -384,6 +401,26 @@ const PLUGIN_OPTIONS: PluginOptionDescriptor[] = [
 // Structured logs shipped to the API — emission is gated per call by the
 // `logToApi` option via setEnabled().
 const logger = createPluginLogger(identity);
+
+/**
+ * Resolves the per-request context shared by every HTTP handler: reads the
+ * effective settings the API injects for THIS plugin's options (defaults ⊕
+ * user overrides), then gates structured API logging on the `logToApi`
+ * option. Returns the merged settings for the caller to derive host/port/
+ * credentials/backend from.
+ *
+ * Host/port/credential/backend resolution is intentionally NOT folded in: it
+ * diverges per endpoint (`targetOf` vs `hostFromAddress`+`sshPortOf`;
+ * `backendFor` vs `resolveSshCredentials`+`fsSftpPool`; distinct
+ * no-credential responses), so collapsing it would alter fallback order and
+ * error strings. Only the byte-identical readSettings+logger.setEnabled pair
+ * is shared across the six handlers.
+ */
+function resolveRequestContext(req: { headers?: Record<string, unknown> }): Record<string, unknown> {
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi === true);
+  return settings;
+}
 
 /** Reads the configured SSH port from effective settings (default 22). */
 function sshPortOf(settings: Record<string, unknown>): number {
@@ -537,8 +574,7 @@ app.post('/monitoring', async (req, res) => {
   const selectedFirmware = typeof body.firmwareVersion === 'string' && body.firmwareVersion ? body.firmwareVersion : null;
 
   // Effective settings injected by the API (defaults ⊕ user overrides).
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   // Decrypted assignment fields: primary at top level + bound slots under
   // `slots` (the optional `root` slot when the user bound a second login).
@@ -601,23 +637,14 @@ app.post('/monitoring', async (req, res) => {
     // so they run at most once per inventory cycle. Failure → omit the key
     // entirely (absent = no wipe, per the ingestion contract). Lightweight mode
     // disables them too (the auth-failures check re-reads the journal).
-    if (collectInventoryFlag) {
-      try {
-        const secSettings: SecuritySettings = {
-          enabled: lw ? settings.securityChecksEnabled === true : settings.securityChecksEnabled !== false,
-          watchedFiles: String(settings.securityWatchedFiles ?? DEFAULT_WATCHED_FILES.join(', '))
-            .split(',')
-            .map((s) => s.trim())
-            .filter((s) => s.startsWith('/')),
-          authFailureWindowHours: Number(settings.securityAuthFailureWindowHours ?? 24),
-          authFailureWarnThreshold: Number(settings.securityAuthFailureWarnThreshold ?? 10),
-          authFailureCriticalThreshold: Number(settings.securityAuthFailureCriticalThreshold ?? 50),
-        };
-        result.metrics['securityChecks'] = await collectSecurityChecks(host, deviceId, backend, stateStore, secSettings);
-      } catch {
-        /* best-effort — a failed check must never sink the poll */
-      }
-    }
+    await securityChecksWiring({
+      collectInventory: collectInventoryFlag,
+      enabled: lw ? settings.securityChecksEnabled === true : settings.securityChecksEnabled !== false,
+      settings,
+      defaultWatchedFiles: DEFAULT_WATCHED_FILES,
+      collect: (secSettings) => collectSecurityChecks(host, deviceId, backend, stateStore, secSettings),
+      metrics: result.metrics,
+    });
 
     // Firewall events: read new kernel netfilter log lines since the last
     // cursor and push them to the API's internal endpoint. Fire-and-forget —
@@ -698,8 +725,7 @@ app.post('/monitoring', async (req, res) => {
 const PROBE_KEYS = new Set(['systemStats', 'traffic', 'deviceTime', 'containerStates', 'containerStats']);
 
 app.post('/probe', probeHandler(async (body: ProbeRequestBody, req) => {
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!body.managementAddress) throw new Error('Missing managementAddress');
   const { host, port } = targetOf(body.managementAddress, settings);
@@ -785,8 +811,7 @@ process.on('SIGINT', () => {
 app.post(
   '/filesystem',
   filesystemHandler(async (body, req) => {
-    const settings = readSettings(req, PLUGIN_OPTIONS);
-    logger.setEnabled(settings.logToApi === true);
+    const settings = resolveRequestContext(req);
 
     const host = hostFromAddress(body.managementAddress);
     if (!host) throw new Error('Missing managementAddress');
@@ -890,8 +915,7 @@ app.post('/config', async (req, res) => {
         ? (body.payload as Record<string, unknown>)
         : {};
 
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!actionId) {
     res.status(400).json({ success: false, result: { error: 'Missing actionId (or legacy "action")' } });
@@ -969,8 +993,7 @@ app.post('/preflight', async (req, res) => {
     return;
   }
 
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   try {
     // Same credential assembly as /config — primary secret + bound slots.
@@ -1040,8 +1063,7 @@ app.post('/plan', async (req, res) => {
 // current configuration; read-only (writes flow through actions).
 // ---------------------------------------------------------------------------
 app.post('/state', stateHandler(async (body: StateRequestBody, req) => {
-  const settings = readSettings(req, PLUGIN_OPTIONS);
-  logger.setEnabled(settings.logToApi === true);
+  const settings = resolveRequestContext(req);
 
   if (!body.managementAddress) throw new Error('Missing managementAddress');
 
@@ -1084,6 +1106,17 @@ registerDiagnosticsRoutes(app, {
       hostKeyVerifier: dynamicSshHostVerifier(host, port),
     });
   },
+});
+
+// ---------------------------------------------------------------------------
+// POST /workload/resolve + POST /workload/exec — workload access (capability
+// 'workloadAccess'). The API's deviceWorkload broker forwards here with fresh
+// credentials; resolve/exec run over the pooled SSH session (READ paths — no
+// plan/2FA; exec is READ-ONLY by contract, gated by appExecHealthEnabled).
+// ---------------------------------------------------------------------------
+registerWorkloadRoutes(app, {
+  backendFor: (host, port, credentials, settings) => backendFor(host, port, credentials, settings),
+  settingsFor: (req) => readSettings(req, PLUGIN_OPTIONS),
 });
 
 // --- Startup --------------------------------------------------------------------

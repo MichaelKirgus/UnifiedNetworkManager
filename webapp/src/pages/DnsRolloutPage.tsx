@@ -3,9 +3,12 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, Globe2, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
-import { api, CatalogEntry, Device, DnsRow, NetworkLayer, PreflightResultDto, Site, TopologyResponse } from '../api/client';
+import { api, DnsRow, PreflightResultDto } from '../api/client';
 import { useExecutionMode } from '../executionMode';
 import { WizardLayout } from '../components/Wizard';
+import { ScopePicker } from '../components/ScopePicker';
+import { useDeviceScope } from '../hooks/useDeviceScope';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /**
  * DnsRolloutPage — the fleet abstraction for "create static DNS entry NAME → IP
@@ -17,8 +20,8 @@ import { WizardLayout } from '../components/Wizard';
  *      state from the DNS inventory ("already deployed" / "will replace"), then
  *      one plan per plugin is created (dns.set — canonical fan-out intent).
  *
- * Reuses the shared <WizardLayout> shell and the same scoping machinery as the
- * network rollout page.
+ * Reuses the shared <WizardLayout> shell and the same device-scope machinery
+ * (useDeviceScope + ScopePicker) as the network rollout page.
  */
 
 const INTENT_ID = 'dns.set';
@@ -42,11 +45,11 @@ export default function DnsRolloutPage() {
   function handleExit() { navigate(from); }
 
   // --- Step 1: scope -----------------------------------------------------------
-  const [siteId, setSiteId] = useState('');
-  const [tagInput, setTagInput] = useState('');
-  const [layerId, setLayerId] = useState('');
-  const [groupId, setGroupId] = useState('');
-  const tags = useMemo(() => tagInput.split(',').map((t) => t.trim()).filter(Boolean), [tagInput]);
+  // Device-scope selection (state, reference queries, filtering, capability
+  // grouping) is shared with the network rollout wizard: the hook owns it and
+  // <ScopePicker> renders it. Only what this page still uses is destructured.
+  const scope = useDeviceScope(INTENT_ID);
+  const { pluginGroups: groups, totalTargets, devices } = scope;
 
   // --- Step 1: shared intent inputs (canonical dns.set schema) ------------------
   const [name, setName] = useState('');
@@ -65,96 +68,14 @@ export default function DnsRolloutPage() {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [step, setStep] = useState<1 | 2>(1);
 
-  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices });
-  const sitesQuery = useQuery({ queryKey: ['sites'], queryFn: api.sites });
-  const layersQuery = useQuery({ queryKey: ['layers'], queryFn: api.layers });
-  const groupsQuery = useQuery({ queryKey: ['groups'], queryFn: () => api.groups() });
-  const groupsList = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
   // Live DNS inventory — drives the "already deployed / will replace" badges.
   const dnsQuery = useQuery({ queryKey: ['dns'], queryFn: () => api.dns(), staleTime: 30_000 });
-  // Topology gives the RESOLVED layer per device (override > suggestion > heuristic).
-  const topologyQuery = useQuery({ queryKey: ['topology'], queryFn: () => api.topology() as Promise<TopologyResponse> });
 
-  // Topology device node ids are prefixed `device:<deviceId>` — strip it to
-  // key the map by the raw device id.
-  const layerOfDevice = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const n of (topologyQuery.data?.nodes ?? [])) if (n.kind === 'device') m.set(n.id.replace(/^device:/, ''), n.layer);
-    return m;
-  }, [topologyQuery.data]);
-
-  // Devices matching the scope — every non-empty dimension must match.
-  const scopedDevices: Device[] = useMemo(() => {
-    const all = devicesQuery.data ?? [];
-    return all.filter((d) => {
-      if (siteId && d.siteId !== siteId) return false;
-      if (groupId && d.groupId !== groupId) return false;
-      if (layerId && layerOfDevice.get(d.id) !== layerId) return false;
-      if (tags.length > 0 && !tags.some((t) => d.tags.includes(t))) return false;
-      return true;
-    });
-  }, [devicesQuery.data, siteId, groupId, layerId, tags, layerOfDevice]);
-
-  // Manual selection: once the user touches it, only checked devices count.
-  const [manualMode, setManualMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const targetDevices = useMemo(() => {
-    if (!manualMode) return scopedDevices;
-    return scopedDevices.filter((d) => selectedIds.has(d.id));
-  }, [scopedDevices, manualMode, selectedIds]);
-
-  // Candidate plugins: every plugin assigned to a target device.
-  const candidatePluginIds = useMemo(() => {
-    const s = new Set<string>();
-    for (const d of targetDevices) for (const p of d.plugins ?? []) s.add(p.pluginId);
-    return [...s];
-  }, [targetDevices]);
-
-  // Catalog per candidate plugin — only plugins implementing dns.set count.
-  const catalogQueries = useQuery({
-    queryKey: ['pluginActionsIntent', INTENT_ID, candidatePluginIds.join('|')],
-    queryFn: async () => {
-      const out = new Map<string, CatalogEntry | null>();
-      for (const pluginId of candidatePluginIds) {
-        try {
-          const res = await api.pluginActions(pluginId);
-          out.set(pluginId, res.actions.find((a) => a.id === INTENT_ID) ?? null);
-        } catch {
-          out.set(pluginId, null);
-        }
-      }
-      return out;
-    },
-    enabled: candidatePluginIds.length > 0,
-  });
-
-  const supporting = useMemo(() => {
-    const m = catalogQueries.data;
-    if (!m) return new Map<string, CatalogEntry>();
-    const out = new Map<string, CatalogEntry>();
-    for (const [pluginId, entry] of m.entries()) if (entry) out.set(pluginId, entry);
-    return out;
-  }, [catalogQueries.data]);
-
-  // Target devices grouped by supporting plugin.
-  const groups = useMemo(() => {
-    const g = new Map<string, Device[]>();
-    for (const d of targetDevices) {
-      for (const p of d.plugins ?? []) {
-        if (!supporting.has(p.pluginId)) continue;
-        let list = g.get(p.pluginId);
-        if (!list) { list = []; g.set(p.pluginId, list); }
-        list.push(d);
-      }
-    }
-    return g;
-  }, [targetDevices, supporting]);
-
-  const skippedDevices = useMemo(
-    () => targetDevices.filter((d) => !d.plugins?.some((p) => supporting.has(p.pluginId))),
-    [targetDevices, supporting]
-  );
+  // The devices/sites/layers/groups/topology queries, scope filtering, manual
+  // selection and the capability chain (candidatePluginIds → catalogQueries →
+  // supporting → pluginGroups → skippedDevices → totalTargets) now live in
+  // useDeviceScope + ScopePicker — see the hook for the byte-identical logic.
 
   // --- Shared inputs object (sent to preflight + plans) --------------------------
   const sharedInputs = useMemo(() => {
@@ -312,9 +233,6 @@ export default function DnsRolloutPage() {
     },
   });
 
-  const totalTargets = [...groups.values()].reduce((n, l) => n + l.length, 0);
-  const sites: Site[] = sitesQuery.data ?? [];
-  const layers: NetworkLayer[] = (layersQuery.data ?? []).slice().sort((a, b) => a.sort - b.sort);
   const pluginName = (id: string) => pluginsQuery.data?.find((p) => p.id === id)?.name ?? id;
 
   // Progress percentage for the resolving bar.
@@ -331,86 +249,29 @@ export default function DnsRolloutPage() {
       onExit={handleExit}
     >
       {formError && (
-        <div className="rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{formError}</div>
+        <div className={`text-danger-fg ${bannerDangerCls}`}>{formError}</div>
       )}
 
       {/* ================= STEP 1 — scope + shared inputs ================= */}
       {step === 1 && (
         <form onSubmit={handleResolve} className="space-y-4">
-          <section className="rounded-md border border-border bg-background p-3 sm:p-4">
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-secondary">Target scope</h3>
-              {scopedDevices.length > 0 && (
-                <button type="button" onClick={() => setManualMode((m) => !m)} className={clsx('rounded-md border px-2 py-1 text-xs', manualMode ? 'border-primary bg-primary/10 text-primary' : 'border-border text-secondary hover:bg-muted')}>
-                  {manualMode ? `Picking ${selectedIds.size}/${scopedDevices.length} manually` : 'Pick devices manually'}
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-secondary">Site</span>
-                <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
-                  <option value="">All sites</option>
-                  {sites.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
-                </select>
-              </label>
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-secondary">Topology layer</span>
-                <select value={groupId} onChange={(e) => setGroupId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
-          <option value="">Any device group</option>
-          {groupsList.map((g) => <option key={g.id} value={g.id}>{g.name} ({g.memberCount})</option>)}
-        </select>
-        <select value={layerId} onChange={(e) => setLayerId(e.target.value)} className="w-full rounded-md border border-border px-2 py-2 text-sm">
-                  <option value="">All layers</option>
-                  {layers.map((l) => (<option key={l.id} value={l.id}>{l.name}</option>))}
-                </select>
-              </label>
-              <label className="block text-sm">
-                <span className="mb-1 block font-medium text-secondary">Tags (comma-separated, OR)</span>
-                <input type="text" value={tagInput} onChange={(e) => setTagInput(e.target.value)} placeholder="router, site-hq" className="w-full rounded-md border border-border px-2 py-2 text-sm" />
-              </label>
-            </div>
-
-            {manualMode && (
-              <div className="mt-3 max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-                {scopedDevices.map((d) => (
-                  <label key={d.id} className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(d.id)}
-                      onChange={(e) => setSelectedIds((prev) => { const next = new Set(prev); if (e.target.checked) next.add(d.id); else next.delete(d.id); return next; })}
-                    />
-                    <span className="text-foreground">{d.name}</span>
-                    <span className="text-xs text-faint">
-                      {layerOfDevice.get(d.id) ? `· ${layers.find((l) => l.id === layerOfDevice.get(d.id))?.name ?? ''}` : ''}
-                      {d.tags.length > 0 && ` · ${d.tags.join(', ')}`}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            )}
-
-            <p className="mt-2 text-xs text-faint">
-              {targetDevices.length} device{targetDevices.length === 1 ? '' : 's'} in scope — {totalTargets} target{totalTargets === 1 ? '' : 's'} on supporting plugin(s)
-              {skippedDevices.length > 0 && `, ${skippedDevices.length} skipped (no dns.set support: ${skippedDevices.map((d) => d.name).join(', ')})`}.
-            </p>
-          </section>
+          <ScopePicker scope={scope} intentId={INTENT_ID} grid="nested" />
 
           <section className="rounded-md border border-border bg-background p-3 sm:p-4">
             <h3 className="mb-2 text-sm font-semibold text-secondary">DNS entry</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Hostname *</span>
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="printer.local" className="w-full rounded-md border border-border px-3 py-2 font-mono text-sm" />
+                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="printer.local" className="w-full rounded-md border border-strong px-3 py-2 font-mono text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">IP address *</span>
-                <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="203.0.113.42 or 2001:db8::42 — one family per rollout" className="w-full rounded-md border border-border px-3 py-2 font-mono text-sm" />
+                <input type="text" value={ip} onChange={(e) => setIp(e.target.value)} placeholder="203.0.113.42 or 2001:db8::42 — one family per rollout" className="w-full rounded-md border border-strong px-3 py-2 font-mono text-sm" />
               </label>
             </div>
             <label className="mt-3 block text-sm">
               <span className="mb-1 block font-medium text-secondary">Description (optional)</span>
-              <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={255} placeholder="Free-text note — stored where the vendor has a native field (RouterOS comment), ignored elsewhere" className="w-full rounded-md border border-border px-3 py-2 text-sm" />
+              <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={255} placeholder="Free-text note — stored where the vendor has a native field (RouterOS comment), ignored elsewhere" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
             </label>
             <p className="mt-2 text-xs text-faint">
               One address per rollout (IPv4 or IPv6). If the name already exists on a device with a different address, the plugin replaces it in place; an identical entry is skipped as a no-op. Dual-stack entries are two rollouts. In the review step you can override the IP per target device.
@@ -430,7 +291,7 @@ export default function DnsRolloutPage() {
                 </div>
                 {/* Overall progress bar. */}
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div className="h-full rounded-full bg-primary transition-all duration-300" style={{ width: `${progressPct}%` }} />
+                  <div className={btnPrimaryCls} style={{ width: `${progressPct}%` }} />
                 </div>
                 {/* Detail steps — one row per supporting plugin. */}
                 <ul className="mt-3 space-y-1">
@@ -451,7 +312,7 @@ export default function DnsRolloutPage() {
                 </ul>
                 <p className="mt-3 text-xs text-faint">Probing device state is read-only and can take a while on large fleets — you can cancel at any time.</p>
                 <div className="mt-2 flex justify-end">
-                  <button type="button" onClick={cancelResolve} className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-secondary hover:bg-muted">Cancel</button>
+                  <button type="button" onClick={cancelResolve} className={btnSecondaryCls}>Cancel</button>
                 </div>
               </div>
             ) : (
@@ -488,7 +349,7 @@ export default function DnsRolloutPage() {
                                 type="button"
                                 aria-label={expanded ? 'Collapse' : 'Expand'}
                                 onClick={() => setExpandedIds((prev) => { const next = new Set(prev); if (next.has(d.id)) next.delete(d.id); else next.add(d.id); return next; })}
-                                className="rounded p-0.5 text-faint hover:bg-muted"
+                                className={btnIconCls}
                               >
                                 <ChevronDown className={clsx('h-4 w-4 transition-transform', !expanded && '-rotate-90')} />
                               </button>
@@ -518,7 +379,7 @@ export default function DnsRolloutPage() {
                                     value={overrides[d.id] ?? ''}
                                     onChange={(e) => setOverrides((prev) => ({ ...prev, [d.id]: e.target.value }))}
                                     placeholder={`default: ${ip.trim()}`}
-                                    className="w-full rounded-md border border-border px-2 py-1 font-mono text-xs"
+                                    className="w-full rounded-md border border-strong px-2 py-1 font-mono text-xs"
                                   />
                                 </label>
                                 {r?.values.filter((v) => v.note).map((v) => (
@@ -541,7 +402,7 @@ export default function DnsRolloutPage() {
                 const deployed = [...plannedIds].filter((id) => deployState.get(id) === 'deployed');
                 const replace = [...plannedIds].filter((id) => deployState.get(id) === 'replace');
                 const fresh = [...plannedIds].filter((id) => !deployState.has(id));
-                const devName = (id: string) => devicesQuery.data?.find((d) => d.id === id)?.name ?? id;
+                const devName = (id: string) => devices.find((d) => d.id === id)?.name ?? id;
                 return (
                   <section className="rounded-md border border-border bg-background p-3">
                     <h3 className="mb-2 text-sm font-semibold text-secondary">Rollout summary</h3>
@@ -559,7 +420,7 @@ export default function DnsRolloutPage() {
               })()}
 
               <div className="flex items-center gap-3">
-                <button type="button" onClick={handleBack} className="rounded-md border border-border px-4 py-2 text-sm font-medium text-secondary hover:bg-muted">← Back</button>
+                <button type="button" onClick={handleBack} className={btnSecondaryCls}>← Back</button>
                 <button
                   type="button"
                   disabled={createPlans.isPending || isReadOnly}
@@ -567,7 +428,7 @@ export default function DnsRolloutPage() {
                     // Validate any per-device overrides before creating plans.
                     const bad = Object.entries(overrides).find(([, v]) => v.trim() !== '' && !IP_PATTERN.test(v.trim()));
                     if (bad) {
-                      setFormError(`Invalid IP override "${bad[1].trim()}" for ${devicesQuery.data?.find((d) => d.id === bad[0])?.name ?? bad[0]} — fix it in the review list.`);
+                      setFormError(`Invalid IP override "${bad[1].trim()}" for ${devices.find((d) => d.id === bad[0])?.name ?? bad[0]} — fix it in the review list.`);
                       return;
                     }
                     createPlans.mutate();

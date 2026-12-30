@@ -103,6 +103,14 @@ describe('validateAutomationDraft', () => {
     expect(good).toEqual([]);
   });
 
+  it('accepts metric trigger applicationId (app-scoped metric)', () => {
+    // Typed literal: fails to compile until MetricTrigger gains applicationId.
+    const withApp: MetricTrigger = { id: 't1', type: 'metric', metricKey: 'cpu.load', mode: 'compare', comparator: '>', value: 80, applicationId: 'app-1' };
+    const errors = validateAutomationDraft({ ...validDraft, triggers: [withApp] });
+    // The validator must pass the new field through (no rejection).
+    expect(errors).toEqual([]);
+  });
+
   it('validates log and deviceStatus triggers', () => {
     const badLog = validateAutomationDraft({
       ...validDraft,
@@ -122,6 +130,20 @@ describe('validateAutomationDraft', () => {
       triggers: [{ id: 't1', type: 'deviceStatus', toStatuses: ['offline'] } as never],
     });
     expect(good).toEqual([]);
+  });
+
+  it('accepts log trigger source "app" and names the full source set in rejections', () => {
+    const good = validateAutomationDraft({
+      ...validDraft,
+      triggers: [{ id: 't1', type: 'log', source: 'app', pattern: 'failed' } as never],
+    });
+    expect(good).toEqual([]);
+
+    const bad = validateAutomationDraft({
+      ...validDraft,
+      triggers: [{ id: 't1', type: 'log', source: 'bogus', pattern: 'failed' } as never],
+    });
+    expect(bad.some((e) => e.includes('source must be "plugin", "firewall", "security" or "app"'))).toBe(true);
   });
 
   it('validates action blocks per type', () => {
@@ -148,6 +170,45 @@ describe('validateAutomationDraft', () => {
       actions: [{ id: 'a1', type: 'internal', kind: 'backup', preset: 'config' } as never],
     });
     expect(good).toEqual([]);
+  });
+
+  it('enforces the full backup action contract at save time', () => {
+    const backupDraft = (over: Record<string, unknown>): AutomationDraft => ({
+      ...validDraft,
+      actions: [{ id: 'a1', type: 'internal', kind: 'backup', ...over } as never],
+    });
+
+    // Unknown section keys are rejected with the key named; known keys pass.
+    const unknownSection = validateAutomationDraft(backupDraft({ sections: ['nope'] }));
+    expect(unknownSection.some((e) => e.includes('unknown backup section "nope"'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ sections: ['identity', 'settings'] }))).toEqual([]);
+
+    // An explicit section list overrides the preset — no passphrase needed unless secrets is actually included.
+    expect(validateAutomationDraft(backupDraft({ preset: 'all', sections: ['identity'] }))).toEqual([]);
+
+    // The secrets section requires a passphrase secret.
+    const noPassphrase = validateAutomationDraft(backupDraft({ sections: ['secrets'] }));
+    expect(noPassphrase.some((e) => e.includes('secrets section requires a passphrase'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ sections: ['secrets'], secretsPassphraseSecretId: 'sec-1' }))).toEqual([]);
+
+    // A repo destination requires a providerId at save time (fire-time check stays as defense).
+    const noProvider = validateAutomationDraft(backupDraft({ destination: 'repo' }));
+    expect(noProvider.some((e) => e.includes('providerId'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ destination: 'repo', providerId: 'p-1' }))).toEqual([]);
+
+    // nameTemplate is capped at 256 chars (matches the backups.name column cap); absent/short passes.
+    const longName = validateAutomationDraft(backupDraft({ nameTemplate: 'x'.repeat(257) }));
+    expect(longName.some((e) => e.includes('nameTemplate must be at most 256 characters'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ nameTemplate: 'unm-{{firedAtIso}}' }))).toEqual([]);
+    expect(validateAutomationDraft(backupDraft({}))).toEqual([]);
+
+    // retentionPolicyId must be a non-empty string or null; null/absent = keep forever.
+    const badPolicy = validateAutomationDraft(backupDraft({ retentionPolicyId: 42 }));
+    expect(badPolicy.some((e) => e.includes('retentionPolicyId must be a non-empty string or null'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ retentionPolicyId: '   ' })).some((e) => e.includes('retentionPolicyId must be a non-empty string or null'))).toBe(true);
+    expect(validateAutomationDraft(backupDraft({ retentionPolicyId: 'pol-1' }))).toEqual([]);
+    expect(validateAutomationDraft(backupDraft({ retentionPolicyId: null }))).toEqual([]);
+    expect(validateAutomationDraft(backupDraft({}))).toEqual([]);
   });
 
   it('rejects duplicate trigger/action ids and bad cooldownSec', () => {
@@ -467,6 +528,24 @@ describe('renderTemplate / templateVarsFor', () => {
   it('renders log message tokens for log triggers', () => {
     const vars = templateVarsFor('X', { triggerType: 'log', logMessage: 'auth failure from 10.0.0.5', firedAtIso: 't' });
     expect(renderTemplate('{{log.message}}', vars)).toBe('auth failure from 10.0.0.5');
+  });
+
+  it('renders log.application tokens for app-source log triggers', () => {
+    const vars = templateVarsFor('X', { triggerType: 'log', logMessage: 'x', logApplication: 'Nextcloud', firedAtIso: 't' });
+    expect(renderTemplate('{{log.application}}', vars)).toBe('Nextcloud');
+
+    const without = templateVarsFor('X', { triggerType: 'log', logMessage: 'x', firedAtIso: 't' });
+    expect(without['log.application']).toBeUndefined();
+    expect(renderTemplate('{{log.application}}', without)).toBe('{{log.application}}');
+  });
+
+  it('renders metric.application tokens for app-scoped metric triggers', () => {
+    const vars = templateVarsFor('X', { triggerType: 'metric', metricKey: 'cpu.usage', metricValue: 95, applicationName: 'Nextcloud', firedAtIso: 't' });
+    expect(renderTemplate('{{metric.application}}', vars)).toBe('Nextcloud');
+
+    const without = templateVarsFor('X', { triggerType: 'metric', metricKey: 'cpu.usage', metricValue: 95, firedAtIso: 't' });
+    expect(without['metric.application']).toBeUndefined();
+    expect(renderTemplate('{{metric.application}}', without)).toBe('{{metric.application}}');
   });
 
   it('returns empty string for non-string templates and never throws', () => {

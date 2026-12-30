@@ -2,13 +2,15 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import { and, eq } from 'drizzle-orm';
-import { db, pool } from '../db';
+import { db, pool, getEffectivePermissions, getPluginPermissionCatalog } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission } from '../auth/middleware';
+import { invalidateUserPermissions } from '../auth/livePermissions';
+import { clearApiTokenResolutionCache } from '../auth/apiTokens';
 import { generateSecret, buildOtpAuthUri, verifyTotp } from '../auth/totp';
 import { buildRegistrationOptions, verifyRegistration } from '../auth/webauthn';
-import { ALL_PERMISSIONS, PERMISSION_DESCRIPTIONS, KNOWN_ROLES, INITIAL_ADMIN_USERNAME } from '../auth/permissions';
-import { parseDeviceScope, invalidateDeviceAccessCache } from '../deviceAccess';
+import { ALL_PERMISSIONS, PERMISSION_DESCRIPTIONS, KNOWN_ROLES, INITIAL_ADMIN_USERNAME, splitKnownFromUnknown } from '../auth/permissions';
+import { parseDeviceScope, invalidateDeviceAccessCache, validateDeviceScopeField } from '../deviceAccess';
 import { resolveCredentialPolicy, getGlobalPolicy, effectiveMinPasswordLength } from '../auth/credentialPolicy';
 
 const router = Router();
@@ -51,12 +53,20 @@ router.get('/permissions', requireAuth, async (_req: Request, res: Response) => 
   // Fallback so the UI still works if the roles table is somehow empty.
   if (roles.length === 0) {
     for (const name of KNOWN_ROLES) {
-      roles.push({ name, description: null, permissions: [...ALL_PERMISSIONS], deviceScope: {} });
+      roles.push({ name, description: null, permissions: await getEffectivePermissions(), deviceScope: {} });
     }
   }
 
+  // Ruling C8: the catalog served to the Users/Roles pickers = core permissions
+  // PLUS the ones plugin action catalogs declare (grantable like core ones).
+  const pluginPerms = await getPluginPermissionCatalog();
+  const coreIds = new Set(ALL_PERMISSIONS);
+
   res.status(200).json({
-    permissions: ALL_PERMISSIONS.map((id) => ({ id, description: PERMISSION_DESCRIPTIONS[id] })),
+    permissions: [
+      ...ALL_PERMISSIONS.map((id) => ({ id, description: PERMISSION_DESCRIPTIONS[id] })),
+      ...pluginPerms.filter((p) => !coreIds.has(p.id)),
+    ],
     roles,
   });
 });
@@ -113,28 +123,21 @@ export async function serializeUser(row: typeof schema.users.$inferSelect) {
   };
 }
 
-/** Validates a device-scope object ({siteIds?, tags?, deviceIds?} — arrays of non-empty strings). */
-function validateDeviceScopeField(raw: unknown): { value?: Record<string, string[]>; error?: string } {
-  if (raw === null) return { value: {} }; // explicit clear
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { error: '"deviceScope" must be an object with optional siteIds/tags/deviceIds/groupIds arrays' };
-  }
-  const out: Record<string, string[]> = {};
-  for (const key of ['siteIds', 'tags', 'deviceIds', 'groupIds'] as const) {
-    if (!(key in raw)) continue;
-    const arr = (raw as Record<string, unknown>)[key];
-    if (!Array.isArray(arr) || arr.some((v) => typeof v !== 'string' || String(v).trim() === '')) {
-      return { error: `"deviceScope.${key}" must be an array of non-empty strings` };
-    }
-    const cleaned = [...new Set((arr as string[]).map((s) => s.trim()))];
-    if (cleaned.length > 0) out[key] = cleaned;
-  }
-  return { value: out };
-}
-
-/** Validates role/permission id arrays against the roles table + catalog. */
-async function validateRoleAndPermissionIds(roles: string[], permissions: string[]) {
-  const unknownPerms = permissions.filter((p) => !ALL_PERMISSIONS.includes(p));
+/**
+ * Validates role/permission id arrays against the roles table + catalog.
+ *
+ * `alreadyStored` = the user's currently stored permission ids (empty on
+ * create): ids the user already carries stay acceptable even when they
+ * vanished from the catalog — an orphan grant must not lock the user out of
+ * edits; only genuinely NEW unknown ids are rejected (splitKnownFromUnknown).
+ */
+async function validateRoleAndPermissionIds(roles: string[], permissions: string[], alreadyStored: string[] = []) {
+  // Ruling C8: validate against the EFFECTIVE catalog — core permissions plus
+  // the ones plugin action catalogs declare — mirroring roles.ts. (This
+  // previously checked ALL_PERMISSIONS only, so plugin-declared permissions
+  // were grantable to roles but not to users.)
+  const effective = await getEffectivePermissions();
+  const unknownPerms = splitKnownFromUnknown(permissions, effective, alreadyStored);
   if (unknownPerms.length > 0) {
     return `Unknown permission id(s): ${unknownPerms.join(', ')}`;
   }
@@ -256,6 +259,10 @@ router.post('/users', requireAuth, requirePermission('users:create'), async (req
     passwordChangedAt: new Date().toISOString(),
   });
 
+  // call both (D9): creation sets roles/permissions — drop both caches (defensive: a fresh id has no entries yet).
+  invalidateUserPermissions();
+  clearApiTokenResolutionCache();
+
   const created = await db.query.users.findFirst({ where: eq(schema.users.username, username) });
   res.status(201).json({ user: await serializeUser(created!), enrollment: enrollmentPayload(username, totpSecret) });
 });
@@ -318,6 +325,10 @@ router.patch('/users/:id', requireAuth, requirePermission('users:write'), async 
   // applies immediately (not after the 5 s TTL).
   invalidateDeviceAccessCache();
 
+  // call both (D9): roles/permissions changed — drop the live-permission and token-resolution caches.
+  invalidateUserPermissions(String(req.params.id ?? ''));
+  clearApiTokenResolutionCache();
+
   const updated = await db.query.users.findFirst({ where: eq(schema.users.id, String(req.params.id ?? '')) });
   if (!updated) {
     res.status(500).json({ error: 'Failed to retrieve updated user' });
@@ -365,6 +376,11 @@ router.delete('/users/:id', requireAuth, requirePermission('users:write'), async
 
   await db.delete(schema.users).where(eq(schema.users.id, targetId));
   invalidateDeviceAccessCache(); // drop the deleted user's cached scope entry
+
+  // call both (D9): the deleted user's cached permissions/tokens must not survive deletion.
+  invalidateUserPermissions(targetId);
+  clearApiTokenResolutionCache();
+
   res.status(204).send();
 });
 

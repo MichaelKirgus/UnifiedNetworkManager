@@ -30,7 +30,7 @@ const ROS_PLUGIN_ID = process.env.ROS_PLUGIN_ID ?? '00000000-0000-4000-8000-0000
 
 // Distinct test entry — never collides with real fleet entries.
 const TEST_NAME = 'unm-dns-e2e';
-const TEST_IP = '192.168.178.250';
+const TEST_IP = '203.0.113.250';
 
 const apiRequire = createRequire(path.resolve(process.cwd(), 'api', 'package.json'));
 const { Pool } = apiRequire('pg');
@@ -256,8 +256,8 @@ async function main(): Promise<void> {
   }
 
   // --- LCOS on vRouter -----------------------------------------------------------
-  console.log('\n== LCOS dns.set/dns.delete (WLC01) ==');
-  await dnsCycle('LCOS @ WLC01', LCOS_PLUGIN_ID, LCOS_DEVICE_ID);
+  console.log('\n== LCOS dns.set/dns.delete (WLC_DEMO) ==');
+  await dnsCycle('LCOS @ WLC_DEMO', LCOS_PLUGIN_ID, LCOS_DEVICE_ID);
 
   // --- RouterOS on RouterOS box (skip when the test router is down) ---------------
   console.log('\n== RouterOS dns.set/dns.delete (ROUTEROS01) ==');

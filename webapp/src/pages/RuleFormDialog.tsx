@@ -4,6 +4,7 @@ import { Loader2, Pencil, Plus } from 'lucide-react';
 import type { CatalogEntry, FirewallRuleRow, InputSchema } from '../api/client';
 import { defaultValues, SchemaForm, validateSchema } from '../components/SchemaForm';
 import { DialogShell } from '../components/DialogShell';
+import { btnPrimaryCls, btnSecondaryCls, fieldCls } from '../components/styles';
 
 /**
  * RuleFormDialog — add/edit form for a firewall rule, rendered generically
@@ -184,7 +185,7 @@ export function RuleFormDialog({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background"
+              className={btnSecondaryCls}
             >
               Cancel
             </button>
@@ -193,7 +194,7 @@ export function RuleFormDialog({
               form="rule-form"
               disabled={submitDisabled}
               className={clsx(
-                'rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover',
+                btnPrimaryCls,
                 submitDisabled && 'cursor-not-allowed opacity-50',
               )}
             >
@@ -212,7 +213,7 @@ export function RuleFormDialog({
               value={deviceId || devices[0]?.id || ''}
               onChange={(e) => handleDeviceChange(e.target.value)}
               disabled={busy}
-              className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-sm"
+              className={fieldCls}
             >
               {devices.map((d) => (
                 <option key={d.id} value={d.id}>

@@ -2,9 +2,10 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, ExternalLink, KeyRound, Loader2, ShieldCheck } from 'lucide-react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, type VerifyResponse } from '../api/client';
 import { setPermissions, setUsername } from '../auth/permissions';
-import { toRequestOptions } from '../utils/webauthn';
+import { toAuthenticationResponseJSON, toRequestOptions } from '../utils/webauthn';
+import { bannerDangerCls, bannerWarningCls, btnGhostCls, btnPrimaryCls, btnSecondaryCls, helpCls } from '../components/styles';
 
 type Flow = 'password' | 'oauth2' | 'ldap' | 'saml' | 'unknown';
 
@@ -22,6 +23,25 @@ function flowLabel(flow: Flow): string {
   }
 }
 
+/** Map a login failure to a friendly message. Shared by the password and
+ *  passkey-primary handlers so both paths show identical remedies for the
+ *  coded 403s (no_2fa_enrolled / user_disabled / no_interactive_login). */
+function loginErrorMessage(err: unknown): string {
+  if (err instanceof ApiError && err.code === 'no_2fa_enrolled') {
+    return 'Your account requires a second factor that is not enrolled yet. Enroll TOTP or a passkey in My Account, or ask an administrator to adjust your credential policy.';
+  }
+  if (err instanceof ApiError && err.code === 'user_disabled') {
+    return 'Your account has been disabled. Contact an administrator to be re-enabled.';
+  }
+  if (err instanceof ApiError && err.code === 'no_interactive_login') {
+    return 'This account is service-only and cannot sign in to the web UI. Use its API token instead, or ask an administrator to restore interactive login.';
+  }
+  if (err instanceof ApiError && err.code === 'passkey_login_disabled') {
+    return 'Passkey login is not enabled — use your password.';
+  }
+  return (err as Error).message;
+}
+
 export default function Login() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -30,6 +50,17 @@ export default function Login() {
   const [flow, setFlow] = useState<Flow | null>(null);
   const [supportsPasskey, setSupportsPasskey] = useState(false);
   const [flowError, setFlowError] = useState<string | null>(null);
+
+  // Passkey-primary login (passkeyLoginEnabled setting): when the flow
+  // reports passkeyLogin, the passkey card leads and the password form is
+  // the fallback. showPasswordForm flips on "Use password instead" (or when
+  // the device has no passkey). passkeyProvenStep marks that the user
+  // already proved a passkey for the CURRENT sign-in and landed on the TOTP
+  // step — the step-2 passkey button must stay hidden there (re-running the
+  // primary verify would mint an amr claiming `pwd`).
+  const [passkeyLogin, setPasskeyLogin] = useState(false);
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [passkeyProvenStep, setPasskeyProvenStep] = useState(false);
 
   // Password-flow state.
   const [username, setUsername] = useState('');
@@ -65,6 +96,7 @@ export default function Login() {
         if (!cancelled) {
           setFlow((res.flow as Flow) ?? 'password');
           setSupportsPasskey(Boolean(res.supportsPasskey));
+          setPasskeyLogin(res.passkeyLogin === true);
         }
       })
       .catch((err) => {
@@ -110,19 +142,58 @@ export default function Login() {
 
       setChallengeToken(res.challengeToken);
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'no_2fa_enrolled') {
-        setError(
-          'Your account requires a second factor that is not enrolled yet. Enroll TOTP or a passkey in My Account, or ask an administrator to adjust your credential policy.'
-        );
-      } else if (err instanceof ApiError && err.code === 'user_disabled') {
-        setError('Your account has been disabled. Contact an administrator to be re-enabled.');
-      } else if (err instanceof ApiError && err.code === 'no_interactive_login') {
-        setError(
-          'This account is service-only and cannot sign in to the web UI. Use its API token instead, or ask an administrator to restore interactive login.'
-        );
-      } else {
-        setError((err as Error).message);
+      setError(loginErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Passkey-primary login (passkeyLoginEnabled setting): usernameless
+  // discovery assertion → POST /auth/passkey/login/verify. The response is
+  // either the session shape (finishSignIn) or the 2FA arm (TOTP step with
+  // the step-2 passkey button hidden — the passkey is already proven here).
+  async function handlePasskeyPrimaryLogin() {
+    setLoading(true);
+    setError(null);
+    try {
+      const { options, nonce } = await api.passkeyLoginOptions();
+      let assertion: Credential | null = null;
+      try {
+        // Convert base64url challenge/allowCredentials to binary before the prompt.
+        assertion = await navigator.credentials.get({ publicKey: toRequestOptions(options) });
+      } catch (credErr) {
+        const name = credErr instanceof DOMException ? credErr.name : '';
+        if (name === 'NotAllowedError') {
+          setError('Passkey sign-in was cancelled.');
+          return;
+        }
+        if (name === 'InvalidStateError' || name === 'SecurityError') {
+          // No passkey on this device — fall through to the password form.
+          setShowPasswordForm(true);
+          setError('No passkey is available on this device — use your password instead.');
+          return;
+        }
+        throw credErr;
       }
+      if (!assertion) {
+        setError('No passkey was presented.');
+        return;
+      }
+      // Convert the native assertion's ArrayBuffers to base64url strings —
+      // JSON.stringify would otherwise mangle them to {} (bug F1).
+      const res = await api.passkeyLoginVerify({ response: toAuthenticationResponseJSON(assertion as PublicKeyCredential), nonce });
+      if ('twoFactorRequired' in res && res.twoFactorRequired) {
+        setChallengeToken(res.challengeToken);
+        // Hide the step-2 passkey button in the TOTP form (Review Focus #7).
+        setPasskeyProvenStep(true);
+        return;
+      }
+      // finishSignIn ONLY takes the session shape — the 2FA arm returned above.
+      // The verify route answers with either the session shape or the 2FA arm
+      // (always twoFactorRequired: true), so anything past the branch is a session.
+      finishSignIn(res as VerifyResponse);
+    } catch (err) {
+      setError(loginErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -201,7 +272,9 @@ export default function Login() {
         return;
       }
 
-      const res = await api.verifyWebauthn({ challengeToken, response: assertion, nonce });
+      // Convert the native assertion's ArrayBuffers to base64url strings —
+      // JSON.stringify would otherwise mangle them to {} (bug F1).
+      const res = await api.verifyWebauthn({ challengeToken, response: toAuthenticationResponseJSON(assertion as PublicKeyCredential), nonce });
       finishSignIn(res);
     } catch (err) {
       setError((err as Error).message);
@@ -258,13 +331,13 @@ export default function Login() {
         <p className="mb-6 text-sm text-muted-foreground">Sign in to manage your network.</p>
 
         {flowError && (
-          <div className="mb-4 rounded-md border border-warning-border bg-warning px-3 py-2 text-sm text-warning-fg">
+          <div className={`mb-4 text-warning-fg ${bannerWarningCls}`}>
             {flowError}
           </div>
         )}
 
         {error && (
-          <div className="mb-4 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">
+          <div className={`mb-4 text-danger-fg ${bannerDangerCls}`}>
             {error}
           </div>
         )}
@@ -285,7 +358,7 @@ export default function Login() {
                 <label className="mb-1 block text-sm font-medium text-secondary">New password * (min 8 chars)</label>
                 <input
                   type="password"
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   autoComplete="new-password"
@@ -295,7 +368,7 @@ export default function Login() {
                 <label className="mb-1 block text-sm font-medium text-secondary">Confirm new password *</label>
                 <input
                   type="password"
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   autoComplete="new-password"
@@ -304,13 +377,40 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={`w-full justify-center ${btnPrimaryCls}`}
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                 {loading ? 'Saving…' : 'Set new password & continue'}
               </button>
             </form>
           ) : !challengeToken ? (
+            passkeyLogin && !showPasswordForm && !forceChange ? (
+              // Passkey-first card (passkeyLoginEnabled setting): the primary
+              // sign-in method is a usernameless passkey assertion; the
+              // password form stays one click away.
+              <div className="space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-secondary">Sign in with a passkey</h2>
+                  <p className={helpCls}>Password sign-in remains available — use the link below if your device has no passkey.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handlePasskeyPrimaryLogin}
+                  disabled={loading}
+                  className={`w-full justify-center ${btnPrimaryCls}`}
+                >
+                  {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                  Sign in with passkey
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordForm(true)}
+                  className={`flex w-full items-center justify-center ${btnGhostCls}`}
+                >
+                  Use password instead
+                </button>
+              </div>
+            ) : (
             <form className="space-y-4" onSubmit={handleCredentials}>
               <div>
                 <label htmlFor="login-username" className="mb-1 block text-sm font-medium text-secondary">Username</label>
@@ -327,7 +427,7 @@ export default function Login() {
                 <input
                   id="login-password"
                   type="password"
-                  className="w-full rounded-md border border-border px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
+                  className="w-full rounded-md border border-strong px-3 py-2 text-sm focus:border-focus-ring focus:outline-none"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete="current-password"
@@ -336,12 +436,13 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={`w-full justify-center ${btnPrimaryCls}`}
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
                 {loading ? 'Signing in...' : 'Continue'}
               </button>
             </form>
+            )
           ) : (
             <form className="space-y-4" onSubmit={handleVerify}>
               <div>
@@ -361,12 +462,12 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
-                className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className={`w-full justify-center ${btnPrimaryCls}`}
               >
                 {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
                 {loading ? 'Verifying...' : 'Verify & Sign in'}
               </button>
-              {supportsPasskey && (
+              {supportsPasskey && !passkeyProvenStep && (
                 <>
                   <div className="flex items-center gap-3">
                     <div className="h-px flex-1 bg-muted" />
@@ -377,7 +478,7 @@ export default function Login() {
                     type="button"
                     onClick={handlePasskeySignin}
                     disabled={loading}
-                    className="flex w-full items-center justify-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm font-semibold text-secondary hover:bg-background disabled:opacity-50"
+                    className={`w-full justify-center ${btnSecondaryCls}`}
                   >
                     {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
                     Sign in with passkey
@@ -387,7 +488,10 @@ export default function Login() {
               <button
                 type="button"
                 className="flex w-full items-center justify-center gap-1.5 text-sm text-muted-foreground hover:underline"
-                onClick={() => setChallengeToken(null)}
+                onClick={() => {
+                  setChallengeToken(null);
+                  setPasskeyProvenStep(false);
+                }}
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 Back
@@ -405,7 +509,7 @@ export default function Login() {
               type="button"
               onClick={handleExternalSignIn}
               disabled={loading}
-              className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+              className={`w-full justify-center ${btnPrimaryCls}`}
             >
               {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ExternalLink className="h-4 w-4" />}
               {loading ? 'Redirecting…' : flowLabel(flow)}

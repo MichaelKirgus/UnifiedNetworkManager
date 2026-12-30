@@ -62,6 +62,7 @@ import { LEADER_KEYS } from './leader';
 import { initWorker, trackBeat } from './stats';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 import { upsertFinding, type FindingInput } from './flowSecurity';
+import { enrichNotificationNames, formatIpLabel, formatClientLabel } from '../utils/notificationHostnames';
 // All IP parsing/math lives in the shared SDK module — never re-implement it here.
 import { ipToWords, ipv4FromInt, ipv6FromWords, splitCidr, stripZoneId, wordsContain } from '@unm/plugin-sdk';
 
@@ -677,11 +678,20 @@ function humanBytes(n: number): string {
   return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
 }
 
+/**
+ * Display label for a matched indicator: `ip (hostname)` when the address
+ * could be named via the shared enrichment path, else the bare indicator
+ * value — CIDR indicators pass through unchanged.
+ */
+export function iocHitLabel(h: { ip: string; hostname?: string | null }): string {
+  return formatIpLabel(h.ip, h.hostname ?? null);
+}
+
 /** Emits the one-shot notification for a freshly detected IOC hit. Best-effort. */
 async function notifyIocHit(f: FindingInput): Promise<void> {
   try {
-    const hits = (f.context.iocHits as Array<{ ip: string; sources: string[] }> | undefined) ?? [];
-    const listed = hits.length > 0 ? hits.map((h) => h.ip).join(', ') : String(f.dstIp ?? f.srcIp);
+    const hits = (f.context.iocHits as Array<{ ip: string; sources: string[]; hostname?: string | null }> | undefined) ?? [];
+    const listed = hits.length > 0 ? hits.map((h) => iocHitLabel(h)).join(', ') : String(f.dstIp ?? f.srcIp);
     const sources = [...new Set(hits.flatMap((h) => h.sources))].join(', ');
     await emitNotification({
       severity: f.severity, // per-feed severity (escalated across matched feeds)
@@ -689,6 +699,7 @@ async function notifyIocHit(f: FindingInput): Promise<void> {
       deviceId: f.deviceId ?? undefined,
       title: `Threat-intel hit: ${listed}`,
       message: `${f.detail}${sources ? ` (feed${sources.length > 1 ? 's' : ''}: ${sources})` : ''}`,
+      kind: f.kind,
       dedupeKey: `flow-security:ioc-hit:${f.srcIp}:${f.dstIp ?? ''}`,
       context: { ...f.context, srcIp: f.srcIp, dstIp: f.dstIp },
     });
@@ -713,9 +724,10 @@ async function matchFlows(fromIso: string, toIso: string): Promise<void> {
   if (hits.length === 0) return;
 
   // Peer context for the hit destinations — one batched query.
-  const pairRes = await poolTelemetry.query<{ src: string; dst: string; bytes: string | null; hostname: string | null; device_id: string | null }>(
+  const pairRes = await poolTelemetry.query<{ src: string; dst: string; bytes: string | null; hostname: string | null; dst_hostname: string | null; device_id: string | null }>(
     `SELECT "srcIp"::text AS src, "dstIp"::text AS dst, SUM("estBytes")::bigint AS bytes,
-            MAX("srcHostname") AS hostname, MAX("srcDeviceId") AS device_id
+            MAX("srcHostname") AS hostname, MAX("dstHostname") AS dst_hostname,
+            MAX("srcDeviceId") AS device_id
      FROM flow_agg_5m
      WHERE bucket >= $1 AND bucket < $2 AND "dstIp" = ANY($3::inet[])
      GROUP BY 1, 2`,
@@ -730,15 +742,22 @@ async function matchFlows(fromIso: string, toIso: string): Promise<void> {
     const dstIp = String(r.dst);
     const estBytes = Number(r.bytes ?? 0);
     const hostname = r.hostname ? String(r.hostname) : null;
+    const dstHostname = r.dst_hostname ? String(r.dst_hostname) : null;
     const deviceId = r.device_id ? String(r.device_id) : null;
-    const detail = `Traffic from ${hostname ?? srcIp} to threat-intel listed destination ${dstIp} — ${humanBytes(estBytes)} in the triggering window.`;
+    // Enrich the pair AND the listed indicator itself in one pass
+    // (best-effort; CIDR or unnamed indicators keep their bare value).
+    const context: Record<string, unknown> = { estBytes, srcHostname: hostname, dstHostname };
+    const { srcLabel, dstLabel, resolved } = await enrichNotificationNames(context, srcIp, dstIp, [m.ip]);
+    const hitName = resolved.get(m.ip)?.hostname ?? null;
+    context.iocHits = [{ ip: m.ip, sources: m.sources, ...(hitName ? { hostname: hitName } : {}) }];
+    const detail = `Traffic from ${srcLabel} to threat-intel listed destination ${dstLabel} — ${humanBytes(estBytes)} in the triggering window.`;
     const input: FindingInput = {
       kind: 'ioc-hit',
       srcIp,
       dstIp,
       severity: worstSeverity(m.sources, cache.severities),
       detail,
-      context: { iocHits: [{ ip: m.ip, sources: m.sources }], estBytes, srcHostname: hostname },
+      context,
       deviceId,
     };
     const isNew = await upsertFinding(input);
@@ -790,16 +809,27 @@ async function matchFirewallEvents(): Promise<void> {
   }
 
   for (const t of tuples.values()) {
-    const ips = [...new Set(t.hits.map((h) => h.ip))].join(', ');
-    const detail = `Firewall event (${t.action}) involving threat-intel listed IP${ips.includes(',') ? 's' : ''} ${ips}` +
-      (t.src && t.dst ? ` — ${t.src} → ${t.dst}.` : '.');
+    // Enrich the tuple's sides and every listed indicator in one pass
+    // (best-effort; CIDR indicators keep their bare value).
+    const context: Record<string, unknown> = { action: t.action };
+    const { resolved } = await enrichNotificationNames(context, t.src || null, t.dst || null, t.hits.map((h) => h.ip));
+    const nameByIp = new Map<string, string>();
+    for (const h of t.hits) {
+      const n = resolved.get(h.ip)?.hostname;
+      if (n) nameByIp.set(h.ip, n);
+    }
+    const uniqueIps = [...new Set(t.hits.map((h) => h.ip))];
+    const listed = uniqueIps.map((ip) => formatIpLabel(ip, nameByIp.get(ip) ?? null)).join(', ');
+    const iocHits = t.hits.map((h) => ({ ...h, ...(nameByIp.has(h.ip) ? { hostname: nameByIp.get(h.ip) } : {}) }));
+    const detail = `Firewall event (${t.action}) involving threat-intel listed IP${uniqueIps.length > 1 ? 's' : ''} ${listed}` +
+      `${t.src && t.dst ? ` — ${formatIpLabel(t.src, context.srcHostname as string | undefined)} → ${formatIpLabel(t.dst, context.dstHostname as string | undefined)}.` : '.'}`;
     const input: FindingInput = {
       kind: 'ioc-hit',
       srcIp: t.src || t.hits.find((h) => h.side === 'src')?.ip || '0.0.0.0',
       dstIp: t.dst || (t.hits.some((h) => h.side === 'dst') ? t.hits.find((h) => h.side === 'dst')!.ip : null),
       severity: worstSeverity([...new Set(t.hits.flatMap((h) => h.sources))], cache.severities),
       detail,
-      context: { iocHits: t.hits, action: t.action },
+      context: { ...context, iocHits },
       deviceId: t.deviceId || null,
     };
     const isNew = await upsertFinding(input);
@@ -825,6 +855,7 @@ async function notifyDnsIocHit(f: FindingInput): Promise<void> {
       deviceId: f.deviceId ?? undefined,
       title: `Threat-intel hit: ${listed}`,
       message: `${f.detail}${sources ? ` (feed${sources.length > 1 ? 's' : ''}: ${sources})` : ''}`,
+      kind: f.kind,
       dedupeKey: `flow-security:dns-ioc-hit:${f.srcIp}:${String(f.context.domain ?? '')}`,
       context: { ...f.context, srcIp: f.srcIp },
     });
@@ -909,15 +940,19 @@ async function matchDnsQueries(): Promise<void> {
     const clientIp = ipToWords(t.client) !== null ? t.client : resolved.get(t.client.toLowerCase());
     if (!clientIp) continue; // no address to attribute the finding to — the event stays visible in the DNS view
     const m = t.hits[0];
-    const detail = `DNS query from ${t.client} to threat-listed domain ${m.domain}` +
-      (t.qtype ? ` (${t.qtype})` : '') + '.';
+    // Enrich the client side (best-effort): hostnames pass through untouched;
+    // IP clients gain "(hostname)" when a name is known.
+    const context: Record<string, unknown> = { iocHits: t.hits, domain: m.domain, client: t.client, qtype: t.qtype, action: t.action, rcode: t.rcode };
+    await enrichNotificationNames(context, clientIp, null);
+    const detail = `DNS query from ${formatClientLabel(t.client, context.srcHostname as string | undefined)} to threat-listed domain ${m.domain}` +
+      `${t.qtype ? ` (${t.qtype})` : ''}.`;
     const input: FindingInput = {
       kind: 'dns-ioc-hit',
       srcIp: clientIp,
       dstIp: null,
       severity: worstSeverity(t.hits.flatMap((h) => h.sources), cache.severities),
       detail,
-      context: { iocHits: t.hits, domain: m.domain, client: t.client, qtype: t.qtype, action: t.action, rcode: t.rcode },
+      context,
       deviceId: t.deviceId || null,
     };
     const isNew = await upsertFinding(input);

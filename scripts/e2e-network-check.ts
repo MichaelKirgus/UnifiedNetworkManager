@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   check('network-check (subnet) → HTTP 200', chk1.status === 200);
   const c1 = (await chk1.json()) as { warnings: Array<{ kind: string; message: string }>; devices: Array<{ deviceId: string; status: string }> };
   check('subnet overlap produces a "subnet" warning', c1.warnings.some((w) => w.kind === 'subnet'), c1.warnings);
-  check('per-device status present for WLC01', c1.devices.length === 1 && (c1.devices[0].status === 'deployed' || c1.devices[0].status === 'new'), c1.devices);
+  check('per-device status present for WLC_DEMO', c1.devices.length === 1 && (c1.devices[0].status === 'deployed' || c1.devices[0].status === 'new'), c1.devices);
 
   const chk2 = await authed('POST', '/plans/network-check', { inputs: { name: withSubnet.name }, deviceIds: [DEVICE_WLC] });
   check('network-check (name) → HTTP 200', chk2.status === 200);

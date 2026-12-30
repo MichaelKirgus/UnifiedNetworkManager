@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { Archive, CircleCheck, CircleX, DatabaseZap, Dices, GitMerge, NotebookPen, Pencil, Plus, RefreshCw, Tag, Trash2, TriangleAlert, Upload, X } from 'lucide-react';
-import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { ALL_PAGES, useServerTable } from '../components/useServerTable';
@@ -26,7 +25,10 @@ import {
   suggestDnsNames,
   suggestFreeIp,
 } from '../utils/hostAutofill';
-import { CsvImportField, CSV_IMPORT_FIELDS, parseCsv, splitCellValues, suggestHeaderMapping } from '../utils/csv';
+import { CsvImportField, CSV_IMPORT_FIELDS, splitCellValues, suggestHeaderMapping } from '../utils/csv';
+import { CsvImportModal } from '../components/CsvImportModal';
+import { PlacementPickerModal } from '../components/PlacementPickerModal';
+import { bannerDangerCls, btnGhostCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls, chipSuccessCls, chipWarningCls } from '../components/styles';
 
 /**
  * Documented hosts — the user-maintained host documentation page. Permanent
@@ -97,17 +99,17 @@ function StatusCell({ row }: { row: DocumentedHost }) {
       {!row.isActive && (
         <span
           title="Marked as not in active use — the entry stays documented but is treated as a stale item"
-          className="inline-flex items-center gap-1 rounded bg-warning px-1.5 py-0.5 text-xs font-medium text-warning-fg"
+          className={`inline-flex items-center gap-1 ${chipWarningCls}`}
         >
           <Archive className="h-3 w-3" /> Stale
         </span>
       )}
       {row.discovered ? (
-        <span className="inline-flex items-center gap-1 rounded bg-success px-1.5 py-0.5 text-xs font-medium text-success-fg">
+        <span className={`inline-flex items-center gap-1 ${chipSuccessCls}`}>
           <CircleCheck className="h-3 w-3" /> Discovered
         </span>
       ) : (
-        <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-secondary">
+        <span className={`inline-flex items-center gap-1 ${chipNeutralCls}`}>
           <CircleX className="h-3 w-3" /> Not seen
         </span>
       )}
@@ -129,24 +131,24 @@ function IpBlock({ row }: { row: DocumentedHost }) {
           <span className={`font-mono text-xs ${ip.version === 'v6' ? 'text-accent-purple-fg' : ''}`}>
             {ip.address}
             {ip.vlanId != null && (
-              <span title={`VLAN ${ip.vlanId}`} className="ml-1 rounded bg-muted px-1 py-0.5 text-[9px] font-semibold text-secondary">
+              <span title={`VLAN ${ip.vlanId}`} className={`ml-1 ${chipNeutralCls}`}>
                 V{ip.vlanId}
               </span>
             )}
           </span>
           {ip.macMismatch && ip.observedMac ? (
-            <span title={`Documented MAC differs — currently observed: ${ip.observedMac}`} className="font-mono text-[10px] font-semibold text-warning-fg">
+            <span title={`Documented MAC differs — currently observed: ${ip.observedMac}`} className="font-mono text-xs font-semibold text-warning-fg">
               ⚠ {ip.mac}
             </span>
           ) : (
-            <span className="font-mono text-[10px] text-faint">{ip.mac ?? 'no MAC'}</span>
+            <span className="font-mono text-xs text-faint">{ip.mac ?? 'no MAC'}</span>
           )}
         </span>
       ))}
       {row.macs.length > 0 && (
         <span
           title={`Additional known MACs of this host — synced from the live inventory (rotated/randomized client MACs): ${row.macs.join(', ')}`}
-          className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-secondary"
+          className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-secondary"
         >
           +{row.macs.length} mac{row.macs.length > 1 ? 's' : ''}
         </span>
@@ -183,7 +185,7 @@ function VlanCell({ row }: { row: DocumentedHost }) {
         <span key={i} className="font-mono text-xs" title={`${l.addr}${l.vlanId != null ? ` — VLAN ${l.vlanId}` : ''}`}>
           <span className="text-faint">{l.addr}</span>{' '}
           {l.vlanId != null ? (
-            <span className="rounded bg-muted px-1 py-0.5 text-[10px] font-semibold text-secondary">V{l.vlanId}</span>
+            <span className={chipNeutralCls}>V{l.vlanId}</span>
           ) : (
             <span className="text-faint">—</span>
           )}
@@ -464,13 +466,13 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
     <div className="mb-4 rounded-md border border-border bg-card p-4">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-sm font-semibold text-foreground">{initial ? `Edit documented host — ${initial.dnsNames[0]}` : 'New documented host'}</h2>
-          <button type="button" aria-label="Close form" onClick={onClose} className="rounded p-1 text-faint hover:bg-muted">
+          <button type="button" aria-label="Close form" onClick={onClose} className={btnIconCls}>
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {error && (
-          <div className="mb-3 rounded-md border border-danger-border bg-danger px-3 py-2 text-sm text-danger-fg">{error}</div>
+          <div className={`mb-3 text-danger-fg ${bannerDangerCls}`}>{error}</div>
         )}
 
         <form
@@ -526,13 +528,13 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
                         className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm hover:bg-muted"
                       >
                         <span className="font-mono">{s.name}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-faint">known host · {s.host.mac}</span>
+                        <span className="shrink-0 font-mono text-xs text-faint">known host · {s.host.mac}</span>
                       </button>
                     ))}
                   </div>
                 )}
               </div>
-              <button type="button" onClick={() => addDnsName()} className="shrink-0 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted">
+              <button type="button" onClick={() => addDnsName()} className={`shrink-0 ${btnSecondaryCls}`}>
                 Add
               </button>
             </div>
@@ -552,7 +554,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-sm font-medium text-secondary">Site</label>
-                <select className="w-full rounded-md border border-border px-2 py-1.5 text-sm" value={form.siteId} onChange={(e) => setForm((f) => ({ ...f, siteId: e.target.value }))}>
+                <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={form.siteId} onChange={(e) => setForm((f) => ({ ...f, siteId: e.target.value }))}>
                   <option value="">— none —</option>
                   {sites.map((s) => (
                     <option key={s.id} value={s.id}>{s.name}</option>
@@ -561,7 +563,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
               </div>
               <div>
                 <label className="mb-1 block text-sm font-medium text-secondary">Layer</label>
-                <select className="w-full rounded-md border border-border px-2 py-1.5 text-sm" value={form.layerId} onChange={(e) => setForm((f) => ({ ...f, layerId: e.target.value }))}>
+                <select className="w-full rounded-md border border-strong px-2 py-1.5 text-sm" value={form.layerId} onChange={(e) => setForm((f) => ({ ...f, layerId: e.target.value }))}>
                   <option value="">— none —</option>
                   {layers.map((l) => (
                     <option key={l.id} value={l.id}>{l.name}</option>
@@ -577,7 +579,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
               type="button"
               onClick={applyFromDevice}
               title={`This name matches the registered device "${matchedDevices[0].name}" — copies its site, layer and tags into this row. Existing values are kept; tags are merged.`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted"
+              className={btnSecondaryCls}
             >
               <DatabaseZap className="h-4 w-4" /> Apply from device “{matchedDevices[0].name}” (site, layer, tags)
             </button>
@@ -592,7 +594,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
           <div>
             <label className="mb-1 block text-sm font-medium text-secondary">Description</label>
             <textarea
-              className="w-full rounded-md border border-border px-3 py-1.5 text-sm"
+              className="w-full rounded-md border border-strong px-3 py-1.5 text-sm"
               rows={2}
               placeholder="Documentation — purpose, owner, notes…"
               value={form.description}
@@ -694,7 +696,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
                             title={`First free ${resolveNetworkCidr(ip.networkLabel, networksForMatch)?.includes(':') ? 'IPv6' : 'IPv4'} address in the selected network — skips every live and documented address`}
                             disabled={!resolveNetworkCidr(ip.networkLabel, networksForMatch)}
                             onClick={() => pickFreeIp(i)}
-                            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-primary disabled:opacity-30"
+                            className={btnIconCls}
                           >
                             <Dices className="h-4 w-4" />
                           </button>
@@ -714,7 +716,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
                       {showHint && (
                         <tr>
                           <td colSpan={6} className="pb-1.5 pt-0.5">
-                            <p className={`text-[11px] ${labelBad ? 'text-danger-fg' : 'text-faint'}`}>
+                            <p className={`text-xs ${labelBad ? 'text-danger-fg' : 'text-faint'}`}>
                               {live && <>Known host — observed as {live.hostname ?? 'unknown'} with MAC {live.mac}. </>}
                               {labelBad && (
                                 <>{addr} cannot live in “{label}” — pick one of the possible networks or clear the field.</>
@@ -734,7 +736,7 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
             <button
               type="button"
               onClick={() => addIpRow()}
-              className="mt-2 inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted"
+              className={`mt-2 ${btnSecondaryCls}`}
             >
               <Plus className="h-4 w-4" /> Add IP address
             </button>
@@ -742,13 +744,13 @@ function HostFormCard({ initial, sites, layers, networkOptions, liveIndex, netwo
 
           {/* Footer */}
           <div className="flex justify-end gap-2 border-t border-border pt-3">
-            <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
+            <button type="button" onClick={onClose} className={btnGhostCls}>
               Cancel
             </button>
             <button
               type="submit"
               disabled={createHost.isPending || updateHost.isPending}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {initial ? 'Save changes' : 'Create host'}
             </button>
@@ -770,32 +772,8 @@ interface ImportModalProps {
 }
 
 function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
-  const [headers, setHeaders] = useState<string[]>([]);
-  const [rows, setRows] = useState<string[][]>([]);
-  const [fileName, setFileName] = useState('');
-  const [mapping, setMapping] = useState<Partial<Record<CsvImportField, number>>>({});
-  const [matchBy, setMatchBy] = useState<'dns' | 'mac'>('dns');
-  const [updateExisting, setUpdateExisting] = useState(true);
-  // Client-side mapping errors (bad site/layer names, missing values) — shown
-  // alongside the server's per-row validation errors after an import run.
-  const [localErrors, setLocalErrors] = useState<{ index: number; error: string }[]>([]);
-  const [result, setResult] = useState<{ created: number; updated: number; skipped: number; errors: { index: number; error: string }[] } | null>(null);
-
-  function handleFile(file: File) {
-    file.text().then((text) => {
-      const matrix = parseCsv(text);
-      if (matrix.length < 2) return;
-      const head = matrix[0].map((h, i) => h.trim() || `Column ${i + 1}`);
-      setHeaders(head);
-      setRows(matrix.slice(1));
-      setMapping(suggestHeaderMapping(head));
-      setFileName(file.name);
-      setResult(null);
-    });
-  }
-
   /** Builds the structured import rows from the current mapping. */
-  function buildPayload(): { hosts: DocumentedHostRequest[]; localErrors: { index: number; error: string }[] } {
+  function buildPayload(rows: string[][], mapping: Partial<Record<CsvImportField, number>>): { items: DocumentedHostRequest[]; localErrors: { index: number; error: string }[] } {
     const siteByName = new Map(sites.map((s) => [s.name.toLowerCase(), s.id] as const));
     const layerByName = new Map(layers.map((l) => [l.name.toLowerCase(), l.id] as const));
     const hosts: DocumentedHostRequest[] = [];
@@ -852,234 +830,31 @@ function ImportModal({ sites, layers, onClose, onDone }: ImportModalProps) {
       });
     });
 
-    return { hosts, localErrors };
+    return { items: hosts, localErrors };
   }
-
-  const importMutation = useMutation({
-    mutationFn: (body: { hosts: DocumentedHostRequest[]; matchBy: 'dns' | 'mac'; updateExisting: boolean }) =>
-      api.importDocumentedHosts(body),
-    onSuccess: (res) => {
-      setResult(res);
-      onDone();
-    },
-  });
-
-  function runImport() {
-    const { hosts, localErrors } = buildPayload();
-    setLocalErrors(localErrors);
-    if (hosts.length === 0) return;
-    importMutation.mutate({ hosts, matchBy, updateExisting });
-  }
-
-  /** True when a column index is claimed by any mapped field. */
-  const usedColumns = useMemo(() => new Set(Object.values(mapping).filter((c): c is number => typeof c === 'number' && c >= 0)), [mapping]);
-
-  const previewRows = rows.slice(0, 5);
 
   return (
-    <DialogShell
+    <CsvImportModal
       title="Import documented hosts from CSV"
+      fields={CSV_IMPORT_FIELDS}
+      suggestMapping={suggestHeaderMapping}
+      matchByConfig={{
+        label: 'Match existing hosts by',
+        defaultValue: 'dns',
+        options: [
+          { value: 'dns', label: 'DNS name' },
+          { value: 'mac', label: 'documented MAC' },
+        ],
+      }}
+      updateExistingLabel="Update matched hosts (otherwise skip them)"
+      buildPayload={buildPayload}
+      importFn={(body) => api.importDocumentedHosts({ hosts: body.items, matchBy: body.matchBy, updateExisting: body.updateExisting })}
       onClose={onClose}
-      zIndex="z-40"
-      maxWidth="max-w-3xl"
-      footer={
-        result ? (
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
-              Close
-            </button>
-            <button
-              type="button"
-              onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }}
-              className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-muted"
-            >
-              Import another file
-            </button>
-          </div>
-        ) : headers.length > 0 ? (
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => { setHeaders([]); setRows([]); setFileName(''); setResult(null); setLocalErrors([]); }} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
-              Choose another file
-            </button>
-            <button
-              type="button"
-              disabled={importMutation.isPending}
-              onClick={runImport}
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
-            >
-              <Upload className="h-4 w-4" /> Import {rows.length} row(s)
-            </button>
-          </div>
-        ) : undefined
-      }
-    >
-        {/* Step 1 — pick the file */}
-        {headers.length === 0 && (
-          <label className="flex cursor-pointer flex-col items-center gap-2 rounded-md border-2 border-dashed border-border p-8 text-sm text-secondary hover:bg-muted">
-            <Upload className="h-6 w-6" />
-            Choose a CSV file (exported from your spreadsheet)
-            <input type="file" accept=".csv,text/csv,text/plain" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFile(f); }} />
-          </label>
-        )}
-
-        {/* Step 2 — header mapping */}
-        {headers.length > 0 && !result && (
-          <>
-            <p className="mb-3 text-sm text-secondary">
-              <span className="font-mono">{fileName}</span> — {rows.length} data row(s), {headers.length} column(s). Map each field to a
-              column; unmapped fields are left empty.
-            </p>
-
-            {/* Preview */}
-            <div className="mb-4 overflow-x-auto rounded-md border border-border">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-muted">
-                  <tr>
-                    {headers.map((h, i) => (
-                      <th key={i} className={`whitespace-nowrap px-2 py-1.5 font-medium ${usedColumns.has(i) ? 'text-primary' : ''}`}>
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {previewRows.map((r, i) => (
-                    <tr key={i} className="border-t border-border">
-                      {headers.map((_, j) => (
-                        <td key={j} className="max-w-[180px] truncate whitespace-nowrap px-2 py-1 font-mono">{r[j] ?? ''}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Mapping grid */}
-            <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {CSV_IMPORT_FIELDS.map(({ field, label, hint }) => (
-                <label key={field} className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm" title={hint}>
-                  <span className="text-secondary">{label}</span>
-                  <select
-                    className="max-w-[180px] rounded-md border border-border bg-background px-2 py-1 text-xs"
-                    value={mapping[field] ?? -1}
-                    onChange={(e) => setMapping((m) => ({ ...m, [field]: Number(e.target.value) }))}
-                  >
-                    <option value={-1}>— skip —</option>
-                    {headers.map((h, i) => (
-                      <option key={i} value={i}>{h}</option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-            </div>
-
-            {/* Options */}
-            <div className="mb-4 flex flex-wrap items-center gap-5 text-sm">
-              <label className="flex items-center gap-2">
-                Match existing hosts by
-                <select className="rounded-md border border-border bg-background px-2 py-1 text-xs" value={matchBy} onChange={(e) => setMatchBy(e.target.value as 'dns' | 'mac')}>
-                  <option value="dns">DNS name</option>
-                  <option value="mac">documented MAC</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={updateExisting} onChange={(e) => setUpdateExisting(e.target.checked)} />
-                Update matched hosts (otherwise skip them)
-              </label>
-            </div>
-
-          </>
-        )}
-
-        {/* Step 3 — result */}
-        {result && (
-          <>
-            <div className="mb-4 flex flex-wrap gap-2 text-sm">
-              <span className="rounded bg-success px-2 py-1 font-medium text-success-fg">{result.created} created</span>
-              <span className="rounded bg-info px-2 py-1 font-medium text-info-fg">{result.updated} updated</span>
-              {result.skipped > 0 && <span className="rounded bg-muted px-2 py-1 font-medium text-secondary">{result.skipped} skipped</span>}
-            </div>
-{[...localErrors, ...result.errors].length > 0 && (
-              <div className="mb-4 max-h-48 overflow-y-auto rounded-md border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-                {[...localErrors, ...result.errors].slice(0, 50).map((e, i) => (
-                  <p key={i}>Line {e.index}: {e.error}</p>
-                ))}
-                {[...localErrors, ...result.errors].length > 50 && <p>…and {[...localErrors, ...result.errors].length - 50} more</p>}
-              </div>
-            )}
-          </>
-        )}
-    </DialogShell>
+      onDone={onDone}
+    />
   );
 }
 
-// ---------------------------------------------------------------------------
-// Bulk placement picker — sets a site or layer on every selected row in one
-// bulk call (the registries are the SAME ones devices use).
-// ---------------------------------------------------------------------------
-
-interface PlacementPickerProps {
-  kind: 'site' | 'layer';
-  /** Ids of the selected rows to update. */
-  ids: string[];
-  sites: Site[];
-  layers: NetworkLayer[];
-  onClose: () => void;
-}
-
-function PlacementPickerModal({ kind, ids, sites, layers, onClose }: PlacementPickerProps) {
-  const queryClient = useQueryClient();
-  const [value, setValue] = useState(''); // '' = not chosen yet; 'clear' = unassign
-  const options = kind === 'site' ? sites : layers;
-  const label = kind === 'site' ? 'Site' : 'Layer';
-
-  function apply() {
-    if (!value) return;
-    const targetId = value === 'clear' ? null : value;
-    api.bulkSetDocumentedHostPlacement(ids, kind === 'site' ? { siteId: targetId } : { layerId: targetId })
-      .then((res) => {
-        queryClient.invalidateQueries({ queryKey: ['documentedHosts'] });
-        // The table is server-paginated under its own key — refresh it too.
-        void queryClient.invalidateQueries({ queryKey: ['serverTable', 'documented-hosts'] });
-        if (res.missing.length > 0) alert(`${res.updated} updated, ${res.missing.length} id(s) no longer exist.`);
-      })
-      .catch((err) => alert(`Failed to set ${label.toLowerCase()}: ${(err as Error).message}`));
-    onClose();
-  }
-
-  return (
-    <DialogShell
-      title={`Set ${label.toLowerCase()} for ${ids.length} selected host${ids.length === 1 ? '' : 's'}`}
-      subtitle={<>Assigns the chosen {label.toLowerCase()} to every selected row in one call — no per-row editing needed.</>}
-      onClose={onClose}
-      zIndex="z-40"
-      maxWidth="max-w-sm"
-      footer={
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-secondary hover:bg-muted">
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!value}
-            onClick={apply}
-            className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-1.5 text-sm font-medium text-white hover:bg-primary-hover disabled:opacity-50"
-          >
-            Apply to {ids.length} host{ids.length === 1 ? '' : 's'}
-          </button>
-        </div>
-      }
-    >
-      <select className="w-full rounded-md border border-border px-2 py-1.5 text-sm" value={value} onChange={(e) => setValue(e.target.value)}>
-        <option value="">— choose {label.toLowerCase()} —</option>
-        {options.map((o) => (
-          <option key={o.id} value={o.id}>{o.name}</option>
-        ))}
-        <option value="clear">— unassign (clear) —</option>
-      </select>
-    </DialogShell>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Page
@@ -1340,7 +1115,7 @@ export default function DocumentedHosts() {
           <div className="leading-tight">
             <span className="font-medium text-foreground">{row.dnsNames[0]}</span>
             {row.dnsNames.length > 1 && (
-              <span title={row.dnsNames.slice(1).join(', ')} className="ml-1 rounded bg-muted px-1 py-0.5 text-[10px] font-semibold text-secondary">
+              <span title={row.dnsNames.slice(1).join(', ')} className={`ml-1 ${chipNeutralCls}`}>
                 +{row.dnsNames.length - 1}
               </span>
             )}
@@ -1349,7 +1124,7 @@ export default function DocumentedHosts() {
                 type="button"
                 title={`${dups.length} documented hosts share this name — click to select them all, then use “Merge selected”`}
                 onClick={() => tableSelection.current?.(dups.map((h) => h.id))}
-                className="ml-1 inline-flex items-center gap-0.5 rounded bg-warning px-1 py-0.5 text-[10px] font-semibold text-warning-fg hover:opacity-80"
+                className={`ml-1 inline-flex items-center gap-0.5 ${chipWarningCls} hover:opacity-80`}
               >
                 <GitMerge className="h-3 w-3" /> {dups.length}
               </button>
@@ -1494,7 +1269,7 @@ export default function DocumentedHosts() {
                 >
                   <Archive className="h-4 w-4" />
                 </button>
-                <button type="button" aria-label={`Edit ${row.dnsNames[0]}`} title="Edit host" className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground" onClick={() => openEdit(row)}>
+                <button type="button" aria-label={`Edit ${row.dnsNames[0]}`} title="Edit host" className={btnIconCls} onClick={() => openEdit(row)}>
                   <Pencil className="h-4 w-4" />
                 </button>
                 <button type="button" aria-label={`Delete ${row.dnsNames[0]}`} title="Delete host" className="rounded-md p-1.5 text-secondary hover:bg-danger hover:text-danger-fg" onClick={() => handleDelete(row)}>
@@ -1518,13 +1293,13 @@ export default function DocumentedHosts() {
       actions={
         canWrite && (
           <>
-            <button type="button" onClick={() => navigate('/documented-hosts/import-from-inventory?from=/documented-hosts')} title="Copy the live host inventory into the documented hosts (additive merge)" className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted">
+            <button type="button" onClick={() => navigate('/documented-hosts/import-from-inventory?from=/documented-hosts')} title="Copy the live host inventory into the documented hosts (additive merge)" className={btnSecondaryCls}>
               <DatabaseZap className="h-4 w-4" /> Import from Inventory
             </button>
-            <button type="button" onClick={() => setImportOpen(true)} className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium hover:bg-muted">
+            <button type="button" onClick={() => setImportOpen(true)} className={btnSecondaryCls}>
               <Upload className="h-4 w-4" /> Import CSV
             </button>
-            <button type="button" onClick={openCreate} className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-hover">
+            <button type="button" onClick={openCreate} className={btnPrimaryCls}>
               <Plus className="h-4 w-4" /> New host
             </button>
           </>
@@ -1646,7 +1421,8 @@ export default function DocumentedHosts() {
 
       {placementPicker && canWrite && (
         <PlacementPickerModal
-          kind={placementPicker.kind}
+          kind="host"
+          registry={placementPicker.kind}
           ids={placementPicker.ids}
           sites={sitesQuery.data ?? []}
           layers={layersQuery.data ?? []}

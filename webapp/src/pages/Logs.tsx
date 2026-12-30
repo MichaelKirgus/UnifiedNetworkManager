@@ -26,18 +26,20 @@ function LevelBadge({ level }: { level: UnifiedLogEntry['level'] }) {
   );
 }
 
-/** Compact relative age for the syslog-sources table ("3m ago", "2h ago"). */
-function fmtRelative(tsMs: number): string {
+/** Compact relative age for the syslog-sources table ("3m ago", "2h ago").
+ * Absolute fallbacks (future timestamps, >48 h old) render through the
+ * user's time-format preferences — never raw UTC ISO slices. */
+function fmtRelative(tsMs: number, formatTime: (v: number) => string, formatDate: (v: number) => string): string {
   if (!Number.isFinite(tsMs)) return '—';
   const diffMs = Date.now() - tsMs;
-  if (diffMs < 0) return new Date(tsMs).toISOString().slice(11, 16);
+  if (diffMs < 0) return formatTime(tsMs);
   const s = Math.floor(diffMs / 1000);
   if (s < 60) return `${s}s ago`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ago`;
   const h = Math.floor(m / 60);
   if (h < 48) return `${h}h ago`;
-  return new Date(tsMs).toISOString().slice(0, 10);
+  return formatDate(tsMs);
 }
 
 /**
@@ -48,7 +50,7 @@ function fmtRelative(tsMs: number): string {
  * served to callers that also hold `security:read`.
  */
 export default function Logs() {
-  const { formatDateTime } = useTimeFormat();
+  const { formatDateTime, formatTime, formatDate } = useTimeFormat();
   const [source, setSource] = useState('');
   const [level, setLevel] = useState('');
   const [pluginId, setPluginId] = useState('');
@@ -226,7 +228,7 @@ export default function Logs() {
                 {expanded.has(row.id) ? 'Hide details' : `Details (${Object.keys(row.context).length})`}
               </button>
               {expanded.has(row.id) && (
-                <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-[11px] leading-relaxed text-code-fg">
+                <pre className="max-h-48 overflow-auto rounded bg-code-bg p-2 font-mono text-xs leading-relaxed text-code-fg">
                   {JSON.stringify(row.context, null, 2)}
                 </pre>
               )}
@@ -287,7 +289,7 @@ export default function Logs() {
       render: (row) => (
         <span className="font-mono text-xs">
           {formatDateTime(new Date(row.lastSeenMs).toISOString())}
-          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs)}</span>
+          <span className="ml-2 text-faint">{fmtRelative(row.lastSeenMs, formatTime, formatDate)}</span>
         </span>
       ),
     },
@@ -323,7 +325,7 @@ export default function Logs() {
       <div className="mb-4 grid grid-cols-1 gap-3 rounded-md border border-border bg-card p-3 shadow-sm sm:grid-cols-3 lg:grid-cols-6">
         <div>
           <label className="mb-1 block text-xs font-medium text-secondary">Source</label>
-          <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={source} onChange={(e) => setSource(e.target.value)}>
+          <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={source} onChange={(e) => setSource(e.target.value)}>
             <option value="">All sources</option>
             <option value="plugin">Plugin logs</option>
             <option value="device">Device logs</option>
@@ -331,7 +333,7 @@ export default function Logs() {
         </div>
         <div>
           <label className="mb-1 block text-xs font-medium text-secondary">Level</label>
-          <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={level} onChange={(e) => setLevel(e.target.value)}>
+          <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={level} onChange={(e) => setLevel(e.target.value)}>
             <option value="">All levels</option>
             <option value="debug">Debug</option>
             <option value="info">Info</option>
@@ -341,7 +343,7 @@ export default function Logs() {
         </div>
         <div>
           <label className="mb-1 block text-xs font-medium text-secondary">Plugin</label>
-          <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={pluginId} onChange={(e) => setPluginId(e.target.value)}>
+          <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={pluginId} onChange={(e) => setPluginId(e.target.value)}>
             <option value="">All plugins</option>
             {plugins.map((p) => (
               <option key={p.id} value={p.id}>
@@ -352,7 +354,7 @@ export default function Logs() {
         </div>
         <div>
           <label className="mb-1 block text-xs font-medium text-secondary">Device</label>
-          <select className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
+          <select className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
             <option value="">All devices</option>
             {devices.map((d) => (
               <option key={d.id} value={d.id}>
@@ -366,7 +368,7 @@ export default function Logs() {
           <label className="mb-1 block text-xs font-medium text-secondary">Search</label>
           <input
             type="text"
-            className="w-full rounded-md border border-border px-2.5 py-1.5 text-sm"
+            className="w-full rounded-md border border-strong px-2.5 py-1.5 text-sm"
             placeholder="Message or context…"
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}

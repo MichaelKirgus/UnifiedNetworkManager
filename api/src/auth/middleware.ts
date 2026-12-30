@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { verifyToken, AccessTokenPayload } from './jwt';
 import { resolveApiTokenPayload } from './apiTokens';
+import { resolveUserEffectivePermissions } from './livePermissions';
 import { resolveCredentialPolicy, effectiveSessionTtl } from './credentialPolicy';
 import { getEffectiveSettingValue } from '../systemSettings';
 import { allowedDeviceIds, isUnrestricted } from '../deviceAccess';
@@ -77,7 +78,6 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   if (payload) {
-    req.user = payload;
     const state = await resolveAuthState(payload.sub).catch(() => null);
     if (!state) {
       res.status(503).json({ error: 'Unable to verify account status' });
@@ -95,6 +95,20 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       res.status(401).json({ error: 'Session expired', code: 'session_expired' });
       return;
     }
+    // Fine-grained RBAC: enforce the user's LIVE effective permissions, never
+    // the (possibly stale) claim minted at login. Cost on a cache hit: one Map
+    // lookup (5 s TTL, see livePermissions.ts). The resolver throws on DB
+    // failure — fail closed with 503 rather than serve stale permissions.
+    let permissions: string[];
+    try {
+      permissions = await resolveUserEffectivePermissions(payload.sub);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[auth] live permission resolution failed:', err);
+      res.status(503).json({ error: 'Unable to verify permissions' });
+      return;
+    }
+    req.user = { ...payload, permissions };
     next();
     return;
   }

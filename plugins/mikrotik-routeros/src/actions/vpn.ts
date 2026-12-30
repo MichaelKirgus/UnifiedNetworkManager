@@ -87,6 +87,7 @@ export const wireguardServerSetAction: ActionDescriptor = {
       return {
         success: true,
         applied: Object.keys(body).length > 0,
+        verified: true,
         details: {
           updated: name,
           publicKey: rosString(after, ['public-key']) ?? null,
@@ -112,6 +113,7 @@ export const wireguardServerSetAction: ActionDescriptor = {
     return {
       success: true,
       applied: true,
+      verified: true,
       details: {
         created: name,
         // The generated keys come back in the PUT response (and on re-read).
@@ -137,7 +139,7 @@ export const wireguardServerDeleteAction: ActionDescriptor = {
     const name = String(input.name ?? '').trim();
     const rows = await ctx.client.get<Row[]>('/interface/wireguard').catch(() => [] as Row[]);
     const target = rows.find((w) => rosString(w, ['name']) === name);
-    if (!target) return { success: true, applied: false, details: { skipped: `no WireGuard server named "${name}"` } };
+    if (!target) return { success: true, applied: false, verified: true, details: { skipped: `no WireGuard server named "${name}"` } };
 
     // Peers referencing this interface go first.
     const peers = await ctx.client.get<Row[]>('/interface/wireguard/peers').catch(() => [] as Row[]);
@@ -160,7 +162,7 @@ export const wireguardServerDeleteAction: ActionDescriptor = {
 
     const after = (await ctx.client.get<Row[]>('/interface/wireguard').catch(() => [] as Row[])).find((w) => rosString(w, ['name']) === name);
     if (after) return { success: false, error: `Verification failed — WireGuard server "${name}" still present.` };
-    return { success: true, applied: true, details: { deleted: name, removedPeers } };
+    return { success: true, applied: true, verified: true, details: { deleted: name, removedPeers } };
   },
 };
 
@@ -221,7 +223,7 @@ export const wireguardPeerAddAction: ActionDescriptor = {
 
     const peers = await ctx.client.get<Row[]>('/interface/wireguard/peers').catch(() => [] as Row[]);
     if (peers.some((p) => rosString(p, ['interface']) === iface && rosString(p, ['public-key']) === publicKey)) {
-      return { success: true, applied: false, details: { skipped: `peer ${publicKey.slice(0, 8)}… already on ${iface}` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `peer ${publicKey.slice(0, 8)}… already on ${iface}` } };
     }
 
     const body: Record<string, unknown> = { interface: iface, 'public-key': publicKey, 'allowed-address': allowedAddress };
@@ -238,7 +240,7 @@ export const wireguardPeerAddAction: ActionDescriptor = {
       (p) => rosString(p, ['interface']) === iface && rosString(p, ['public-key']) === publicKey
     );
     if (!after) return { success: false, error: 'Verification failed — peer not present after create.' };
-    return { success: true, applied: true, details: { added: `${iface} ← ${publicKey.slice(0, 8)}… (${allowedAddress})` } };
+    return { success: true, applied: true, verified: true, details: { added: `${iface} ← ${publicKey.slice(0, 8)}… (${allowedAddress})` } };
   },
 };
 
@@ -261,7 +263,7 @@ export const wireguardPeerDeleteAction: ActionDescriptor = {
 
     const peers = await ctx.client.get<Row[]>('/interface/wireguard/peers').catch(() => [] as Row[]);
     const target = peers.find((p) => rosString(p, ['interface']) === iface && rosString(p, ['public-key']) === publicKey);
-    if (!target) return { success: true, applied: false, details: { skipped: `no peer ${publicKey.slice(0, 8)}… on ${iface}` } };
+    if (!target) return { success: true, applied: false, verified: true, details: { skipped: `no peer ${publicKey.slice(0, 8)}… on ${iface}` } };
 
     const id = rosString(target, ['.id']);
     if (!id) return { success: false, error: 'Peer has no .id — cannot remove it.' };
@@ -275,7 +277,7 @@ export const wireguardPeerDeleteAction: ActionDescriptor = {
       (p) => rosString(p, ['interface']) === iface && rosString(p, ['public-key']) === publicKey
     );
     if (after) return { success: false, error: 'Verification failed — peer still present.' };
-    return { success: true, applied: true, details: { removed: `${iface} ← ${publicKey.slice(0, 8)}…` } };
+    return { success: true, applied: true, verified: true, details: { removed: `${iface} ← ${publicKey.slice(0, 8)}…` } };
   },
 };
 

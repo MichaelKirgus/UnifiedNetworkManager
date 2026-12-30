@@ -2,7 +2,7 @@
  * Point-6 hardening — "a DB failure must never fabricate a device verdict."
  *
  * Regression guard for the false-offline bug seen under heavy NetFlow/syslog
- * ingress on UNM01: the shared Postgres saturates, so the telemetry worker's
+ * ingress on UNM-SRV01: the shared Postgres saturates, so the telemetry worker's
  * OWN writes time out, and that used to masquerade as device state. Two
  * defects are pinned here:
  *

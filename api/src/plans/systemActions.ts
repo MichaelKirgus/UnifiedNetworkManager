@@ -27,7 +27,7 @@ import {
   deleteProfile,
   deleteProfiles,
 } from '../radius/mutations';
-import { enrollWifiCert, revokeWifiCert, revokeWifiCerts } from '../ca/mutations';
+import { deleteWifiCert, enrollWifiCert, revokeWifiCert, revokeWifiCerts } from '../ca/mutations';
 
 /** Sentinel plugin id for system (device-less) plans. Not a real plugins row. */
 export const SYSTEM_PLUGIN_ID = '__unm-system__';
@@ -49,6 +49,7 @@ export const ACTION_RADIUS_PROFILE_BULK_DELETE = 'radius.profile.bulk-delete';
 export const ACTION_CA_CLIENT_ENROLL = 'ca.client-cert.enroll';
 export const ACTION_CA_CLIENT_REVOKE = 'ca.client-cert.revoke';
 export const ACTION_CA_CLIENT_BULK_REVOKE = 'ca.client-cert.bulk-revoke';
+export const ACTION_CA_CLIENT_DELETE = 'ca.client-cert.delete';
 
 const LOCAL_ACTION_IDS: ReadonlySet<string> = new Set([
   ACTION_RADIUS_NAS_CREATE,
@@ -62,6 +63,7 @@ const LOCAL_ACTION_IDS: ReadonlySet<string> = new Set([
   ACTION_CA_CLIENT_ENROLL,
   ACTION_CA_CLIENT_REVOKE,
   ACTION_CA_CLIENT_BULK_REVOKE,
+  ACTION_CA_CLIENT_DELETE,
 ]);
 
 /** True for reserved local-mutation action ids (executor runs them in-process). */
@@ -85,6 +87,10 @@ export function requiredDomainPermission(actionId: string): string | null {
     case ACTION_CA_CLIENT_REVOKE:
     case ACTION_CA_CLIENT_BULK_REVOKE:
       return 'ca:manage';
+    // Deleting a revoked cert destroys its stored private key permanently —
+    // gated by its OWN permission (like ca:passwords:read), not ca:manage.
+    case ACTION_CA_CLIENT_DELETE:
+      return 'ca:certs:delete';
     default:
       return null;
   }
@@ -104,6 +110,7 @@ export function systemPlanLabel(actionId: string): string {
     case ACTION_CA_CLIENT_ENROLL: return 'Enroll EAP-TLS client certificate';
     case ACTION_CA_CLIENT_REVOKE: return 'Revoke EAP-TLS client certificate';
     case ACTION_CA_CLIENT_BULK_REVOKE: return 'Revoke EAP-TLS client certificates (bulk)';
+    case ACTION_CA_CLIENT_DELETE: return 'Delete EAP-TLS client certificate';
     default: return actionId;
   }
 }
@@ -153,6 +160,12 @@ export async function runLocalMutationStep(actionId: string, input: Record<strin
       const serials = Array.isArray(input.serials) ? (input.serials as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
       if (serials.length === 0) throw new Error('"serials" must be a non-empty array of hex certificate serials');
       return await revokeWifiCerts(serials);
+    }
+    case ACTION_CA_CLIENT_DELETE: {
+      if (typeof input.serial !== 'string' || !input.serial.trim()) throw new Error('"serial" is required');
+      // deleteWifiCert owns case-normalization + hex validation + the
+      // revoked-only precondition, and returns the normalized serial itself.
+      return await deleteWifiCert(input.serial.trim());
     }
     default:
       throw new Error(`Unknown local-mutation action "${actionId}"`);

@@ -13,23 +13,23 @@
   },
   "dependencies": {
     "@unm/plugin-sdk": "file:../../packages/plugin-sdk",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "bonjour-service": "^1.2.1",
     "cors": "^2.8.5",
     "express": "^5.2.1",
-    "ssh2": "^1.16.0",
-    "ws": "^8.23.1"
+    "ssh2": "^2.0.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.6",
     "@types/jest": "^30.0.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.14",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "cross-spawn": "^7.1.1"

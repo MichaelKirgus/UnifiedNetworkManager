@@ -57,7 +57,7 @@ const INVENTORY_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 /** Metric keys that carry cross-device inventory (ingested into their own tables). */
 const INVENTORY_METRIC_KEYS = [
   'networks', 'arp', 'ndp', 'hosts', 'dhcpLeases', 'wlanClients', 'macTable', 'dockerHosts', 'vmHosts',
-  'tunnels', 'routes', 'dnsEntries', 'dhcpNetworks', 'dhcpReservations', 'firewallRules', 'gatewayGroups', 'gateways', 'certificates', 'services',
+  'tunnels', 'routes', 'dnsEntries', 'dnsZones', 'dnsRecords', 'dhcpNetworks', 'dhcpReservations', 'firewallRules', 'gatewayGroups', 'gateways', 'certificates', 'services',
   'wifiNetworks', 'wifiAirtime', 'wifiRadios', 'wifiNeighbors',
   'ports', 'filesystems', 'disks', 'containers', 'images', 'vms', 'gpus', 'updates',
   'mailDomains', 'mailMailboxes', 'mailAliases',
@@ -197,6 +197,48 @@ interface PollOptions {
    * updates. Old plugin images ignore the field — harmless.
    */
   forceUpdateCheck?: boolean;
+}
+
+/**
+ * Derives the `startedAt` stamp for a vms row (ISO-8601, or null outside
+ * RUNNING).
+ *
+ * Vendor-reported uptime wins when plausible (netcup SCP sends
+ * `uptimeSeconds` per poll): the boot instant is derived from the poll's
+ * collection time, so the VMs page shows the VM's REAL uptime instead of
+ * time-since-UNM-first-observed-it. Implausible values — non-finite,
+ * negative, or beyond the 30-year sanity cap (unit-confusion guard; Date
+ * math overflowing the ±8.64e15 ms range would make toISOString() throw) —
+ * fall through to the UNM-observed contract, same as containers: keep the
+ * previous stamp while continuously RUNNING, stamp on a fresh transition /
+ * first observation, clear when the VM leaves RUNNING.
+ */
+export function deriveVmStartedAt(args: {
+  state: string;
+  /** Raw vendor-reported uptime in seconds (validated here; `unknown` on the wire). */
+  vendorUptimeSeconds: unknown;
+  /** ISO-8601 collection timestamp of the poll this row came from. */
+  collectedAt: string;
+  /** Previous row for the same VM name (this device+plugin), if any. */
+  prev: { state: string; startedAt: string | null } | undefined;
+}): string | null {
+  const { state, vendorUptimeSeconds, collectedAt, prev } = args;
+  if (state !== 'RUNNING') return null;
+  // Vendor-reported uptime wins when plausible. The 30-year cap is a
+  // unit-confusion guard: a milliseconds value sent as seconds (or any
+  // overflow that would make toISOString() throw) falls through to the
+  // UNM-observed contract instead of poisoning the stamp.
+  const MAX_UPTIME_SEC = 30 * 365.25 * 24 * 3600;
+  if (
+    typeof vendorUptimeSeconds === 'number' &&
+    Number.isFinite(vendorUptimeSeconds) &&
+    vendorUptimeSeconds >= 0 &&
+    vendorUptimeSeconds <= MAX_UPTIME_SEC
+  ) {
+    const bootMs = Date.parse(collectedAt) - vendorUptimeSeconds * 1000;
+    if (Number.isFinite(bootMs)) return new Date(bootMs).toISOString();
+  }
+  return prev && prev.state === 'RUNNING' && prev.startedAt ? prev.startedAt : collectedAt;
 }
 
 export async function pollAssignment(target: AssignmentTarget, opts: PollOptions): Promise<PollOutcome> {
@@ -1082,6 +1124,209 @@ async function ingestInventory(
       }
     }
 
+    // --- dnsZones / dnsRecords (authoritative DNS zones, DNS page Zones tab) ---
+    // Same present-vs-absent contract as dnsEntries — but these rows come from
+    // the AUTHORITATIVE side (vendor zone APIs via DNS-provider plugins, e.g.
+    // netcup legacy CCP), not from device resolver tables. Vendor-agnostic: any
+    // plugin may emit the canonical `dnsZones` / `dnsRecords` keys.
+    //
+    // dnsZones additionally diffs the SOA serial against the PREVIOUS row set
+    // (read before the upsert) and appends `deviceDnsZoneEvents` rows —
+    // appeared / serial-changed / disappeared, one per domain per poll at most.
+    // That table is the Zones-tab change history; retention is
+    // dnsZoneHistoryRetentionDays (Settings → DNS), swept hourly by
+    // workers/dnsZoneRetention.ts.
+    const zoneIntOrNull = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : null;
+    const zoneTextOrNull = (v: unknown): string | null =>
+      typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+    // Serial is an opaque change token — vendors render it numeric (netcup) or
+    // as a string; normalize both to trimmed TEXT (null = vendor reports none).
+    const zoneSerialOf = (v: unknown): string | null => {
+      if (typeof v === 'number' && Number.isFinite(v)) return String(Math.trunc(v));
+      return zoneTextOrNull(v);
+    };
+    const zoneDomainOf = (v: unknown): string =>
+      typeof v === 'string' ? v.trim().toLowerCase().replace(/\.$/, '') : '';
+
+    const rawDnsZones = Array.isArray(metrics['dnsZones']) ? (metrics['dnsZones'] as unknown[]) : null;
+    if (rawDnsZones !== null) {
+      const values: {
+        deviceId: string; pluginId: string; domain: string;
+        serial: string | null; ttl: number | null; refresh: number | null;
+        retry: number | null; expire: number | null; dnssec: string | null; collectedAt: string;
+      }[] = [];
+      for (const raw of rawDnsZones) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const domain = zoneDomainOf(r['domain']);
+        if (!domain) continue; // domain is part of the conflict key
+        values.push({
+          deviceId, pluginId, domain,
+          serial: zoneSerialOf(r['serial']),
+          ttl: zoneIntOrNull(r['ttl']),
+          refresh: zoneIntOrNull(r['refresh']),
+          retry: zoneIntOrNull(r['retry']),
+          expire: zoneIntOrNull(r['expire']),
+          dnssec: zoneTextOrNull(r['dnssec']),
+          collectedAt,
+        });
+      }
+      // Dedupe within the poll (same domain twice = one row, last wins).
+      const zonesByKey = new Map<string, typeof values[number]>();
+      for (const v of values) zonesByKey.set(v.domain, v);
+      const dedupedZones = Array.from(zonesByKey.values());
+
+      // Previous row set BEFORE mutating — the serial-diff input below.
+      const prevZones = await db.query.deviceDnsZones.findMany({
+        where: and(eq(schema.deviceDnsZones.deviceId, deviceId), eq(schema.deviceDnsZones.pluginId, pluginId)),
+      });
+
+      if (dedupedZones.length > 0) {
+        await db.insert(schema.deviceDnsZones).values(dedupedZones).onConflictDoUpdate({
+          target: [schema.deviceDnsZones.deviceId, schema.deviceDnsZones.pluginId, schema.deviceDnsZones.domain],
+          // Serial + SOA fields refresh every poll — a serial move is the
+          // change signal the Zones tab badges on.
+          set: {
+            serial: sql`excluded."serial"`,
+            ttl: sql`excluded."ttl"`,
+            refresh: sql`excluded."refresh"`,
+            retry: sql`excluded."retry"`,
+            expire: sql`excluded."expire"`,
+            dnssec: sql`excluded."dnssec"`,
+            collectedAt: sql`excluded."collectedAt"`,
+          },
+        });
+      }
+      // A zone removed at the vendor must vanish from the page. Drop rows this
+      // snapshot no longer reports (only when the key is present at all).
+      const existingZoneKeys = await db
+        .select({ domain: schema.deviceDnsZones.domain })
+        .from(schema.deviceDnsZones)
+        .where(and(eq(schema.deviceDnsZones.deviceId, deviceId), eq(schema.deviceDnsZones.pluginId, pluginId)));
+      const seenZoneDomains = new Set(dedupedZones.map((v) => v.domain));
+      const staleZones = existingZoneKeys.filter((k) => !seenZoneDomains.has(k.domain));
+      if (staleZones.length > 0) {
+        await db.delete(schema.deviceDnsZones).where(
+          and(
+            eq(schema.deviceDnsZones.deviceId, deviceId),
+            eq(schema.deviceDnsZones.pluginId, pluginId),
+            inArray(schema.deviceDnsZones.domain, staleZones.map((k) => k.domain))
+          )
+        );
+      }
+
+      // Serial-diff events (fire-and-forget inserts; a failure must not wedge
+      // the inventory ingest — the whole block sits inside ingestInventory's
+      // try/catch like every other inventory table).
+      const prevZoneByDomain = new Map(prevZones.map((z) => [z.domain, z]));
+      const newZoneByDomain = new Map(dedupedZones.map((z) => [z.domain, z]));
+      const events: {
+        deviceId: string; pluginId: string; domain: string; detectedAt: string;
+        kind: string; serial: string | null; previousSerial: string | null;
+      }[] = [];
+      for (const [domain, prev] of prevZoneByDomain) {
+        const next = newZoneByDomain.get(domain);
+        if (!next) {
+          events.push({ deviceId, pluginId, domain, detectedAt: collectedAt, kind: 'disappeared', serial: null, previousSerial: null });
+        } else if ((prev.serial ?? null) !== (next.serial ?? null)) {
+          events.push({ deviceId, pluginId, domain, detectedAt: collectedAt, kind: 'serial-changed', serial: next.serial, previousSerial: prev.serial ?? null });
+        }
+      }
+      for (const [domain, next] of newZoneByDomain) {
+        if (!prevZoneByDomain.has(domain)) {
+          events.push({ deviceId, pluginId, domain, detectedAt: collectedAt, kind: 'appeared', serial: next.serial, previousSerial: null });
+        }
+      }
+      if (events.length > 0) {
+        await db.insert(schema.deviceDnsZoneEvents).values(events);
+      }
+    }
+
+    const rawDnsRecords = Array.isArray(metrics['dnsRecords']) ? (metrics['dnsRecords'] as unknown[]) : null;
+    if (rawDnsRecords !== null) {
+      const values: {
+        deviceId: string; pluginId: string; domain: string; hostname: string; type: string;
+        priority: number | null; destination: string; ttl: number | null; state: string | null;
+        vendorRecordId: string | null; collectedAt: string;
+      }[] = [];
+      for (const raw of rawDnsRecords) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const domain = zoneDomainOf(r['domain']);
+        // '@' apex records keep '@' (already lowercase); everything else is
+        // lowercased like the zone domain. Type uppercased (vendor spelling
+        // varies: 'a' vs 'A').
+        const hostname = typeof r['hostname'] === 'string' ? r['hostname'].trim().toLowerCase() : '';
+        const type = typeof r['type'] === 'string' ? r['type'].trim().toUpperCase() : '';
+        const destination = typeof r['destination'] === 'string' ? r['destination'].trim() : '';
+        if (!domain || !hostname || !type || !destination) continue; // identity fields
+        values.push({
+          deviceId, pluginId, domain, hostname, type,
+          priority: zoneIntOrNull(r['priority']),
+          destination,
+          ttl: zoneIntOrNull(r['ttl']),
+          state: zoneTextOrNull(r['state']),
+          // Opaque vendor record id (dnszone write actions address it when known).
+          // Absent/non-string → null (defensive: older plugin builds don't emit it).
+          vendorRecordId: zoneTextOrNull(r['vendorRecordId']),
+          collectedAt,
+        });
+      }
+      // Dedupe within the poll by the full identity key (last wins).
+      const recByKey = new Map<string, typeof values[number]>();
+      for (const v of values) recByKey.set(`${v.domain}|${v.hostname}|${v.type}|${v.destination}`, v);
+      const dedupedRecords = Array.from(recByKey.values());
+
+      if (dedupedRecords.length > 0) {
+        await db.insert(schema.deviceDnsRecords).values(dedupedRecords).onConflictDoUpdate({
+          target: [
+            schema.deviceDnsRecords.deviceId, schema.deviceDnsRecords.pluginId,
+            schema.deviceDnsRecords.domain, schema.deviceDnsRecords.hostname,
+            schema.deviceDnsRecords.type, schema.deviceDnsRecords.destination,
+          ],
+          // priority/ttl/state/vendorRecordId refresh — a record edited at the
+          // vendor tracks (the vendor id travels with the record identity).
+          set: {
+            priority: sql`excluded."priority"`,
+            ttl: sql`excluded."ttl"`,
+            state: sql`excluded."state"`,
+            vendorRecordId: sql`excluded."vendorRecordId"`,
+            collectedAt: sql`excluded."collectedAt"`,
+          },
+        });
+      }
+      // A record removed at the vendor must vanish. Drop rows this snapshot no
+      // longer reports (only when the key is present at all).
+      const existingRecordKeys = await db
+        .select({
+          domain: schema.deviceDnsRecords.domain,
+          hostname: schema.deviceDnsRecords.hostname,
+          type: schema.deviceDnsRecords.type,
+          destination: schema.deviceDnsRecords.destination,
+        })
+        .from(schema.deviceDnsRecords)
+        .where(and(eq(schema.deviceDnsRecords.deviceId, deviceId), eq(schema.deviceDnsRecords.pluginId, pluginId)));
+      const seenRecKeys = new Set(dedupedRecords.map((v) => `${v.domain}|${v.hostname}|${v.type}|${v.destination}`));
+      const staleRecords = existingRecordKeys.filter(
+        (k) => !seenRecKeys.has(`${k.domain}|${k.hostname}|${k.type}|${k.destination}`)
+      );
+      if (staleRecords.length > 0) {
+        await db.delete(schema.deviceDnsRecords).where(
+          and(
+            eq(schema.deviceDnsRecords.deviceId, deviceId),
+            eq(schema.deviceDnsRecords.pluginId, pluginId),
+            or(...staleRecords.map((k) => and(
+              eq(schema.deviceDnsRecords.domain, k.domain),
+              eq(schema.deviceDnsRecords.hostname, k.hostname),
+              eq(schema.deviceDnsRecords.type, k.type),
+              eq(schema.deviceDnsRecords.destination, k.destination),
+            )))
+          )
+        );
+      }
+    }
+
     // --- dhcpNetworks (configured DHCP server networks/pools) -----------------
     // Same present-vs-absent contract as dnsEntries: a PRESENT-but-empty array is
     // authoritative ("this device has no DHCP networks right now") so stale rows
@@ -1728,7 +1973,7 @@ async function ingestInventory(
         fingerprint: string | null; trustedFingerprint: string | null; commonName: string; subject: string; issuer: string; selfSigned: boolean;
         notBefore: string; notAfter: string; keyAlgorithm: string; keySizeBits: number | null; curveName: string | null;
         signatureAlgorithm: string; sanNames: string; serialNumber: string; valid: boolean | null; invalidReason: string | null;
-        daysToExpiry: number | null; chainDaysToExpiry: number | null; chain: string; collectedAt: string;
+        daysToExpiry: number | null; chainDaysToExpiry: number | null; chain: string; meta: string | null; collectedAt: string;
       }[] = [];
       for (const raw of rawCertificates) {
         if (!raw || typeof raw !== 'object') continue;
@@ -1739,13 +1984,26 @@ async function ingestInventory(
         const cert = (r['cert'] ?? null) as Record<string, unknown> | null;
         const chainArr = Array.isArray(r['chain']) ? (r['chain'] as unknown[]) : [];
         const fingerprint = typeof r['fingerprint'] === 'string' && (r['fingerprint'] as string).trim() !== '' ? (r['fingerprint'] as string).trim() : null;
+        // Observe-only rows (app-managed certs, e.g. Nginx Proxy Manager): the
+        // fingerprint is stored for display + history, but trust is NEVER seeded —
+        // a renewal re-key is routine and UNM never connects to these certs.
+        const observeOnly = r['pinning'] === false;
+        let meta: string | null = null;
+        const metaRaw = r['meta'];
+        if (metaRaw && typeof metaRaw === 'object' && !Array.isArray(metaRaw)) {
+          const serialized = JSON.stringify(metaRaw);
+          if (serialized.length <= 8192) meta = serialized;
+        }
         // Trusted-fingerprint lifecycle: an EXISTING trust is never touched by
         // ingestion (a changed key stays a mismatch until the user accepts or
         // rolls it back); a FIRST observation seeds trust from the observed key
         // (TOFU — "if no certificate is known, save it and allow the connection").
+        // Observe-only rows are excluded entirely: they never hold trust.
         const prev = prevByName.get(name);
         let trustedFingerprint: string | null = null;
-        if (fingerprint) {
+        if (observeOnly) {
+          trustedFingerprint = null; // observe rows never hold trust
+        } else if (fingerprint) {
           trustedFingerprint = prev?.trustedFingerprint ?? fingerprint;
         } else if (prev?.trustedFingerprint) {
           // No key readable this poll (endpoint down) — keep the old trust.
@@ -1772,6 +2030,7 @@ async function ingestInventory(
           signatureAlgorithm: cert && typeof cert['signatureAlgorithm'] === 'string' ? (cert['signatureAlgorithm'] as string) : '',
           sanNames: Array.isArray(cert?.['sanNames']) ? JSON.stringify(cert['sanNames']) : '[]',
           serialNumber: cert && typeof cert['serialNumber'] === 'string' ? (cert['serialNumber'] as string) : '',
+          meta,
           valid: typeof r['valid'] === 'boolean' ? r['valid'] : null,
           invalidReason: typeof r['invalidReason'] === 'string' && (r['invalidReason'] as string).trim() !== '' ? (r['invalidReason'] as string).trim() : null,
           daysToExpiry: typeof r['daysToExpiry'] === 'number' && Number.isFinite(r['daysToExpiry']) ? Math.trunc(r['daysToExpiry'] as number) : null,
@@ -1803,6 +2062,7 @@ async function ingestInventory(
             signatureAlgorithm: sql`excluded."signatureAlgorithm"`,
             sanNames: sql`excluded."sanNames"`,
             serialNumber: sql`excluded."serialNumber"`,
+            meta: sql`excluded."meta"`,
             valid: sql`excluded.valid`,
             invalidReason: sql`excluded."invalidReason"`,
             daysToExpiry: sql`excluded."daysToExpiry"`,
@@ -2322,14 +2582,30 @@ async function ingestInventory(
           },
         });
       }
+      // Dataset-inventory completeness signal (ix-truenas 0.34.0+): when the
+      // plugin's pool.dataset.query failed, its payload carries pools + boot
+      // rows but no dataset rows — that absence means COLLECTION FAILED, not
+      // "datasets were removed". Without this guard the delete below would
+      // silently wipe the whole dataset tree (observed on TrueNAS 27.0.1:
+      // DATA01/* vanished while pools and boot environments survived). Protect
+      // dataset/zvol rows until a poll succeeds; pool/other rows stay
+      // authoritative (their queries succeeded). Rows still age out via
+      // sweepStaleInventory if collection never recovers.
+      const dsInventoryError = typeof metrics['storage.datasetInventoryError'] === 'string'
+        ? (metrics['storage.datasetInventoryError'] as string).trim()
+        : '';
       const seenFsNames = new Set(values.map((v) => v.name));
       if (seenFsNames.size > 0) {
-        await db.delete(schema.storageFilesystems)
-          .where(and(
-            eq(schema.storageFilesystems.deviceId, deviceId),
-            eq(schema.storageFilesystems.pluginId, pluginId),
-            notInArray(schema.storageFilesystems.name, Array.from(seenFsNames))
-          ));
+        const deleteConds = [
+          eq(schema.storageFilesystems.deviceId, deviceId),
+          eq(schema.storageFilesystems.pluginId, pluginId),
+          notInArray(schema.storageFilesystems.name, Array.from(seenFsNames)),
+        ];
+        if (dsInventoryError) {
+          deleteConds.push(notInArray(schema.storageFilesystems.type, ['zfs-dataset', 'zfs-zvol']));
+          console.warn(`[telemetry] dataset inventory incomplete for device ${deviceId} — ${dsInventoryError}; keeping stale dataset/zvol rows instead of wiping (they age out via the stale sweep if collection never recovers)`);
+        }
+        await db.delete(schema.storageFilesystems).where(and(...deleteConds));
       }
     }
 
@@ -2667,9 +2943,14 @@ async function ingestInventory(
     }
 
     // --- VMs -----------------------------------------------------------------
-    // Generic key — any plugin may emit it (TrueNAS SCALE today; a future
-    // Proxmox or other hypervisor plugin can ingest the same table):
-    //   vms[] { name, state?, vcpus?, memoryMiB?, archType?, extra? }
+    // Generic key — any plugin may emit it (TrueNAS SCALE + netcup SCP today;
+    // a future Proxmox or other hypervisor plugin can ingest the same table):
+    //   vms[] { name, state?, vcpus?, memoryMiB?, archType?, uptimeSeconds?, extra? }
+    // `uptimeSeconds` (optional) = vendor-reported uptime of a RUNNING VM in
+    // seconds — when plausible, the vms.startedAt stamp is derived from it
+    // (the real boot instant) instead of UNM's first observation
+    // (deriveVmStartedAt). Plugins that don't send it keep the UNM-observed
+    // transition contract.
     // Same CONFIG-object lifecycle as containers: upsert-per-poll +
     // delete-on-absent (a deleted VM must vanish from the page), present-but-
     // empty = authoritative wipe. `extra` is a plugin-specific JSON object
@@ -2697,14 +2978,12 @@ async function ingestInventory(
         const name = typeof r['name'] === 'string' ? (r['name'] as string).trim() : '';
         if (!name) continue; // name is part of the conflict key
         const state = typeof r['state'] === 'string' && (r['state'] as string).trim() !== '' ? (r['state'] as string).trim().toUpperCase() : 'UNKNOWN';
-        // RUNNING-period tracking — same contract as containers: stamp on a
-        // fresh transition / first observation, keep while continuously
-        // RUNNING, clear when it leaves RUNNING.
+        // RUNNING-period tracking: vendor-reported uptime wins when present
+        // (deriveVmStartedAt); otherwise the same contract as containers —
+        // stamp on a fresh transition / first observation, keep while
+        // continuously RUNNING, clear when it leaves RUNNING.
         const prev = prevVmByName.get(name);
-        let startedAt: string | null = null;
-        if (state === 'RUNNING') {
-          startedAt = prev && prev.state === 'RUNNING' && prev.startedAt ? prev.startedAt : collectedAt;
-        }
+        const startedAt = deriveVmStartedAt({ state, vendorUptimeSeconds: r['uptimeSeconds'], collectedAt, prev });
         values.push({
           deviceId,
           pluginId,
@@ -2950,6 +3229,7 @@ async function ingestInventory(
             title: `Security check ${v.status} on ${secDeviceName ?? deviceId}: ${v.name}`,
             message: (v.detail && v.detail.trim() !== '' ? v.detail : `${v.kind} check reported ${v.status}.`).slice(0, 2_000),
             dedupeKey: `seccheck:${deviceId}:${v.kind}:${v.name}`,
+            kind: 'seccheck',
             context: { kind: v.kind, name: v.name, status: v.status, count: v.count },
           });
         }
@@ -2998,6 +3278,8 @@ async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
     await db.delete(schema.networks).where(and(lt(schema.networks.collectedAt, cutoff), notInArray(schema.networks.deviceId, disabledIds)));
     await db.delete(schema.devicePorts).where(and(lt(schema.devicePorts.collectedAt, cutoff), notInArray(schema.devicePorts.deviceId, disabledIds)));
     await db.delete(schema.deviceDnsEntries).where(and(lt(schema.deviceDnsEntries.collectedAt, cutoff), notInArray(schema.deviceDnsEntries.deviceId, disabledIds)));
+    await db.delete(schema.deviceDnsZones).where(and(lt(schema.deviceDnsZones.collectedAt, cutoff), notInArray(schema.deviceDnsZones.deviceId, disabledIds)));
+    await db.delete(schema.deviceDnsRecords).where(and(lt(schema.deviceDnsRecords.collectedAt, cutoff), notInArray(schema.deviceDnsRecords.deviceId, disabledIds)));
     await db.delete(schema.deviceDhcpNetworks).where(and(lt(schema.deviceDhcpNetworks.collectedAt, cutoff), notInArray(schema.deviceDhcpNetworks.deviceId, disabledIds)));
     await db.delete(schema.deviceDhcpReservations).where(and(lt(schema.deviceDhcpReservations.collectedAt, cutoff), notInArray(schema.deviceDhcpReservations.deviceId, disabledIds)));
   } else {
@@ -3005,6 +3287,8 @@ async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
     await db.delete(schema.networks).where(lt(schema.networks.collectedAt, cutoff));
     await db.delete(schema.devicePorts).where(lt(schema.devicePorts.collectedAt, cutoff));
     await db.delete(schema.deviceDnsEntries).where(lt(schema.deviceDnsEntries.collectedAt, cutoff));
+    await db.delete(schema.deviceDnsZones).where(lt(schema.deviceDnsZones.collectedAt, cutoff));
+    await db.delete(schema.deviceDnsRecords).where(lt(schema.deviceDnsRecords.collectedAt, cutoff));
     await db.delete(schema.deviceDhcpNetworks).where(lt(schema.deviceDhcpNetworks.collectedAt, cutoff));
     await db.delete(schema.deviceDhcpReservations).where(lt(schema.deviceDhcpReservations.collectedAt, cutoff));
   }

@@ -8,9 +8,18 @@
 export * from './types';
 export { resolvePluginIdentity, DEFAULT_PLUGIN_PORT } from './identity';
 export type { PluginIdentity, PluginIdentityInput } from './identity';
-export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler } from './server';
+export type { WorkloadAccessDescriptor, WorkloadResolveRequestBody, WorkloadResolveResult, WorkloadExecRequestBody, WorkloadExecResult, WorkloadLogsRequestBody, WorkloadLogsResult, WorkloadFilesRequestBody, WorkloadFilesResult } from './workload';
+export { parseDockerInspect, capOutput } from './workload';
+// Container-row contract (webapp containers[]/images[] metrics) + compose-project
+// grouping helpers, shared by plugins/docker and plugins/generic-ssh. See containerRows.ts.
+export { COMPOSE_PROJECT_LABEL, containerName, stateOf, cleanStartedAt, startedAtOf, engineApiNetDetail, inspectNetDetail, volumeMounts, serviceDetail, aggregateState, dedupePortMappings, dedupeVolumes, buildContainerRows, summarizeComposeProjects } from './containerRows';
+export type { DockerPort, DockerNetworkEntry, DockerNetworkSettings, DockerMount, DockerContainerRaw, DockerImageRaw, ContainerVolume, PortMapping, ContainerServiceDetail, ContainerRow, UnmContainerRow, ImageRow, UnmImageRow, ComposeProjectEntry, ComposeProjectSummary, ContainerNetDetail, ContainerNetDetailResolver, ContainerRowsOptions } from './containerRows';
+export { createPluginServer, buildDiscoverPayload, requirePluginKey, stateHandler, probeHandler, filesystemHandler, quickActionHandler, configActionHandler, ConfigActionSoftError } from './server';
 export type { TlsEnrollHandle } from './server';
 export type { PluginServerOptions, PluginServer, DiscoveryExtras } from './server';
+// POST /config action-route factory shared by the device plugins (additive —
+// quickActionHandler & friends untouched). See server.ts.
+export type { ConfigActionHandlerOptions, ConfigActionRequestInfo, ConfigActionAddressGuard, ConfigActionErrorLogInfo, ConfigActionErrorLogEntry, ConfigActionResultInfo } from './server';
 // Push-based self-registration with the UNM API (POST /plugin/register) — the
 // primary discovery mechanism; no pre-configured endpoint list needed. See register.ts.
 export { startRegistration, registerWithApi } from './register';
@@ -28,11 +37,13 @@ export { withPort, resolveEndpointCandidates, toWsUrl, buildWebUiUrl, insecureHt
 export type { DeviceApiResult, EndpointTransport, EndpointPorts, EndpointOptions, WebUiUrlOptions } from './http';
 export { suggestPortLayout, portNumberFromKey } from './portLayout';
 export { INVENTORY_INTERVAL_MS, errorDescriptor, modelFirmwareDescriptors, gaugeMetric, textMetric, tableMetric } from './metrics';
-export { validateInput, isValidInput, createRegistry } from './actions';
-export type { ValidationIssue, ActionDescriptor, ActionRegistry } from './actions';
+export { validateInput, isValidInput, createRegistry, DESTRUCTIVE_ID_PATTERN, isDestructiveActionId, validatePermissionDeclarations } from './actions';
+export type { ValidationIssue, ActionDescriptor, ActionRegistry, RegistryOptions } from './actions';
 export { PlanningError, STEP_TOKEN_PATTERN, shiftStepTokens, finalizePlan, SYSTEM_STEP_WAIT, SYSTEM_STEP_INVENTORY_REFRESH, isSystemStepAction, appendSettleAndRefresh } from './planning';
 // Canonical fleet intents (cross-vendor network rollout contract). See intents.ts.
-export { INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, INTENT_DNS_SET, INTENT_DNS_DELETE, INTENT_DNS_RENAME, INTENT_CONTAINERS_IMAGE_SET, INTENT_FIREWALL_RULE_ADD, INTENT_FIREWALL_RULE_UPDATE, INTENT_FIREWALL_RULE_TOGGLE, INTENT_FIREWALL_RULE_DELETE, INTENT_FIREWALL_APPLY, CANONICAL_INTENTS, isCanonicalIntent, NETWORK_CREATE_SCHEMA, NETWORK_DELETE_SCHEMA, DNS_SET_SCHEMA, DNS_DELETE_SCHEMA, DNS_RENAME_SCHEMA, CONTAINER_IMAGE_SET_SCHEMA, FIREWALL_RULE_ADD_SCHEMA, FIREWALL_RULE_UPDATE_SCHEMA, FIREWALL_RULE_TOGGLE_SCHEMA, FIREWALL_RULE_DELETE_SCHEMA, FIREWALL_APPLY_SCHEMA, CANONICAL_INTENT_SCHEMAS } from './intents';
+export { INTENT_NETWORK_CREATE, INTENT_NETWORK_DELETE, INTENT_DNS_SET, INTENT_DNS_DELETE, INTENT_DNS_RENAME, INTENT_DNSZONE_RECORD_ADD, INTENT_DNSZONE_RECORD_UPDATE, INTENT_DNSZONE_RECORD_DELETE, INTENT_CONTAINERS_IMAGE_SET, INTENT_FIREWALL_RULE_ADD, INTENT_FIREWALL_RULE_UPDATE, INTENT_FIREWALL_RULE_TOGGLE, INTENT_FIREWALL_RULE_DELETE, INTENT_FIREWALL_APPLY, CANONICAL_INTENTS, isCanonicalIntent, NETWORK_CREATE_SCHEMA, NETWORK_DELETE_SCHEMA, DNS_SET_SCHEMA, DNS_DELETE_SCHEMA, DNS_RENAME_SCHEMA, DNSZONE_RECORD_ADD_SCHEMA, DNSZONE_RECORD_UPDATE_SCHEMA, DNSZONE_RECORD_DELETE_SCHEMA, CONTAINER_IMAGE_SET_SCHEMA, FIREWALL_RULE_ADD_SCHEMA, FIREWALL_RULE_UPDATE_SCHEMA, FIREWALL_RULE_TOGGLE_SCHEMA, FIREWALL_RULE_DELETE_SCHEMA, FIREWALL_APPLY_SCHEMA, CANONICAL_INTENT_SCHEMAS } from './intents';
+// LLM gateway canonical intents (LiteLLM plugin, phase 1). See intents.ts.
+export { INTENT_LLM_DEPLOYMENT_TOGGLE, INTENT_LLM_TEST_CONNECTION, LLM_DEPLOYMENT_TOGGLE_SCHEMA, LLM_TEST_CONNECTION_SCHEMA } from './intents';
 export type { PreflightConfidence, PreflightValue, PreflightResult, PreflightRequest, PreflightPort, PreflightInterfaceOption, PreflightCapabilities } from './intents';
 // L2 topology abstraction (interface layering: ports → bundles/bridges). See intents.ts.
 export { INTENT_L2_TOPOLOGY_READ, suggestL2AttachPoint, suggestL2VlanPorts, portTrunkStatus } from './intents';
@@ -52,7 +63,7 @@ export { createApiClient, isNotFound, webFetchViaApi } from './apiClient';
 export type { ApiClientOptions, WebFetchViaApiOptions, WebFetchViaApiResult } from './apiClient';
 // Central file repository client (capability 'fileRepo'): the ONE implementation of
 // the API's /plugin/files/* contract — list/get/upload/remove/recordUse. See fileRepo.ts.
-export { createFileRepoClient } from './fileRepo';
+export { createFileRepoClient, FILE_REPO_PROVIDER_INPUT, RETENTION_POLICY_INPUT } from './fileRepo';
 export type { FileRepoEntry, FileRepoClient, FileRepoClientOptions } from './fileRepo';
 // Shared config-backup naming convention (all vendors store backups in the same
 // <device>__config-backup-<UTC-timestamp>.<ext> pattern). See configBackup.ts.
@@ -83,6 +94,32 @@ export type { BomPackage, BomProbeResult } from './bom';
 // Security checks (capability 'securityChecks'): row contract for the cross-device
 // Security page. See security.ts.
 export type { SecurityCheckKind, SecurityCheckRow } from './security';
+// Security checks (capability 'securityChecks'): shared TOFU file-integrity,
+// auth-failure classification, account-hygiene and best-effort wiring primitives
+// extracted from the generic-ssh/openwrt plugins. See securityChecks.ts.
+export {
+  FILE_INTEGRITY_NAMESPACE,
+  AUTH_FAILURE_LINE_RE,
+  ACCOUNT_HYGIENE_PROBE,
+  checkFiles,
+  extractMarkedSection,
+  topAuthSources,
+  classifyAuthFailures,
+  buildAuthFailureRow,
+  accountHygieneRows,
+  collectAccountHygiene,
+  parseSecurityChecksSettings,
+  securityChecksWiring,
+} from './securityChecks';
+export type {
+  SecurityChecksExecFn,
+  AuthSourceCount,
+  AuthFailureThresholds,
+  AuthFailureStatus,
+  AuthFailureRowOptions,
+  SecurityChecksSettings,
+  SecurityChecksWiringOptions,
+} from './securityChecks';
 // DHCP inventory (generic `dhcpNetworks[]` / `dhcpReservations[]` metrics):
 // row contract for the cross-device DHCP page. See dhcp.ts.
 export type { DhcpNetworkRow, DhcpReservationRow } from './dhcp';

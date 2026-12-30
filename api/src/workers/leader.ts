@@ -49,7 +49,6 @@ export const LEADER_KEYS = {
   hostStateRetention: 9014,
   stackUpdates: 9015,
   replication: 9016,
-  autoBackup: 9017,
   cve: 9018,
   automationEvaluator: 9019,
   radiusMonitor: 9020,
@@ -66,6 +65,12 @@ export const LEADER_KEYS = {
   syslogSilence: 9031,
   flowSilence: 9032,
   diagnosticsRetention: 9033,
+  appAutoSeed: 9034,
+  appObservability: 9035,
+  appLogIngest: 9036,
+  appLogCollect: 9037,
+  appMetricCollect: 9038,
+  dnsZoneRetention: 9039,
 } as const;
 
 /**

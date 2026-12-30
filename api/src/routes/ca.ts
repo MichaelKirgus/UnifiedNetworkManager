@@ -1,4 +1,4 @@
-import { Router, Response } from 'express';
+import { Router, Request, Response } from 'express';
 import * as fs from 'fs';
 import * as crypto from 'crypto';
 import { db, pgErrorCode } from '../db';
@@ -17,9 +17,11 @@ import { buildWifiP12 } from '../ca/p12Vault';
 import { listCaAudit, recordCaAudit } from '../ca/audit';
 import { pemToDer, pemToPkcs7 } from '../ca/rootFormats';
 import { recordRevokedSerial } from '../ca/mutations';
+import { isHexSerial } from '../ca/serial';
 import { readCaIdentity } from '../ca/identity';
 import { reissueIssuedWifiCerts, type ReissueSummary } from '../ca/reissue';
 import { issueRadiusServerCert, getRadiusServerCertStatus } from '../ca/serverCert';
+import { parseServerCertIssueBody, currentServerCertIdentity } from '../ca/serverCertIdentity';
 import { getEffectiveValues, updateSetting } from '../systemSettings';
 import {
   buildImportTriggerPayload,
@@ -33,6 +35,11 @@ import {
   type ImportStatus,
 } from '../ca/chainImport';
 import { getSecretFields, resolveSecretsProvider } from '../secretsProvider';
+import {
+  buildMobileconfig,
+  detectSsidGroups,
+  MobileconfigError,
+} from '../wlan/mobileconfig';
 
 /**
  * Certificate Authority management (the unm-ca service — step-ca).
@@ -74,6 +81,20 @@ import { getSecretFields, resolveSecretsProvider } from '../secretsProvider';
  * endpoints and UNM's own registry. WiFi private keys are stored AES-256-GCM
  * encrypted (keyVault) and decrypted ONLY for the download route.
  */
+
+/**
+ * Settle delay before re-signing after the CA restarts (chain import or
+ * re-bootstrap): step-ca re-bootstraps on restart and then rejects management
+ * OTTs whose `iat` precedes its bootstrap time. UNM admin tokens are minted
+ * with `iat = now - 5s` (clock-skew margin, adminKey.ts), so a re-sign within
+ * ~5s of the restart fails with 401 "token issued before the bootstrap of
+ * certificate authority". 7s (5s skew + 2s margin) lets the first re-sign land
+ * after the new bootstrap; later re-sign calls take seconds anyway.
+ * Prod incident 2026-12-16: the re-bootstrap path lacked this wait, its
+ * server-cert re-issuance 401'd ~3s after the swap, and RADIUS kept serving
+ * the self-signed fallback that clients importing the new root did not trust.
+ */
+const CA_RESTART_SETTLE_MS = 7_000;
 
 const ROOT_PEM_PATH = '/data/ca/root_ca.crt';
 
@@ -159,7 +180,7 @@ router.post(
   async (req, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const serial = typeof body.serial === 'string' ? body.serial.trim() : '';
-    if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+    if (!isHexSerial(serial)) {
       res.status(400).json({ error: '"serial" must be a hex string (the certificate serial number)' });
       return;
     }
@@ -301,7 +322,7 @@ router.get(
   requirePermission('ca:manage'),
   async (req, res: Response) => {
     const serial = String(req.params.serial ?? '').trim();
-    if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+    if (!isHexSerial(serial)) {
       res.status(400).json({ error: 'serial must be a hex string' });
       return;
     }
@@ -329,6 +350,7 @@ router.get(
       try {
         const bundle = await buildWifiP12({
           id: row.id,
+          name: row.name,
           certPem: row.certPem,
           keyEncrypted: row.keyEncrypted,
           p12PasswordEncrypted: row.p12PasswordEncrypted,
@@ -358,6 +380,125 @@ router.get(
   }
 );
 
+// POST /ca/wifi-certs/:serial/mobileconfig - generate an Apple .mobileconfig
+// enrollment profile for the WiFi client certificate with this serial (Task 6,
+// plan 2026-12-18-wifi-mobileconfig). Mirrors the download route's gates above
+// (hex serial → 400, unknown serial → 404, revoked → 409), but the body
+// carries ONLY the selected SSID rawNames ({ ssids: string[] }) — secrets are
+// never accepted in the body (ruling C4); PSK/PEAP credentials are resolved
+// server-side from the Task-4 wlanSsidCredentials bindings at build time. The
+// profile embeds the client key + PKCS#12 identity by design, hence ca:manage,
+// the attachment headers, no caching, and a dedicated audit row (identifiers
+// only — never secret material). Typed assembler errors map to explicit 4xx
+// (ruling C1): ssid-secret-not-found → 404; ssid-secret-not-configured /
+// ssid-secret-type-mismatch / radius-trust-unresolvable → 409 — never a 500,
+// never a half-profile. Non-MobileconfigError infra errors propagate unchanged.
+export async function wifiCertMobileconfigHandler(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const serial = String(req.params.serial ?? '').trim();
+  if (!isHexSerial(serial)) {
+    res.status(400).json({ error: 'serial must be a hex string' });
+    return;
+  }
+
+  // Body: { ssids: string[] } — the selected broadcast rawNames (from
+  // GET /wlan/mobileconfig-options). Secret-shaped extra fields are ignored,
+  // never read (ruling C4). Missing/empty/non-string ssids → 400.
+  const rawBody = req.body as { ssids?: unknown } | null | undefined;
+  const rawSsids: unknown = rawBody?.ssids;
+  if (
+    !Array.isArray(rawSsids) ||
+    rawSsids.length === 0 ||
+    !rawSsids.every((s) => typeof s === 'string' && s.trim() !== '')
+  ) {
+    res
+      .status(400)
+      .json({ error: 'body must carry a non-empty "ssids" array of SSID names' });
+    return;
+  }
+  const selectedRawNames = rawSsids as string[];
+  const selectedSet = new Set(selectedRawNames);
+
+  try {
+    const rows = await db.query.wifiClientCerts.findMany({
+      where: eq(wifiClientCerts.serial, serial),
+    });
+    if (rows.length === 0) {
+      res
+        .status(404)
+        .json({ error: `No WiFi client certificate with serial ${serial}` });
+      return;
+    }
+    const row = rows[0];
+    if (row.status === 'revoked') {
+      res.status(409).json({
+        error: 'This certificate has been revoked — profile generation is disabled',
+      });
+      return;
+    }
+
+    // Global detection (no deviceId in the body — wifiClientCerts is not
+    // per-device; ruling P4 groups by broadcast rawName across the registry).
+    const groups = await detectSsidGroups();
+    const selectedGroups = groups.filter((g) => selectedSet.has(g.rawName));
+    if (selectedGroups.length === 0) {
+      res
+        .status(400)
+        .json({ error: 'None of the selected SSIDs exist in the registry' });
+      return;
+    }
+
+    // C9: the wifiClientCerts row IS the vault cert row — buildMobileconfig
+    // takes P12VaultCertRow & { serial, cn }. `status` is the only column on
+    // the registry row that the vault row does not carry, so drop it and pass
+    // the rest through. buildMobileconfig runs the PKCS#12 build internally —
+    // no separate buildWifiP12 call here.
+    const { status: _status, ...vaultCert } = row;
+    const result = await buildMobileconfig({
+      cert: vaultCert,
+      groups: selectedGroups,
+    });
+
+    // Dedicated audit event (C5) — identifiers only, never secret material.
+    await recordCaAudit({
+      actor: req.user?.sub ?? 'unknown',
+      action: 'mobileconfig-generate',
+      targetType: 'wifi-cert',
+      targetId: serial,
+      detail: { cn: row.cn, ssids: selectedRawNames },
+      ip: req.ip || null,
+      userAgent: req.get('user-agent') ?? null,
+    });
+
+    res.setHeader('Content-Type', 'application/x-apple-asax-mobileconfig');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${row.cn}-wifi.mobileconfig"`,
+    );
+    res.setHeader('Cache-Control', 'no-cache');
+    res.status(200).send(result.plistXml);
+  } catch (err) {
+    if (err instanceof MobileconfigError) {
+      // Ruling C1: typed assembler errors are explicit 4xx — never a 500 and
+      // never a half-profile. The body carries the kind identifier + message
+      // only — never secret material.
+      const status = err.kind === 'ssid-secret-not-found' ? 404 : 409;
+      res.status(status).json({ error: err.message, kind: err.kind });
+      return;
+    }
+    throw err;
+  }
+}
+
+router.post(
+  '/ca/wifi-certs/:serial/mobileconfig',
+  requireAuth,
+  requirePermission('ca:manage'),
+  wifiCertMobileconfigHandler,
+);
+
 // GET /ca/wifi-certs/:serial/password - reveal the stored P12 import password.
 // Security-sensitive on purpose: a SEPARATE permission (ca:passwords:read —
 // deliberately NOT part of ca:manage, so a role can manage certs without
@@ -372,7 +513,7 @@ router.get(
   require2FA,
   async (req, res: Response) => {
     const serial = String(req.params.serial ?? '').trim();
-    if (!/^[0-9a-fA-F]{1,64}$/.test(serial)) {
+    if (!isHexSerial(serial)) {
       res.status(400).json({ error: 'serial must be a hex string' });
       return;
     }
@@ -837,9 +978,17 @@ router.post(
       return;
     }
 
-    // The new CA is live. Re-issue every enrolled client cert from its stored
-    // key (per-row isolation: a failure leaves that row valid under the old
-    // issuer and is reported, never silently dropped).
+    // The new CA is live. Settle wait before re-signing — same window as the
+    // chain-import path (CA_RESTART_SETTLE_MS, full rationale at its
+    // declaration): step-ca rejects admin OTTs whose `iat` precedes its new
+    // bootstrap, so without the wait the first re-sign 401s (prod incident
+    // 2026-12-16: the server-cert re-issuance failed and RADIUS kept serving
+    // the self-signed fallback clients did not trust).
+    await new Promise((resolve) => setTimeout(resolve, CA_RESTART_SETTLE_MS));
+
+    // Re-issue every enrolled client cert from its stored key (per-row
+    // isolation: a failure leaves that row valid under the old issuer and is
+    // reported, never silently dropped).
     let reissue: ReissueSummary | null = null;
     let reissueError = '';
     try {
@@ -853,10 +1002,12 @@ router.post(
     // restart marker written below makes FreeRADIUS adopt both the new trust
     // bundle and the new server cert in one fresh full load. Isolated: a failure
     // here leaves the previous server cert in place and is reported, never fatal.
+    // The deployed identity (CN/SANs) is preserved so a customized server name
+    // survives the CA swap instead of reverting to the unm-radius defaults.
     let serverCert: Awaited<ReturnType<typeof issueRadiusServerCert>> | null = null;
     let serverCertError = '';
     try {
-      serverCert = await issueRadiusServerCert({ restart: false });
+      serverCert = await issueRadiusServerCert({ restart: false, ...currentServerCertIdentity() });
     } catch (err) {
       serverCertError = (err as { message?: string }).message ?? 'server-cert re-issuance failed';
     }
@@ -1054,14 +1205,10 @@ router.post(
     // server identity, ask FreeRADIUS for a full restart. Each step isolated —
     // a failure is reported, never fatal (the import itself succeeded).
     //
-    // Settle wait before re-signing: the import restarted step-ca, which
-    // re-bootstraps and then rejects management OTTs whose `iat` precedes its
-    // bootstrap time. UNM admin tokens are minted with `iat = now - 5s`
-    // (clock-skew margin, adminKey.ts), so a re-sign within ~5s of the restart
-    // would fail with 401 "token issued before the bootstrap of certificate
-    // authority". Waiting out the skew window (+2s margin) lets the first
-    // re-sign attempt land after the new bootstrap.
-    await new Promise((resolve) => setTimeout(resolve, 7_000));
+    // Settle wait before re-signing (shared constant + full rationale at its
+    // declaration): the import restarted step-ca, so the first re-sign must
+    // wait out the admin-token `iat` skew window or it 401s.
+    await new Promise((resolve) => setTimeout(resolve, CA_RESTART_SETTLE_MS));
     let reissue: ReissueSummary | null = null;
     let reissueError = '';
     try {
@@ -1073,7 +1220,8 @@ router.post(
     let serverCert: Awaited<ReturnType<typeof issueRadiusServerCert>> | null = null;
     let serverCertError = '';
     try {
-      serverCert = await issueRadiusServerCert({ restart: false });
+      // Preserve the deployed identity (CN/SANs) across the chain swap.
+      serverCert = await issueRadiusServerCert({ restart: false, ...currentServerCertIdentity() });
     } catch (err) {
       serverCertError = (err as { message?: string }).message ?? 'server-cert re-issuance failed';
     }
@@ -1207,8 +1355,19 @@ router.post(
   requireAuth,
   requirePermission('ca:manage'),
   async (req, res: Response) => {
+    // Optional identity customization: cn (subject CN, default unm-radius) and
+    // extra sans beyond CN+localhost. Bad input is a 400 (client error), never
+    // a 502 — nothing is written in either case.
+    const parsed = parseServerCertIssueBody(req.body);
+    if (parsed.errors.length > 0) {
+      res.status(400).json({ error: parsed.errors.join('; ') });
+      return;
+    }
     try {
-      const summary = await issueRadiusServerCert();
+      const summary = await issueRadiusServerCert({
+        ...(parsed.cn !== null ? { cn: parsed.cn } : {}),
+        ...(parsed.sans.length > 0 ? { sans: parsed.sans } : {}),
+      });
       await recordCaAudit({
         actor: req.user?.sub ?? 'unknown',
         action: 'ca-radius-server-cert',

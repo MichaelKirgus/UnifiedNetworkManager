@@ -231,7 +231,7 @@ async function main(): Promise<void> {
   check('family filter: no planned row without a v4 subnet', !v4Leak, planV4);
 
   // Range filter — exclude mode must skip the matching networks (CIDR-aware).
-  const dryRange = await authed('POST', '/documented-networks/import-from-inventory', { skipWithoutSubnet: true, maxAgeHours: 24, dryRun: true, rangeMode: 'exclude', ranges: ['10.25.0.0/16'] });
+  const dryRange = await authed('POST', '/documented-networks/import-from-inventory', { skipWithoutSubnet: true, maxAgeHours: 24, dryRun: true, rangeMode: 'exclude', ranges: ['10.99.0.0/16'] });
   const planRange = (await dryRange.json()) as { planned?: Array<{ action: string; reason?: string; subnets: string[] }> };
   const inExcluded = (cidr: string): boolean => {
     const sc = cidr.split('/');

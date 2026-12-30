@@ -1,17 +1,27 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ArrowDownToLine, ArrowUpFromLine, Camera, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, Database, EyeOff, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, Camera, Database, FolderOpen, Gauge, HardDrive, Loader2, Search, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Layout } from '../components/Layout';
 import { DialogShell } from '../components/DialogShell';
 import { FileBrowserDialog } from '../components/FileBrowserDialog';
-import { DataTable, DataTableColumn, ExpandChildContext } from '../components/DataTable';
+import { DataTable, DataTableColumn, ExpandChildContext, TreeToggle } from '../components/DataTable';
+import { PageTabs } from '../components/PageTabs';
 import { DeviceChip } from '../components/DeviceChip';
 import { StatusBadge } from '../components/StatusBadge';
+import { TypeBadge } from '../components/TypeBadge';
 import { formatBytes } from '../components/formatMetric';
 import { ReauthDialog } from '../components/ReauthDialog';
-import { READONLY_MESSAGE, runAction, useExecutionMode, type ExecutionMode } from '../executionMode';
-import { api, ApiError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
+import { useReauthAction } from '../hooks/useReauthAction';
+import { READONLY_MESSAGE, createAndExecutePlan, useExecutionMode } from '../executionMode';
+import { api, isReauthError, StorageDiskRow, StorageFilesystemRow } from '../api/client';
+import { usePlanTracking } from '../hooks/usePlanTracking';
+import { usePluginActionCatalogs } from '../hooks/usePluginActionCatalogs';
+import { btnIconCls, btnPrimaryCls, chipSuccessCls, fieldCls } from '../components/styles';
+import { SavedPlanBanner } from '../components/Notices';
+import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { groupByDevice } from '../utils/grouping';
+import { orDash } from '../utils/format';
 
 // ---------------------------------------------------------------------------
 // Badges + usage cells (unchanged visual language)
@@ -26,14 +36,6 @@ const FS_TYPE_STYLES: Record<string, string> = {
   squashfs: 'bg-accent-violet text-accent-violet-fg',
   usb: 'bg-warning text-warning-fg',
 };
-
-function FsTypeBadge({ type }: { type: string }) {
-  return (
-    <span className={`inline-flex rounded px-1.5 py-0.5 text-xs font-medium ${FS_TYPE_STYLES[type] ?? 'bg-muted text-secondary'}`}>
-      {type}
-    </span>
-  );
-}
 
 // --- Boot pool / boot-environment rows (TrueNAS) ------------------------------
 // The OS boot pool is invisible to the generic storage RPCs by design, so the
@@ -82,7 +84,7 @@ function BootBadges({ row }: { row: StorageFilesystemRow }) {
   return (
     <span className="ml-2 inline-flex items-center gap-1">
       {active && (
-        <span className="inline-flex rounded bg-success px-1.5 py-0.5 text-xs font-medium text-success-fg" title="This OS version is running right now">
+        <span className={`inline-flex ${chipSuccessCls}`} title="This OS version is running right now">
           running
         </span>
       )}
@@ -160,53 +162,6 @@ function UsageCell({ row }: { row: StorageFilesystemRow }) {
   );
 }
 
-/** "—" for empty/unknown values. */
-function orDash(v?: string | null): string {
-  return v && v.trim() !== '' ? v : '—';
-}
-
-// ---------------------------------------------------------------------------
-// Plan helpers (same contract as the Containers / VMs pages)
-// ---------------------------------------------------------------------------
-
-/** Creates a plan for ONE plugin. In Execute mode it is also executed in the
- * background; in Plan mode it is saved WITHOUT executing and only its id is
- * returned — callers surface a "saved" notice instead of tracking execution.
- * Throws on failure — callers catch ApiError 401 to offer two-factor revalidation. */
-async function createAndExecutePlan(
-  pluginId: string,
-  actionId: string,
-  steps: Array<{ deviceId: string; input: Record<string, unknown> }>,
-  mode: ExecutionMode,
-): Promise<string> {
-  const first = steps[0];
-  const create = async () => {
-    const plan = await api.createPlan({
-      pluginId,
-      intentActionId: actionId,
-      inputs: first.input,
-      devices: [{ deviceId: first.deviceId }],
-    });
-    if (steps.length > 1) {
-      await api.addPlanStepsBulk(plan.id, steps.slice(1).map((s) => ({ deviceId: s.deviceId, actionId, input: s.input })));
-    }
-    return plan;
-  };
-  return runAction(create, (id) => api.executePlan(id), mode);
-}
-
-/** Groups selected rows by (pluginId, deviceId), collecting a per-row value. */
-function groupByDevice<T>(rows: T[], keyOf: (r: T) => { pluginId: string; deviceId: string }, valOf: (r: T) => string): Map<string, { pluginId: string; deviceId: string; values: string[] }> {
-  const m = new Map<string, { pluginId: string; deviceId: string; values: string[] }>();
-  for (const r of rows) {
-    const k = keyOf(r);
-    const entry = m.get(`${k.pluginId}|${k.deviceId}`) ?? { pluginId: k.pluginId, deviceId: k.deviceId, values: [] };
-    entry.values.push(valOf(r));
-    m.set(`${k.pluginId}|${k.deviceId}`, entry);
-  }
-  return m;
-}
-
 // ---------------------------------------------------------------------------
 // Snapshot dialog — submits storage.snapshot through the plan workflow (2FA-gated).
 // ---------------------------------------------------------------------------
@@ -240,7 +195,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -254,15 +209,12 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Snapshot saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Snapshot saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -282,7 +234,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
               disabled={saving || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : 'Create snapshot'}
@@ -293,10 +245,7 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />
           )}
           {error && !reauth && (
             <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -309,9 +258,9 @@ function SnapshotDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: 
               max={3650}
               value={retentionDays}
               onChange={(e) => setRetentionDays(Math.max(1, Number(e.target.value) || 1))}
-              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+              className={fieldCls}
             />
-            <p className="mt-1 text-[11px] text-faint">Older UNM-created snapshots of this dataset older than N days are pruned.</p>
+            <p className="mt-1 text-xs text-faint">Older UNM-created snapshots of this dataset older than N days are pruned.</p>
           </div>
           <label className="flex items-center gap-2 text-xs text-secondary">
             <input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} />
@@ -371,7 +320,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
     try {
       await attempt();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth(true);
+      if (isReauthError(err)) setReauth(true);
       else setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
@@ -385,15 +334,12 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
         onClose={onClose}
         maxWidth="max-w-md"
         footer={
-          <button type="button" onClick={onClose} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90">
+          <button type="button" onClick={onClose} className={btnPrimaryCls}>
             Close
           </button>
         }
       >
-        <div className="flex items-start gap-2 rounded-md border border-success-border bg-success px-3 py-2 text-xs text-success-fg">
-          <CheckCircle2 size={14} className="mt-0.5 shrink-0" />
-          Quota change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it).
-        </div>
+        <SavedPlanBanner text="Quota change saved as a plan — it was NOT executed. Open the Plans center to run it later (or schedule it)." />
       </DialogShell>
     );
   }
@@ -413,7 +359,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
               disabled={saving || isReadOnly}
               title={isReadOnly ? 'Read-only mode — switch to Plan or Execute to make changes' : undefined}
               onClick={() => void submit()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-fg hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+              className={btnPrimaryCls}
             >
               {saving && <Loader2 size={12} className="animate-spin" />}
               {isPlanMode ? 'Save as plan' : 'Apply quota'}
@@ -424,10 +370,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
 
         <div className="space-y-4">
           {isReadOnly && (
-            <div className="flex items-start gap-2 rounded border border-warning-border bg-warning px-3 py-2 text-xs text-warning-fg">
-              <EyeOff size={14} className="mt-0.5 shrink-0" />
-              Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar.
-            </div>
+            <ReadOnlyBanner text="Read-only mode is active — this action cannot be saved or executed. Switch to Plan or Execute in the top bar." />
           )}
           {error && !reauth && (
             <div className="rounded border border-danger-border bg-danger px-3 py-2 text-xs text-danger-fg">{error}</div>
@@ -439,7 +382,7 @@ function QuotaDialog({ row, onClose }: { row: StorageFilesystemRow; onClose: () 
               value={value}
               onChange={(e) => setValue(e.target.value)}
               placeholder='Bytes (e.g. 5368709120) or a size like "10 GB". Leave empty to clear.'
-              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground placeholder:text-faint"
+              className={`${fieldCls} font-mono`}
             />
           </div>
         </div>
@@ -471,6 +414,10 @@ export default function Storage() {
   // are saved as (unexecuted) plans for later execution/scheduling.
   const { mode } = useExecutionMode();
 
+  // Logical (pools/datasets/filesystems) vs Physical (disks & media) — same
+  // PageTabs pattern as Security / Firewall / Mail. Logical is the default.
+  const [tab, setTab] = useState<'logical' | 'physical'>('logical');
+
   // The API polls plugins every ~30s and upserts the storage inventory — refresh
   // at the same cadence so pools/datasets/disks track live state.
   const storageQuery = useQuery({
@@ -478,7 +425,6 @@ export default function Storage() {
     queryFn: () => api.storage(),
     refetchInterval: 30_000,
   });
-  const queryClient = useQueryClient();
 
   // --- Action catalogs (drive per-row action availability GENERICALLY) -------
   // A button only renders when the row's plugin advertises that action id — so
@@ -488,21 +434,7 @@ export default function Storage() {
     () => Array.from(new Set((storageQuery.data?.filesystems ?? []).map((r) => r.pluginId))),
     [storageQuery.data],
   );
-  const catalogsQuery = useQuery({
-    queryKey: ['pluginActionCatalogs', 'storage', catalogPluginIds.join('|')],
-    queryFn: async () => {
-      const entries = await Promise.all(
-        catalogPluginIds.map(async (pluginId) => [pluginId, (await api.pluginActions(pluginId)).actions] as const),
-      );
-      return Object.fromEntries(entries);
-    },
-    enabled: catalogPluginIds.length > 0,
-  });
-
-  function hasAction(pluginId: string, actionId: string): boolean {
-    const actions = catalogsQuery.data?.[pluginId];
-    return Array.isArray(actions) && actions.some((a) => a.id === actionId);
-  }
+  const { hasAction } = usePluginActionCatalogs(catalogPluginIds, 'storage');
 
   // --- Filesystem browser (capability 'filesystem') ---------------------------
   // The Browse button only renders when the row's plugin advertises the
@@ -529,42 +461,15 @@ export default function Storage() {
   // Plans created by this page are tracked ONLY for data freshness: when one
   // settles the touched devices are force-refreshed once so capacity/status
   // update immediately. Execution status lives in the top-bar plans icon.
-  const [reauth, setReauth] = useState<{ label: string; retry: () => void | Promise<void> } | null>(null);
+  const { runWithReauth, dialog } = useReauthAction();
   /** Dismissible status banner (info / error only). */
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info' | 'error'; text: string } | null>(null);
 
-  /** Plan id → the devices its steps touch. */
-  const [pendingPlans, setPendingPlans] = useState<Record<string, { deviceIds: string[] }>>({});
-  const pendingRef = useRef(pendingPlans);
-  useEffect(() => { pendingRef.current = pendingPlans; }, [pendingPlans]);
-
-  function trackPlan(planId: string, deviceIds: string[]) {
-    setPendingPlans((prev) => ({ ...prev, [planId]: { deviceIds } }));
-  }
-
-  useEffect(() => {
-    if (Object.keys(pendingPlans).length === 0) return;
-    const timer = setInterval(async () => {
-      for (const [planId, entry] of Object.entries(pendingRef.current)) {
-        let p;
-        try {
-          p = await api.getPlan(planId);
-        } catch { continue; } // transient API error — keep waiting
-        if (!['succeeded', 'failed', 'cancelled'].includes(p.status)) continue;
-        setPendingPlans((prev) => {
-          const next = { ...prev };
-          delete next[planId];
-          return next;
-        });
-        try { await api.refreshDevices(entry.deviceIds); } catch { /* fall back to the 30s poll */ }
-        void queryClient.invalidateQueries({ queryKey: ['storage'] });
-        if (p.status !== 'succeeded') {
-          setNotice({ kind: 'error', text: `A storage plan finished with errors — check the Plans page.` });
-        }
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [pendingPlans, queryClient]);
+  const { trackPlan } = usePlanTracking({
+    invalidateKey: ['storage'],
+    onNotice: setNotice,
+    errorMessage: 'A storage plan finished with errors — check the Plans page.',
+  });
 
   // --- Row-type predicates (drive action eligibility) ----------------------------
   // NOTE: some plugins mislabel datasets as `zfs-pool` even when the name contains
@@ -643,12 +548,9 @@ export default function Storage() {
       }
       trackPlan(planId, [row.deviceId]);
     };
-    try {
-      await attempt();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-      else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-    }
+    await runWithReauth(label, attempt, (err) =>
+      setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+    );
   }
 
   // --- Bulk filesystem action (selection bar) ---------------------------------
@@ -681,12 +583,9 @@ export default function Storage() {
           setNotice({ kind: 'ok', text: `${label}: ${savedCount} plan${savedCount === 1 ? '' : 's'} saved without executing — open the Plans center to run them later.` });
         }
       };
-      try {
-        await attempt();
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) setReauth({ label, retry: attempt });
-        else setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` });
-      }
+      await runWithReauth(label, attempt, (err) =>
+        setNotice({ kind: 'error', text: `${label} failed: ${err instanceof Error ? err.message : String(err)}` }),
+      );
     };
   }
 
@@ -768,7 +667,7 @@ export default function Storage() {
             aria-label={`Browse contents of ${row.name}`}
             title={`Browse the files in ${row.name}${row.mountpoint ? ` (${row.mountpoint})` : ''}`}
             onClick={() => setBrowseTarget(row)}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground"
+            className={btnIconCls}
           >
             <FolderOpen size={14} />
           </button>
@@ -794,7 +693,7 @@ export default function Storage() {
       header: 'Type',
       key: 'type',
       width: 120,
-      render: (row) => <FsTypeBadge type={row.type} />,
+      render: (row) => <TypeBadge type={row.type} styles={FS_TYPE_STYLES} uppercase={false} />,
     },
     {
       header: 'Mountpoint',
@@ -855,17 +754,17 @@ export default function Storage() {
 
   // Cell content for one column of an expanded child row — mirrors the top-level
   // column renders so children line up with the header. The name cell shows only
-  // the BASENAME (the nesting conveys the parent chain; full path in tooltip) and
-  // indents by depth. Actions render identically to top-level rows, so nested
-  // datasets get the same per-row controls as pools.
-  function childCell(key: string, child: StorageFilesystemRow, depth: number): ReactNode {
+  // the BASENAME (the nesting conveys the parent chain; full path in tooltip);
+  // the depth indent comes from the TreeToggle leading this row's first cell.
+  // Actions render identically to top-level rows, so nested datasets get the
+  // same per-row controls as pools.
+  function childCell(key: string, child: StorageFilesystemRow): ReactNode {
     switch (key) {
       case 'name': {
         const basename = child.name.split('/').pop() ?? child.name;
         return (
           <span
             className="flex items-center gap-1"
-            style={{ paddingLeft: 18 + depth * 14 }}
             title={child.name}
           >
             <span className="truncate font-medium text-secondary">{basename}</span>
@@ -874,7 +773,7 @@ export default function Storage() {
         );
       }
       case 'type':
-        return <FsTypeBadge type={child.type} />;
+        return <TypeBadge type={child.type} styles={FS_TYPE_STYLES} uppercase={false} />;
       case 'mountpoint':
         return <span className="font-mono text-xs">{orDash(child.mountpoint)}</span>;
       case 'sizeBytes':
@@ -908,35 +807,36 @@ export default function Storage() {
     }
   }
 
-  /** One expanded child rendered as a FULL `<tr>` — a chevron cell plus one cell
-   * per visible column (ctx.columns), so it stays aligned with the header.
-   * Datasets are hierarchical: a child that itself has children gets its own
-   * chevron, and deeper levels indent in the name cell. */
+  /** One expanded child rendered as a FULL `<tr>` — one cell per visible column
+   * (ctx.columns), so it stays aligned with the header. Datasets are
+   * hierarchical: the tree node (chevron or spacer) leads the FIRST cell,
+   * indented one step per nesting level, so chevrons staircase beside their
+   * labels instead of sharing one column. */
   function DatasetChildRow({ child, ctx }: { child: StorageFilesystemRow; ctx: ExpandChildContext }) {
     return (
       <tr className="bg-accent-sky/40 dark:bg-muted/70">
-        <td className="px-1 py-2 align-middle">
-          {ctx.hasChildren ? (
-            <button
-              type="button"
-              onClick={ctx.onToggle}
-              aria-expanded={ctx.expanded}
-              title={ctx.expanded ? 'Collapse sub-datasets / zvols' : 'Expand sub-datasets / zvols'}
-              className="flex h-6 w-6 items-center justify-center rounded text-faint hover:bg-muted hover:text-secondary"
-            >
-              {ctx.expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-            </button>
-          ) : (
-            <span className="inline-block h-6 w-6" />
-          )}
-        </td>
-        {/* Empty selection cell — the table is selectable, so parent rows carry a
-         * checkbox column between chevron and data. Children are NOT selectable,
-         * but without this cell every child's content shifts one column left. */}
+        {/* Empty selection cell — the table is selectable, so parent rows carry
+         * a checkbox column before the data. Children are NOT selectable, but
+         * without this cell every child's content shifts one column left. */}
         {ctx.selectable && <td className="px-3 py-2" />}
-        {ctx.columns.map((col) => (
+        {ctx.columns.map((col, colIdx) => (
           <td key={col.key} className="overflow-hidden px-4 py-2 text-secondary">
-            {childCell(col.key, child, ctx.depth)}
+            {colIdx === 0 ? (
+              <span className="flex items-center gap-1.5">
+                <TreeToggle
+                  level={ctx.depth + 1}
+                  hasChildren={ctx.hasChildren}
+                  expanded={ctx.expanded}
+                  onToggle={ctx.onToggle}
+                  childCount={ctx.childCount}
+                  expandTitle="Expand sub-datasets / zvols"
+                  collapseTitle="Collapse sub-datasets / zvols"
+                />
+                <span className="min-w-0">{childCell(col.key, child)}</span>
+              </span>
+            ) : (
+              childCell(col.key, child)
+            )}
           </td>
         ))}
       </tr>
@@ -1016,41 +916,10 @@ export default function Storage() {
     },
   ];
 
-  // --- Horizontal splitter: filesystem table (top) vs disk table (bottom) --------
-  const [disksOpen, setDisksOpen] = useState(true);
-  const [tablePct, setTablePct] = useState(58);
-  const vSplitRef = useRef<HTMLDivElement>(null);
-  const vDragCleanup = useRef<(() => void) | null>(null);
-
-  useEffect(() => () => { vDragCleanup.current?.(); }, []);
-
-  const startVDrag = (e: ReactMouseEvent) => {
-    e.preventDefault();
-    const el = vSplitRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const move = (ev: globalThis.MouseEvent) => {
-      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setTablePct(Math.min(85, Math.max(20, pct)));
-    };
-    const up = () => {
-      window.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', up);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      vDragCleanup.current = null;
-    };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    vDragCleanup.current = up;
-  };
-
   return (
     <Layout title="Storage">
-      {/* Full-height column: filesystem / disk tables split by a horizontal
-          splitter — collapsing the disks gives its space back to the table. */}
+      {/* Full-height column: page chrome on top, then the Logical / Physical
+          tab bar — each tab's table fills the remaining height. */}
       <div className="flex h-full min-h-0 flex-col">
         {storageQuery.isLoading && <p className="shrink-0 text-sm text-muted-foreground">Loading storage inventory...</p>}
         {storageQuery.isError && (
@@ -1100,94 +969,59 @@ export default function Storage() {
           </div>
         )}
 
-        <div ref={vSplitRef} className="flex min-h-0 flex-1 flex-col">
-          {/* Filesystem table (top) — fixed share of the page height while the
-              disk table is open; when collapsed it takes everything left. */}
-          <div
-            className={clsx('min-h-0', !disksOpen && 'flex-1')}
-            style={{ height: disksOpen ? `${tablePct}%` : undefined }}
-          >
-            {storageQuery.data && (
-              <DataTable<StorageFilesystemRow>
-                columns={fsColumns}
-                rows={filesystems}
-                rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
-                storageKey="storage-filesystems"
-                autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
-                fillHeight
-                searchPlaceholder="Search filesystems…"
-                selectable
-                bulkActions={[
-                  // The boot pool is invisible to pool.scrub — it gets its own action.
-                  { label: 'Scrub', onClick: fsBulk('storage.scrub', 'Scrub selected pools', (r) => isRealPool(r) && !isBootPoolRow(r), 'No selected rows are ZFS data pools — nothing to scrub.') },
-                  { label: 'Scrub boot pool', onClick: fsBulk('storage.boot-scrub', 'Scrub selected boot pools', (r) => isBootPoolRow(r), 'No selected rows are OS boot pools — nothing to scrub.') },
-                  { label: 'Mount', onClick: fsBulk('storage.mount', 'Mount selected datasets', (r) => isDatasetLike(r) && !isMounted(r), 'No selected datasets are unmounted — nothing to mount.') },
-                  { label: 'Unmount', onClick: fsBulk('storage.unmount', 'Unmount selected datasets', (r) => isDatasetLike(r) && isMounted(r), 'No selected datasets are mounted — nothing to unmount.') },
-                  {
-                    label: 'Delete',
-                    confirm: (c) => `Permanently delete ${c} filesystem(s)? This is destructive and removes all data in them.`,
-                    // Boot rows are never deletable from here — BEs go through bootenv.destroy.
-                    onClick: fsBulk('storage.delete', 'Delete selected', (r) => !isBootRow(r), 'Selected rows are OS boot pool / boot environments only — they cannot be deleted from here.'),
-                  },
-                ]}
-                emptyMessage="No filesystems reported yet — devices with a storage plugin (TrueNAS pools/datasets, RouterOS/SwOS root filesystem) populate this view within a poll cycle."
-                expandable={{
-                  // Hierarchical nesting: pools → datasets → sub-datasets/zvols.
-                  childrenOf: (row) => childrenByParentKey.get(`${row.deviceId}|${row.pluginId}|${row.name}`) ?? [],
-                  renderChild: (child, _parent, ctx) => <DatasetChildRow child={child} ctx={ctx} />,
-                }}
-              />
-            )}
-          </div>
+        <PageTabs
+          tabs={[
+            { id: 'logical', label: 'Logical', icon: <Database className="h-3.5 w-3.5" />, count: storageQuery.data ? filesystems.length : null },
+            { id: 'physical', label: 'Physical', icon: <HardDrive className="h-3.5 w-3.5" />, count: storageQuery.data ? disks.length : null },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
 
-          {/* Horizontal splitter between the two tables. */}
-          {disksOpen && (
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onMouseDown={startVDrag}
-              className="group relative -my-1 h-3 shrink-0 cursor-row-resize"
-              title="Drag to resize — or collapse the disk table for full filesystem height"
-            >
-              <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-muted transition-colors group-hover:bg-accent-hover" />
-              <div className="absolute left-1/2 top-1/2 flex h-3 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center">
-                <span className="h-1 w-6 rounded-full bg-status-neutral transition-colors group-hover:bg-accent-hover" />
-              </div>
-            </div>
+        <div className="flex min-h-0 flex-1 flex-col">
+          {tab === 'logical' && storageQuery.data && (
+            <DataTable<StorageFilesystemRow>
+              columns={fsColumns}
+              rows={filesystems}
+              rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
+              storageKey="storage-filesystems"
+              autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
+              fillHeight
+              searchPlaceholder="Search filesystems…"
+              selectable
+              bulkActions={[
+                // The boot pool is invisible to pool.scrub — it gets its own action.
+                { label: 'Scrub', onClick: fsBulk('storage.scrub', 'Scrub selected pools', (r) => isRealPool(r) && !isBootPoolRow(r), 'No selected rows are ZFS data pools — nothing to scrub.') },
+                { label: 'Scrub boot pool', onClick: fsBulk('storage.boot-scrub', 'Scrub selected boot pools', (r) => isBootPoolRow(r), 'No selected rows are OS boot pools — nothing to scrub.') },
+                { label: 'Mount', onClick: fsBulk('storage.mount', 'Mount selected datasets', (r) => isDatasetLike(r) && !isMounted(r), 'No selected datasets are unmounted — nothing to mount.') },
+                { label: 'Unmount', onClick: fsBulk('storage.unmount', 'Unmount selected datasets', (r) => isDatasetLike(r) && isMounted(r), 'No selected datasets are mounted — nothing to unmount.') },
+                {
+                  label: 'Delete',
+                  confirm: (c) => `Permanently delete ${c} filesystem(s)? This is destructive and removes all data in them.`,
+                  // Boot rows are never deletable from here — BEs go through bootenv.destroy.
+                  onClick: fsBulk('storage.delete', 'Delete selected', (r) => !isBootRow(r), 'Selected rows are OS boot pool / boot environments only — they cannot be deleted from here.'),
+                },
+              ]}
+              emptyMessage="No filesystems reported yet — devices with a storage plugin (TrueNAS pools/datasets, RouterOS/SwOS root filesystem) populate this view within a poll cycle."
+              expandable={{
+                // Hierarchical nesting: pools → datasets → sub-datasets/zvols.
+                childrenOf: (row) => childrenByParentKey.get(`${row.deviceId}|${row.pluginId}|${row.name}`) ?? [],
+                renderChild: (child, _parent, ctx) => <DatasetChildRow child={child} ctx={ctx} />,
+              }}
+            />
           )}
-
-          {/* Disk table (bottom) — takes the remaining height. The header stays
-              mounted when collapsed so it can be re-opened. */}
-          <div className={clsx('shrink-0 min-h-0', disksOpen && 'flex-1')}>
-            <div className="flex h-full min-h-0 flex-col rounded-lg border border-border bg-card">
-              <button
-                type="button"
-                onClick={() => setDisksOpen((o) => !o)}
-                className="flex w-full shrink-0 items-center justify-between px-4 py-3 text-left"
-                aria-expanded={disksOpen}
-              >
-                <span className="flex items-center gap-2 text-sm font-semibold text-secondary">
-                  <HardDrive size={16} className="text-muted-foreground" />
-                  Physical disks &amp; media
-                </span>
-                {disksOpen ? <ChevronDown size={18} className="text-faint" /> : <ChevronUp size={18} className="text-faint" />}
-              </button>
-              {disksOpen && (
-                <div className="min-h-0 flex-1 border-t border-border p-3">
-                  <DataTable<StorageDiskRow>
-                    columns={diskColumns}
-                    rows={disks}
-                    rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
-                    storageKey="storage-disks"
-                    autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
-                    fillHeight
-                    searchPlaceholder="Search disks…"
-                    emptyMessage="No physical disk data reported yet — TrueNAS appliances report their drives (model, serial, capacity, pool membership) within a poll cycle."
-                  />
-                </div>
-              )}
-            </div>
-          </div>
+          {tab === 'physical' && (
+            <DataTable<StorageDiskRow>
+              columns={diskColumns}
+              rows={disks}
+              rowKey={(row) => `${row.deviceId}|${row.pluginId}|${row.name}`}
+              storageKey="storage-disks"
+              autoRefresh={{ intervalMs: 30_000, queries: [storageQuery] }}
+              fillHeight
+              searchPlaceholder="Search disks…"
+              emptyMessage="No physical disk data reported yet — TrueNAS appliances report their drives (model, serial, capacity, pool membership) within a poll cycle."
+            />
+          )}
         </div>
 
         {/* Snapshot / quota dialogs */}
@@ -1211,16 +1045,7 @@ export default function Storage() {
         )}
 
         {/* 2FA revalidation (plan create/execute returned 401) */}
-        {reauth && (
-          <ReauthDialog
-            contextLabel={reauth.label}
-            onClose={() => setReauth(null)}
-            onSuccess={async () => {
-              setReauth(null);
-              await reauth.retry();
-            }}
-          />
-        )}
+        {dialog}
       </div>
     </Layout>
   );

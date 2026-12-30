@@ -39,6 +39,14 @@ export class ApiError extends Error {
   }
 }
 
+/** True when `err` is an ApiError carrying HTTP 401 — an expired or missing
+ *  two-factor session. Single source of truth for the reauth check: replaced
+ *  the identical local copies in Radius.tsx, Plans.tsx (as `isTwoFactorError`)
+ *  and CaInvitesPanel.tsx. Foundation for the useReauthAction hook (Task 16). */
+export function isReauthError(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401;
+}
+
 export interface Secret {
   id: string;
   label: string;
@@ -113,6 +121,9 @@ export interface AuthFlow {
   flow: string;
   /** True when the active provider supports passkey (WebAuthn) step-2. */
   supportsPasskey?: boolean;
+  /** True when the `passkeyLoginEnabled` setting makes passkey the PRIMARY
+   *  sign-in method: usernameless assertion first, password form as fallback. */
+  passkeyLogin?: boolean;
   /** Instance display name (global `instanceName` setting) for the window title. */
   instanceName?: string;
 }
@@ -1196,6 +1207,8 @@ export interface CertificateRow {
   signatureAlgorithm?: string;
   sanNames?: string[];
   serialNumber?: string;
+  /** Vendor metadata from the reporting plugin (e.g. NPM provider/nice_name); null when absent. */
+  meta?: Record<string, unknown> | null;
   /** Chain-validation verdict (null = unknown / not a cert). */
   valid?: boolean | null;
   invalidReason?: string | null;
@@ -1893,6 +1906,8 @@ export interface FlowSecurityFinding {
   lastSeenAt: string;
   occurrences: number;
   status: 'open' | 'resolved';
+  /** Suppression rule id that hides this row (null = visible). Suppressed rows never notify and never fire automations. */
+  suppressedBy: string | null;
 }
 
 export interface FlowsSecurityResponse {
@@ -2010,6 +2025,65 @@ export interface DnsRow {
   /** Distinct non-empty notes for the name across all devices. */
   descriptions?: string[];
   devices: DnsDeviceMember[];
+}
+
+// --- DNS zones (authoritative side — DNS page Zones tab, GET /dns/zones) --------
+
+/** One zone change event (device_dns_zone_events — appeared / serial-changed / disappeared). */
+export interface DnsZoneEvent {
+  detectedAt: string;
+  kind: 'appeared' | 'serial-changed' | 'disappeared';
+  /** Serial AFTER the change ('serial-changed'/'appeared'); null otherwise. */
+  serial: string | null;
+  /** Serial BEFORE the change ('serial-changed'); null for appeared/disappeared. */
+  previousSerial: string | null;
+}
+
+/** One authoritative DNS zone (SOA summary + record counts + recent changes). */
+export interface DnsZoneRow {
+  deviceId: string;
+  pluginId: string;
+  domain: string;
+  /** SOA serial — opaque change token (vendors render it numeric or as text). */
+  serial: string | null;
+  ttl: number | null;
+  refresh: number | null;
+  retry: number | null;
+  expire: number | null;
+  /** Vendor DNSSEC status text ('signed'/'unsigned' for netcup; null = vendor reports none). */
+  dnssec: string | null;
+  /** ISO timestamp of the last telemetry ingest that saw this zone. */
+  lastSeenAt: string;
+  /** True when the last ingest is older than 24h (plugin stopped reporting). */
+  stale: boolean;
+  /** Record count per type, e.g. { A: 2, MX: 1 } — empty when no records. */
+  recordCounts: Record<string, number>;
+  /** Recent change events, newest first, max 10. */
+  recentEvents: DnsZoneEvent[];
+  deviceName: string | null;
+  managementAddress: string | null;
+  siteName: string | null;
+  pluginName: string | null;
+}
+
+/** One authoritative DNS zone record (drill-down, GET /dns/zones/:domain/records). */
+export interface DnsZoneRecordRow {
+  deviceId: string;
+  pluginId: string;
+  domain: string;
+  hostname: string;
+  type: string;
+  priority: number | null;
+  destination: string;
+  /** Per-record TTL — null on vendors without one (netcup: the zone TTL applies). */
+  ttl: number | null;
+  state: string | null;
+  /** Opaque vendor record id (netcup record `id`) — precise identity for dnszone.record.update/delete. */
+  vendorRecordId: string | null;
+  collectedAt: string;
+  deviceName: string | null;
+  siteName: string | null;
+  pluginName: string | null;
 }
 
 // --- DHCP inventory (cross-device, see GET /dhcp) --------------------------------
@@ -2138,6 +2212,16 @@ export interface SyslogSourcesResponse {
 
 export type NotificationSeverity = 'info' | 'warning' | 'critical';
 export type NotificationSource = 'system' | 'device' | 'plugin';
+export type NotificationKind =
+  | 'new-destination' | 'port-scan' | 'egress-baseline' | 'beacon'
+  | 'ioc-hit' | 'dns-ioc-hit' | 'dga' | 'dns-tunnel' | 'log-rule'
+  | 'cve' | 'seccheck' | 'radius-auth-fail';
+/** Mirror of the API's NOTIFICATION_KINDS — order matters for the editor grid. */
+export const NOTIFICATION_KINDS: NotificationKind[] = [
+  'new-destination', 'port-scan', 'egress-baseline', 'beacon',
+  'ioc-hit', 'dns-ioc-hit', 'dga', 'dns-tunnel', 'log-rule',
+  'cve', 'seccheck', 'radius-auth-fail',
+];
 export type NotificationStatus = 'open' | 'acknowledged' | 'resolved' | 'closed';
 
 /** One notification-center row (see GET /notifications). */
@@ -2147,6 +2231,8 @@ export interface Notification {
   dedupeKey?: string | null;
   severity: NotificationSeverity;
   source: NotificationSource;
+  /** Security-alert family (a NOTIFICATION_KINDS value); null for non-security notifications. */
+  kind?: string | null;
   pluginId?: string | null;
   pluginName?: string | null;
   deviceId?: string | null;
@@ -2236,6 +2322,7 @@ export interface NotificationChannelInput {
 export interface NotificationRuleFilter {
   severities?: NotificationSeverity[];
   sources?: NotificationSource[];
+  kinds?: NotificationKind[];
   deviceTags?: string[];
   vendors?: string[];
   deviceTypes?: string[];
@@ -2446,6 +2533,10 @@ export interface PostgresTableStat {
   longRunningTransactions: LongRunningTransaction[];
   /** Tables with highest dead tuple percentage (bloat candidates). */
   tableBloat: TableBloatStat[];
+  /** Second-pool (tier-2 telemetry) snapshot — absent in single-instance mode.
+   *  Mirrors the optional `telemetry` field that api/src/workers/stats.ts attaches
+   *  to the system-status payload when DATABASE_URL_TELEMETRY is set. */
+  telemetry?: PostgresStats;
 }
 
 /** Full system status payload (GET /system/status). */
@@ -2623,6 +2714,207 @@ export interface WifiOverview {
   ssids: WifiSsidGroup[];
   bands: WifiBandView[];
   neighbors: WifiNeighborRef[];
+}
+
+// --- WLAN (canonical wlan_* mirror — Managed WLAN tab, phase 0) ------------
+// Rows of the canonical wlan_* tables, mirrored from device controllers by the
+// read-only import service (POST /wlan/import). Phase 0 is read-only against
+// devices — device-side changes go through the plan/config workflow.
+
+/** One logical WLAN network (SSID profile) row from GET /wlan/overview. */
+export interface WlanSsidRecord {
+  id: string;
+  deviceId: string;
+  /** Vendor-stable id: `wlan:<plugin>:<objectType>:<vendorName>` (spec §5). */
+  vendorSsidId: string;
+  name: string;
+  enabled: boolean;
+  hidden?: string | null;
+  /** Bands the SSID is enabled on (e.g. 2.4 / 5 / 6). */
+  bands?: string[];
+  vlanMode?: string | null;
+  vlanId?: number | null;
+  tunnelMode?: string | null;
+  security?: string | null;
+  wpaVersions?: string[];
+  /** RADIUS profile name; null = none. */
+  radiusProfile?: string | null;
+  clientIsolation?: boolean | null;
+  maxClients?: number | null;
+  /** RSSI threshold; null = not configured. */
+  minRssi?: number | null;
+  disassocRssi?: number | null;
+  timeframe?: string | null;
+  /** Name as it appears in the vendor config (pre-normalization). */
+  rawName?: string | null;
+  /** Unmapped vendor columns; passphrase-like values never land here. */
+  vendorExt?: Record<string, string>;
+  /** Epoch ms — when an import last wrote this row. */
+  importedAt?: number;
+  /** Epoch ms — last change to this row. */
+  updatedAt?: number;
+}
+
+/** One physical WLAN parameter set (radio profile) row from GET /wlan/overview. */
+export interface WlanRadioProfileRecord {
+  id: string;
+  deviceId: string;
+  name: string;
+  country?: string | null;
+  channelProfile?: string | null;
+  mgmtVlanId?: number | null;
+  clientSteering?: string | null;
+  txPower?: string | null;
+  bandsEnabled?: string[];
+  rawName?: string | null;
+  vendorExt?: Record<string, string>;
+  /** Epoch ms — when an import last wrote this row. */
+  importedAt?: number;
+}
+
+/** One AP (or site default) → WLAN profile binding row from GET /wlan/overview. */
+export interface WlanAssignmentRecord {
+  id: string;
+  deviceId: string;
+  /** 'ap' = one Accesspoints row; 'default' = site-wide default. */
+  targetType: 'ap' | 'default';
+  /** AP MAC address, or the assignment-group name for 'default' rows. */
+  targetRef: string;
+  targetLabel?: string | null;
+  profileName: string;
+  /** Ordered logical-network vendorSsidIds referenced by the WLAN profile. */
+  ssidRefs?: string[];
+  radioProfileName?: string | null;
+  apActive?: boolean | null;
+  importedAt?: number;
+}
+
+/** One append-only drift event row from GET /wlan/drift (newest first). */
+export interface WlanDriftEvent {
+  id: string;
+  /** Epoch ms — when the drift was detected. */
+  tsMs: number;
+  deviceId: string;
+  /** wlan_imports row the drift was computed against. */
+  importId: string;
+  kind: 'added' | 'removed' | 'changed';
+  /** 'ssid' | 'radioProfile' | 'assignment'. */
+  objectType: string;
+  objectName: string;
+  /** For kind 'changed': the field that differs and its before/after values. */
+  field?: string | null;
+  before?: string | null;
+  after?: string | null;
+}
+
+/** Per-family row counts of one import; null on failed imports. */
+export interface WlanImportCounts {
+  ssids: number;
+  radioProfiles: number;
+  assignments: number;
+}
+
+/** One wlan_imports row as surfaced by GET /wlan/imports + WlanOverview.lastImport. */
+export interface WlanImportRow {
+  id: string;
+  /** Epoch ms — when the import ran. */
+  importedAt: number;
+  importedBy?: string | null;
+  status: 'ok' | 'failed';
+  counts?: WlanImportCounts | null;
+  /** Drift total vs. the previous import; null when the row has no drift. */
+  driftTotal?: number | null;
+  /** Sanitized failure text (class/ids only); null on success. */
+  error?: string | null;
+}
+
+/** Drift counts between two consecutive snapshots (WlanOverview.driftSummary). */
+export interface WlanDriftCounts {
+  added: number;
+  removed: number;
+  changed: number;
+  total: number;
+}
+
+/**
+ * Drift between two consecutive snapshots — the ARRAY shape stored in
+ * wlan_imports.drift (added[]/removed[]/changed[] + total), NOT the
+ * count-shaped WlanDriftSummary of the schema's TS type (Task 5 ruling).
+ */
+export interface WlanDriftDiff {
+  added: Array<{ id: string; name: string }>;
+  removed: Array<{ id: string; name: string }>;
+  changed: Array<{
+    objectType: string;
+    objectName: string;
+    field: string;
+    before: string | null;
+    after: string | null;
+  }>;
+  total: number;
+}
+
+/** Response of POST /wlan/import — the import service's summary (ids/counts only). */
+export interface WlanImportSummary {
+  importId: string;
+  status: 'ok' | 'failed';
+  counts: WlanImportCounts | null;
+  /** Drift vs. the previous successful import (ARRAY shape); null on failed imports. */
+  drift: WlanDriftDiff | null;
+  capturedAt: string | null;
+  /** Sanitized failure text (class/ids only); null on success. */
+  error: string | null;
+}
+
+/** Response of GET /wlan/overview — canonical rows + last import + drift summary. */
+export interface WlanOverview {
+  ssids: WlanSsidRecord[];
+  radioProfiles: WlanRadioProfileRecord[];
+  assignments: WlanAssignmentRecord[];
+  /** Latest import row (any status); null when the device has no imports. */
+  lastImport?: WlanImportRow | null;
+  /** Drift counts vs. the previous import (latest successful import); null when none. */
+  driftSummary?: WlanDriftCounts | null;
+}
+
+/**
+ * One broadcast SSID group from GET /wlan/mobileconfig-options — SSID discovery
+ * for the .mobileconfig generator. Metadata only: secret values and secret
+ * references NEVER appear here (ruling C4).
+ */
+export interface WlanMobileconfigSsid {
+  /** Broadcast SSID (exact case) — the selection key sent to
+   * POST /ca/wifi-certs/{serial}/mobileconfig. */
+  rawName: string;
+  /** Detected network type (psk wins over a vestigial RADIUS entry; a RADIUS
+   * profile means EAP — UNM's own → eap-tls, else eap-peap). */
+  type: 'eap-tls' | 'eap-peap' | 'psk' | 'open';
+  /** Union of the member networks' WPA versions (WPA3 → WPA3, else WPA2, else None). */
+  encryptionType: 'None' | 'WPA2' | 'WPA3' | 'Any';
+  /** True when any member network is broadcast hidden. */
+  hidden: boolean;
+  /** Stored RADIUS profile value, mirrored faithfully (may be vestigial on psk rows). */
+  radiusProfile: string | null;
+  /** Logical network names sharing this broadcast SSID. */
+  memberLogicalNetworks: string[];
+  /** True when a credential binding exists AND the group needs one (psk/eap-peap).
+   * Always false for eap-tls/open — a stray binding never surfaces (ruling C8). */
+  credentialConfigured: boolean;
+  /**
+   * Kind of the bound credential ('psk' | 'peap'). OPTIONAL on the wire: the
+   * key is OMITTED for eap-tls/open groups and for unbound SSIDs — treat
+   * 'absent' as 'no credential' (Task 6 carry-item, Minor #2). Never the
+   * secret value itself (ruling C4).
+   */
+  credentialType?: 'psk' | 'peap';
+}
+
+/** Response of GET /wlan/mobileconfig-options — SSID groups + credential metadata. */
+export interface WlanMobileconfigOptions {
+  ssids: WlanMobileconfigSsid[];
+  /** Always [] at discovery — RADIUS trust anchors resolve server-side at
+   * generation time, so this route never hard-fails on trust (ruling C3). */
+  trustedServerNames: string[];
 }
 
 // --- Storage (cross-device filesystems + physical disks) -------------------
@@ -2831,6 +3123,116 @@ export interface DockerImageRow {
 export interface ContainersOverview {
   containers: ContainerRow[];
   images: DockerImageRow[];
+}
+
+/** One durable application row from GET /applications — the app-observability
+ *  identity layer (auto-seeded from container inventory; STALE-not-delete).
+ *  Mirrors SerializedApplication in api/src/applications/rows.ts. */
+export interface SerializedApplication {
+  id: string;
+  name: string;
+  profileId: string | null;
+  profileName: string | null;
+  deviceName: string | null;
+  sourceKind: string;
+  status: string;
+  /** Parsed health reasons (server parses the text column defensively —
+   *  malformed data degrades to []). Field-for-field parity with
+   *  api/src/applications/rows.ts SerializedApplication. */
+  healthReasons: { severity: 'warning' | 'critical'; message: string }[];
+  image: string | null;
+  lastSeenAt: string | null;
+  staleSince: string | null;
+  /** Live-inventory target (server-side containers join) — raw lists: `ports`
+   *  published host ports, `exposedPorts` container-side image-EXPOSE ports.
+   *  Endpoint display folds `ports[0] ?? exposedPorts[0]`. Empty when no
+   *  container row matches the app's source. Field-for-field parity with
+   *  api/src/applications/rows.ts SerializedApplication. */
+  ips: string[];
+  ports: string[];
+  exposedPorts: string[];
+  /** Container state at collection time ('RUNNING' | 'STOPPED' | …); null
+   *  when no container row matches. */
+  containerState: string | null;
+}
+
+// --- Collected app logs (Plan 3 — tier-2 log viewer) --------------------------
+
+/** One collected app-log row (GET /applications/:id/logs over app_log_micro). */
+export interface AppLogRow {
+  id: string;
+  tsMs: number;
+  applicationId: string;
+  deviceId: string | null;
+  pluginId: string | null;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  srcIp: string | null;
+  user: string | null;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  bytes: number | null;
+  message: string;
+  extra: string;
+}
+
+/** One page of app logs. Keyset pagination: pass the previous page's
+ *  `nextBefore` as `before` to walk further back in time. */
+export interface AppLogPage {
+  rows: AppLogRow[];
+  nextBefore: number | null;
+  hasMore: boolean;
+}
+
+// --- Collected app metrics (Plan 3b — metric sample viewer) -------------------
+
+/** One collected metric sample (GET /applications/:id/metrics over
+ *  app_metric_samples — one row per application per collection cycle). */
+export interface AppMetricRow {
+  collectedAt: string;
+  metrics: Record<string, number>;
+}
+
+/** One page of metric samples. Limit-based (no keyset cursor in v1 — the
+ *  viewer shows the newest window; `hasMore` reports older samples exist). */
+export interface AppMetricPage {
+  rows: AppMetricRow[];
+  hasMore: boolean;
+}
+
+/** One per-application plugin binding — the broker's plain row (the POST/PATCH
+ *  response shape; GET returns the enriched {@link SerializedApplicationPluginBinding}). */
+export interface ApplicationPluginBinding {
+  id: string;
+  applicationId: string;
+  pluginId: string;
+  /** Credential source for this binding (null = no credentials). */
+  secretId: string | null;
+  /** Bound extra credential slots: slot name → secrets.id. */
+  extraCredentials: Record<string, string>;
+  createdAt: string;
+}
+
+/** Binding enriched with plugin identity + resolved credential labels for the
+ *  Application Detail bindings section (GET /applications/:id/plugins view).
+ *  Mirrors the broker's SerializedApplicationPluginBinding serializer field-for-field. */
+export interface SerializedApplicationPluginBinding extends ApplicationPluginBinding {
+  pluginName: string | null;
+  /** Resolved label of the bound secret; null when unbound or the secret row is gone. */
+  secretLabel: string | null;
+  /** The plugin's declared credential slots with their bound state for display.
+   *  `bound` is the UI's source of truth — `secretLabel` may be null while bound. */
+  slots: { name: string; secretLabel: string | null; bound: boolean }[];
+}
+
+/** Body for POST /applications/:id/plugins (gated apps:write). */
+export interface ApplicationPluginBindingInput {
+  pluginId: string;
+  /** Credential source (null or omitted = no credentials). */
+  secretId?: string | null;
+  /** Slot name → secrets.id; null clears a slot. Validated against the
+   *  plugin's declared credentialSlots descriptors (no hardcoded vendor slots). */
+  extraCredentials?: Record<string, string | null>;
 }
 
 // --- Device time (cross-device clock overview, Time page) -------------------
@@ -3054,7 +3456,8 @@ export interface RetentionPolicyInput {
 export interface RetentionSweepResult {
   sweptAt: string;
   totalDeleted: number;
-  perPolicy: Array<{ policyId: string; name: string; deleted: number }>;
+  /** backupsDeleted = backup archives removed by this policy — the sweep always emits it (0 when none). */
+  perPolicy: Array<{ policyId: string; name: string; deleted: number; backupsDeleted: number }>;
 }
 
 // --- Certificate Authority (unm-ca / step-ca) types --------------------------
@@ -3161,6 +3564,25 @@ export interface RadiusServerCertSummary {
   certPath: string;
   keyPath: string;
   clamped?: boolean;
+}
+
+/** GET /ca/radius-server-cert — status of the RADIUS server TLS identity the
+ *  API rendered onto the shared volume. present:false or selfSigned:true = the
+ *  radius container is still on its self-signed fallback (clients that imported
+ *  the UNM root will NOT trust it). */
+export interface RadiusServerCertStatus {
+  present: boolean;
+  certPath: string;
+  keyPath: string;
+  serial?: string;
+  subject?: string;
+  issuer?: string;
+  notBefore?: string;
+  notAfter?: string;
+  sanDns?: string[];
+  /** True when subject === issuer (i.e. still the self-signed fallback). */
+  selfSigned?: boolean;
+  parseError?: boolean;
 }
 
 /** POST /ca/import — result of a successful external-chain import. Mirrors the
@@ -3342,6 +3764,10 @@ export interface RadiusNasClient {
   id: string;
   name?: string | null;
   ip: string;
+  /** Optional radio BSSID (e.g. "02-12-34-56-78-9A") — resolves the NAS name
+   *  in the auth log / notifications when the AP reports BSSID:SSID instead
+   *  of its IP as Called-Station-Id. */
+  bssid?: string | null;
   /** Reference to secrets.id holding the shared secret; null = not configured. */
   secretId?: string | null;
   /** Display label of the referenced secret (metadata only). */
@@ -3479,6 +3905,12 @@ export interface BackupEntry {
   createdAt: string;
   /** Destination display name (repo rows) — "unknown provider <id>" when gone. */
   providerName?: string | null;
+  /** Retention policy assigned when the backup was created; null = keep forever. */
+  retentionPolicyId: string | null;
+  /** Automation whose internal backup action produced this backup; null for manual/API-created backups. */
+  automationId: string | null;
+  /** backupPassphrase secret linked to this backup's secrets envelope; null when unencrypted or the secret was reclaimed. */
+  secretsPassphraseSecretId: string | null;
   /** Local bytes deleted out-of-band — metadata row remains. */
   fileMissing?: boolean;
 }
@@ -3626,7 +4058,7 @@ export interface Role {
 }
 
 export interface PermissionCatalog {
-  permissions: { id: string; description: string }[];
+  permissions: { id: string; description: string; /** Set for plugin-declared permissions (fine-grained RBAC). */ pluginName?: string; /** Action ids the declaring plugin associated with this permission. */ actions?: string[] }[];
   roles: { name: string; description?: string | null; permissions: string[]; deviceScope?: DeviceScope }[];
 }
 
@@ -3960,6 +4392,8 @@ export interface StringOption extends PluginOptionBase {
   pattern?: string;
   minLength?: number;
   maxLength?: number;
+  /** "One per line" values render as a textarea — a text input cannot hold newlines. */
+  multiline?: boolean;
 }
 
 export interface IntegerOption extends PluginOptionBase {
@@ -4003,6 +4437,10 @@ export interface InputSchemaProperty {
   min?: number;
   max?: number;
   enum?: (string | number)[];
+  /** Marker for inputs whose options come from a live endpoint instead of
+   * `enum`: 'fileRepoProviders' → GET /files/providers (provider ids);
+   * 'retentionPolicies' → GET /files/retention-policies (policy ids). */
+  dynamicOptions?: 'fileRepoProviders' | 'retentionPolicies';
   items?: InputSchemaProperty;
   properties?: Record<string, InputSchemaProperty>;
 }
@@ -4118,6 +4556,8 @@ export interface CatalogEntry {
   timeoutMs?: number;
   /** When false the plan executor never re-dispatches this action (flapping guard). */
   retryOnDispatchFailure?: boolean;
+  /** Fine-grained RBAC: permission the session must carry for this action to be offered enabled. */
+  requiredPermission?: string;
   inputSchema?: InputSchema;
 }
 
@@ -4384,6 +4824,9 @@ export interface AutomationMetricTrigger {
   type: 'metric';
   scope?: AutomationDeviceScope;
   pluginId?: string;
+  /** When set, evaluate against the latest app_metric_samples row for this
+   *  application; scope/pluginId are ignored in this mode. */
+  applicationId?: string;
   metricKey: string;
   mode: 'compare' | 'regex';
   comparator?: MetricComparator;
@@ -4399,8 +4842,8 @@ export type LogLevel = (typeof LOG_LEVELS)[number];
 export interface AutomationLogTrigger {
   id: string;
   type: 'log';
-  /** 'plugin' scans plugin_logs; 'firewall' scans firewall_events; 'security' scans syslog security_events. */
-  source: 'plugin' | 'firewall' | 'security';
+  /** 'plugin' scans plugin_logs; 'firewall' scans firewall_events; 'security' scans syslog security_events; 'app' scans app_log_micro (application logs). */
+  source: 'plugin' | 'firewall' | 'security' | 'app';
   scope?: AutomationDeviceScope;
   pluginId?: string;
   levels?: LogLevel[];
@@ -4484,6 +4927,61 @@ export interface AutomationUpdateTrigger {
 /** Finding kinds produced into flow_security_findings.kind. 'ioc-hit' + 'dns-ioc-hit' rows are written by the threat-intel worker, 'dga' + 'dns-tunnel' by the DNS security heuristics worker and 'log-rule' by the Sigma log-rule worker. */
 export const FLOW_SECURITY_FINDING_KINDS = ['new-destination', 'port-scan', 'egress-baseline', 'beacon', 'ioc-hit', 'dns-ioc-hit', 'dga', 'dns-tunnel', 'log-rule'] as const;
 export type FlowSecurityFindingKind = (typeof FLOW_SECURITY_FINDING_KINDS)[number];
+
+/** Human labels for the flow security finding kinds (Security tab + suppression dialog chips). */
+export const FLOW_SECURITY_FINDING_KIND_LABEL: Record<FlowSecurityFindingKind, string> = {
+  'new-destination': 'New destination',
+  'port-scan': 'Port scan',
+  'egress-baseline': 'Egress spike',
+  beacon: 'Beaconing',
+  'ioc-hit': 'Threat intel hit',
+  'dns-ioc-hit': 'DNS domain hit',
+  dga: 'DGA domain',
+  'dns-tunnel': 'DNS tunnel',
+  'log-rule': 'Log rule hit',
+};
+
+/** One security-finding suppression rule — declares known-good devices fine so their findings stop alerting. */
+export interface SecuritySuppression {
+  id: string;
+  name: string;
+  enabled: boolean;
+  deviceId: string | null;
+  deviceTag: string | null;
+  srcIp: string | null;
+  srcCidr: string | null;
+  dstIp: string | null;
+  dstCidr: string | null;
+  hostname: string | null;
+  kinds: FlowSecurityFindingKind[];
+  includeIocHits: boolean;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** POST/PUT body — at least one identity dimension is required (a kinds-only rule would silence the whole fleet). */
+export interface SecuritySuppressionInput {
+  name: string;
+  enabled?: boolean;
+  deviceId?: string | null;
+  deviceTag?: string | null;
+  srcIp?: string | null;
+  srcCidr?: string | null;
+  dstIp?: string | null;
+  dstCidr?: string | null;
+  hostname?: string | null;
+  kinds?: FlowSecurityFindingKind[];
+  includeIocHits?: boolean;
+  note?: string;
+}
+
+/** Listing row — rule + how many open findings it currently hides. */
+export interface SecuritySuppressionListing {
+  rule: SecuritySuppression;
+  suppressedCount: number;
+  lastSuppressedAt: string | null;
+}
 
 // ── Threat intelligence (GET /threat-intel) ────────────────────────────────
 
@@ -4740,6 +5238,16 @@ export interface AutomationInternalAction {
   preset?: BackupPresetValue;
   sections?: string[];
   destination?: 'local' | 'repo';
+  /** backup + destination 'repo': file-repo instance id — REQUIRED by the API for repo backups. */
+  providerId?: string;
+  /** backup: optional custom archive-name template (engine tokens, e.g. {{run.at}}); empty uses automation-backup-<preset>-<date>. */
+  nameTemplate?: string;
+  /** backup + secrets section: passphrase secret bound at save time — the API never serves the passphrase itself. */
+  secretsPassphraseSecretId?: string;
+  /** TRANSIENT, write-only: sent once on save to provision/rotate the passphrase secret; the API strips it and never returns it. */
+  secretsPassphrase?: string;
+  /** backup only: retention policy bound to the produced backup row; null/absent = keep forever. A DISABLED policy keeps the binding — backups are kept until it is re-enabled. */
+  retentionPolicyId?: string | null;
   targetId?: string;
 }
 
@@ -4800,6 +5308,8 @@ export interface AutomationRun {
   /** 'skipped' = every action was deliberately skipped (e.g. requireNoReboot guard). */
   status: 'succeeded' | 'failed' | 'partial' | 'skipped';
   error?: string | null;
+  /** Non-fatal advisory from the firing (e.g. dangling retention policy) — the run status is unaffected. */
+  warning?: string | null;
   planIds: string[];
 }
 
@@ -4880,25 +5390,39 @@ async function apiFetch<T>(path: string, opts?: RequestInit): Promise<T> {
   return res.json();
 }
 
-/** Query string for the two CVE list endpoints (shared filter/pagination params). */
-function cveQuerySuffix(params?: CveListParams): string {
+/**
+ * Query-string builder: skips undefined/null/'' values and coerces the rest with
+ * String(), preserving key insertion order (URLSearchParams semantics). An explicit
+ * 0 is KEPT — numeric 0 is meaningful to the API (e.g. page=0); only undefined/null/''
+ * are omitted so server defaults apply. Returns '' when nothing remains.
+ */
+function buildQuery(params?: Record<string, string | number | boolean | undefined | null>): string {
   const qs = new URLSearchParams();
-  if (params?.deviceId) qs.set('deviceId', params.deviceId);
-  if (params?.siteId) qs.set('siteId', params.siteId);
-  if (params?.severityRank) qs.set('severityRank', params.severityRank);
-  if (params?.ecosystem) qs.set('ecosystem', params.ecosystem);
-  if (params?.component) qs.set('component', params.component);
-  if (params?.q) qs.set('q', params.q);
-  if (params?.all) {
-    qs.set('all', 'true'); // unpaginated — page/pageSize are meaningless and omitted
-  } else {
-    if (params?.page && params.page > 1) qs.set('page', String(params.page));
-    if (params?.pageSize && params.pageSize !== 50) qs.set('pageSize', String(params.pageSize)); // 50 = server default, omit to keep URLs clean
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value === undefined || value === null || value === '') continue;
+    qs.set(key, String(value));
   }
-  if (params?.sort) qs.set('sort', params.sort);
-  if (params?.dir && params.sort) qs.set('dir', params.dir); // dir without sort is meaningless — the API ignores it too
   const s = qs.toString();
   return s ? `?${s}` : '';
+}
+
+/** Query string for the two CVE list endpoints (shared filter/pagination params). */
+function cveQuerySuffix(params?: CveListParams): string {
+  return buildQuery({
+    deviceId: params?.deviceId,
+    siteId: params?.siteId,
+    severityRank: params?.severityRank,
+    ecosystem: params?.ecosystem,
+    component: params?.component,
+    q: params?.q,
+    // all wins over pagination — page/pageSize are meaningless and omitted
+    all: params?.all ? 'true' : undefined,
+    page: params?.all ? undefined : params?.page && params.page > 1 ? params.page : undefined,
+    pageSize: params?.all ? undefined : params?.pageSize && params.pageSize !== 50 ? params.pageSize : undefined,
+    sort: params?.sort,
+    // dir without sort is meaningless — the API ignores it too
+    dir: params?.dir && params.sort ? params.dir : undefined,
+  });
 }
 
 // --- Device diagnostics (device-as-vantage network troubleshooting) -----------
@@ -5152,6 +5676,15 @@ export const api = {
     apiFetch<WebauthnAssertionOptions>(`/auth/webauthn/assertion-options?challengeToken=${encodeURIComponent(challengeToken)}`),
   verifyWebauthn: (body: { challengeToken: string; response: unknown; nonce: string }) =>
     apiFetch<VerifyResponse>('/auth/webauthn/verify', { method: 'POST', body: JSON.stringify(body) }),
+  // Usernameless passkey PRIMARY login (passkeyLoginEnabled setting): fetch
+  // discovery options, then verify the assertion. Verify resolves the session
+  // shape OR the 2FA arm ({ challengeToken, twoFactorRequired }) when the
+  // user's credential policy requires TOTP — discriminate with
+  // `'twoFactorRequired' in res`.
+  passkeyLoginOptions: () =>
+    apiFetch<{ options: Record<string, unknown>; nonce: string }>('/auth/passkey/login/options', { method: 'POST' }),
+  passkeyLoginVerify: (body: { response: Record<string, unknown>; nonce: string }) =>
+    apiFetch<VerifyResponse | LoginResponse>('/auth/passkey/login/verify', { method: 'POST', body: JSON.stringify(body) }),
   /** The caller's own profile (no users:read needed). */
   me: () => apiFetch<User & { effectivePermissions: string[]; deviceAccessUnrestricted?: boolean; instanceName?: string; /** Rows-per-page choices for server-paginated tables (global `tablePageSizeOptions` setting). */ tablePageSizeOptions?: number[] }>('/auth/me'),
   /** Server-computed session expiry + warning lead time (top-bar countdown chip). */
@@ -5174,12 +5707,11 @@ export const api = {
   devices: () => apiFetch<Device[]>('/devices'),
   /** Devices with filters (vendor/siteId/groupId). */
   listDevices: (params?: { vendor?: string; siteId?: string; groupId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.vendor) qs.set('vendor', params.vendor);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.groupId) qs.set('groupId', params.groupId);
-    const s = qs.toString();
-    return apiFetch<Device[]>(`/devices${s ? `?${s}` : ''}`);
+    return apiFetch<Device[]>(`/devices${buildQuery({
+      vendor: params?.vendor,
+      siteId: params?.siteId,
+      groupId: params?.groupId,
+    })}`);
   },
   createDevice: (body: DeviceCreateRequest) =>
     apiFetch<Device & { plugins?: DevicePluginAssignment[] }>('/devices', {
@@ -5317,6 +5849,12 @@ export const api = {
       `/devices/${deviceId}/telemetry?limit=${limit}`
     ),
   plugins: () => apiFetch<Plugin[]>('/plugins'),
+  /** Remove a plugin from the registry (purges its exclusively-sourced permission grants). */
+  deletePlugin: (pluginId: string) =>
+    apiFetch<{ ok: true; purgedPermissions: string[]; removedDeviceAssignments: number; removedSettings: number }>(
+      `/plugins/${pluginId}`,
+      { method: 'DELETE' },
+    ),
   secrets: () => apiFetch<Secret[]>('/secrets'),
   secretProviders: () => apiFetch<SecretProvider[]>('/secrets/providers'),
   createSecret: (body: {
@@ -5387,11 +5925,7 @@ export const api = {
   deleteLayer: (id: string) => apiFetch<void>(`/layers/${id}`, { method: 'DELETE' }),
   // Cross-device inventory views (Networks + Hosts pages).
   networks: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<NetworkRow[]>(`/networks${suffix}`);
+    return apiFetch<NetworkRow[]>(`/networks${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   /** Free-range suggestions from gaps in the live inventory (rollout dialog one-click fills). */
   networksSuggestions: () => apiFetch<NetworkSuggestions>('/networks/suggestions'),
@@ -5410,28 +5944,26 @@ export const api = {
     sort?: 'mac' | 'hostname' | 'lastSeenAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.source) qs.set('source', params.source);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<HostRow[] | HostPagedResponse>(`/hosts${suffix}`);
+    return apiFetch<HostRow[] | HostPagedResponse>(`/hosts${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      source: params?.source,
+      q: params?.q,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Per-endpoint firewall state snapshots + churn over a window (default 24h).
    * Powers the "States" columns on the Hosts and Networks pages. */
   hostStates: (params?: { deviceId?: string; siteId?: string; windowHours?: number }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.windowHours !== undefined) qs.set('windowHours', String(params.windowHours));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<{ rows: HostStateRow[]; devices: Record<string, HostStateDeviceView>; windowHours: number }>(`/host-states${suffix}`);
+    return apiFetch<{ rows: HostStateRow[]; devices: Record<string, HostStateDeviceView>; windowHours: number }>(`/host-states${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      windowHours: params?.windowHours,
+    })}`);
   },
   // Documented hosts — the user-maintained host documentation page.
   // Paged mode: pass page/pageSize/all → returns a DocumentedHostPagedResponse
@@ -5445,16 +5977,15 @@ export const api = {
     sort?: 'updatedAt' | 'createdAt' | 'lastSeenAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DocumentedHost[] | DocumentedHostPagedResponse>(`/documented-hosts${suffix}`);
+    return apiFetch<DocumentedHost[] | DocumentedHostPagedResponse>(`/documented-hosts${buildQuery({
+      siteId: params?.siteId,
+      q: params?.q,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   createDocumentedHost: (body: DocumentedHostRequest) =>
     apiFetch<DocumentedHost>('/documented-hosts', { method: 'POST', body: JSON.stringify(body) }),
@@ -5484,10 +6015,7 @@ export const api = {
     apiFetch<DocumentedHostInventoryImportResult>('/documented-hosts/import-from-inventory', { method: 'POST', body: JSON.stringify(body) }),
   // Documented networks — the user-maintained network documentation page.
   documentedNetworks: (params?: { siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DocumentedNetwork[]>(`/documented-networks${suffix}`);
+    return apiFetch<DocumentedNetwork[]>(`/documented-networks${buildQuery({siteId: params?.siteId})}`);
   },
   createDocumentedNetwork: (body: DocumentedNetworkRequest) =>
     apiFetch<DocumentedNetwork>('/documented-networks', { method: 'POST', body: JSON.stringify(body) }),
@@ -5513,52 +6041,46 @@ export const api = {
   importDocumentedNetworksFromInventory: (body: DocumentedNetworkInventoryImportOptions = {}) =>
     apiFetch<DocumentedNetworkInventoryImportResult>('/documented-networks/import-from-inventory', { method: 'POST', body: JSON.stringify(body) }),
   tunnels: (params?: { deviceId?: string; siteId?: string; type?: 'wireguard' | 'openvpn' | 'ipsec' | 'pppoe' | 'gre' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.type) qs.set('type', params.type);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<TunnelRow[]>(`/tunnels${suffix}`);
+    return apiFetch<TunnelRow[]>(`/tunnels${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      type: params?.type,
+    })}`);
   },
   services: (params?: { deviceId?: string; siteId?: string; type?: string; status?: 'running' | 'stopped' | 'failed' | 'unknown' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.type) qs.set('type', params.type);
-    if (params?.status) qs.set('status', params.status);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<ServiceRow[]>(`/services${suffix}`);
+    return apiFetch<ServiceRow[]>(`/services${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      type: params?.type,
+      status: params?.status,
+    })}`);
   },
   mailDomains: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<MailDomainRow[]>(`/mail/domains${suffix}`);
+    return apiFetch<MailDomainRow[]>(`/mail/domains${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   mailMailboxes: (params?: { deviceId?: string; siteId?: string; domain?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.domain) qs.set('domain', params.domain);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<MailMailboxRow[]>(`/mail/mailboxes${suffix}`);
+    return apiFetch<MailMailboxRow[]>(`/mail/mailboxes${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      domain: params?.domain,
+    })}`);
   },
   mailAliases: (params?: { deviceId?: string; siteId?: string; domain?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.domain) qs.set('domain', params.domain);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<MailAliasRow[]>(`/mail/aliases${suffix}`);
+    return apiFetch<MailAliasRow[]>(`/mail/aliases${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      domain: params?.domain,
+    })}`);
   },
   certificates: (params?: { deviceId?: string; siteId?: string; type?: 'https' | 'ssh' | 'mtls' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.type) qs.set('type', params.type);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<CertificateRow[]>(`/certificates${suffix}`);
+    return apiFetch<CertificateRow[]>(`/certificates${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      type: params?.type,
+    })}`);
   },
   /** Fingerprint history of one endpoint (newest first). */
   certificateHistory: (deviceId: string, name: string, limit = 20) => {
@@ -5572,30 +6094,28 @@ export const api = {
       body: JSON.stringify({ deviceId, name, ...(fingerprint ? { fingerprint } : {}) }),
     }),
   firewallRules: (params?: { deviceId?: string; siteId?: string; ruleType?: 'filter' | 'dnat' | 'snat' | 'one-to-one' | 'npt' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.ruleType) qs.set('ruleType', params.ruleType);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FirewallRuleRow[]>(`/firewall-rules${suffix}`);
+    return apiFetch<FirewallRuleRow[]>(`/firewall-rules${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      ruleType: params?.ruleType,
+    })}`);
   },
   /** Firewall event-log rows (blocked/allowed traffic) across devices. Paged mode: pass page/pageSize/all → response gains total/page/pageSize. */
   firewallEvents: (params?: { from?: string; to?: string; deviceId?: string; siteId?: string; action?: 'pass' | 'block' | 'rdr' | 'nat' | 'binat' | 'other'; search?: string; limit?: number; page?: number; pageSize?: number; all?: boolean; sort?: 'tsMs'; dir?: 'asc' | 'desc' }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.action) qs.set('action', params.action);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FirewallEventsResponse>(`/firewall-events${suffix}`);
+    return apiFetch<FirewallEventsResponse>(`/firewall-events${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      action: params?.action,
+      search: params?.search,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Per-device live connection-state overview (sessions + adaptive timeouts). */
   firewallSessions: () => apiFetch<{ devices: FirewallSessionRow[] }>('/firewall-sessions'),
@@ -5606,102 +6126,155 @@ export const api = {
    * collectedAtMs shows how fresh each snapshot is.
    */
   firewallSessionsPaged: (params?: { deviceId?: string; siteId?: string; search?: string; page?: number; pageSize?: number; all?: boolean; sort?: 'collectedAtMs' | 'srcIp' | 'dstIp' | 'state'; dir?: 'asc' | 'desc' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all !== undefined) qs.set('all', '1');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FirewallSessionsPagedResponse>(`/firewall-sessions${suffix}`);
+    return apiFetch<FirewallSessionsPagedResponse>(`/firewall-sessions${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      search: params?.search,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all !== undefined ? '1' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   routes: (params?: { deviceId?: string; siteId?: string; protocol?: 'static' | 'connected' | 'ospf' | 'bgp' | 'rip' | 'other' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.protocol) qs.set('protocol', params.protocol);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<RouteRow[]>(`/routes${suffix}`);
+    return apiFetch<RouteRow[]>(`/routes${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      protocol: params?.protocol,
+    })}`);
   },
   /** Gateway groups (routing/groupsettings) with per-member live health. */
   getGatewayGroups: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<GatewayGroupRow[]>(`/gateway-groups${suffix}`);
+    return apiFetch<GatewayGroupRow[]>(`/gateway-groups${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Static DNS entries across devices, grouped by lowercase name. */
   dns: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DnsRow[]>(`/dns${suffix}`);
+    return apiFetch<DnsRow[]>(`/dns${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
+  },
+  /** Authoritative DNS zones across devices (DNS page Zones tab). */
+  dnsZones: (params?: { deviceId?: string; siteId?: string }) => {
+    return apiFetch<DnsZoneRow[]>(`/dns/zones${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
+  },
+  /** All records of one authoritative DNS zone (drill-down). */
+  dnsZoneRecords: (domain: string) => {
+    return apiFetch<DnsZoneRecordRow[]>(`/dns/zones/${encodeURIComponent(domain)}/records`);
   },
   /** Configured DHCP networks + static reservations across devices. */
   dhcp: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DhcpOverview>(`/dhcp${suffix}`);
+    return apiFetch<DhcpOverview>(`/dhcp${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   wifi: (params?: { siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<WifiOverview>(`/wifi${suffix}`);
+    return apiFetch<WifiOverview>(`/wifi${buildQuery({siteId: params?.siteId})}`);
   },
-  storage: (params?: { deviceId?: string; siteId?: string }) => {
+  /** Per-device WLAN configuration mirror (Managed WLAN tab; needs wifi:read). */
+  wlanOverview: (params: { deviceId: string }) => {
     const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<StorageOverview>(`/storage${suffix}`);
+    qs.set('deviceId', params.deviceId);
+    return apiFetch<WlanOverview>(`/wlan/overview?${qs.toString()}`);
+  },
+  /** WLAN import history for one device, newest first (needs wifi:read). */
+  wlanImports: (params: { deviceId: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    return apiFetch<WlanImportRow[]>(`/wlan/imports?${qs.toString()}`);
+  },
+  /** WLAN drift events for one device, newest first (needs wifi:read). */
+  wlanDrift: (params: { deviceId: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    qs.set('deviceId', params.deviceId);
+    if (params.limit != null) qs.set('limit', String(params.limit));
+    return apiFetch<WlanDriftEvent[]>(`/wlan/drift?${qs.toString()}`);
+  },
+  /** Trigger a read-only WLAN config import from the device's controller (needs wifi:write). */
+  wlanImport: (body: { deviceId: string }) =>
+    apiFetch<WlanImportSummary>('/wlan/import', { method: 'POST', body: JSON.stringify(body) }),
+  storage: (params?: { deviceId?: string; siteId?: string }) => {
+    return apiFetch<StorageOverview>(`/storage${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   shares: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<SharesOverview>(`/shares${suffix}`);
+    return apiFetch<SharesOverview>(`/shares${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   containers: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<ContainersOverview>(`/containers${suffix}`);
+    return apiFetch<ContainersOverview>(`/containers${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
+  // Durable application identities (GET /applications returns a bare array).
+  applications: () => apiFetch<SerializedApplication[]>('/applications'),
+  /** One durable application identity (Plan 2 Task 9 — detail view). */
+  application: (id: string) => apiFetch<SerializedApplication>(`/applications/${encodeURIComponent(id)}`),
+  /** Collected app-log page (Plan 3 Task 10 read API, gated applogs:read).
+   *  `before` is the previous page's `nextBefore` keyset cursor; `from`/`to`
+   *  are epoch-ms bounds (the viewer's range selector sends `from`). */
+  appLogs: (
+    id: string,
+    params?: { from?: number; to?: number; before?: number; level?: string; q?: string; limit?: number },
+  ) => {
+    return apiFetch<AppLogPage>(`/applications/${encodeURIComponent(id)}/logs${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      before: params?.before,
+      level: params?.level,
+      q: params?.q,
+      limit: params?.limit,
+    })}`);
+  },
+  /** Collected app metric samples (Plan 3b Task 5 read API, gated
+   *  appmetrics:read). `from`/`to` are epoch-ms bounds (the API normalizes
+   *  them to ISO strings for the text-ISO collectedAt column). */
+  appMetrics: (id: string, params?: { from?: number; to?: number; limit?: number }) => {
+    return apiFetch<AppMetricPage>(`/applications/${encodeURIComponent(id)}/metrics${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit,
+    })}`);
+  },
+  // Per-application plugin bindings (per-app-bindings Task 6). GET returns the
+  // enriched view (apps:read); POST/PATCH return the plain row (apps:write);
+  // DELETE is 204 no-body.
+  applicationBindings: (id: string) =>
+    apiFetch<SerializedApplicationPluginBinding[]>(`/applications/${encodeURIComponent(id)}/plugins`),
+  addApplicationBinding: (id: string, body: ApplicationPluginBindingInput) =>
+    apiFetch<ApplicationPluginBinding>(`/applications/${encodeURIComponent(id)}/plugins`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Update a binding's credential source / slot bindings (omitted fields
+   *  unchanged; null clears). The Application Detail page binds on add only —
+   *  kept for parity with the broker's PATCH route. */
+  updateApplicationBinding: (
+    id: string,
+    pluginId: string,
+    body: { secretId?: string | null; extraCredentials?: Record<string, string | null> },
+  ) =>
+    apiFetch<ApplicationPluginBinding>(
+      `/applications/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}`,
+      { method: 'PATCH', body: JSON.stringify(body) },
+    ),
+  removeApplicationBinding: (id: string, pluginId: string) =>
+    apiFetch<void>(`/applications/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}`, { method: 'DELETE' }),
   /** Cross-device clock overview — every device's local time + drift vs UNM. */
   deviceTime: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DeviceTimeOverview>(`/device-time${suffix}`);
+    return apiFetch<DeviceTimeOverview>(`/device-time${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Public NTP reference overview — the fleet's time-base check (Time page). */
   ntpReferences: () => apiFetch<NtpReferenceOverview>('/ntp-references'),
   vms: (params?: { deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<VmsOverview>(`/vms${suffix}`);
+    return apiFetch<VmsOverview>(`/vms${buildQuery({deviceId: params?.deviceId, siteId: params?.siteId})}`);
   },
   // --- Central file repository (device-independent store) ---------------------
   /** Lists repo files, newest first. Optional category and/or tag filter. */
   repoFiles: (category?: string, tag?: string) => {
-    const params = new URLSearchParams();
-    if (category) params.set('category', category);
-    if (tag) params.set('tag', tag);
-    const suffix = params.toString() ? `?${params.toString()}` : '';
-    return apiFetch<{ files: RepoFileEntry[] }>(`/files${suffix}`);
+    return apiFetch<{ files: RepoFileEntry[] }>(`/files${buildQuery({category, tag})}`);
   },
   /** Distinct tags across all repo files (filter chips). */
   listRepoTags: () => apiFetch<{ tags: string[] }>('/files/tags'),
@@ -5813,21 +6386,16 @@ export const api = {
    *  status / time window. Only DEFINED params ride the query string —
    *  undefined ones are omitted so the server defaults apply. */
   listDiagnosticRuns: (params: { deviceId?: string; testType?: string; status?: string; from?: string; to?: string; page?: number; pageSize?: number; all?: boolean }) => {
-    const qs = new URLSearchParams();
-    if (params.deviceId) qs.set('deviceId', params.deviceId);
-    if (params.testType) qs.set('testType', params.testType);
-    if (params.status) qs.set('status', params.status);
-    if (params.from) qs.set('from', params.from);
-    if (params.to) qs.set('to', params.to);
-    // Numbers: !== undefined (not truthiness) — an explicit 0 must not be
-    // silently dropped; the server rejects it with a 400 the caller can see.
-    if (params.page !== undefined) qs.set('page', String(params.page));
-    if (params.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    // Unpaginated "All" view — the server drops LIMIT/OFFSET and reports one
-    // page (mirrors unifiedLogs; parsePagination accepts the real boolean).
-    if (params.all) qs.set('all', 'true');
-    const s = qs.toString();
-    return apiFetch<DiagnosticRunsPagedResponse>(`/diagnostics/runs${s ? `?${s}` : ''}`);
+    return apiFetch<DiagnosticRunsPagedResponse>(`/diagnostics/runs${buildQuery({
+      deviceId: params.deviceId,
+      testType: params.testType,
+      status: params.status,
+      from: params.from,
+      to: params.to,
+      page: params.page,
+      pageSize: params.pageSize,
+      all: params.all ? 'true' : undefined,
+    })}`);
   },
   /** One run with everything: summary fields + persisted params + structured
    *  result (capture runs carry the DiagnosticCaptureSummary; the pcap is an
@@ -5854,8 +6422,11 @@ export const api = {
   listBackups: () => apiFetch<{ backups: BackupEntry[] }>('/backups'),
   /** Creates a backup into the local volume or a file-repo instance.
    * `passphrase` is required when sections contains 'secrets' — it encrypts the
-   * decrypted credentials into a portable envelope (never stored). */
-  createBackup: (body: { name?: string; preset?: string; sections?: string[]; destination: 'local' | 'repo'; providerId?: string; passphrase?: string }) =>
+   * decrypted credentials into a portable envelope (never stored).
+   * (legacy — prefer secretsPassphraseSecretId/secretsPassphrase)
+   * `secretsPassphrase` is TRANSIENT, write-only: it provisions a backupPassphrase
+   * secret; never stored, never returned. */
+  createBackup: (body: { name?: string; preset?: string; sections?: string[]; destination: 'local' | 'repo'; providerId?: string; passphrase?: string; retentionPolicyId?: string; secretsPassphraseSecretId?: string; secretsPassphrase?: string }) =>
     apiFetch<{ backup: BackupEntry }>('/backups', { method: 'POST', body: JSON.stringify(body) }),
   /** Deletes a stored backup (metadata + bytes on its bound destination). */
   deleteBackup: (id: string) => apiFetch<void>(`/backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
@@ -5909,22 +6480,20 @@ export const api = {
     apiFetch<{ report: SyncReport }>('/replication/sync', { method: 'POST', body: JSON.stringify({ targetId }) }),
   /** Cross-device update center — available updates + stack self-update info. */
   updates: (params?: { deviceId?: string; siteId?: string; kind?: 'firmware' | 'os-package' | 'docker-image' | 'app' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.kind) qs.set('kind', params.kind);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<UpdatesResponse>(`/updates${suffix}`);
+    return apiFetch<UpdatesResponse>(`/updates${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      kind: params?.kind,
+    })}`);
   },
   /** Cross-device security findings — actionable checks only (warning/critical). */
   securityChecks: (params?: { deviceId?: string; siteId?: string; kind?: string; status?: 'info' | 'warning' | 'critical' }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    if (params?.kind) qs.set('kind', params.kind);
-    if (params?.status) qs.set('status', params.status);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<SecurityChecksResponse>(`/security-checks${suffix}`);
+    return apiFetch<SecurityChecksResponse>(`/security-checks${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+      kind: params?.kind,
+      status: params?.status,
+    })}`);
   },
   /** CVE matches on installed packages — one row per (device × package × advisory).
    * Server-side paginated: pass page/pageSize; the response carries `total`. */
@@ -5955,31 +6524,28 @@ export const api = {
   },
   // Flows page — sFlow/NetFlow traffic visibility (aggregate tables only).
   flowsTopTalkers: (params?: { from?: string; to?: string; limit?: number; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowTopTalkersResponse>(`/flows/top-talkers${suffix}`);
+    return apiFetch<FlowTopTalkersResponse>(`/flows/top-talkers${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsInternet: (params?: { from?: string; to?: string; deviceId?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowInternetResponse>(`/flows/internet${suffix}`);
+    return apiFetch<FlowInternetResponse>(`/flows/internet${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsPairs: (params?: { from?: string; to?: string; limit?: number; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowPairsResponse>(`/flows/pairs${suffix}`);
+    return apiFetch<FlowPairsResponse>(`/flows/pairs${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Connection history for one IP — abuse-notice triage ("what did this IP
    *  talk to, when, how much, which device owns it"). `ip` is required;
@@ -6000,12 +6566,11 @@ export const api = {
   /** Traffic pairs for the world-map tab — international country→country and
    * national site→site (Flows page "Map" tab). */
   flowsMap: (params?: { from?: string; to?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowMapResponse>(`/flows/map${suffix}`);
+    return apiFetch<FlowMapResponse>(`/flows/map${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      siteId: params?.siteId,
+    })}`);
   },
   /** World-map basemap: worker status + stored GeoJSON (refetch while building). */
   mapBasemap: () => apiFetch<MapBasemapResponse>('/flows/map/basemap'),
@@ -6014,71 +6579,75 @@ export const api = {
     apiFetch<{ requested: boolean; lastAttemptAt: string | null; lastSuccessAt: string | null; lastError: string; progress: string }>('/flows/map/fetch-basemap', { method: 'POST' }),
   /** Per-device TOTAL traffic over the window — topology node sizing. */
   flowsDevices: (params?: { from?: string; to?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowDevicesResponse>(`/flows/devices${suffix}`);
+    return apiFetch<FlowDevicesResponse>(`/flows/devices${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsTimeseries: (params?: { from?: string; to?: string; bucket?: '5m' | '1h'; deviceId?: string; class?: 'internet' | 'internal'; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.bucket) qs.set('bucket', params.bucket);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.class) qs.set('class', params.class);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowTimeseriesResponse>(`/flows/timeseries${suffix}`);
+    return apiFetch<FlowTimeseriesResponse>(`/flows/timeseries${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      bucket: params?.bucket,
+      deviceId: params?.deviceId,
+      class: params?.class,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsPorts: (params?: { from?: string; to?: string; limit?: number; ip?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.ip) qs.set('ip', params.ip);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowPortsResponse>(`/flows/ports${suffix}`);
+    return apiFetch<FlowPortsResponse>(`/flows/ports${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      ip: params?.ip,
+      siteId: params?.siteId,
+    })}`);
   },
   flowsNetworks: (params?: { from?: string; to?: string; limit?: number; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowNetworksResponse>(`/flows/networks${suffix}`);
+    return apiFetch<FlowNetworksResponse>(`/flows/networks${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      siteId: params?.siteId,
+    })}`);
   },
   /** Traffic statistics keyed for the Hosts/Networks pages (per endpoint IP +
    * per logical network) — powers their "Traffic" columns. */
   flowsInventory: (params?: { from?: string; to?: string; siteId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.siteId) qs.set('siteId', params.siteId);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowsInventoryResponse>(`/flows/inventory${suffix}`);
+    return apiFetch<FlowsInventoryResponse>(`/flows/inventory${buildQuery({
+      from: params?.from,
+      to: params?.to,
+      siteId: params?.siteId,
+    })}`);
   },
   flowCollectors: () => apiFetch<FlowCollectorsResponse>('/flow-collectors'),
   /** Per-exporter source stats — which IPs send flow data to which collector, and when they last spoke (window clamped to the raw tier retention). */
   flowCollectorSources: (params?: { from?: string; to?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowCollectorSourcesResponse>(`/flows/collectors/sources${suffix}`);
+    return apiFetch<FlowCollectorSourcesResponse>(`/flows/collectors/sources${buildQuery({
+      from: params?.from,
+      to: params?.to,
+    })}`);
   },
   /** Security findings from the flow tiers (new destinations, port scans, egress baseline breaches). */
-  flowsSecurity: (params?: { limit?: number; kind?: FlowSecurityFindingKind; status?: 'open' | 'resolved' | 'all' }) => {
-    const qs = new URLSearchParams();
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.kind) qs.set('kind', params.kind);
-    if (params?.status) qs.set('status', params.status);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<FlowsSecurityResponse>(`/flows/security${suffix}`);
+  flowsSecurity: (params?: { limit?: number; kind?: FlowSecurityFindingKind; status?: 'open' | 'resolved' | 'all'; suppressed?: 'exclude' | 'include' | 'only' }) => {
+    return apiFetch<FlowsSecurityResponse>(`/flows/security${buildQuery({
+      limit: params?.limit || undefined,
+      kind: params?.kind,
+      status: params?.status,
+      suppressed: params?.suppressed,
+    })}`);
   },
+  // Security-finding suppressions (Flows → Security) — rules that declare
+  // known-good devices fine. Mutations reload + reconcile server-side, so
+  // matching findings hide immediately; refetch both queries after calling.
+  flowsSecuritySuppressions: () => apiFetch<{ suppressions: SecuritySuppressionListing[] }>('/flows/security/suppressions'),
+  createFlowSecuritySuppression: (body: SecuritySuppressionInput) =>
+    apiFetch<{ suppression: SecuritySuppression }>('/flows/security/suppressions', { method: 'POST', body: JSON.stringify(body) }),
+  updateFlowSecuritySuppression: (id: string, body: SecuritySuppressionInput) =>
+    apiFetch<{ suppression: SecuritySuppression }>(`/flows/security/suppressions/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteFlowSecuritySuppression: (id: string) =>
+    apiFetch<{ deleted: boolean }>(`/flows/security/suppressions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   // Threat intelligence (Security page) — IOC feed sources + worker status.
   threatIntel: () => apiFetch<ThreatIntelResponse>('/threat-intel'),
   threatIntelSourceTemplates: () => apiFetch<{ templates: ThreatIntelSourceTemplate[] }>('/threat-intel/source-templates'),
@@ -6112,14 +6681,13 @@ export const api = {
     apiFetch<FeedSyncResult & { feed: LogRuleFeed }>(`/log-rule-feeds/${encodeURIComponent(id)}/sync`, { method: 'POST', body: '{}' }),
   /** DNS query events from appliance resolvers (unbound qstats) + window aggregates. */
   dnsQueries: (params?: { sinceHours?: number; deviceId?: string; action?: 'pass' | 'block' | 'drop'; q?: string; limit?: number }) => {
-    const qs = new URLSearchParams();
-    if (params?.sinceHours) qs.set('sinceHours', String(params.sinceHours));
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.action) qs.set('action', params.action);
-    if (params?.q) qs.set('q', params.q);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<DnsQueriesResponse>(`/dns-queries${suffix}`);
+    return apiFetch<DnsQueriesResponse>(`/dns-queries${buildQuery({
+      sinceHours: params?.sinceHours || undefined,
+      deviceId: params?.deviceId,
+      action: params?.action,
+      q: params?.q,
+      limit: params?.limit || undefined,
+    })}`);
   },
   // Plugin log entries (global Logs page + per-device section in DeviceDetail).
   // Paged mode: pass page/pageSize/all → returns a LogPagedResponse envelope instead of a plain array.
@@ -6137,21 +6705,20 @@ export const api = {
     sort?: 'emittedAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.pluginId) qs.set('pluginId', params.pluginId);
-    if (params?.level) qs.set('level', params.level);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<LogEntry[] | LogPagedResponse>(`/logs${suffix}`);
+    return apiFetch<LogEntry[] | LogPagedResponse>(`/logs${buildQuery({
+      deviceId: params?.deviceId,
+      pluginId: params?.pluginId,
+      level: params?.level,
+      search: params?.search,
+      from: params?.from,
+      to: params?.to,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Unified Logs view — plugin operational logs + device log lines (syslog, tailed files) in ONE time-ordered table. Paged mode only. */
   unifiedLogs: (params?: {
@@ -6168,29 +6735,24 @@ export const api = {
     sort?: 'emittedAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.source) qs.set('source', params.source);
-    if (params?.level) qs.set('level', params.level);
-    if (params?.pluginId) qs.set('pluginId', params.pluginId);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.all) qs.set('all', 'true');
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<UnifiedLogsResponse>(`/logs/unified${suffix}`);
+    return apiFetch<UnifiedLogsResponse>(`/logs/unified${buildQuery({
+      source: params?.source,
+      level: params?.level,
+      pluginId: params?.pluginId,
+      deviceId: params?.deviceId,
+      search: params?.search,
+      from: params?.from,
+      to: params?.to,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      all: params?.all ? 'true' : undefined,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   /** Per-source syslog volume — which IP/device sent how many log messages in [from, to). Default window: last 24h (server-side cap: 31d). */
   syslogSources: (params?: { from?: string; to?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.from) qs.set('from', params.from);
-    if (params?.to) qs.set('to', params.to);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<SyslogSourcesResponse>(`/logs/syslog-sources${suffix}`);
+    return apiFetch<SyslogSourcesResponse>(`/logs/syslog-sources${buildQuery({from: params?.from, to: params?.to})}`);
   },
   // Notification center (bell badge + panel + full page with filters).
   // Paged mode: pass page/pageSize → returns a NotificationPagedResponse envelope instead of a plain array.
@@ -6209,21 +6771,20 @@ export const api = {
     sort?: 'lastSeenAt' | 'createdAt';
     dir?: 'asc' | 'desc';
   }) => {
-    const qs = new URLSearchParams();
-    if (params?.status) qs.set('status', params.status);
-    if (params?.severity) qs.set('severity', params.severity);
-    if (params?.source) qs.set('source', params.source);
-    if (params?.deviceId) qs.set('deviceId', params.deviceId);
-    if (params?.pluginId) qs.set('pluginId', params.pluginId);
-    if (params?.search) qs.set('search', params.search);
-    if (params?.all) qs.set('all', 'true');
-    if (params?.limit) qs.set('limit', String(params.limit));
-    if (params?.page !== undefined) qs.set('page', String(params.page));
-    if (params?.pageSize !== undefined) qs.set('pageSize', String(params.pageSize));
-    if (params?.sort) qs.set('sort', params.sort);
-    if (params?.dir) qs.set('dir', params.dir);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<Notification[] | NotificationPagedResponse>(`/notifications${suffix}`);
+    return apiFetch<Notification[] | NotificationPagedResponse>(`/notifications${buildQuery({
+      status: params?.status,
+      severity: params?.severity,
+      source: params?.source,
+      deviceId: params?.deviceId,
+      pluginId: params?.pluginId,
+      search: params?.search,
+      all: params?.all ? 'true' : undefined,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+      sort: params?.sort,
+      dir: params?.dir,
+    })}`);
   },
   notificationCount: () => apiFetch<{ count: number }>('/notifications/count'),
   acknowledgeNotifications: (ids?: string[], all?: boolean) =>
@@ -6262,12 +6823,11 @@ export const api = {
     apiFetch<void>(`/notification-rules/${id}`, { method: 'DELETE' }),
 
   notificationDeliveries: (params?: { ruleId?: string; channelId?: string; limit?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.ruleId) q.set('ruleId', params.ruleId);
-    if (params?.channelId) q.set('channelId', params.channelId);
-    if (params?.limit) q.set('limit', String(params.limit));
-    const suffix = q.toString() ? `?${q.toString()}` : '';
-    return apiFetch<NotificationDelivery[]>(`/notification-deliveries${suffix}`);
+    return apiFetch<NotificationDelivery[]>(`/notification-deliveries${buildQuery({
+      ruleId: params?.ruleId,
+      channelId: params?.channelId,
+      limit: params?.limit || undefined,
+    })}`);
   },
   // Per-user navigation preferences (order + hidden pages) — self-service.
   getNavPrefs: () => apiFetch<NavPreferences>('/auth/me/preferences'),
@@ -6545,6 +7105,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ confirm: true }),
     }),
+  /** GET /ca/radius-server-cert — status of the RADIUS server TLS identity the
+   *  API rendered onto the shared volume (selfSigned/present:false = the radius
+   *  container is still on its self-signed fallback clients will not trust). */
+  caRadiusServerCertStatus: () => apiFetch<RadiusServerCertStatus>('/ca/radius-server-cert'),
+  /** POST /ca/radius-server-cert — issue/re-issue the RADIUS server certificate
+   *  from UNM's CA, replacing the container's self-signed server.crt, and write
+   *  the restart marker so FreeRADIUS adopts it (full restart). ADDITIVE and
+   *  fail-safe: on any CA error nothing is written and radius keeps its current
+   *  certificate — a broken CA can never take RADIUS auth down. Optional body
+   *  customizes the identity: cn (subject CN, default unm-radius) and sans
+   *  (extra dNSNames beyond CN + localhost). */
+  caRadiusServerCertIssue: (body?: { cn?: string; sans?: string[] }) =>
+    apiFetch<RadiusServerCertSummary & { ok: boolean }>('/ca/radius-server-cert', {
+      method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    }),
   // --- RADIUS NAS clients (unm-radius sidecar) -------------------------------
   // NOTE: there are deliberately NO direct mutation methods for NAS clients or
   // user profiles — every change is plan-gated (createSystemPlan with an
@@ -6562,31 +7138,57 @@ export const api = {
   /** Recent auth attempts (accept AND reject) — the failed-login audit trail.
    * Paged mode: pass page/pageSize → returns a RadiusAuthLogPagedResponse envelope instead of a plain array. */
   radiusAuthLog: (params?: { result?: 'reject' | 'accept'; search?: string; limit?: number; page?: number; pageSize?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.result) q.set('result', params.result);
-    if (params?.search) q.set('search', params.search);
-    if (params?.limit) q.set('limit', String(params.limit));
-    if (params?.page !== undefined) q.set('page', String(params.page));
-    if (params?.pageSize !== undefined) q.set('pageSize', String(params.pageSize));
-    const qs = q.toString();
-    return apiFetch<RadiusAuthLogRow[] | RadiusAuthLogPagedResponse>(`/radius/auth-log${qs ? `?${qs}` : ''}`);
+    return apiFetch<RadiusAuthLogRow[] | RadiusAuthLogPagedResponse>(`/radius/auth-log${buildQuery({
+      result: params?.result,
+      search: params?.search,
+      limit: params?.limit || undefined,
+      page: params?.page,
+      pageSize: params?.pageSize,
+    })}`);
   },
   // --- RADIUS failover slaves (monitored from the primary) -------------------
   /** Every push replication target carrying `radius`, with its monitor snapshot. */
   radiusSlaves: () => apiFetch<{ slaves: RadiusSlaveStatus[] }>('/radius/slaves'),
   /** Auth attempts MIRRORED from one slave (best-effort copy of its radpostauth). */
   radiusSlaveEvents: (targetId: string, params?: { result?: 'reject' | 'accept'; limit?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.result) q.set('result', params.result);
-    if (params?.limit) q.set('limit', String(params.limit));
-    const qs = q.toString();
-    return apiFetch<{ targetId: string; events: RadiusAuthLogRow[] }>(`/radius/slaves/${encodeURIComponent(targetId)}/events${qs ? `?${qs}` : ''}`);
+    return apiFetch<{ targetId: string; events: RadiusAuthLogRow[] }>(`/radius/slaves/${encodeURIComponent(targetId)}/events${buildQuery({
+      result: params?.result,
+      limit: params?.limit || undefined,
+    })}`);
   },
   /** Download a WiFi client cert bundle + private key as one PEM file. */
   caWifiDownload: async (serial: string): Promise<Blob> => {
     const token = getToken();
     const res = await fetch(`${BASE}/ca/wifi-certs/${encodeURIComponent(serial)}/download`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `API error ${res.status}`;
+      try { const b = await res.json(); if (b?.error) message = b.error; } catch { /* keep generic */ }
+      throw new ApiError(message, res.status);
+    }
+    return res.blob();
+  },
+  /** SSID discovery for the .mobileconfig generator (metadata only — never
+   * secrets). deviceId is an access gate (the API 400s without it); the param
+   * is optional here so callers can omit it and surface the typed error. */
+  wlanMobileconfigOptions: (deviceId?: string) =>
+    apiFetch<WlanMobileconfigOptions>(`/wlan/mobileconfig-options${deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : ''}`),
+
+  /** Generate an Apple .mobileconfig enrollment profile for one WiFi client
+   * cert. Body carries ONLY the selected broadcast SSID rawNames (from
+   * GET /wlan/mobileconfig-options) — secrets resolve server-side from the
+   * wlanSsidCredentials bindings and are never accepted here. Typed assembler
+   * errors → 400/404/409 with { error, kind }; never a half-profile. */
+  caWifiMobileconfig: async (serial: string, ssids: string[]): Promise<Blob> => {
+    const token = getToken();
+    const res = await fetch(`${BASE}/ca/wifi-certs/${encodeURIComponent(serial)}/mobileconfig`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ ssids }),
     });
     if (!res.ok) {
       let message = `API error ${res.status}`;
@@ -6646,11 +7248,10 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/ca/wifi-cert-invites/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify({ reason: reason ?? null }) }),
   /** CA security audit trail (password reveals, invite lifecycle, portal redemptions). */
   caAudit: (params?: { limit?: number; offset?: number }) => {
-    const q = new URLSearchParams();
-    if (params?.limit !== undefined) q.set('limit', String(params.limit));
-    if (params?.offset !== undefined) q.set('offset', String(params.offset));
-    const qs = q.toString();
-    return apiFetch<{ entries: CaAuditEntry[] }>(`/ca/audit${qs ? `?${qs}` : ''}`);
+    return apiFetch<{ entries: CaAuditEntry[] }>(`/ca/audit${buildQuery({
+      limit: params?.limit,
+      offset: params?.offset,
+    })}`);
   },
   // In-session 2FA re-validation (mint a fresh token without a full re-login).
   revalidateChallenge: () => apiFetch<RevalidateChallenge>('/auth/revalidate/challenge', { method: 'POST' }),
@@ -6710,7 +7311,7 @@ export const api = {
     return apiFetch<{ runs: string[] }>(`/automations/preview-schedule?kind=${kind}&expr=${fullEncode(expr)}&count=${count}`);
   },
   /** Dry-run a log trigger's pattern against recent logs (no firing, no state). */
-  testAutomationPattern: (body: { source: 'plugin' | 'firewall' | 'security'; pluginId?: string; levels?: LogLevel[]; pattern: string }) =>
+  testAutomationPattern: (body: { source: 'plugin' | 'firewall' | 'security' | 'app'; pluginId?: string; levels?: LogLevel[]; pattern: string }) =>
     apiFetch<{ count: number; matches: Array<{ deviceId: string | null; message: string; axisValue: string | number }> }>(
       '/automations/test-pattern', { method: 'POST', body: JSON.stringify(body) }),
 };

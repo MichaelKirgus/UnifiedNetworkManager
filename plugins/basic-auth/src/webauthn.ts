@@ -37,12 +37,24 @@ export interface VerifiedAssertion {
 
 /**
  * Verifies a login assertion against ONE enrolled credential. Throws on any
- * verification failure (SimpleWebAuthn raises with descriptive messages).
+ * verification failure. Note: @simplewebauthn/server@14 does NOT throw on a
+ * bad signature — `verifyAuthenticationResponse` RESOLVES with
+ * `verified: false` (empirically proven + source-cited in the R18 fix brief).
+ * This wrapper checks that flag immediately after the call and re-throws, so
+ * callers still see failures as thrown errors.
  */
 export async function verifyAssertion(params: {
   response: unknown; // PublicKeyCredentialAuthenticationResponse from the browser
   expectedChallenge: string; // the nonce bound to the challenge entry
   credential: WebauthnCredentialRecord;
+  /**
+   * Hard-require the UV flag on the assertion. Default false — the 2FA
+   * flows (step-2/revalidate/extend) stack the passkey on top of another
+   * proven factor, so UV is discouraged there. The usernameless passkey-login
+   * flow sets this true: the passkey assertion IS the credential, so its
+   * user-verification result must be trustworthy on its own.
+   */
+  requireUserVerification?: boolean;
 }): Promise<VerifiedAssertion> {
   const cfg = getConfig();
 
@@ -56,12 +68,28 @@ export async function verifyAssertion(params: {
       publicKey: Buffer.from(params.credential.publicKey, 'base64'),
       counter: params.credential.counter,
     },
-    // UV is discouraged in the options (2FA step on top of the password) —
-    // don't hard-require it; user presence is still enforced by WebAuthn.
-    requireUserVerification: false,
+    // Default: UV is discouraged in the options (2FA step on top of the
+    // password) — don't hard-require it; user presence is still enforced by
+    // WebAuthn. The usernameless login flow opts in via the parameter.
+    requireUserVerification: params.requireUserVerification ?? false,
   });
 
-  if (!verified.authenticationInfo || !verified.authenticationInfo.newCounter) {
+  // The verified flag is the signature verdict. @simplewebauthn/server@14
+  // RESOLVES with verified:false on a bad signature (it does not throw —
+  // proven empirically and source-cited in the R18 fix brief), so without
+  // this check a forged assertion with a valid nonce + known credential id +
+  // correct origin/RPID would sail through to a webauthnProven token.
+  // Checked BEFORE any other inspection of the result.
+  if (!verified.verified) {
+    throw new Error('Assertion signature verification failed');
+  }
+
+  // typeof — NOT truthiness: newCounter is legitimately 0 for fresh
+  // credentials and non-counting authenticators (SimpleWebAuthn always
+  // returns it, equal to the response counter). A `!newCounter` guard
+  // rejected that 0 and failed every first-use assertion with a generic
+  // 401 — caught by the Task 13 E2E harness.
+  if (!verified.authenticationInfo || typeof verified.authenticationInfo.newCounter !== 'number') {
     throw new Error('Assertion verification did not produce a counter');
   }
 

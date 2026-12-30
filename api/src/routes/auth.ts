@@ -6,6 +6,7 @@ import { db, pool } from '../db';
 import * as schema from '../db/schema';
 import { signToken } from '../auth/jwt';
 import { requireAuth } from '../auth/middleware';
+import { resolveUserEffectivePermissions } from '../auth/livePermissions';
 import { allowedDeviceIds } from '../deviceAccess';
 import {
   login,
@@ -18,7 +19,12 @@ import {
   verifyWebauthn,
   resolveActiveProvider,
   BASIC_AUTH_PLUGIN_UUID,
+  passkeyLoginOptions,
+  passkeyLoginVerify,
+  completePasskeyLogin,
+  assertCanInteractiveLogin,
 } from '../auth/identityProvider';
+import { decidePasskeyLoginOutcome, webauthnSatisfiesPolicy } from '../auth/passkeyLoginPolicy';
 import { expandRolePermissions } from './roles';
 import { serializeUser } from './users';
 import { getEffectiveSettingValue } from '../systemSettings';
@@ -133,13 +139,28 @@ async function mintSession(identity: {
 /**
  * Returns the authenticated user's own profile (no users:read needed).
  * Powers the self-service "My Account" page. `effectivePermissions` is the
- * session's JWT claim (explicit grants + role-derived); `permissions` are the
- * explicit grants stored on the account.
+ * user's LIVE effective set (explicit grants + role-derived, resolved through
+ * the shared 5 s cache — see auth/livePermissions.ts), so a webapp refresh
+ * reads current truth; `permissions` are the explicit grants stored on the
+ * account.
  */
 router.get('/auth/me', requireAuth, async (req, res) => {
   const row = await db.query.users.findFirst({ where: eq(schema.users.id, req.user!.sub) });
   if (!row) {
     res.status(401).json({ error: 'User no longer exists' });
+    return;
+  }
+
+  // Live effective permissions (requireAuth already resolved them on the JWT
+  // branch, but /auth/me must not depend on that — resolve here too; the call
+  // is a cache hit in the common case). Fail closed on resolver error.
+  let effectivePermissions: string[];
+  try {
+    effectivePermissions = await resolveUserEffectivePermissions(req.user!.sub);
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[auth] /auth/me permission resolution failed:', err);
+    res.status(503).json({ error: 'Unable to verify permissions' });
     return;
   }
 
@@ -174,7 +195,7 @@ router.get('/auth/me', requireAuth, async (req, res) => {
 
   res.status(200).json({
     ...(await serializeUser(row)),
-    effectivePermissions: req.user?.permissions ?? [],
+    effectivePermissions,
     deviceAccessUnrestricted,
     instanceName,
     tablePageSizeOptions,
@@ -481,6 +502,19 @@ router.get('/auth/flow', async (_req, res) => {
       // Provider resolution failed — the login itself will fail too, so just
       // report no passkey support.
     }
+    // Usernameless passkey PRIMARY login (passkeyLoginEnabled setting, Task 9):
+    // true only when the setting is on AND the active provider is the
+    // basic-auth provider — the SAME condition supportsPasskey uses. A
+    // settings/provider hiccup fails closed (false), never breaks /auth/flow.
+    let passkeyLogin = false;
+    try {
+      if ((await getEffectiveSettingValue('passkeyLoginEnabled')) === true) {
+        const provider = await resolveActiveProvider();
+        passkeyLogin = flow === 'password' && provider.id === BASIC_AUTH_PLUGIN_UUID;
+      }
+    } catch {
+      /* keep false — the routes re-check the setting server-side anyway */
+    }
     // Instance display name (global setting) — lets the login page show it in
     // the window title before any credentials are entered.
     let instanceName = 'UnifiedNetworkManager';
@@ -490,7 +524,7 @@ router.get('/auth/flow', async (_req, res) => {
     } catch {
       /* keep the default */
     }
-    res.status(200).json({ flow, supportsPasskey, instanceName });
+    res.status(200).json({ flow, supportsPasskey, passkeyLogin, instanceName });
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Unable to determine auth flow' });
@@ -628,10 +662,135 @@ router.post('/auth/webauthn/verify', async (req, res) => {
       response,
       typeof nonce === 'string' ? nonce : ''
     );
+    // Task 10 (pre-existing bypass fix): enforce the credential policy BEFORE
+    // minting — a TOTP-only policy must not be satisfiable via the passkey
+    // step-2 path. The plugin already consumed the challenge by the time the
+    // identity is back, so a 403'd attempt simply requires a new login
+    // (accepted burn semantics — no challenge restoration).
+    const policy = await resolveCredentialPolicy(identity.userId);
+    if (!webauthnSatisfiesPolicy(policy.requiredMethods)) {
+      res.status(403).json({
+        error: 'Your credential policy requires a different second factor',
+        code: 'second_factor_policy_violation',
+      });
+      return;
+    }
     res.status(200).json(await mintSession(identity));
   } catch (err) {
     const e = err as { status?: number; message?: string };
     res.status(e.status ?? 500).json({ error: e.message ?? 'Passkey verification failed' });
+  }
+});
+
+// --- Usernameless passkey primary login (passkeyLoginEnabled setting) -------
+// Public routes (Task 9): "Sign in with a passkey" as the PRIMARY sign-in
+// method. Both sit on the /auth router and therefore inherit authLimiter.
+// The setting guard below is the server-side security invariant (Review Focus
+// #4) — hiding the button in the UI is not enforcement.
+
+/**
+ * Server-side setting guard shared by the public passkey-login routes. Fails
+ * CLOSED: setting off OR a settings-lookup hiccup → 403 `passkey_login_disabled`.
+ * Returns true only when the route may proceed.
+ */
+async function assertPasskeyLoginEnabled(res: ExpressResponse): Promise<boolean> {
+  let enabled = false;
+  try {
+    enabled = (await getEffectiveSettingValue('passkeyLoginEnabled')) === true;
+  } catch {
+    /* fail closed on a settings hiccup */
+  }
+  if (!enabled) {
+    res.status(403).json({ error: 'Passkey login is not enabled', code: 'passkey_login_disabled' });
+    return false;
+  }
+  return true;
+}
+
+// POST /auth/passkey/login/options (public) — usernameless discovery
+// assertion options + a fresh nonce. The provider arms its burn-on-attempt
+// nonce store BEFORE the browser ever sees the options.
+router.post('/auth/passkey/login/options', async (_req, res) => {
+  if (!(await assertPasskeyLoginEnabled(res))) return;
+  try {
+    const result = await passkeyLoginOptions();
+    res.status(200).json(result);
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Unable to fetch passkey login options' });
+  }
+});
+
+// POST /auth/passkey/login/verify (public), body { response, nonce } —
+// verifies the usernameless assertion, then decides the post-assertion
+// outcome from the user's credential policy (pure module
+// passkeyLoginPolicy.ts: session / totp-step / no_2fa_enrolled).
+router.post('/auth/passkey/login/verify', async (req, res) => {
+  if (!(await assertPasskeyLoginEnabled(res))) return;
+
+  const { response, nonce } = req.body ?? {};
+  if (
+    typeof response !== 'object' || response === null || Array.isArray(response) ||
+    typeof nonce !== 'string' || nonce === ''
+  ) {
+    res.status(400).json({ error: '"response" (object) and "nonce" (string) are required' });
+    return;
+  }
+
+  try {
+    // The provider burns the nonce FIRST and answers 401 with a generic
+    // message on every failure path (no enumeration) — those propagate
+    // verbatim through the catch below.
+    const { challengeToken, userId } = await passkeyLoginVerify(response, nonce);
+
+    // Same coded 403s as password login (Review Focus #5): disabled account
+    // wins, then service-only account.
+    await assertCanInteractiveLogin(userId);
+
+    const user = await db.query.users.findFirst({ where: eq(schema.users.id, userId) });
+    if (!user) {
+      res.status(401).json({ error: 'User no longer exists' });
+      return;
+    }
+
+    const policy = await resolveCredentialPolicy(userId);
+    const outcome = decidePasskeyLoginOutcome({
+      requiredMethods: policy.requiredMethods,
+      totpEnrolled: Boolean(user.totpSecret),
+    });
+
+    if (outcome === 'totp-step') {
+      // Shape-identical to /auth/login's 2FA arm (client.ts LoginResponse) —
+      // deliberately NO secondFactorMethods: the webapp TOTP form doesn't
+      // consume it.
+      res.status(200).json({ challengeToken, twoFactorRequired: true });
+      return;
+    }
+    if (outcome === 'no_2fa_enrolled') {
+      // Message reused VERBATIM from the password login path above.
+      res.status(403).json({ error: 'No enrolled second factor satisfies the credential policy', code: 'no_2fa_enrolled' });
+      return;
+    }
+
+    // No passwordExpired check by design (D7 / Review Focus #6): an expired password must not lock a user out of the passkey path.
+    const identity = await completePasskeyLogin(challengeToken);
+    res.status(200).json(await mintSession(identity));
+  } catch (err) {
+    const e = err as { status?: number; message?: string; code?: string };
+    // Coded 403s from assertCanInteractiveLogin — same codes AND messages as
+    // /auth/login so the webapp points at the right remedy.
+    if (e.code === 'user_disabled') {
+      res.status(403).json({ error: 'Account is disabled — contact an administrator', code: 'user_disabled' });
+      return;
+    }
+    if (e.code === 'no_interactive_login') {
+      res.status(403).json({
+        error: 'This account is service-only and cannot sign in to the web UI. Use its API token instead.',
+        code: 'no_interactive_login',
+      });
+      return;
+    }
+    res.status(e.status ?? 500).json({ error: e.message ?? 'Passkey login failed' });
   }
 });
 

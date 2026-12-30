@@ -9,6 +9,8 @@ import { DialogShell } from './DialogShell';
 import { ConsoleDialog } from './ConsoleDialog';
 import { FileBrowserDialog } from './FileBrowserDialog';
 import { runAction, useExecutionMode, READONLY_MESSAGE } from '../executionMode';
+import { actionAllowed } from '../auth/permissions';
+import { btnIconCls, btnPrimaryCls, btnSecondaryCls } from './styles';
 
 /**
  * DeviceActionsCell — the "Device Actions" column of the Devices page. Renders a
@@ -131,6 +133,19 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
     return entry;
   }
 
+  /**
+   * Fine-grained RBAC (D6): the "Requires permission: <id>" title override when
+   * the session lacks an action entry's `requiredPermission`. Null = allowed
+   * (or not an action-kind item). Unpermitted items render DISABLED, never
+   * hidden — the pre-existing unknown/dangerous hiding rules above stay.
+   */
+  function permissionGateOf(qa: BoundQuickAction): string | null {
+    if (qa.kind !== 'action') return null;
+    const entry = catalogEntryOf(qa);
+    if (!entry || actionAllowed(entry)) return null;
+    return `Requires permission: ${entry.requiredPermission}`;
+  }
+
   // Close the overflow menu on outside click, scroll or resize — it is fixed-
   // positioned in a portal, so any viewport movement would leave it detached.
   useEffect(() => {
@@ -209,6 +224,7 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
     else if (qa.kind === 'action') {
       const entry = catalogEntryOf(qa);
       if (!entry) return; // unknown / dangerous — never offered
+      if (!actionAllowed(entry)) return; // fine-grained RBAC: unpermitted — rendered disabled
       if (mode === 'readonly') return;
       if (entry.riskLevel === 'write' && !window.confirm(`"${entry.label}" modifies this device. Continue?`)) return;
       const hasInput = Object.keys(entry.inputSchema ?? {}).length > 0;
@@ -240,19 +256,22 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
   return (
     <>
       <div className="flex items-center gap-1">
-        {inline.map((qa) => (
-          <button
-            key={qa.id}
-            type="button"
-            aria-label={`${qa.label} — ${device.name}`}
-            title={mode === 'readonly' ? READONLY_MESSAGE : qa.description || qa.label}
-            disabled={mode === 'readonly' || runningId === qa.id}
-            className="rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground disabled:opacity-40"
-            onClick={() => onMenuClick(qa)}
-          >
-            {runningId === qa.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QuickActionIcon qa={qa} />}
-          </button>
-        ))}
+        {inline.map((qa) => {
+          const gate = permissionGateOf(qa);
+          return (
+            <button
+              key={qa.id}
+              type="button"
+              aria-label={`${qa.label} — ${device.name}`}
+              title={gate ?? (mode === 'readonly' ? READONLY_MESSAGE : qa.description || qa.label)}
+              disabled={mode === 'readonly' || runningId === qa.id || gate !== null}
+              className={btnIconCls}
+              onClick={() => onMenuClick(qa)}
+            >
+              {runningId === qa.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <QuickActionIcon qa={qa} />}
+            </button>
+          );
+        })}
         {overflow.length > 0 && (
           <button
             ref={moreBtnRef}
@@ -260,7 +279,7 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
             aria-label={`More device actions for ${device.name}`}
             title="More device actions"
             disabled={mode === 'readonly'}
-            className={clsx('rounded-md p-1.5 text-secondary hover:bg-muted hover:text-foreground', menuOpen && 'bg-muted text-foreground')}
+            className={clsx(btnIconCls, menuOpen && 'bg-muted text-foreground')}
             onClick={toggleMoreMenu}
           >
             <MoreHorizontal className="h-4 w-4" />
@@ -277,13 +296,14 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
           <div className="fixed z-50 w-64 rounded-md border border-border bg-card p-1 shadow-lg" style={{ top: menuPos.top, left: menuPos.left }} role="menu">
             {overflow.map((qa) => {
               const write = qa.kind === 'action' && catalogEntryOf(qa)?.riskLevel === 'write';
+              const gate = permissionGateOf(qa);
               return (
                 <button
                   key={qa.id}
                   type="button"
                   className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-secondary hover:bg-background hover:text-foreground disabled:opacity-40"
-                  title={mode === 'readonly' ? READONLY_MESSAGE : qa.description || qa.label}
-                  disabled={mode === 'readonly'}
+                  title={gate ?? (mode === 'readonly' ? READONLY_MESSAGE : qa.description || qa.label)}
+                  disabled={mode === 'readonly' || gate !== null}
                   onClick={() => onMenuClick(qa)}
                 >
                   <QuickActionIcon qa={qa} className="h-3.5 w-3.5" />
@@ -384,7 +404,7 @@ function ActionQuickDialog({
       onClose={onClose}
       footer={
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-secondary hover:bg-background">
+          <button type="button" onClick={onClose} className={btnSecondaryCls}>
             Cancel
           </button>
           {entry && (
@@ -392,7 +412,7 @@ function ActionQuickDialog({
               type="button"
               disabled={!entry}
               onClick={submit}
-              className="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-40"
+              className={btnPrimaryCls}
             >
               <CheckCircle2 className="h-4 w-4" />
               {entry.riskLevel === 'write' ? 'Apply change' : 'Run'}

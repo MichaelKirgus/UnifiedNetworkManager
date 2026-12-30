@@ -10,6 +10,7 @@
  * baseline and the finding clears.
  */
 
+import { FILE_INTEGRITY_NAMESPACE, shQuote } from '@unm/plugin-sdk';
 import type { ActionDescriptor } from './types';
 import { okResult, failResult } from './types';
 import { DEFAULT_WATCHED_FILES } from '../security';
@@ -19,8 +20,6 @@ import { DEFAULT_WATCHED_FILES } from '../security';
 // an action that wrote under a different plugin id would be invisible to (or
 // clobber) the monitoring checks of another instance.
 import { stateStore } from '../stateStore';
-
-const STATE_NAMESPACE = 'file-integrity'; // must match security.ts
 
 export const SECURITY_ACTIONS: ActionDescriptor[] = [
   {
@@ -48,14 +47,14 @@ export const SECURITY_ACTIONS: ActionDescriptor[] = [
         ? (input.files as unknown[]).map((f) => String(f)).filter((f) => f.startsWith('/'))
         : DEFAULT_WATCHED_FILES;
 
-      const list = wanted.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(' ');
+      const list = wanted.map(shQuote).join(' ');
       const r = await ctx.backend.exec(
         `for f in ${list}; do [ -f "$f" ] && printf 'HASH %s %s\\n' "$(sha256sum "$f" 2>/dev/null | cut -d\' \' -f1)" "$f"; done`,
         20_000,
       ).catch(() => null);
       if (!r || r.code !== 0) return failResult('Could not read the watched files (missing sha256sum or exec failed).');
 
-      const baselines = await store.list(STATE_NAMESPACE);
+      const baselines = await store.list(FILE_INTEGRITY_NAMESPACE);
       const prefix = `${host}|`;
       let rebaselined = 0;
       const entries: { key: string; value: unknown }[] = [];
@@ -73,7 +72,7 @@ export const SECURITY_ACTIONS: ActionDescriptor[] = [
       }
 
       if (rebaselined === 0) return failResult('No watched files could be re-baselined (none of the requested paths are currently baselined on this host).');
-      await store.put(entries.map((e) => ({ namespace: STATE_NAMESPACE, key: e.key, value: e.value, deviceId: ctx.deviceId ?? undefined })));
+      await store.put(entries.map((e) => ({ namespace: FILE_INTEGRITY_NAMESPACE, key: e.key, value: e.value, deviceId: ctx.deviceId ?? undefined })));
 
       return okResult({ rebaselined, files: entries.map((e) => e.key.slice(prefix.length)) }, true);
     },

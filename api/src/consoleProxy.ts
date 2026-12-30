@@ -2,6 +2,7 @@ import type { IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
 import WebSocket, { WebSocketServer } from 'ws';
 import { peekConsoleTicket, redeemConsoleTicket } from './consoleTickets';
+import { startConsoleKeepalive } from './consoleKeepalive';
 import { DeviceConsoleError, resolveConsoleTarget } from './deviceConsole';
 import { pluginWsUrl, pluginWsTlsOptions } from './utils/pluginHttp';
 
@@ -75,8 +76,10 @@ function connectUpstream(endpoint: string): Promise<WebSocket> {
   });
 }
 
-/** Pipes frames verbatim between two sockets until either side closes. */
-function pipePair(a: WebSocket, b: WebSocket): void {
+/** Pipes frames verbatim between two sockets until either side closes.
+ *  `onFinish` (optional) runs once after both sockets are torn down — used to
+ *  stop the keepalive timers that watch these sockets. */
+function pipePair(a: WebSocket, b: WebSocket, onFinish?: () => void): void {
   let done = false;
   const finish = (): void => {
     if (done) return;
@@ -85,6 +88,7 @@ function pipePair(a: WebSocket, b: WebSocket): void {
       try { s.removeAllListeners(); } catch { /* noop */ }
       try { s.close(); } catch { /* noop */ }
     }
+    try { onFinish?.(); } catch { /* noop */ }
   };
   a.on('message', (data: WebSocket.RawData, isBinary: boolean) => {
     if (b.readyState === WebSocket.OPEN) b.send(data, { binary: isBinary });
@@ -199,7 +203,12 @@ export function attachConsoleProxy(server: UpgradeEmitter): void {
         }
 
         client.removeListener('message', clientBufferHandler); // sync — no frame can slip through
-        pipePair(client, upstream);
+        // Keepalive: ping both hops; a socket that misses pongs (sleeping tab,
+        // hung plugin, dead network path) is terminated so the chain unwinds
+        // and the browser client sees a close instead of hanging forever.
+        const stopClientKeepalive = startConsoleKeepalive(client);
+        const stopUpstreamKeepalive = startConsoleKeepalive(upstream);
+        pipePair(client, upstream, () => { stopClientKeepalive(); stopUpstreamKeepalive(); });
         for (const f of pendingClient.splice(0)) {
           if (upstream.readyState === WebSocket.OPEN) upstream.send(f.data, { binary: f.isBinary });
         }

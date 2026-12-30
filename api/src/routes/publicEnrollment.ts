@@ -500,6 +500,7 @@ router.post(`${ENROLLMENT_ROUTE_PREFIX}/:token/redeem`, portalLimiter, async (re
     try {
       bundle = await buildWifiP12({
         id: cert.id,
+        name: cert.name,
         certPem: cert.certPem,
         keyEncrypted: cert.keyEncrypted,
         p12PasswordEncrypted: cert.p12PasswordEncrypted,

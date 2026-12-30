@@ -1,14 +1,15 @@
 import * as crypto from 'crypto';
 import { Pool } from 'pg';
 import { ensureSecurityEventsPartitioningWithRetry } from './db/securityEventsPartitioning';
+import { ensureAppLogPartitioning } from './db/appLogPartitioning';
 import { FLOW_TIER_DDL } from './db/tier2Ddl';
 import { TIER2_INDEX_DDL } from './db/tier2Indexes';
 import { resolveTelemetrySplit } from './db/telemetrySplit';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
-import { eq, isNull } from 'drizzle-orm';
-import { ADMIN_PERMISSIONS } from './auth/permissions';
+import { eq, isNull, sql } from 'drizzle-orm';
+import { ALL_PERMISSIONS, collectDeclaredPermissions, extractRequiredPermission, exclusiveSourceIds, filterOutPermissions } from './auth/permissions';
 import * as schema from './db/schema';
 import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './db/partitioning';
 
@@ -88,6 +89,9 @@ export async function initDbTelemetry(): Promise<void> {
     // Bounded-retry wrapper (task 5): a slow-starting tier-2 database must not
     // leave security_events unpartitioned until the hourly sweep runs.
     await ensureSecurityEventsPartitioningWithRetry(poolTelemetry);
+    // App-log tier (spec §6.2) — same statements the core path runs, so the
+    // two instances can never drift (db/tier2Ddl.ts + db/appLogPartitioning.ts).
+    await ensureAppLogPartitioning(poolTelemetry);
     // pg_trgm backs idx_plugin_logs_message_trgm (the core pool creates it just
     // before that index in initDbSteps); extensions are per-database.
     await poolTelemetry.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
@@ -410,6 +414,20 @@ async function initDbSteps(): Promise<void> {
     `ALTER TABLE plugins ADD COLUMN IF NOT EXISTS "actionDescriptors" TEXT`
   );
 
+  // Permission provenance (fine-grained RBAC): which plugin DECLARED each
+  // plugin-scoped permission id, recorded on every /discover upsert that
+  // carries an action catalog. Grants reference permission ids; this table
+  // lets plugin removal purge exactly the grants whose ids that plugin alone
+  // sourced (shared ids survive) and makes reinstalls start fail-closed.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS permission_sources (
+      "permissionId" TEXT NOT NULL,
+      "sourcePluginId" TEXT NOT NULL,
+      "pluginName" TEXT NOT NULL,
+      "declaredAt" TEXT NOT NULL,
+      PRIMARY KEY ("permissionId", "sourcePluginId")
+    )`);
+
   // Plugin icon + device model catalog (see schema.plugins.iconUrl/deviceModels).
   await pool.query(`ALTER TABLE plugins ADD COLUMN IF NOT EXISTS "iconUrl" TEXT`);
   await pool.query(`ALTER TABLE plugins ADD COLUMN IF NOT EXISTS "deviceModels" TEXT`);
@@ -533,6 +551,11 @@ async function initDbSteps(): Promise<void> {
       value TEXT NOT NULL,
       "updatedAt" TEXT NOT NULL
     )`);
+  // Defensive one-shot: the retired hard-coded auto-backup worker's settings
+  // (autoBackup*) are gone — scheduled backups are now Actions & Schedules
+  // rules. Clean stale rows on installs that configured them before this
+  // release. DELETE is idempotent, so re-running on every boot is safe.
+  await pool.query(`DELETE FROM system_settings WHERE "key" LIKE 'autoBackup%'`);
 
   // Issued-leaf registry for UNM's own CA (see schema.ts caCertificates).
   // Operational mirror of step-ca's issuance state — written by the ACME
@@ -828,8 +851,12 @@ async function initDbSteps(): Promise<void> {
       name TEXT,
       ip TEXT NOT NULL UNIQUE,
       "secretId" TEXT,
+      bssid TEXT,
       "createdAt" TEXT NOT NULL
     )`);
+  // Optional radio BSSID for NAS-name resolution of BSSID:SSID Called-Station-Ids
+  // (additive; existing installs keep their rows). See schema.radiusNasClients.bssid.
+  await pool.query(`ALTER TABLE radius_nas_clients ADD COLUMN IF NOT EXISTS bssid TEXT`);
 
   // Per-user RADIUS reply profiles (VLAN, static IP, session limits) keyed by
   // client cert serial — see schema.radiusUserProfiles. The exec script reads
@@ -2055,6 +2082,11 @@ async function initDbSteps(): Promise<void> {
   // unpartitioned until the hourly sweep.
   await ensureSecurityEventsPartitioningWithRetry(pool);
 
+  // App-log tier (spec §6.2) — partitioned app_log_micro + agg rollups.
+  // Shared with the telemetry-split bootstrap: initDbTelemetry() runs the
+  // SAME function against the tier-2 pool (db/appLogPartitioning.ts).
+  await ensureAppLogPartitioning(pool);
+
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
   // (device, host IP) per walk; churn deltas are NULL without a baseline.
@@ -2180,6 +2212,38 @@ async function initDbSteps(): Promise<void> {
   await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_security_findings_dedupe_open
       ON flow_security_findings ("dedupeKey") WHERE status = 'open' AND "dedupeKey" IS NOT NULL`);
+
+  // ── Security-finding suppression rules (api/src/securitySuppressions.ts) ────
+  // Known-good declarations for intentional infrastructure (Tor relays, snowflake
+  // proxies, zabbix agents): findings matching an enabled rule are still stored
+  // and counted, but stamped with "suppressedBy" so the Security tab, the
+  // notification dispatch and the automation trigger stay quiet. Rules are
+  // operator-curated and small; the worker cache loads enabled rows once per TTL.
+  // Snake_case columns (new table family); the TS layer exposes camelCase.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS security_suppressions (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      device_id TEXT,
+      device_tag TEXT,
+      src_ip TEXT,
+      src_cidr TEXT,
+      dst_ip TEXT,
+      dst_cidr TEXT,
+      hostname TEXT,
+      kinds TEXT NOT NULL DEFAULT '[]',
+      include_ioc_hits BOOLEAN NOT NULL DEFAULT FALSE,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS security_suppressions_enabled_idx
+      ON security_suppressions (enabled)`);
+  // Stamp column on findings: NULL = visible; a rule id = suppressed by that
+  // rule. Additive — existing rows keep their current visibility.
+  await pool.query(`ALTER TABLE flow_security_findings ADD COLUMN IF NOT EXISTS "suppressedBy" TEXT`);
 
   // ── Flow-security seen-destination baseline (workers/flowSecurity.ts) ────
   // Persistent replacement for the old boot-time full-table DISTINCT scans over
@@ -2664,6 +2728,23 @@ async function initDbSteps(): Promise<void> {
       PRIMARY KEY ("automationId", "triggerId", "stateKey")
     )`);
 
+  // SSID→secret credential bindings (plan 2026-12-18-wifi-mobileconfig, Task 4).
+  // ssidKey = the SSID rawName; secretId references secrets.id — the secret
+  // itself lives ONLY in the secrets-provider plugin (same pattern as
+  // radius_nas_clients.secretId: validated at write time, decrypted only at
+  // use time). The unique index keeps one binding per SSID (the PUT upsert
+  // target). CamelCase columns quoted, as everywhere else in this bootstrap.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS wlan_ssid_credentials (
+      id TEXT PRIMARY KEY,
+      "ssidKey" TEXT NOT NULL,
+      "secretId" TEXT NOT NULL,
+      "credentialType" TEXT NOT NULL,
+      "createdAt" TEXT NOT NULL,
+      "updatedAt" TEXT NOT NULL
+    )`);
+  await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_wlan_ssid_credentials_ssid ON wlan_ssid_credentials ("ssidKey")`);
+
   const existingAdmin = await db.query.users.findFirst({
     where: (users, { eq }) => eq(users.username, 'admin'),
   });
@@ -2687,7 +2768,7 @@ async function initDbSteps(): Promise<void> {
     username: 'admin',
     passwordHash,
     roles: JSON.stringify(['admin']),
-    permissions: JSON.stringify(ADMIN_PERMISSIONS),
+    permissions: JSON.stringify(await getEffectivePermissions()),
     createdAt: new Date().toISOString(),
   });
 
@@ -2709,6 +2790,154 @@ async function initDbSteps(): Promise<void> {
 
   // eslint-disable-next-line no-console
   console.log('[db] seeded default admin user (username: admin, password: admin) — first sign-in is password-only; the setup wizard enforces a new password + 2FA');
+
+  // DNS zone record vendor id (dnszone.record.* write actions) — defensive
+  // ALTER for DBs created before the column existed; drizzle-kit push covers
+  // fresh setups. Idempotent.
+  await pool.query(`ALTER TABLE "device_dns_records" ADD COLUMN IF NOT EXISTS "vendorRecordId" TEXT`);
+}
+
+// --- Effective permission catalog (ruling C8, 2026-12-22) ------------------------
+// Static core catalog (auth/permissions.ts) ∪ permission ids declared by plugin
+// action catalogs (`plugins.actionDescriptors[].requiredPermission`). Vendor
+// plugins declare their OWN permission ids in /discover — the API core never
+// hardcodes them; these wrappers are what makes plugin-declared permissions
+// grantable (role validation, GET /permissions) and enforceable (plans gate).
+
+/** Permission ids declared across all registered plugins' action catalogs (deduped). */
+export async function getPluginDeclaredPermissions(): Promise<string[]> {
+  const rows = await db.query.plugins.findMany({ columns: { actionDescriptors: true } });
+  const out: string[] = [];
+  for (const row of rows) {
+    if (!row.actionDescriptors) continue;
+    for (const id of collectDeclaredPermissions(row.actionDescriptors)) {
+      if (!out.includes(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Effective permission catalog = static core ∪ plugin-declared ids. Feeds the
+ * admin seed/backfills, role validation and GET /permissions, so a
+ * plugin-declared permission is grantable exactly like a core one. Plugin
+ * permissions reach the built-in admin role/user on the next API start (same
+ * semantics as core permissions added in a release).
+ */
+export async function getEffectivePermissions(): Promise<string[]> {
+  const declared = await getPluginDeclaredPermissions();
+  return [...ALL_PERMISSIONS, ...declared.filter((p) => !ALL_PERMISSIONS.includes(p))];
+}
+
+/**
+ * The permission a plugin action declares in its catalog — the plans gate
+ * (ruling C8) enforces whatever the catalog says, with no vendor strings in
+ * API core. Null when the action declares none / the plugin is unknown.
+ */
+export async function resolveActionRequiredPermission(pluginId: string, actionId: string): Promise<string | null> {
+  const row = await db.query.plugins.findFirst({
+    where: (plugins, { eq }) => eq(plugins.id, pluginId),
+    columns: { actionDescriptors: true },
+  });
+  if (!row?.actionDescriptors) return null;
+  return extractRequiredPermission(row.actionDescriptors, actionId);
+}
+
+/**
+ * Picker-ready catalog of plugin-declared permissions with synthesized
+ * descriptions (declaring plugin + action ids) for GET /permissions.
+ */
+export async function getPluginPermissionCatalog(): Promise<Array<{ id: string; description: string; pluginName: string; actions: string[] }>> {
+  const rows = await db.query.plugins.findMany({ columns: { id: true, name: true, actionDescriptors: true } });
+  const byId = new Map<string, { pluginName: string; actions: string[] }>();
+  for (const row of rows) {
+    if (!row.actionDescriptors) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.actionDescriptors);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parsed)) continue;
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const e = entry as { id?: unknown; requiredPermission?: unknown };
+      const rp = e.requiredPermission;
+      if (typeof rp !== 'string' || rp.length === 0) continue;
+      const acc = byId.get(rp) ?? { pluginName: row.name, actions: [] };
+      if (typeof e.id === 'string') acc.actions.push(e.id);
+      byId.set(rp, acc);
+    }
+  }
+  return [...byId.entries()].map(([id, acc]) => ({
+    id,
+    description: `Plugin action permission — declared by ${acc.pluginName} (${acc.actions.join(', ')})`,
+    pluginName: acc.pluginName,
+    actions: acc.actions,
+  }));
+}
+
+/**
+ * Record permission provenance (fine-grained RBAC, Task 1): one row per
+ * (permissionId, pluginId) so grants can later learn WHICH plugin declared
+ * the permission they reference. Idempotent upsert — re-declaration refreshes
+ * pluginName (the display name can change between versions) but keeps the
+ * original declaredAt. Called from discovery's upsertPlugin on every catalog
+ * carrying actions; best-effort there (discovery must never fail on it).
+ */
+export async function recordPermissionSources(pluginId: string, pluginName: string, declaredIds: string[]): Promise<void> {
+  if (declaredIds.length === 0) return;
+  const now = new Date().toISOString();
+  await db
+    .insert(schema.permissionSources)
+    .values(declaredIds.map((permissionId) => ({ permissionId, sourcePluginId: pluginId, pluginName, declaredAt: now })))
+    .onConflictDoUpdate({
+      target: [schema.permissionSources.permissionId, schema.permissionSources.sourcePluginId],
+      // Keep the name fresh; declaredAt stays at first declaration.
+      set: { pluginName: sql`excluded."pluginName"` },
+    });
+}
+
+/** Drop every provenance row for a plugin (called when the plugin is removed). */
+export async function removePermissionSources(pluginId: string): Promise<void> {
+  await db.delete(schema.permissionSources).where(eq(schema.permissionSources.sourcePluginId, pluginId));
+}
+
+/**
+ * Permission ids granted somewhere that ONLY `pluginId` declares — exactly
+ * the grants a plugin removal must purge (ids another plugin also declares
+ * survive). Delegates the shared-vs-exclusive decision to the pure
+ * exclusiveSourceIds() helper.
+ */
+export async function permissionsSourcedExclusivelyBy(pluginId: string): Promise<string[]> {
+  const rows = await db.query.permissionSources.findMany({
+    columns: { permissionId: true, sourcePluginId: true },
+  });
+  return exclusiveSourceIds(rows, pluginId);
+}
+
+/**
+ * Purge permission ids from every grant carrier: roles.permissions and
+ * users.permissions (both JSON string arrays). Rows whose stored value does
+ * not contain any of the ids are left untouched (filterOutPermissions
+ * returns null = nothing would change). Malformed stored JSON is skipped,
+ * never overwritten.
+ */
+export async function purgePermissionGrants(permissionIds: string[]): Promise<void> {
+  if (permissionIds.length === 0) return;
+  const ids = new Set(permissionIds);
+  const roles = await db.query.roles.findMany();
+  for (const role of roles) {
+    const next = filterOutPermissions(role.permissions, ids);
+    if (next === null) continue;
+    await db.update(schema.roles).set({ permissions: next }).where(eq(schema.roles.name, role.name));
+  }
+  const users = await db.query.users.findMany();
+  for (const user of users) {
+    const next = filterOutPermissions(user.permissions, ids);
+    if (next === null) continue;
+    await db.update(schema.users).set({ permissions: next }).where(eq(schema.users.id, user.id));
+  }
 }
 
 /**
@@ -2734,7 +2963,7 @@ export async function backfillAdminPermissions(): Promise<void> {
     } catch {
       /* treat as empty */
     }
-    const missing = ADMIN_PERMISSIONS.filter((p) => !(Array.isArray(perms) && perms.includes(p)));
+    const missing = (await getEffectivePermissions()).filter((p) => !(Array.isArray(perms) && perms.includes(p)));
     if (missing.length === 0) continue;
 
     await db
@@ -2759,7 +2988,7 @@ export async function backfillAdminRole(): Promise<void> {
     await db.insert(schema.roles).values({
       name: 'admin',
       description: 'Full access to all platform features (built-in role)',
-      permissions: JSON.stringify(ADMIN_PERMISSIONS),
+      permissions: JSON.stringify(await getEffectivePermissions()),
       createdAt: new Date().toISOString(),
     });
     // eslint-disable-next-line no-console
@@ -2773,7 +3002,7 @@ export async function backfillAdminRole(): Promise<void> {
   } catch {
     /* treat as empty */
   }
-  const missing = ADMIN_PERMISSIONS.filter((p) => !(Array.isArray(perms) && perms.includes(p)));
+  const missing = (await getEffectivePermissions()).filter((p) => !(Array.isArray(perms) && perms.includes(p)));
   if (missing.length === 0) return;
 
   await db

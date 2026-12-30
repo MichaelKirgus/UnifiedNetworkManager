@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, type ElementType, type MouseEvent as ReactMouseEvent, type FormHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ElementType, type MouseEvent as ReactMouseEvent, type FormHTMLAttributes, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { X } from 'lucide-react';
 import { RESIZE_HANDLES, useDragResize } from '../hooks/useDragResize';
+import { btnIconCls } from './styles';
 
 /**
  * Reusable modal-dialog shell — the standard "small/medium" dialog used across
@@ -12,7 +13,11 @@ import { RESIZE_HANDLES, useDragResize } from '../hooks/useDragResize';
  *   CONTENT (measured before first paint), capped by `maxWidth` / `bodyMaxHeight`.
  * - Movable + resizable like ResizableDialog — both shells share the same
  *   drag/resize/viewport-clamp logic via the useDragResize hook. Drag from the
- *   header; resize from any edge or corner (the panel keeps its size after that).
+ *   header; resize from any edge or corner. The `maxWidth` / `bodyMaxHeight`
+ *   caps size the dialog at OPEN time only — grabbing a resize handle lifts
+ *   both, so the body keeps filling the panel and the width keeps following
+ *   the cursor (a capped body would leave dead space and a capped width
+ *   silently stops the drag at the cap).
  * - The BODY scrolls internally (`overflow-y-auto`, capped by `bodyMaxHeight`)
  *   and an optional fixed footer keeps the action buttons reachable — so long
  *   forms (e.g. a plugin with many options) never get cut off.
@@ -74,6 +79,12 @@ export function DialogShell({
   const panelRef = useRef<HTMLElement | null>(null);
   // Once the user resizes the panel manually, stop auto-fitting its size.
   const userAdjusted = useRef(false);
+  // Render mirror of that ref: the auto-fit closure below reads the ref (it
+  // must not re-subscribe on every flip), while the render needs state to lift
+  // the maxWidth/bodyMaxHeight caps the moment a handle is grabbed — otherwise
+  // a resized panel keeps its open-time caps (dead space / clamped width).
+  // Both flip together in the resize handles' pointerdown.
+  const [manualSize, setManualSize] = useState(false);
 
   /** The panel's natural size: header + body (capped by bodyMaxHeight) + footer. */
   function naturalSize(el: HTMLElement): { w: number; h: number } {
@@ -131,7 +142,7 @@ export function DialogShell({
       <Panel
         {...(tag === 'form' ? rest : {})}
         ref={panelRef}
-        className={clsx('absolute flex w-full flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl', maxWidth, className)}
+        className={clsx('absolute flex w-full flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl', manualSize ? undefined : maxWidth, className)}
         style={{ left: geom.x || undefined, top: geom.y || undefined, width: geom.w || undefined, height: geom.h }}
         onClick={(e: ReactMouseEvent<HTMLElement>) => e.stopPropagation()}
       >
@@ -150,13 +161,15 @@ export function DialogShell({
             </h2>
             {subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>}
           </div>
-          <button type="button" aria-label="Close dialog" onClick={onClose} className="shrink-0 rounded p-1 text-faint hover:bg-muted">
+          <button type="button" aria-label="Close dialog" onClick={onClose} className={`shrink-0 ${btnIconCls}`}>
             <X className="h-4 w-4" />
           </button>
         </header>
 
-        {/* Body — scrolls internally so long content is never cut off. */}
-        <div className={clsx('min-h-0 flex-1 overflow-y-auto px-4 py-3', bodyClassName)} style={{ maxHeight: bodyMaxHeight }}>{children}</div>
+        {/* Body — scrolls internally so long content is never cut off. The
+            maxHeight cap sizes it at open time; lifting it after a manual
+            resize lets flex-1 fill whatever height the user dragged to. */}
+        <div className={clsx('min-h-0 flex-1 overflow-y-auto px-4 py-3', bodyClassName)} style={manualSize ? undefined : { maxHeight: bodyMaxHeight }}>{children}</div>
 
         {footer && (
           <footer className="shrink-0 border-t border-border px-4 py-3">{footer}</footer>
@@ -167,7 +180,7 @@ export function DialogShell({
           <div
             key={h.edge}
             className={`absolute touch-none ${h.cls}`}
-            onPointerDown={(e) => { userAdjusted.current = true; startResize(h.edge)(e); }}
+            onPointerDown={(e) => { userAdjusted.current = true; setManualSize(true); startResize(h.edge)(e); }}
             onPointerMove={onResizeMove}
             onPointerUp={endResize}
             onPointerCancel={endResize}

@@ -20,6 +20,8 @@ import https from 'https';
 import {
   configBackupFileName,
   createFileRepoClient,
+  FILE_REPO_PROVIDER_INPUT,
+  RETENTION_POLICY_INPUT,
   FileRepoClient,
   ianaZoneToOffsetMinutes,
   createRegistry,
@@ -36,6 +38,7 @@ import { dnsIntentActions as DNS_INTENT_ACTIONS } from './dnsIntents';
 import { DHCP_INTENT_ACTIONS } from './dhcpIntents';
 import { L2_TOPOLOGY_ACTIONS } from './l2Topology';
 import { GAP_READ_ACTIONS } from './gapReads';
+import { WLC_WLAN_ACTIONS } from './wlanWlc';
 import { ActionContext, ActionDescriptor, ActionResult } from './types';
 
 // --- SSH/SFTP helpers -----------------------------------------------------------
@@ -341,8 +344,17 @@ const configBackupDownload: ActionDescriptor = {
   riskLevel: 'read',
   deviceCount: 1,
   timeoutMs: 90_000,
-  inputSchema: {},
-  async execute(ctx) {
+  inputSchema: {
+    // Optional file-repo instance picker (shared SDK fragment — SPREAD, never
+    // mutate/ share the reference). Absent/empty = today's default resolution.
+    providerId: { ...FILE_REPO_PROVIDER_INPUT },
+    // Optional retention-policy picker (same fragment contract). Absent/empty
+    // = the system default policy resolution; explicit = assigned as-is.
+    retentionPolicyId: { ...RETENTION_POLICY_INPUT },
+  },
+  async execute(ctx, input) {
+    const providerId = typeof input.providerId === 'string' && input.providerId.trim() !== '' ? input.providerId.trim() : undefined;
+    const retentionPolicyId = typeof input.retentionPolicyId === 'string' && input.retentionPolicyId.trim() !== '' ? input.retentionPolicyId.trim() : undefined;
     const creds = sshCreds(ctx);
     if (!creds) return { success: false, error: NO_SSH_SLOT_ERROR };
 
@@ -373,7 +385,7 @@ const configBackupDownload: ActionDescriptor = {
     // archivable from the Files page — no more base64 blobs buried in step results.
     const fileName = configBackupFileName({ device: ctx.deviceName, host: ctx.host, ext: 'cfg' });
     try {
-      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup' }, 120_000);
+      const entry = await fileRepo().upload(data, { name: fileName, category: 'config-backup', providerId, retentionPolicyId }, 120_000);
       void fileRepo().recordUse(entry.id, { deviceId: ctx.deviceId ?? undefined, note: `config backup of ${ctx.host} (SFTP /config)` }).catch(() => undefined);
       return {
         success: true,
@@ -382,9 +394,24 @@ const configBackupDownload: ActionDescriptor = {
           fileName,
           // Reference the stored backup by repo id.
           repoFileId: entry.id,
+          // The ACTUAL file-repo instance hosting the bytes (null = api-local volume).
+          repoProviderId: entry.providerId ?? null,
+          // The retention policy ACTUALLY assigned to the row (null = no policy → kept forever).
+          repoRetentionPolicyId: entry.retentionPolicyId ?? null,
         },
       };
     } catch (e) {
+      if (providerId) {
+        // An EXPLICIT instance selection must never degrade to success-with-
+        // warning — the user picked this provider on purpose; surface the
+        // rejection (e.g. the API's 400 for an unknown/dead instance) instead.
+        return { success: false, error: `Could not store the backup in file-repo instance "${providerId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (retentionPolicyId) {
+        // Same contract for an EXPLICIT retention-policy selection: the API
+        // hard-400s an unknown policy id — surface it, never warn-and-keep.
+        return { success: false, error: `Could not store the backup with retention policy "${retentionPolicyId}": ${e instanceof Error ? e.message : String(e)}` };
+      }
       // The repo is a convenience — a failed store must not fail the backup itself.
       return {
         success: true,
@@ -460,17 +487,26 @@ const configRestore: ActionDescriptor = {
     if (input.repoFileId) {
       void fileRepo().recordUse(String(input.repoFileId), { deviceId: ctx.deviceId ?? undefined, note: `restored on ${ctx.host} (SFTP /config)` }).catch(() => undefined);
     }
-    return {
-      success: true,
-      details: {
-        source,
-        sizeBytes: payload.length,
-        beforeName: beforeName ?? null,
-        afterName: afterName ?? null,
-        expectedName,
-        note: 'Configuration written to /config. LCOS applies it live; verify reachability and key settings (management IP, NTP, DNS).',
-      },
+    // The SFTP write above is the apply; this re-read is the confirmation. Only a
+    // setup name that actually CHANGED is meaningful evidence the router applied
+    // the document: when the restored config carries the same name the device
+    // already had (or the name is unreadable / mismatched), the OID cannot tell
+    // "applied" from "not applied", so verified is omitted rather than fabricated.
+    const nameConfirms = !!expectedName && afterName === expectedName && expectedName !== beforeName;
+    const details = {
+      source,
+      sizeBytes: payload.length,
+      beforeName: beforeName ?? null,
+      afterName: afterName ?? null,
+      expectedName,
+      note: nameConfirms
+        ? 'Configuration written to /config and confirmed: the setup name now matches the restored document.'
+        : 'Configuration written to /config. LCOS applies it live; verify reachability and key settings (management IP, NTP, DNS).',
     };
+    if (nameConfirms) {
+      return { success: true, verified: true, details };
+    }
+    return { success: true, details };
   },
 };
 
@@ -535,7 +571,7 @@ const systemNameSet: ActionDescriptor = {
     if (!name) return { success: false, error: '`name` is required.' };
 
     const before = await readScalar(ctx, SYS.setupName);
-    if (before === name) return { success: true, details: { noOp: true, name } };
+    if (before === name) return { success: true, verified: true, details: { noOp: true, name } };
 
     try {
       const results = await runLcosCliCommands(ctx.terminalPool, { host: ctx.address, port: ctx.sshPort ?? 22, creds }, ['cd Setup', `set Name ${cliQuote(name)}`]);
@@ -548,7 +584,7 @@ const systemNameSet: ActionDescriptor = {
     if (after !== name) {
       return { success: false, error: `Verification failed — lcsSetupName is '${after ?? 'unreadable'}' after setting to '${name}'.` };
     }
-    return { success: true, details: { before: before ?? null, after } };
+    return { success: true, verified: true, details: { before: before ?? null, after } };
   },
 };
 
@@ -590,7 +626,7 @@ const systemTimezoneCliSet: ActionDescriptor = {
     }
 
     const beforeRaw = await readScalar(ctx, SETUP_TIME.timezone);
-    if (beforeRaw === String(enumVal)) return { success: true, details: { noOp: true, enumValue: enumVal } };
+    if (beforeRaw === String(enumVal)) return { success: true, verified: true, details: { noOp: true, enumValue: enumVal } };
 
     try {
       const results = await runLcosCliCommands(ctx.terminalPool, { host: ctx.address, port: ctx.sshPort ?? 22, creds }, ['cd Setup', `set Time/Timezone ${enumVal}`]);
@@ -603,7 +639,7 @@ const systemTimezoneCliSet: ActionDescriptor = {
     if (afterRaw !== String(enumVal)) {
       return { success: false, error: `Verification failed — lcsSetupTimeTimezone is '${afterRaw ?? 'unreadable'}' after setting enum ${enumVal}.` };
     }
-    return { success: true, details: { beforeEnum: beforeRaw ?? null, afterEnum: afterRaw, minutes } };
+    return { success: true, verified: true, details: { beforeEnum: beforeRaw ?? null, afterEnum: afterRaw, minutes } };
   },
 };
 
@@ -1149,6 +1185,9 @@ const ALL_ACTIONS: ActionDescriptor[] = [
   ...L2_TOPOLOGY_ACTIONS,
   // Gap-fill reads (firewall rules, static routes, DHCP pools) — CLI `dir -a` tables.
   ...GAP_READ_ACTIONS,
+  // WLC WLAN configuration tables (SSID phase 0) — read-only `dir -a` over the
+  // interactive CLI; feeds the core SSID import mapper.
+  ...WLC_WLAN_ACTIONS,
 ];
 
 /** The shared registry factory (@unm/plugin-sdk) — one source for /discover, /plan and /config. */

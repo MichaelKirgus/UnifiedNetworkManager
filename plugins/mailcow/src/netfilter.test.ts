@@ -16,11 +16,11 @@ const entry = (time: number, message: string): MailcowNetfilterLogEntry => ({ ti
 
 describe('parseNetfilterEntry', () => {
   it('classifies brute-force pre-ban warnings and strips the CIDR suffix', () => {
-    const p = parseNetfilterEntry(entry(1795362580, '9 more attempts in the next 600 seconds until 139.59.10.109/32 is banned'));
+    const p = parseNetfilterEntry(entry(1795362580, '9 more attempts in the next 600 seconds until 203.0.113.109/32 is banned'));
     expect(p).toEqual({
       reason: 'brute-force-pre-ban',
-      srcIp: '139.59.10.109',
-      ruleName: '9 more attempts in the next 600 seconds until 139.59.10.109/32 is banned',
+      srcIp: '203.0.113.109',
+      ruleName: '9 more attempts in the next 600 seconds until 203.0.113.109/32 is banned',
     });
   });
 
@@ -32,12 +32,12 @@ describe('parseNetfilterEntry', () => {
 
   it('classifies MAILCOWAUTH login failures with the offending IP', () => {
     const p = parseNetfilterEntry(
-      entry(2, '139.59.10.109 matched rule id 1 (MAILCOWAUTH: Login failed for user info@kirgus.net with service imap from IP 139.59.10.109)'),
+      entry(2, '203.0.113.109 matched rule id 1 (MAILCOWAUTH: Login failed for user info@example.net with service imap from IP 203.0.113.109)'),
     );
     expect(p).toEqual({
       reason: 'auth-failed',
-      srcIp: '139.59.10.109',
-      ruleName: 'MAILCOWAUTH: Login failed for user info@kirgus.net with service imap from IP 139.59.10.109',
+      srcIp: '203.0.113.109',
+      ruleName: 'MAILCOWAUTH: Login failed for user info@example.net with service imap from IP 203.0.113.109',
     });
   });
 
@@ -110,13 +110,13 @@ describe('selectFreshNetfilterEntries / newestNetfilterTimeSec', () => {
 
 describe('toFirewallEventRows', () => {
   it('builds wire rows with ISO ts, warn action and classified fields', () => {
-    const rows = toFirewallEventRows([entry(1795362580, '9 more attempts in the next 600 seconds until 139.59.10.109/32 is banned')]);
+    const rows = toFirewallEventRows([entry(1795362580, '9 more attempts in the next 600 seconds until 203.0.113.109/32 is banned')]);
     expect(rows).toHaveLength(1);
     const r = rows[0];
     expect(r.ts).toBe(new Date(1795362580 * 1000).toISOString());
     expect(r.action).toBe('warn');
     expect(r.reason).toBe('brute-force-pre-ban');
-    expect(r.srcIp).toBe('139.59.10.109');
+    expect(r.srcIp).toBe('203.0.113.109');
     expect(typeof r.vendorEventId).toBe('string');
   });
 

@@ -1,9 +1,10 @@
 import type { ComponentType } from 'react';
 import {
   Activity,
+  AppWindow,
   BellRing,
+  BrainCircuit,
   Box,
-  Boxes,
   Cable,
   Radio,
   KeyRound,
@@ -62,7 +63,9 @@ export interface NavItem {
 // every signed-in user. This array is the SINGLE SOURCE OF TRUTH for what exists;
 // per-user prefs (order/hidden) only annotate it, so adding a page needs no migration.
 export const NAV_ITEMS: NavItem[] = [
-  { to: '/devices', label: 'Devices', icon: Server, requiresPermission: 'devices:read' },
+  // The Devices page also hosts the device-groups tab (the standalone Groups
+  // page was merged in) — groups:read alone may open it.
+  { to: '/devices', label: 'Devices', icon: Server, requiresPermission: ['devices:read', 'groups:read'] },
   // Cross-device inventory views (populated by the telemetry worker).
   { to: '/networks', label: 'Networks', icon: Network, requiresPermission: 'networks:read' },
   { to: '/hosts', label: 'Hosts', icon: Laptop, requiresPermission: 'hosts:read' },
@@ -86,6 +89,10 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/services', label: 'Services', icon: Cog, requiresPermission: 'services:read' },
   // Cross-device mail inventory — domains, mailboxes and aliases (mailcow).
   { to: '/mail', label: 'Mail', icon: MailIcon, requiresPermission: 'mail:read' },
+  // Cross-device LLM gateway inventory — LiteLLM proxy health, deployments, keys
+  // and model groups with per-row Test + Block/Unblock actions. Phase-1 read gate
+  // is devices:read (spec §6); phase 2 switches this to a dedicated llm:read.
+  { to: '/llm', label: 'LLM', icon: BrainCircuit, requiresPermission: 'devices:read' },
   // Firewall rules across devices (filter + NAT kinds) — ShieldHalf reads as a
   // protective barrier and is distinct from the Roles (Shield) entry.
   { to: '/firewall', label: 'Firewall', icon: ShieldHalf, requiresPermission: 'firewall:read' },
@@ -115,6 +122,9 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/shares', label: 'Shares', icon: Share2, requiresPermission: 'shares:read' },
   // Cross-device container/App workloads (TrueNAS SCALE Apps — docker under the hood).
   { to: '/containers', label: 'Containers', icon: Box, requiresPermission: 'containers:read' },
+  // Applications — the durable app identity layer (auto-seeded from container
+  // images via the app-profile catalog); the unified health/log view over apps.
+  { to: '/applications', label: 'Applications', icon: AppWindow, requiresPermission: 'apps:read' },
   // Cross-device clock overview — each device's local time + drift vs UNM's own clock.
   { to: '/time', label: 'Time', icon: Clock, requiresPermission: 'time:read' },
   // Cross-device virtual machines (TrueNAS SCALE VMs today; generic key for future hypervisor plugins).
@@ -141,7 +151,6 @@ export const NAV_ITEMS: NavItem[] = [
   // Layer registry — the topology view's horizontal bands (open to all users).
   { to: '/layers', label: 'Layers', icon: LayersIcon },
   { to: '/sites', label: 'Sites', icon: MapPin, requiresPermission: 'sites:read' },
-  { to: '/groups', label: 'Groups', icon: Boxes, requiresPermission: 'groups:read' },
   // Global readers OR personal-area users (own secrets) may open the page.
   { to: '/secrets', label: 'Secrets', icon: KeyRound, requiresPermission: ['secrets:read', 'secrets:self-write'] },
   // Multi-device execution plans (create/execute additionally require configs:apply + 2FA).

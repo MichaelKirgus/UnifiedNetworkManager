@@ -79,7 +79,7 @@ export const firmwareUpdateAction: ActionDescriptor = {
     const status = rosString(check, ['status']) ?? '';
 
     if (!/new version is available/i.test(status)) {
-      return { success: true, applied: false, details: { skipped: `no update available (installed ${installed}, channel ${rosString(check, ['channel'])})` } };
+      return { success: true, applied: false, verified: true, details: { skipped: `no update available (installed ${installed}, channel ${rosString(check, ['channel'])})` } };
     }
 
     const body: Record<string, unknown> = {};

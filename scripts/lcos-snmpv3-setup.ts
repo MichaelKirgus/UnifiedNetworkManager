@@ -26,7 +26,7 @@ const API = process.env.API_BASE ?? 'http://localhost:3000/v1';
 // (opens but never delivers data) — pass --cli-only to skip all SFTP steps and
 // detect rows via CLI `dir -a` output instead. --verify-only skips creation.
 const ARGS = process.argv.slice(2);
-const HOST = ARGS.find((a) => !a.startsWith('--')) ?? '10.25.0.20';
+const HOST = ARGS.find((a) => !a.startsWith('--')) ?? '10.99.0.20';
 const CLI_ONLY = ARGS.includes('--cli-only');
 const VERIFY_ONLY = ARGS.includes('--verify-only');
 const PORT = Number(process.env.LCOS_SSH_PORT ?? 22);

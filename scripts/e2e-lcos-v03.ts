@@ -94,7 +94,7 @@ async function main(): Promise<void> {
   };
 
   // --- 2. config.backup.download (SFTP /config — read-only) --------------------
-  console.log('\n[1] config.backup.download on WLC01');
+  console.log('\n[1] config.backup.download on WLC_DEMO');
   const backup = await runStep('config.backup.download', {});
   check('backup plan succeeded', backup.status === 'succeeded', { status: backup.status, error: backup.error });
   const repoFileId = String(backup.details?.repoFileId ?? '');
@@ -114,14 +114,14 @@ async function main(): Promise<void> {
   }
 
   // --- 3. cli.param.read (set Time/Timezone ? — read-only) ----------------------
-  console.log('\n[2] cli.param.read on WLC01');
+  console.log('\n[2] cli.param.read on WLC_DEMO');
   const param = await runStep('cli.param.read', { dir: 'Setup/Time', name: 'Timezone' });
   check('param-read plan succeeded', param.status === 'succeeded', { status: param.status, error: param.error });
   const out = String(param.details?.output ?? '');
   check('param output mentions Timezone input set', /Timezone/i.test(out) && /(e0|eplus|eminus|\(0\)|Yes)/i.test(out), out.slice(0, 300));
 
   // --- 4. wlan.ssid.state.set (negative — vRouter has no radio) -------------------
-  console.log('\n[3] wlan.ssid.state.set negative test on WLC01 (no WLAN radio)');
+  console.log('\n[3] wlan.ssid.state.set negative test on WLC_DEMO (no WLAN radio)');
   const wlan = await runStep('wlan.ssid.state.set', { ifc: 'WLAN-1', enabled: true });
   check('wlan step failed cleanly (expected — no radio)', wlan.status === 'failed' || Boolean(wlan.error), { status: wlan.status, error: wlan.error });
   check('failure mentions path/radio', /Path name wrong|no WLAN radio/i.test(String(wlan.error ?? '')), wlan.error);

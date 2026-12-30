@@ -24,7 +24,7 @@ Hard constraint from the owner: **plugin development must stay as easy as
 today for humans and AI agents** — copy `_template`, declare deps, write code,
 `make build`. Nothing may become a two-package puzzle or a versioning exercise.
 
-## Measured facts (2026-12-11, devvm 10.36.3.1, commit 4d31209)
+## Measured facts (2026-12-11, devvm 10.99.3.1, commit 4d31209)
 
 Image anatomy — `unm-plugin-wled-plugin`, 540 MB:
 
