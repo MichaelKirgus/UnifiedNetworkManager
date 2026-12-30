@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './partitioning';
+import { DAY_MS, dailyPartitionDDL, dailyPartitionName, utcDayStartMs } from './partitioning';
 
 /**
  * Creates or heals the partitioned security_events table on the given pool.
@@ -12,6 +12,13 @@ import { DAY_MS, dailyPartitionDDL, utcDayStartMs } from './partitioning';
  * a failed catalog read skips the conversion (batched-delete retention still
  * works); a failed partition ensure is retried by the hourly retention sweep.
  */
+export interface EnsureRetryOptions {
+  attempts?: number;
+  delaysMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+  run?: typeof ensureSecurityEventsPartitioning;
+}
+
 export async function ensureSecurityEventsPartitioning(p: Pool): Promise<void> {
   // Security events — syslog lines ingested by the syslog-collector plugin
   // (UDP/TCP 514, RFC5424 + BSD) via POST /plugin/security-events. Append-only
@@ -127,15 +134,92 @@ export async function ensureSecurityEventsPartitioning(p: Pool): Promise<void> {
   // (poison batch → 500 → collector retry loop). The retention sweep extends
   // the covered window hourly and drops expired days; the DEFAULT partition
   // itself is kept (out-of-window stragglers are swept by the batched delete).
+  //
+  // Per-CREATE tolerance (2026-12-30 retention hardening): these CREATEs run
+  // in autocommit (no explicit transaction), so tolerance is a plain
+  // try/catch per statement + continue — NOT the sweep's SAVEPOINT/ROLLBACK TO
+  // machinery (nothing to roll back here). Two error classes are tolerated:
+  // 23505 (duplicate_object — a concurrent ensure won the race) and the
+  // DEFAULT-constraint violation "updated partition constraint for default
+  // partition … would be violated by some row" (SQLSTATE 23514 in real PG;
+  // the MESSAGE match is the primary guard regardless of code). Without this,
+  // a restart while today's rows sit in DEFAULT aborts the whole loop and
+  // leaves tomorrow/day-after uncreated for up to an hour — the exact gap
+  // that blocked tier-2's Dec 20+ partitions after the Dec 28 restart.
   try {
     await p.query(`
       CREATE TABLE IF NOT EXISTS security_events_default PARTITION OF security_events DEFAULT`);
     for (let d = 0; d <= 2; d++) {
-      await p.query(dailyPartitionDDL('security_events', utcDayStartMs(Date.now() + d * DAY_MS)));
+      const dayStart = utcDayStartMs(Date.now() + d * DAY_MS);
+      const name = dailyPartitionName('security_events', dayStart);
+      try {
+        await p.query(dailyPartitionDDL('security_events', dayStart));
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        const message = (err as Error).message ?? '';
+        if (code === '23505' || /would be violated by some row/.test(message)) {
+          // eslint-disable-next-line no-console
+          console.warn(`[db] security_events skipped partition ${name}: ${message}`);
+          continue;
+        }
+        throw err; // unexpected — the outer catch contains it (best-effort at boot)
+      }
     }
   } catch (err) {
     // Best-effort at boot — the hourly sweep retries maintenance.
     // eslint-disable-next-line no-console
     console.warn('[db] security_events initial partition ensure failed (sweep will retry):', (err as Error).message);
   }
+}
+
+/** Default retry schedule for the boot ensure (task 5): 6 attempts — 1 initial
+ *  + 5 retries — spanning ~8.5 minutes total wait, enough to cover a
+ *  telemetry container starting up to that long after the API. */
+export const DEFAULT_ENSURE_DELAYS_MS: readonly number[] = [10_000, 30_000, 60_000, 120_000, 300_000];
+
+/**
+ * Boot-time wrapper around {@link ensureSecurityEventsPartitioning} with
+ * bounded retries and backoff (2026-12-30 retention hardening, task 5).
+ *
+ * A slow-starting database used to leave security_events unpartitioned until
+ * the hourly retention sweep ran; the wrapper now retries with backoff and —
+ * critically — RESOLVES even after the final failure (boot must never die on
+ * this): with the sweep's ensure unblocked (task 2), the hourly sweep will
+ * complete the conversion. Adds NO new DDL — same statements as the wrapped
+ * ensure.
+ *
+ * `run` is an injectable seam (defaults to this module's own ensure function)
+ * so tests can drive the retry loop without module mocking; `sleep` is
+ * injectable for the same reason (no fake-timer entanglement).
+ */
+export async function ensureSecurityEventsPartitioningWithRetry(
+  p: Pool,
+  opts: EnsureRetryOptions = {},
+): Promise<void> {
+  const attempts = opts.attempts ?? DEFAULT_ENSURE_DELAYS_MS.length + 1;
+  const delaysMs = opts.delaysMs ?? DEFAULT_ENSURE_DELAYS_MS;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const run = opts.run ?? ensureSecurityEventsPartitioning;
+  let lastMessage = 'unknown error';
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await run(p);
+      return;
+    } catch (err) {
+      lastMessage = (err as Error).message ?? String(err);
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[db] security_events partition ensure attempt ${attempt}/${attempts} failed: ${lastMessage}`,
+      );
+      if (attempt < attempts) {
+        await sleep(delaysMs[attempt - 1] ?? delaysMs[delaysMs.length - 1] ?? 0);
+      }
+    }
+  }
+  // Boot must never die here: the hourly sweep's ensure (unblocked by task 2)
+  // will complete the conversion on its next tick.
+  // eslint-disable-next-line no-console
+  console.error(
+    `[db] security_events partition ensure gave up after ${attempts} attempts (hourly sweep will retry): ${lastMessage}`,
+  );
 }

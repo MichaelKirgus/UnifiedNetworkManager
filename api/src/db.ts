@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import { Pool } from 'pg';
-import { ensureSecurityEventsPartitioning } from './db/securityEventsPartitioning';
+import { ensureSecurityEventsPartitioningWithRetry } from './db/securityEventsPartitioning';
 import { FLOW_TIER_DDL } from './db/tier2Ddl';
 import { TIER2_INDEX_DDL } from './db/tier2Indexes';
 import { resolveTelemetrySplit } from './db/telemetrySplit';
@@ -76,6 +76,8 @@ export const dbTelemetry = poolTelemetry === pool ? db : drizzle(poolTelemetry, 
  * initDb(), after schemaBootstrap's filtered additive sync has created the
  * drizzle-declared tier-2 tables. Failures are fatal: a split install with an
  * unreachable or unbootstrapped telemetry instance must not boot half-split.
+ * Exception: the security_events ensure below is deliberately non-fatal —
+ * bounded retries, then the hourly sweep is the safety net.
  */
 export async function initDbTelemetry(): Promise<void> {
   if (!isTelemetrySplit || poolTelemetry === pool) return;
@@ -83,7 +85,9 @@ export async function initDbTelemetry(): Promise<void> {
   try {
     console.log('[db] telemetry split active — bootstrapping tier-2 DDL (flow tier + security_events)…');
     for (const ddl of FLOW_TIER_DDL) await poolTelemetry.query(ddl);
-    await ensureSecurityEventsPartitioning(poolTelemetry);
+    // Bounded-retry wrapper (task 5): a slow-starting tier-2 database must not
+    // leave security_events unpartitioned until the hourly sweep runs.
+    await ensureSecurityEventsPartitioningWithRetry(poolTelemetry);
     // pg_trgm backs idx_plugin_logs_message_trgm (the core pool creates it just
     // before that index in initDbSteps); extensions are per-database.
     await poolTelemetry.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
@@ -2045,8 +2049,11 @@ async function initDbSteps(): Promise<void> {
   // Security events (syslog ingest) — partitioned table + conversion of any
   // pre-partition heap. Shared with the telemetry-split bootstrap: the DDL
   // lives in db/securityEventsPartitioning.ts; initDbTelemetry() runs the
-  // SAME function against the tier-2 pool.
-  await ensureSecurityEventsPartitioning(pool);
+  // SAME function against the tier-2 pool. The retry wrapper (task 5) adds
+  // bounded backoff — no new DDL — and resolves even if it gives up, so a
+  // slow-starting database can no longer wedge boot or leave the table
+  // unpartitioned until the hourly sweep.
+  await ensureSecurityEventsPartitioningWithRetry(pool);
 
   // Per-host firewall state-table snapshots (Hosts/Networks "States" columns) —
   // append-only, pushed by plugins via POST /plugin/host-states. One row per
