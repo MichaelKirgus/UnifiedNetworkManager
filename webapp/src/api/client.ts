@@ -3456,7 +3456,8 @@ export interface RetentionPolicyInput {
 export interface RetentionSweepResult {
   sweptAt: string;
   totalDeleted: number;
-  perPolicy: Array<{ policyId: string; name: string; deleted: number }>;
+  /** backupsDeleted = backup archives removed by this policy — the sweep always emits it (0 when none). */
+  perPolicy: Array<{ policyId: string; name: string; deleted: number; backupsDeleted: number }>;
 }
 
 // --- Certificate Authority (unm-ca / step-ca) types --------------------------
@@ -3904,6 +3905,12 @@ export interface BackupEntry {
   createdAt: string;
   /** Destination display name (repo rows) — "unknown provider <id>" when gone. */
   providerName?: string | null;
+  /** Retention policy assigned when the backup was created; null = keep forever. */
+  retentionPolicyId: string | null;
+  /** Automation whose internal backup action produced this backup; null for manual/API-created backups. */
+  automationId: string | null;
+  /** backupPassphrase secret linked to this backup's secrets envelope; null when unencrypted or the secret was reclaimed. */
+  secretsPassphraseSecretId: string | null;
   /** Local bytes deleted out-of-band — metadata row remains. */
   fileMissing?: boolean;
 }
@@ -5239,6 +5246,8 @@ export interface AutomationInternalAction {
   secretsPassphraseSecretId?: string;
   /** TRANSIENT, write-only: sent once on save to provision/rotate the passphrase secret; the API strips it and never returns it. */
   secretsPassphrase?: string;
+  /** backup only: retention policy bound to the produced backup row; null/absent = keep forever. A DISABLED policy keeps the binding — backups are kept until it is re-enabled. */
+  retentionPolicyId?: string | null;
   targetId?: string;
 }
 
@@ -5299,6 +5308,8 @@ export interface AutomationRun {
   /** 'skipped' = every action was deliberately skipped (e.g. requireNoReboot guard). */
   status: 'succeeded' | 'failed' | 'partial' | 'skipped';
   error?: string | null;
+  /** Non-fatal advisory from the firing (e.g. dangling retention policy) — the run status is unaffected. */
+  warning?: string | null;
   planIds: string[];
 }
 
@@ -6411,8 +6422,11 @@ export const api = {
   listBackups: () => apiFetch<{ backups: BackupEntry[] }>('/backups'),
   /** Creates a backup into the local volume or a file-repo instance.
    * `passphrase` is required when sections contains 'secrets' — it encrypts the
-   * decrypted credentials into a portable envelope (never stored). */
-  createBackup: (body: { name?: string; preset?: string; sections?: string[]; destination: 'local' | 'repo'; providerId?: string; passphrase?: string }) =>
+   * decrypted credentials into a portable envelope (never stored).
+   * (legacy — prefer secretsPassphraseSecretId/secretsPassphrase)
+   * `secretsPassphrase` is TRANSIENT, write-only: it provisions a backupPassphrase
+   * secret; never stored, never returned. */
+  createBackup: (body: { name?: string; preset?: string; sections?: string[]; destination: 'local' | 'repo'; providerId?: string; passphrase?: string; retentionPolicyId?: string; secretsPassphraseSecretId?: string; secretsPassphrase?: string }) =>
     apiFetch<{ backup: BackupEntry }>('/backups', { method: 'POST', body: JSON.stringify(body) }),
   /** Deletes a stored backup (metadata + bytes on its bound destination). */
   deleteBackup: (id: string) => apiFetch<void>(`/backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
