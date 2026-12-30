@@ -31,6 +31,7 @@ import {
   FileKey2,
   Globe,
   Globe2,
+  GlobeLock,
   DatabaseBackup,
   NotebookPen,
   Settings2,
@@ -96,6 +97,10 @@ export const NAV_ITEMS: NavItem[] = [
   // Firewall rules across devices (filter + NAT kinds) — ShieldHalf reads as a
   // protective barrier and is distinct from the Roles (Shield) entry.
   { to: '/firewall', label: 'Firewall', icon: ShieldHalf, requiresPermission: 'firewall:read' },
+  // Reverse proxy host inventory (Nginx Proxy Manager) — GlobeLock reads as
+  // proxied web traffic and is unused in this file (ShieldHalf/Radar above
+  // belong to the Firewall entries).
+  { to: '/reverse-proxy', label: 'Reverse Proxy', icon: GlobeLock, requiresPermission: 'reverseproxy:read' },
   // Firewall event log — which traffic is allowed and which is blocked.
   { to: '/firewall-events', label: 'Firewall Events', icon: Radar, requiresPermission: 'firewall:read' },
   // Diagnostics run history — the AI/human audit trail over all probe/capture

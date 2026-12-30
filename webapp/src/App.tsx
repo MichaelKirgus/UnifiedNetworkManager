@@ -27,6 +27,7 @@ import Mail from './pages/Mail';
 import Llm from './pages/Llm';
 import Firewall from './pages/Firewall';
 import FirewallEvents from './pages/FirewallEvents';
+import ReverseProxy from './pages/ReverseProxy';
 import Certificates from './pages/Certificates';
 import Radius from './pages/Radius';
 import RoutesPage from './pages/Routes';
@@ -105,6 +106,8 @@ const PAGE_PERMISSIONS: Array<{ path: string; permission?: string | string[] }> 
   { path: '/firewall', permission: 'firewall:read' },
   // Firewall event log (blocked/allowed traffic) — same read perm as the rules page.
   { path: '/firewall-events', permission: 'firewall:read' },
+  // Reverse proxy host inventory (Nginx Proxy Manager) + upstream/DNS enrichment.
+  { path: '/reverse-proxy', permission: 'reverseproxy:read' },
   // Diagnostics run history + per-run audit detail (list/detail gated on
   // diagnostics:execute; the capture-artifact download additionally requires
   // diagnostics:capture, enforced in-page and server-side).
@@ -260,6 +263,9 @@ export default function App() {
       <Route path="/firewall" element={<Page permission="firewall:read"><Firewall /></Page>} />
       {/* Firewall event log — which traffic is allowed and which is blocked. */}
       <Route path="/firewall-events" element={<Page permission="firewall:read"><FirewallEvents /></Page>} />
+      {/* Reverse proxy host inventory (Nginx Proxy Manager) — proxied hosts with
+          upstream resolution + DNS-check badges, toggle/delete via plans. */}
+      <Route path="/reverse-proxy" element={<Page permission="reverseproxy:read"><ReverseProxy /></Page>} />
       {/* Diagnostics run history (AI/human audit trail) + per-run detail. List/detail
           gated on diagnostics:execute; the capture-artifact download additionally
           requires diagnostics:capture (enforced in-page and server-side). */}
