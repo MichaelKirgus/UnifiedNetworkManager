@@ -149,6 +149,23 @@ function canonText(v: string): string | null {
   return t === '' ? null : t;
 }
 
+/**
+ * Device-metrics rollup: record counts per record type (A, AAAA, MX, …) for a
+ * compact "what's in these zones" summary. Sorted by count desc, then type asc
+ * for a stable table. Types are uppercased so `a`/`A` merge; blank/missing
+ * types land in a '?' bucket.
+ */
+export function buildRecordsByTypeRows(records: RecordRowOut[]): { type: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const r of records) {
+    const type = (r.type ?? '').trim().toUpperCase() || '?';
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  return Array.from(counts, ([type, count]) => ({ type, count })).sort(
+    (a, b) => b.count - a.count || a.type.localeCompare(b.type),
+  );
+}
+
 export function buildCanonicalDnsRows(zones: ZoneRow[], records: RecordRowOut[]): {
   dnsZones: CanonicalZoneRow[];
   dnsRecords: CanonicalRecordRow[];

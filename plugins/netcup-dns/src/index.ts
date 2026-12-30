@@ -50,6 +50,7 @@ import {
   collectDnsSnapshot,
   healthVerdict,
   buildCanonicalDnsRows,
+  buildRecordsByTypeRows,
   type CacheEntry,
   type SnapshotCache,
 } from './monitoring';
@@ -58,7 +59,7 @@ import {
 const identity = resolvePluginIdentity({
   uuid: '00000000-0000-4000-8000-00000000001a',
   name: 'Netcup DNS Plugin',
-  version: '0.2.0',
+  version: '0.3.0',
   vendors: ['netcup'],
   capabilities: ['monitoring', 'configuration'],
 });
@@ -142,6 +143,44 @@ const METRIC_DESCRIPTORS: MetricDescriptor[] = [
     type: 'string',
     visualization: 'table',
     columns: ['domain', 'id', 'hostname', 'type', 'priority', 'destination', 'state'],
+    group: 'DNS',
+  },
+  // Headline counts — render in the device overview's Metrics column.
+  {
+    key: 'netcup.dns.zoneCount',
+    label: 'Zones',
+    type: 'number',
+    visualization: 'gauge',
+    min: 0,
+    group: 'DNS',
+    summary: true,
+  },
+  {
+    key: 'netcup.dns.recordCount',
+    label: 'Records',
+    type: 'number',
+    visualization: 'gauge',
+    min: 0,
+    group: 'DNS',
+    summary: true,
+  },
+  {
+    key: 'netcup.dns.lastSync',
+    label: 'Last Sync',
+    type: 'string',
+    visualization: 'text',
+    group: 'DNS',
+    // Value = the snapshot's OWN fetch time + freshness mode ("…Z · fresh",
+    // "… · cache", "… · stale") — collectedAt is the original fetch time even
+    // on cache hits, so this tells the operator whether the data is live.
+    summary: true,
+  },
+  {
+    key: 'netcup.dns.recordsByType',
+    label: 'Records by Type',
+    type: 'string',
+    visualization: 'table',
+    columns: ['type', 'count'],
     group: 'DNS',
   },
 ];
@@ -271,9 +310,18 @@ app.post('/monitoring', async (req, res) => {
     // (device_dns_zones / device_dns_records — the DNS page Zones tab); the
     // vendor display tables above stay for the device page (decision 5).
     const canonical = buildCanonicalDnsRows(result.zones, result.records);
+    // lastSync: strip the milliseconds from the ISO timestamp and append the
+    // freshness mode — "cache" = served from the TTL cache, "stale" = last-good
+    // snapshot after a failed fetch (health already reflects that as warning).
+    const fetchedAt = result.collectedAt.replace(/\.\d{3}Z$/, 'Z');
+    const syncMode = result.stale ? 'stale' : result.cached ? 'cache' : 'fresh';
     const metrics: Record<string, unknown> = {
       'netcup.dns.zones': result.zones,
       'netcup.dns.records': result.records,
+      'netcup.dns.zoneCount': result.zones.length,
+      'netcup.dns.recordCount': result.records.length,
+      'netcup.dns.lastSync': `${fetchedAt} · ${syncMode}`,
+      'netcup.dns.recordsByType': buildRecordsByTypeRows(result.records),
       dnsZones: canonical.dnsZones,
       dnsRecords: canonical.dnsRecords,
     };

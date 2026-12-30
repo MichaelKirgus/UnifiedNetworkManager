@@ -1,6 +1,6 @@
 {
   "name": "unm-plugin-netcup-dns",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "EUPL-1.2",
   "private": true,
   "description": "UnifiedNetworkManager plugin for netcup DNS (legacy CCP API) \u2014 read-only ingestion of DNS zones and records as device metrics, with TTL-cache self-throttled polling and zone-serial change detection.",
