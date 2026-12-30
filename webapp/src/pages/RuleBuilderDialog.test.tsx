@@ -17,6 +17,13 @@
  *   secrets checkbox + write-only passphrase input, the archive-name template
  *   input, client-side pre-validation gating Save with visible reasons, and
  *   the transient passphrase lifecycle (sent once, cleared after save).
+ * - Task 10 (backup retention + passphrase picker): the retention-policy
+ *   select (enabled policies only, pinned "name (Xd · keep N/producer)" label
+ *   format, '' clears the binding), and the backup-passphrase secret picker
+ *   (lists backupPassphrase + legacy automation_backup_passphrase secrets and
+ *   excludes other types; selecting one binds secretsPassphraseSecretId and
+ *   clears the transient; "＋ Create new…" reveals the transient input; an
+ *   api.secrets failure degrades to the bare transient input alone).
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -42,6 +49,11 @@ vi.mock('../api/client', async () => {
       previewSchedule: vi.fn().mockResolvedValue({ runs: [] }),
       repoFileProviders: vi.fn(),
       backupMeta: vi.fn(),
+      // Task 10: defaults mirror the degraded states — an empty policy list and
+      // a 403 on /secrets (users without secrets:read) keep the pre-Task-10
+      // suites on the bare-passphrase-input path; each suite overrides below.
+      listRetentionPolicies: vi.fn().mockResolvedValue({ policies: [] }),
+      secrets: vi.fn().mockRejectedValue(new Error('403')),
       createAutomation: vi.fn().mockResolvedValue({ id: 'auto-1' }),
       updateAutomation: vi.fn().mockResolvedValue({}),
     },
@@ -51,6 +63,8 @@ vi.mock('../api/client', async () => {
 const apiMock = api as unknown as {
   repoFileProviders: ReturnType<typeof vi.fn>;
   backupMeta: ReturnType<typeof vi.fn>;
+  listRetentionPolicies: ReturnType<typeof vi.fn>;
+  secrets: ReturnType<typeof vi.fn>;
   createAutomation: ReturnType<typeof vi.fn>;
 };
 
@@ -369,5 +383,150 @@ describe('RuleBuilderDialog — backup sections, passphrase, name template', () 
     await waitFor(() => expect(apiMock.createAutomation).toHaveBeenCalledTimes(1));
     const draft = apiMock.createAutomation.mock.calls[0][0] as AutomationDraft;
     expect((draft.actions[0] as AutomationInternalAction).nameTemplate).toBe('unm-{{run.at}}');
+  });
+});
+
+/** Task 10 fixtures — retention policies (one DISABLED: must not be offered)
+ * and the secret list carrying both backup-passphrase types plus a foreign
+ * type that the picker must exclude. */
+const retentionFixture = {
+  policies: [
+    { id: 'rp-1', name: '90-day standard', maxAgeDays: 90, keepLatestPerDevice: 3, enabled: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+    { id: 'rp-2', name: 'Ageless keep-latest', maxAgeDays: null, keepLatestPerDevice: null, enabled: true, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+    { id: 'rp-off', name: 'Retired policy', maxAgeDays: 30, keepLatestPerDevice: 1, enabled: false, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+  ],
+};
+
+const secretsFixture = [
+  { id: 'sec-bp', label: 'Nightly backup passphrase', type: 'backupPassphrase', username: '', createdAt: '2026-01-01T00:00:00Z' },
+  { id: 'sec-legacy', label: 'Legacy automation passphrase', type: 'automation_backup_passphrase', username: '', createdAt: '2026-01-01T00:00:00Z' },
+  { id: 'sec-other', label: 'Router SSH credential', type: 'sshPassword', username: 'admin', createdAt: '2026-01-01T00:00:00Z' },
+];
+
+const secretsBlock = (): AutomationDraft['actions'] => [{
+  id: 'a-bak', type: 'internal', kind: 'backup', preset: 'config',
+  sections: ['identity', 'secrets'],
+}];
+
+describe('RuleBuilderDialog — Task 10: retention select + passphrase secret picker', () => {
+  beforeEach(() => {
+    apiMock.backupMeta.mockResolvedValue(backupMetaFixture);
+    apiMock.repoFileProviders.mockResolvedValue(providersFixture);
+    apiMock.listRetentionPolicies.mockResolvedValue(retentionFixture);
+    apiMock.secrets.mockRejectedValue(new Error('403'));
+  });
+
+  it('retention select offers enabled policies only, in the pinned "name (Xd · keep N/producer)" format', async () => {
+    renderBuilder();
+    // First await targets data-dependent content — the pinned policy label only
+    // exists once GET /files/retention-policies lands (house rule).
+    expect(await screen.findByRole('option', { name: '90-day standard (90d · keep 3/producer)' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/^retention policy/i)).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Ageless keep-latest (no age · keep ∞/producer)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'No policy (keep forever)' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Retired policy/ })).not.toBeInTheDocument();
+  });
+
+  it('selecting a policy writes retentionPolicyId into the saved action block', async () => {
+    const user = userEvent.setup();
+    renderBuilder();
+    await screen.findByRole('option', { name: '90-day standard (90d · keep 3/producer)' });
+    await user.selectOptions(screen.getByLabelText(/^retention policy/i), 'rp-1');
+    await user.click(saveButton());
+    await waitFor(() => expect(apiMock.createAutomation).toHaveBeenCalledTimes(1));
+    const draft = apiMock.createAutomation.mock.calls[0][0] as AutomationDraft;
+    expect((draft.actions[0] as AutomationInternalAction).retentionPolicyId).toBe('rp-1');
+  });
+
+  it('selecting "No policy (keep forever)" clears the retentionPolicyId', async () => {
+    const user = userEvent.setup();
+    renderBuilder([{ id: 'a-bak', type: 'internal', kind: 'backup', preset: 'config', retentionPolicyId: 'rp-1' }]);
+    await screen.findByRole('option', { name: '90-day standard (90d · keep 3/producer)' });
+    const select = screen.getByLabelText(/^retention policy/i) as HTMLSelectElement;
+    expect(select.value).toBe('rp-1');
+    await user.selectOptions(select, '');
+    await user.click(saveButton());
+    await waitFor(() => expect(apiMock.createAutomation).toHaveBeenCalledTimes(1));
+    const draft = apiMock.createAutomation.mock.calls[0][0] as AutomationDraft;
+    expect((draft.actions[0] as AutomationInternalAction).retentionPolicyId).toBeUndefined();
+  });
+
+  it('renders a stale-marker option when the bound policy is no longer enabled (I1)', async () => {
+    // A backup bound to the DISABLED 'rp-off' policy: the enabled-only map
+    // would leave a blank select (the binding invisible, silently clearable).
+    // House rule (same component's staleProviderId, SchemaForm.test.tsx):
+    // render a stale extra option with the bound id + " (not enabled)".
+    renderBuilder([{ id: 'a-bak', type: 'internal', kind: 'backup', preset: 'config', retentionPolicyId: 'rp-off' }]);
+    // First await targets data-dependent content — the stale marker only
+    // exists once GET /files/retention-policies lands (house rule).
+    await screen.findByRole('option', { name: '90-day standard (90d · keep 3/producer)' });
+    const select = screen.getByLabelText(/^retention policy/i) as HTMLSelectElement;
+    expect(select.value).toBe('rp-off');
+    const stale = Array.from(select.options).find((o) => o.value === 'rp-off');
+    expect(stale).toBeDefined();
+    expect(stale?.textContent).toContain('rp-off');
+    expect(stale?.textContent).toContain('(not enabled)');
+  });
+
+  it('passphrase picker lists backup-passphrase secrets (current + legacy) and excludes other types', async () => {
+    apiMock.secrets.mockResolvedValue(secretsFixture);
+    renderBuilder(secretsBlock());
+    // First await targets data-dependent content — the picker options only exist
+    // once GET /secrets lands (house rule).
+    expect(await screen.findByRole('option', { name: /Nightly backup passphrase/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Legacy automation passphrase/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Router SSH credential/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Select an existing secret/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Create new/ })).toBeInTheDocument();
+  });
+
+  it('selecting an existing secret binds secretsPassphraseSecretId and clears the transient', async () => {
+    const user = userEvent.setup();
+    apiMock.secrets.mockResolvedValue(secretsFixture);
+    renderBuilder(secretsBlock());
+    await screen.findByRole('option', { name: /Nightly backup passphrase/ });
+    const picker = screen.getByLabelText(/^passphrase secret/i) as HTMLSelectElement;
+    // Route through "Create new…" so a transient exists, then rebind to the
+    // stored secret — the typed passphrase must not ride along into the draft.
+    // ('__new__' mirrors CREATE_NEW_SECRET_OPTION in RuleBuilderDialog.tsx.)
+    await user.selectOptions(picker, '__new__');
+    await user.type(screen.getByPlaceholderText('Required'), 'hunter2');
+    await user.selectOptions(picker, 'sec-bp');
+    const bound = await screen.findByPlaceholderText(/leave blank to keep/);
+    expect(bound).toHaveValue('');
+    await user.click(saveButton());
+    await waitFor(() => expect(apiMock.createAutomation).toHaveBeenCalledTimes(1));
+    const draft = apiMock.createAutomation.mock.calls[0][0] as AutomationDraft;
+    const action = draft.actions[0] as AutomationInternalAction;
+    expect(action.secretsPassphraseSecretId).toBe('sec-bp');
+    expect(action.secretsPassphrase).toBeUndefined();
+  });
+
+  it('"＋ Create new…" reveals the transient password input in picker mode', async () => {
+    const user = userEvent.setup();
+    apiMock.secrets.mockResolvedValue(secretsFixture);
+    renderBuilder(secretsBlock());
+    await screen.findByRole('option', { name: /Nightly backup passphrase/ });
+    // Picker mode with nothing chosen yet — no transient input on screen.
+    expect(screen.queryByPlaceholderText('Required')).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/^passphrase secret/i)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText(/^passphrase secret/i), '__new__');
+    const pw = screen.getByPlaceholderText('Required') as HTMLInputElement;
+    expect(pw.type).toBe('password');
+    expect(pw).toHaveAttribute('autocomplete', 'new-password');
+  });
+
+  it('api.secrets failure degrades to the bare transient input alone — no picker, no crash', async () => {
+    const user = userEvent.setup();
+    apiMock.secrets.mockRejectedValue(new Error('403'));
+    renderBuilder(secretsBlock());
+    // Settle point: the secrets query must have run (and failed) before the
+    // degraded shape is asserted — input-only, picker gone, editor usable.
+    await waitFor(() => expect(api.secrets).toHaveBeenCalled());
+    expect(screen.queryByLabelText(/^passphrase secret/i)).not.toBeInTheDocument();
+    const pw = screen.getByPlaceholderText('Required') as HTMLInputElement;
+    expect(pw.type).toBe('password');
+    await user.type(pw, 'hunter2');
+    expect(saveButton()).not.toBeDisabled();
   });
 });
