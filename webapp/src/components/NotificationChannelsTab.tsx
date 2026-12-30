@@ -5,6 +5,7 @@ import { KeyRound, Pencil, Plus, Send, Trash2 } from 'lucide-react';
 import { DataTable, DataTableColumn } from './DataTable';
 import { DialogShell } from './DialogShell';
 import { api, NotificationChannel, NotificationChannelDescriptor, NotificationDelivery, Plugin, Secret } from '../api/client';
+import { AUTH_QUERY_STALETIME_MS } from '../api/queryPolicy';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
 import { btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls } from './styles';
@@ -33,7 +34,7 @@ export function NotificationChannelsTab() {
 
   const channelsQuery = useQuery({ queryKey: ['notificationChannels'], queryFn: api.notificationChannels });
   const deliveriesQuery = useQuery({ queryKey: ['notificationDeliveries', 'recent'], queryFn: () => api.notificationDeliveries({ limit: 50 }) });
-  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: AUTH_QUERY_STALETIME_MS });
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['notificationChannels'] });
@@ -239,7 +240,7 @@ function ChannelDialog({ initial, onClose }: { initial?: NotificationChannel; on
   const queryClient = useQueryClient();
   const pluginsQuery = useQuery({ queryKey: ['plugins'], queryFn: api.plugins });
   const secretsQuery = useQuery({ queryKey: ['secrets'], queryFn: api.secrets });
-  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: AUTH_QUERY_STALETIME_MS });
 
   // Sender plugins = capability + a non-empty channel catalog.
   const senderPlugins = useMemo(

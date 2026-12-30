@@ -684,7 +684,8 @@ router.post('/auth/webauthn/verify', async (req, res) => {
 
 // --- Usernameless passkey primary login (passkeyLoginEnabled setting) -------
 // Public routes (Task 9): "Sign in with a passkey" as the PRIMARY sign-in
-// method. Both sit on the /auth router and therefore inherit authLimiter.
+// method. Both sit under the '/auth/passkey/login' prefix of the
+// credential-only brute-force limiter (see src/authRateLimit.ts).
 // The setting guard below is the server-side security invariant (Review Focus
 // #4) — hiding the button in the UI is not enforcement.
 

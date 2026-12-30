@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, NavPreferences } from '../api/client';
+import { AUTH_QUERY_STALETIME_MS } from '../api/queryPolicy';
 
 /**
  * Central date/time display preferences.
@@ -202,7 +203,7 @@ export function TimeProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
 
   // Same key + fn as Sidebar's nav-prefs query → deduplicated by react-query.
-  const prefsQuery = useQuery<NavPreferences>({ queryKey: ['navPrefs'], queryFn: api.getNavPrefs });
+  const prefsQuery = useQuery<NavPreferences>({ queryKey: ['navPrefs'], queryFn: api.getNavPrefs, staleTime: AUTH_QUERY_STALETIME_MS });
 
   const saveMutation = useMutation({
     // Always send the COMPLETE merged state — the PUT endpoint treats omitted
