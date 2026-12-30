@@ -13,7 +13,8 @@ jest.mock('../db', () => ({ pool: { query: jest.fn() } }));
 import { pool } from '../db';
 import {
   normalizeClientMac,
-  parseNasBssid,
+  parseNasBssids,
+  parseStoredBssids,
   enrichmentSummary,
   buildRejectNotification,
   buildRejectBurstNotification,
@@ -328,41 +329,68 @@ it('enrichAuthRows: empty array', async () => {
   expect(rows).toEqual([]);
 });
 
-// --- NAS BSSID resolution ---------------------------------------------------
+// --- NAS BSSIDs (multi-radio) resolution -------------------------------------
 // APs that report Called-Station-Id as BSSID:SSID (or a bare BSSID) instead of
 // their address — prod shape: "02-12-34-56-78-9A:SampleNET". Both sides run
 // through normalizeClientMac, so separator/case differences never matter.
+// Multi-band APs (tri-band: one BSSID per band for the same SSID) list every
+// radio on the NAS client — each entry joins.
 
-const NAS_BSSID_A = { name: 'AP_Wohnzimmer', ip: '10.99.1.2', bssid: '02-12-34-56-78-9A' };
-const NAS_BSSID_B = { name: 'AP_Alex', ip: '10.99.2.1', bssid: '02:98:76:54:32:1a' };
+const NAS_BSSID_A = { name: 'AP_Wohnzimmer', ip: '10.99.1.2', bssids: '["02-12-34-56-78-9A"]' };
+const NAS_BSSID_B = { name: 'AP_Alex', ip: '10.99.2.1', bssids: '["02:98:76:54:32:1a"]' };
+// Tri-band AP: one BSSID per band, stored in mixed report styles.
+const NAS_TRIBAND = {
+  name: 'AP_TriBand',
+  ip: '10.99.3.1',
+  bssids: '["02-12-34-56-78-9A","02-12-34-56-78-9B","0212.3456.789C"]',
+};
 
-it('parseNasBssid: accepts MAC-like forms, trims, clears empty to null', () => {
-  expect(parseNasBssid('02-12-34-56-78-9A')).toBe('02-12-34-56-78-9A');
-  expect(parseNasBssid('  02:12:34:56:78:9a  ')).toBe('02:12:34:56:78:9a');
-  expect(parseNasBssid(null)).toBeNull();
-  expect(parseNasBssid(undefined)).toBeNull();
-  expect(parseNasBssid('')).toBeNull();
-  expect(parseNasBssid('   ')).toBeNull();
+it('parseNasBssids: accepts arrays of MAC-like forms, trims, stores as entered', () => {
+  expect(parseNasBssids(['02-12-34-56-78-9A'])).toEqual(['02-12-34-56-78-9A']);
+  expect(parseNasBssids(['  02:12:34:56:78:9a  ', '0212.3456.789b'])).toEqual(['02:12:34:56:78:9a', '0212.3456.789b']);
+  expect(parseNasBssids(['02123456789A'])).toEqual(['02123456789A']);
 });
 
-it('parseNasBssid: rejects IPs, unbounded hex runs and non-strings', () => {
-  expect(() => parseNasBssid('10.99.1.2')).toThrow(/bssid/i);
-  expect(() => parseNasBssid('00-11-22-33-44')).toThrow(/bssid/i); // five pairs only
-  expect(() => parseNasBssid('aabbccddeeff01')).toThrow(/bssid/i); // 14-hex run
-  expect(() => parseNasBssid('hello')).toThrow(/bssid/i);
-  expect(() => parseNasBssid(42)).toThrow(/bssid/i);
+it('parseNasBssids: null/undefined/[]/blank entries clear to null', () => {
+  expect(parseNasBssids(null)).toBeNull();
+  expect(parseNasBssids(undefined)).toBeNull();
+  expect(parseNasBssids([])).toBeNull();
+  expect(parseNasBssids(['', '   '])).toBeNull(); // split artifacts only
 });
 
-it('parseNasBssid: accepts every report shape — colon, dash, dot, bare (as entered)', () => {
-  expect(parseNasBssid('02:12:34:56:78:9a')).toBe('02:12:34:56:78:9a');
-  expect(parseNasBssid('02-12-34-56-78-9A')).toBe('02-12-34-56-78-9A');
-  expect(parseNasBssid('0212.3456.789a')).toBe('0212.3456.789a');
-  expect(parseNasBssid('02123456789A')).toBe('02123456789A');
+it('parseNasBssids: skips empty tokens, dedupes normalized-equal entries (first spelling wins)', () => {
+  expect(parseNasBssids(['', '02-12-34-56-78-9A', '  ', '02123456789a', '02:12:34:56:78:9a'])).toEqual(['02-12-34-56-78-9A']);
+  // duplicates do not count against the cap
+  expect(parseNasBssids(Array(20).fill('02-12-34-56-78-9A'))).toEqual(['02-12-34-56-78-9A']);
 });
 
-it('parseNasBssid: error message lists every accepted shape', () => {
-  expect(() => parseNasBssid('hello')).toThrow(/0011\.2233\.4455/);
-  expect(() => parseNasBssid('hello')).toThrow(/001122334455/);
+it('parseNasBssids: rejects non-arrays, malformed and non-string entries', () => {
+  expect(() => parseNasBssids('02-12-34-56-78-9A')).toThrow(/bssids/i); // string, not array
+  expect(() => parseNasBssids(42)).toThrow(/bssids/i);
+  expect(() => parseNasBssids(['10.99.1.2'])).toThrow(/bssids/i); // IP
+  expect(() => parseNasBssids(['00-11-22-33-44'])).toThrow(/bssids/i); // five pairs only
+  expect(() => parseNasBssids(['aabbccddeeff01'])).toThrow(/bssids/i); // 14-hex run
+  expect(() => parseNasBssids(['hello'])).toThrow(/bssids/i);
+  expect(() => parseNasBssids([42])).toThrow(/bssids/i); // non-string entry
+});
+
+it('parseNasBssids: error message lists every accepted shape', () => {
+  expect(() => parseNasBssids(['hello'])).toThrow(/0011\.2233\.4455/);
+  expect(() => parseNasBssids(['hello'])).toThrow(/001122334455/);
+});
+
+it('parseNasBssids: caps at 16 entries', () => {
+  const sixteen = Array.from({ length: 16 }, (_, i) => `02-00-00-00-00-${(i + 1).toString(16).padStart(2, '0')}`);
+  expect(parseNasBssids(sixteen)).toHaveLength(16);
+  expect(() => parseNasBssids([...sixteen, '02-00-00-00-00-ff'])).toThrow(/at most 16/);
+});
+
+it('parseStoredBssids: parses JSON arrays, degrades bad values to []', () => {
+  expect(parseStoredBssids('["aa:bb:cc:dd:ee:01"]')).toEqual(['aa:bb:cc:dd:ee:01']);
+  expect(parseStoredBssids(null)).toEqual([]);
+  expect(parseStoredBssids('not json')).toEqual([]);
+  expect(parseStoredBssids('{"a":1}')).toEqual([]);
+  expect(parseStoredBssids('["aa:bb:cc:dd:ee:01", 42, null]')).toEqual(['aa:bb:cc:dd:ee:01']); // non-strings dropped
 });
 
 it('nasName resolves by BSSID:SSID and bare BSSID, separator/case-insensitive', async () => {
@@ -393,15 +421,41 @@ it('nasName resolves cross-style: dot-notation and bare-hex ids vs dash/colon co
   expect(rows[2].nasName).toBe('AP_Alex');
 });
 
-it('nasName: nameless NAS rows are skipped; bssid-less rows keep ip/name matching', async () => {
+it('nasName: every radio band of a tri-band AP resolves (multi-BSSID)', async () => {
+  routeOver({ 'radius_nas_clients': [NAS_TRIBAND] });
+  const rows = await enrichAuthRows([
+    { calledStationId: '02-12-34-56-78-9A:SampleNET' }, // band 1, stored style
+    { calledStationId: '02-12-34-56-78-9B:SampleNET' }, // band 2
+    { calledStationId: '0212.3456.789c:SampleNET' },    // band 3, dot style + lower case
+    { calledStationId: 'FF:FF:FF:FF:FF:FF:Other' },     // not this AP
+  ]);
+  expect(rows.map((r) => r.nasName)).toEqual(['AP_TriBand', 'AP_TriBand', 'AP_TriBand', null]);
+});
+
+it('nasName: corrupt or missing stored bssids degrade to no match, never throw', async () => {
   routeOver({
     'radius_nas_clients': [
-      { name: null, ip: '10.99.1.9', bssid: '00-11-22-33-44-55' },
-      { name: 'Lobby-AP', ip: '10.99.0.1', bssid: null },
+      { name: 'AP_Bad', ip: '10.99.4.1', bssids: 'not json' },
+      { name: 'AP_NoCol', ip: '10.99.5.1' }, // bssids key absent entirely
     ],
   });
   const rows = await enrichAuthRows([
-    { calledStationId: '00:11:22:33:44:55:WiFi' }, // bssid set but name null -> nothing to show
+    { calledStationId: '02-12-34-56-78-9A:SampleNET' },
+    { calledStationId: '10.99.5.1' }, // ip matching still works on the bssids-less row
+  ]);
+  expect(rows[0].nasName).toBeNull();
+  expect(rows[1].nasName).toBe('AP_NoCol');
+});
+
+it('nasName: nameless NAS rows are skipped; bssid-less rows keep ip/name matching', async () => {
+  routeOver({
+    'radius_nas_clients': [
+      { name: null, ip: '10.99.1.9', bssids: '["00-11-22-33-44-55"]' },
+      { name: 'Lobby-AP', ip: '10.99.0.1', bssids: null },
+    ],
+  });
+  const rows = await enrichAuthRows([
+    { calledStationId: '00:11:22:33:44:55:WiFi' }, // bssids set but name null -> nothing to show
     { calledStationId: '10.99.0.1' }, // ip match on a bssid-less row
   ]);
   expect(rows[0].nasName).toBeNull();

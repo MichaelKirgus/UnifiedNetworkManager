@@ -105,25 +105,49 @@ function regroupHexPairs(hex12: string): string | null {
   return pairs ? pairs.join(':').toLowerCase() : null;
 }
 
+/** Cap on BSSIDs per NAS client — tri-band × multi-SSID + headroom. */
+const MAX_NAS_BSSIDS = 16;
+
 /**
- * Validate the optional NAS-client BSSID field (mutations.ts write path).
- * Accepts the MAC shapes AP firmware reports as Called-Station-Id — 6 pairs
- * separated by `:` or `-`, Cisco dot notation (0212.3456.789a), bare 12-hex —
- * the same shapes normalizeClientMac parses (trailing junk like an SSID
- * suffix is tolerated). Stored as entered; matched normalized, so separator
- * and case differences between config and wire never matter.
- * Empty/whitespace/null clear to null; anything else throws a field-named
- * error (IPs, unbounded hex runs, wrong group counts, non-strings).
+ * Validate the NAS-client bssids field (mutations.ts write path). A
+ * multi-radio AP (tri-band: one BSSID per band for the same SSID) lists
+ * every radio here. Accepts an ARRAY of the MAC shapes AP firmware reports
+ * as Called-Station-Id — 6 pairs separated by `:` or `-`, Cisco dot notation
+ * (0212.3456.789a), bare 12-hex — the same shapes normalizeClientMac parses
+ * (trailing junk like an SSID suffix is tolerated). Entries are stored as
+ * entered; matched normalized, so separator and case differences between
+ * config and wire never matter. Duplicate entries (equal after
+ * normalization, e.g. mixed spelling styles) collapse to the first
+ * spelling; empty/whitespace entries are skipped (split artifacts); more
+ * than 16 entries throws. null/undefined/[] clear to null; a non-array or
+ * malformed entry throws a field-named error (IPs, unbounded hex runs,
+ * wrong group counts, non-strings).
  */
-export function parseNasBssid(value: unknown): string | null {
+export function parseNasBssids(value: unknown): string[] | null {
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string') throw new Error('"bssid" must be a string or null');
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (!normalizeClientMac(trimmed)) {
-    throw new Error('"bssid" must look like a MAC address (00:11:22:33:44:55, 00-11-22-33-44-55, 0011.2233.4455 or 001122334455)');
+  if (!Array.isArray(value)) {
+    throw new Error('"bssids" must be an array of MAC-like strings or null');
   }
-  return trimmed.slice(0, 64);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== 'string') {
+      throw new Error('"bssids" entries must be strings (MAC-like: 00:11:22:33:44:55, 00-11-22-33-44-55, 0011.2233.4455 or 001122334455)');
+    }
+    const trimmed = entry.trim();
+    if (!trimmed) continue; // empty token — split artifact, skip
+    const normalized = normalizeClientMac(trimmed);
+    if (!normalized) {
+      throw new Error('"bssids" entries must look like a MAC address (00:11:22:33:44:55, 00-11-22-33-44-55, 0011.2233.4455 or 001122334455)');
+    }
+    if (seen.has(normalized)) continue; // duplicate spelling — keep the first
+    seen.add(normalized);
+    out.push(trimmed.slice(0, 64));
+    if (out.length > MAX_NAS_BSSIDS) {
+      throw new Error(`"bssids" accepts at most ${MAX_NAS_BSSIDS} entries`);
+    }
+  }
+  return out.length > 0 ? out : null;
 }
 
 /** Parse a JSON string-array column; bad/missing values degrade to []. */
@@ -136,6 +160,11 @@ function parseJsonArray(value: unknown): string[] {
   } catch {
     return [];
   }
+}
+
+/** Read-side parse of the stored `bssids` JSON column; bad/missing → []. */
+export function parseStoredBssids(value: unknown): string[] {
+  return parseJsonArray(value);
 }
 
 /**
@@ -287,16 +316,20 @@ export async function enrichAuthRows<T extends EnrichableRow>(rows: T[]): Promis
   const nasByBssid = new Map<string, string>();
   if (calledStationIds.size > 0) {
     try {
-      const { rows: nasRows } = await pool.query(`SELECT name, ip, bssid FROM radius_nas_clients`);
+      const { rows: nasRows } = await pool.query(`SELECT name, ip, bssids FROM radius_nas_clients`);
       for (const r of nasRows) {
         if (!r.name) continue; // null names skipped
         if (r.ip) nasByIp.set(String(r.ip).toLowerCase(), r.name);
         nasByName.set(String(r.name).toLowerCase(), r.name);
         // APs that report Called-Station-Id as BSSID:SSID instead of their
-        // address: normalize the configured bssid exactly like the join
+        // address: normalize every configured BSSID exactly like the join
         // normalizes calledStationId, so separators/case never matter.
-        const nb = normalizeClientMac(r.bssid);
-        if (nb) nasByBssid.set(nb, r.name);
+        // Multi-band APs (tri-band: one BSSID per radio band) list all of
+        // theirs — every entry joins.
+        for (const b of parseStoredBssids(r.bssids)) {
+          const nb = normalizeClientMac(b);
+          if (nb) nasByBssid.set(nb, r.name);
+        }
       }
     } catch (err) {
       console.warn('authEnrich: radius_nas_clients lookup failed; treating as empty', err);

@@ -1362,6 +1362,14 @@ export function parseCalledStationId(value: string | null | undefined): { bssid:
   return { bssid, ssid: ssid || null };
 }
 
+/** Splits the multi-value BSSID input into entries — commas, semicolons,
+ *  newlines or any whitespace separate (MACs contain colons/dashes, never
+ *  these), so values paste straight from AP config pages. Empty tokens drop.
+ *  Exported for tests. */
+export function parseBssidListInput(value: string): string[] {
+  return value.split(/[\n,;\s]+/).map((s) => s.trim()).filter(Boolean);
+}
+
 // BSSID / SSID / NAS-name split of Called-Station-Id — shared by the auth-log
 // and slave-events tables. Unparseable shapes (SSID-only, hostname, IP) show
 // a faint dash in the BSSID/SSID columns; the NAS column then renders the raw
@@ -1403,7 +1411,7 @@ const nasColumn: DataTableColumn<RadiusAuthLogRow> = {
     ) : row.calledStationId ? (
       <span
         className="font-mono text-xs text-faint"
-        title="Not mapped to a NAS client — add its BSSID (or name/IP) under RADIUS → NAS clients"
+        title="Not mapped to a NAS client — add one of its BSSIDs (or name/IP) under RADIUS → NAS clients"
       >
         {row.calledStationId}
       </span>
@@ -1828,7 +1836,7 @@ function RadiusNasClientsSection() {
   const clientColumns: DataTableColumn<RadiusNasClient>[] = [
     { header: 'Name', key: 'name', width: 180, exportValue: (row) => row.name ?? '', render: (row) => <span className="font-medium">{row.name || <span className="text-faint">—</span>}</span> },
     { header: 'IP address', key: 'ip', width: 160, render: (row) => <span className="font-mono text-xs">{row.ip}</span> },
-    { header: 'BSSID', key: 'bssid', width: 150, exportValue: (row) => row.bssid ?? '', render: (row) => row.bssid ? <span className="font-mono text-xs">{row.bssid}</span> : <span className="text-faint">—</span> },
+    { header: 'BSSIDs', key: 'bssids', width: 150, exportValue: (row) => (row.bssids ?? []).join(', '), render: (row) => row.bssids && row.bssids.length > 0 ? <span className="font-mono text-xs">{row.bssids.join(', ')}</span> : <span className="text-faint">—</span> },
     {
       header: 'Shared secret',
       key: 'secretLabel',
@@ -1974,7 +1982,9 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
   const isReadOnly = mode === 'readonly';
   const [name, setName] = useState(initial?.name ?? '');
   const [ip, setIp] = useState(initial?.ip ?? '');
-  const [bssid, setBssid] = useState(initial?.bssid ?? '');
+  // Multi-value BSSID input — one entry per radio band (tri-band: three).
+  // Seeded comma-joined; parsed back into an array on submit.
+  const [bssids, setBssids] = useState((initial?.bssids ?? []).join(', '));
   const [secretId, setSecretId] = useState(initial?.secretId ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1986,8 +1996,8 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
     setBusy(true);
     setError(null);
     const input: Record<string, unknown> = initial
-      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null }
-      : { name: name.trim() || null, ip: ip.trim(), bssid: bssid.trim() || null, secretId: secretId || null };
+      ? { id: initial.id, name: name.trim() || null, ip: ip.trim(), bssids: parseBssidListInput(bssids), secretId: secretId || null }
+      : { name: name.trim() || null, ip: ip.trim(), bssids: parseBssidListInput(bssids), secretId: secretId || null };
     const attempt = async () => {
       const planId = await createAndExecuteSystemPlan(initial ? 'radius.nas-client.update' : 'radius.nas-client.create', input, mode);
       if (isPlanMode) {
@@ -2067,10 +2077,17 @@ export function RadiusNasClientDialog({ initial, secrets, onClose }: { initial: 
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="office-ap-01" className={fieldCls} />
         </label>
         <label className={labelStackedCls}>
-          BSSID / radio MAC (optional)
-          <input value={bssid} onChange={(e) => setBssid(e.target.value)} placeholder="02-12-34-56-78-9A" className={`${fieldCls} font-mono`} />
+          BSSIDs / radio MACs (optional)
+          <textarea
+            value={bssids}
+            onChange={(e) => setBssids(e.target.value)}
+            rows={3}
+            placeholder={'02-12-34-56-78-9A\n02-12-34-56-78-9B\n02-12-34-56-78-9C'}
+            className={`${fieldCls} font-mono`}
+          />
           <span className={helpCls}>
-            The access point's wireless MAC. Shows the NAS name in the auth log and reject notifications when the AP identifies itself as
+            One per radio band — multi-band APs (e.g. tri-band) report a different BSSID per band for the same SSID. Separate entries with commas, semicolons or newlines.
+            Shows the NAS name in the auth log and reject notifications when the AP identifies itself as
             BSSID:SSID (e.g. "02-12-34-56-78-9A:SampleNET") instead of its IP address.
           </span>
         </label>

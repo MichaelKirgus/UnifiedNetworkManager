@@ -3764,10 +3764,10 @@ export interface RadiusNasClient {
   id: string;
   name?: string | null;
   ip: string;
-  /** Optional radio BSSID (e.g. "02-12-34-56-78-9A") — resolves the NAS name
-   *  in the auth log / notifications when the AP reports BSSID:SSID instead
-   *  of its IP as Called-Station-Id. */
-  bssid?: string | null;
+  /** Radio BSSIDs — one per radio band on multi-band APs (e.g. tri-band:
+   *  three) — resolves the NAS name in the auth log / notifications when the
+   *  AP reports BSSID:SSID instead of its IP as Called-Station-Id. */
+  bssids?: string[];
   /** Reference to secrets.id holding the shared secret; null = not configured. */
   secretId?: string | null;
   /** Display label of the referenced secret (metadata only). */
