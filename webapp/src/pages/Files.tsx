@@ -6,11 +6,12 @@ import { useNavigate } from 'react-router-dom';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
+import { PageTabs } from '../components/PageTabs';
 import { formatBytes } from '../components/formatMetric';
 import { api, ApiError, RepoFileEntry, RepoFileUse, RetentionPolicy, RetentionPolicyInput } from '../api/client';
 import { can } from '../auth/permissions';
 import { useTimeFormat } from '../utils/time';
-import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, labelCls } from '../components/styles';
+import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, fieldCompactCls, labelCls } from '../components/styles';
 
 /**
  * Files — the central file repository. A DEVICE-INDEPENDENT store of ISOs,
@@ -20,6 +21,10 @@ import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, fieldCls, 
  * internal /plugin/files/* routes (SDK createFileRepoClient) and push files onto
  * devices via their own native transport — e.g. a VM install ISO fetched here
  * can be attached to a TrueNAS VM from the VMs page.
+ *
+ * The page is split into three tabs (the shared PageTabs pattern — Security,
+ * Flows, Storage): Files (the repository table), Retention policies
+ * (lifecycle templates + manual sweep) and Upload (new files).
  */
 
 const CATEGORIES = ['iso', 'firmware', 'config-backup', 'script', 'other'] as const;
@@ -56,9 +61,10 @@ function matcherSummary(p: RetentionPolicy): string {
 }
 
 
-/** Retention lifecycle templates — create/edit/delete policies, bulk-assign them to
- * matching files, and run the sweep on demand. Files with no policy are kept forever. */
-function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
+/** Retention lifecycle templates — the Retention TAB panel: create/edit/delete
+ * policies, bulk-assign them to matching files, and run the sweep on demand.
+ * Files with no policy are kept forever. */
+function RetentionPoliciesPanel() {
   const queryClient = useQueryClient();
   const canWrite = can('files:write');
 
@@ -150,8 +156,9 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
   });
 
   return (
-    <DialogShell title="Retention policies" subtitle="Lifecycle templates for repo files — a file with no policy is kept forever." onClose={onClose} maxWidth="max-w-2xl" bodyMaxHeight="70vh">
-      <div className="space-y-3">
+    <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-border bg-card p-4">
+      <p className="text-xs text-muted-foreground">Lifecycle templates for repo files — a file with no policy is kept forever.</p>
+      <div className="mt-3 space-y-3">
         {error && (
           <div className={`text-danger-fg ${bannerDangerCls}`}>
             <span className="flex-1">{error}</span>
@@ -262,7 +269,7 @@ function RetentionPoliciesDialog({ onClose }: { onClose: () => void }) {
           </div>
         )}
       </div>
-    </DialogShell>
+    </div>
   );
 }
 
@@ -383,8 +390,11 @@ export default function Files() {
   const [editEntry, setEditEntry] = useState<RepoFileEntry | null>(null); // rename / recategorize (metadata only)
   const [bulkTags, setBulkTags] = useState<{ rows: RepoFileEntry[]; mode: 'add' | 'remove' } | null>(null);
   const [bulkCategoryRows, setBulkCategoryRows] = useState<RepoFileEntry[] | null>(null);
-  const [policiesOpen, setPoliciesOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Files (the repository table) / Retention policies / Upload — the shared
+  // PageTabs pattern (Security, Flows, Storage). Files is the default tab.
+  const [tab, setTab] = useState<'files' | 'retention' | 'upload'>('files');
 
   const filesQuery = useQuery({
     queryKey: ['repoFiles', category, tag],
@@ -399,6 +409,10 @@ export default function Files() {
     queryFn: () => api.listRepoTags(),
   });
   const allTags = tagsQuery.data?.tags ?? [];
+
+  // Policy count for the Retention tab badge — the panel and the per-file
+  // dialog use the SAME query key, so react-query dedupes into one fetch.
+  const retentionPoliciesQuery = useQuery({ queryKey: ['retentionPolicies'], queryFn: () => api.listRetentionPolicies() });
 
   // Registered file-repo backends + the effective default (system setting /
   // env). Refreshed periodically so online state stays current.
@@ -626,216 +640,236 @@ export default function Files() {
 
   return (
     <Layout title="Files">
-      <div className="flex h-full min-h-0 flex-col gap-3">
-        {/* Toolbar — upload + category filter */}
-        <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5">
-          {canWrite && (
+      <div className="flex h-full min-h-0 flex-col">
+        <PageTabs
+          tabs={[
+            { id: 'files', label: 'Files', icon: <FolderOpen className="h-3.5 w-3.5" />, count: filesQuery.data ? files.length : null },
+            { id: 'retention', label: 'Retention policies', icon: <Timer className="h-3.5 w-3.5" />, count: retentionPoliciesQuery.data ? retentionPoliciesQuery.data.policies.length : null },
+            { id: 'upload', label: 'Upload', icon: <FileUp className="h-3.5 w-3.5" /> },
+          ]}
+          value={tab}
+          onChange={setTab}
+        />
+
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
+          {/* Status banners — page-level: upload/delete/bulk results survive tab switches */}
+          {error && (
+            <div className="flex shrink-0 items-center gap-2 rounded-lg border border-danger-border bg-danger px-4 py-2 text-xs text-danger-fg">
+              <span className="flex-1">{error}</span>
+              <button type="button" aria-label="Dismiss error" onClick={() => setError(null)} className="rounded p-0.5 text-danger-fg opacity-70 hover:opacity-100"><X size={13} /></button>
+            </div>
+          )}
+          {notice && (
+            <div className="flex shrink-0 items-center gap-2 rounded-lg border border-success-border bg-success px-4 py-2 text-xs text-success-fg">
+              <span className="flex-1">{notice}</span>
+              <button type="button" aria-label="Dismiss notice" onClick={() => setNotice(null)} className="rounded p-0.5 text-success-fg opacity-70 hover:opacity-100"><X size={13} /></button>
+            </div>
+          )}
+
+          {tab === 'files' && (
             <>
-              <input ref={fileInputRef} type="file" className="hidden" onChange={(e) => pickFiles(e.target.files)} />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={busy || uploadMutation.isPending}
-                className={btnPrimaryCls}
-              >
-                {busy || uploadMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : <FileUp size={13} />}
-                Upload file
-              </button>
-              <select
-                value={uploadCategory}
-                onChange={(e) => setUploadCategory(e.target.value)}
-                title="Category for the uploaded file"
-                className="rounded-md border border-strong bg-transparent px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
-              >
-                {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-              <input
-                value={uploadTags}
-                onChange={(e) => setUploadTags(e.target.value)}
-                placeholder="tags (comma-separated, optional)"
-                title="Flat feature tags for the uploaded file — group files by the feature that produced them"
-                className="w-52 rounded-md border border-border bg-transparent px-2 py-1.5 text-xs text-secondary focus:border-focus-ring focus:ring-1 focus:ring-focus-ring"
-              />
-              {/* Target repository — only shown when multiple file-repo backends
-                  exist. Preselected to the effective default (system setting),
-                  so users normally don't need to change it per upload. */}
-              {multiRepo && (
-                <label className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-secondary">
-                  <Database size={13} className="text-muted-foreground" />
-                  <select
-                    value={uploadProvider}
-                    onChange={(e) => chooseProvider(e.target.value)}
-                    title="File repository to upload into (default is preserved from the system setting)"
-                    className="bg-transparent text-xs text-secondary focus:outline-none"
-                  >
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id} disabled={!p.online}>
-                        {p.name}{!p.online ? ' (offline)' : ''}{p.id === defaultProviderId ? ' — default' : ''}
-                      </option>
+              {/* Toolbar — category + feature-tag filter chips */}
+              <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-4 py-2.5">
+                <div className="flex flex-col items-start gap-1">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setCategory('')}
+                      className={clsx(
+                        'rounded-full border px-2.5 py-0.5 text-xs',
+                        category === '' ? 'border-focus-ring bg-accent-indigo/40 text-secondary' : 'border-border text-faint hover:text-secondary'
+                      )}
+                    >
+                      all
+                    </button>
+                    {CATEGORIES.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setCategory(c)}
+                        className={clsx(
+                          'rounded-full border px-2.5 py-0.5 text-xs',
+                          category === c ? 'border-focus-ring bg-accent-indigo/40 text-secondary' : 'border-border text-faint hover:text-secondary'
+                        )}
+                      >
+                        {c}
+                      </button>
                     ))}
-                  </select>
-                </label>
+                  </div>
+                  {allTags.length > 0 && (
+                    <div className="flex max-w-lg flex-wrap items-center gap-1">
+                      <span className="text-xs uppercase tracking-wide text-faint">tags:</span>
+                      <button
+                        type="button"
+                        onClick={() => setTag('')}
+                        className={clsx(
+                          'rounded-full border px-2.5 py-0.5 text-xs',
+                          tag === '' ? 'border-focus-ring bg-accent-sky text-accent-sky-fg' : 'border-border text-faint hover:text-secondary'
+                        )}
+                      >
+                        all
+                      </button>
+                      {allTags.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setTag(t)}
+                          className={clsx(
+                            'rounded-full border px-2.5 py-0.5 text-xs',
+                            tag === t ? 'border-focus-ring bg-accent-sky text-accent-sky-fg' : 'border-border text-faint hover:text-secondary'
+                          )}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Summary strip */}
+              {!filesQuery.isLoading && (
+                <div className="flex shrink-0 items-center gap-x-6 rounded-lg border border-border bg-card px-4 py-2 text-xs">
+                  <span className="flex items-center gap-2 text-secondary">
+                    <FolderOpen size={13} className="text-accent-solid" />
+                    {files.length} file{files.length === 1 ? '' : 's'}
+                  </span>
+                  {totalBytes > 0 && (
+                    <span className="flex items-center gap-2 text-secondary">
+                      <FileUp size={13} className="text-muted-foreground" />
+                      <span className="font-mono">{formatBytes(totalBytes)}</span> total
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* File table */}
+              {filesQuery.isLoading ? (
+                <div className="min-h-0 flex-1 rounded-lg border border-border bg-card">
+                  <p className="px-4 py-6 text-sm text-muted-foreground">Loading repository…</p>
+                </div>
+              ) : (
+                <div className="min-h-0 flex-1">
+                  <DataTable
+                    columns={columns}
+                    rows={files}
+                    rowKey={(row) => row.id}
+                    storageKey="files"
+                    fillHeight
+                    searchPlaceholder="Search files…"
+                    selectable={canWrite}
+                    bulkActions={canWrite ? [
+                      { label: 'Add tags', onClick: (rows) => setBulkTags({ rows, mode: 'add' }) },
+                      { label: 'Remove tags', onClick: (rows) => setBulkTags({ rows, mode: 'remove' }) },
+                      { label: 'Set category', onClick: (rows) => setBulkCategoryRows(rows) },
+                      {
+                        // Enabled only when EVERY selected row is a firmware image — the
+                        // Updates page filter shows update rows pointing at these files.
+                        label: 'Flash devices…',
+                        enabled: (sel) => sel.length > 0 && sel.every((r) => r.category === 'firmware'),
+                        onClick: (sel) => flashDevices(sel.map((r) => r.id)),
+                      },
+                      {
+                        label: 'Delete selected',
+                        confirm: (count) => `Delete ${count} file${count === 1 ? '' : 's'} from the repository? This removes their stored content. Usage history is kept.`,
+                        onClick: (rows) => bulkMutation.mutate({ ids: rows.map((r) => r.id), op: 'delete' }),
+                      },
+                    ] : undefined}
+                    emptyMessage={`The repository is empty${category ? ` for category "${category}"` : ''}${tag ? ` with tag "${tag}"` : ''}.${canWrite ? ' Upload an ISO, firmware image or config backup — it becomes available to every device and plugin through the API.' : ''}`}
+                  />
+                </div>
               )}
             </>
           )}
 
-          {/* Retention lifecycle templates — manage policies + run the sweep */}
-          <button
-            type="button"
-            onClick={() => setPoliciesOpen(true)}
-            className={btnSecondaryCls}
-          >
-            <Timer size={13} />
-            Retention policies
-          </button>
+          {tab === 'retention' && <RetentionPoliciesPanel />}
 
-          {/* Filter chips — category row + flat feature-tag row */}
-          <div className="ml-auto flex flex-col items-end gap-1">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setCategory('')}
-                className={clsx(
-                  'rounded-full border px-2.5 py-0.5 text-xs',
-                  category === '' ? 'border-focus-ring bg-accent-indigo/40 text-secondary' : 'border-border text-faint hover:text-secondary'
-                )}
-              >
-                all
-              </button>
-              {CATEGORIES.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setCategory(c)}
-                  className={clsx(
-                    'rounded-full border px-2.5 py-0.5 text-xs',
-                    category === c ? 'border-focus-ring bg-accent-indigo/40 text-secondary' : 'border-border text-faint hover:text-secondary'
-                  )}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
-            {allTags.length > 0 && (
-              <div className="flex max-w-lg flex-wrap items-center justify-end gap-1">
-                <span className="text-xs uppercase tracking-wide text-faint">tags:</span>
-                <button
-                  type="button"
-                  onClick={() => setTag('')}
-                  className={clsx(
-                    'rounded-full border px-2.5 py-0.5 text-xs',
-                    tag === '' ? 'border-focus-ring bg-accent-sky text-accent-sky-fg' : 'border-border text-faint hover:text-secondary'
-                  )}
-                >
-                  all
-                </button>
-                {allTags.map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setTag(t)}
-                    className={clsx(
-                      'rounded-full border px-2.5 py-0.5 text-xs',
-                      tag === t ? 'border-focus-ring bg-accent-sky text-accent-sky-fg' : 'border-border text-faint hover:text-secondary'
+          {tab === 'upload' && (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {canWrite ? (
+                <div className="rounded-lg border border-border bg-card p-4">
+                  <p className="text-sm font-medium text-secondary">Upload a file to the repository</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Upload an ISO, firmware image or config backup — it becomes available to every device and plugin through the API.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <input ref={fileInputRef} type="file" className="hidden" onChange={(e) => pickFiles(e.target.files)} />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={busy || uploadMutation.isPending}
+                      className={btnPrimaryCls}
+                    >
+                      {busy || uploadMutation.isPending ? <Loader2 size={13} className="animate-spin" /> : <FileUp size={13} />}
+                      Upload file
+                    </button>
+                    <select
+                      value={uploadCategory}
+                      onChange={(e) => setUploadCategory(e.target.value)}
+                      title="Category for the uploaded file"
+                      className={fieldCompactCls}
+                    >
+                      {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                    <input
+                      value={uploadTags}
+                      onChange={(e) => setUploadTags(e.target.value)}
+                      placeholder="tags (comma-separated, optional)"
+                      title="Flat feature tags for the uploaded file — group files by the feature that produced them"
+                      className={`${fieldCompactCls} w-52`}
+                    />
+                    {/* Target repository — only shown when multiple file-repo backends
+                        exist. Preselected to the effective default (system setting),
+                        so users normally don't need to change it per upload. */}
+                    {multiRepo && (
+                      <label className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs text-secondary">
+                        <Database size={13} className="text-muted-foreground" />
+                        <select
+                          value={uploadProvider}
+                          onChange={(e) => chooseProvider(e.target.value)}
+                          title="File repository to upload into (default is preserved from the system setting)"
+                          className="bg-transparent text-xs text-secondary focus:outline-none"
+                        >
+                          {providers.map((p) => (
+                            <option key={p.id} value={p.id} disabled={!p.online}>
+                              {p.name}{!p.online ? ' (offline)' : ''}{p.id === defaultProviderId ? ' — default' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     )}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+                  </div>
+                </div>
+              ) : (
+                <p className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-faint">
+                  You need the <span className="font-mono text-xs">files:write</span> permission to upload files to the repository.
+                </p>
+              )}
+            </div>
+          )}
 
-        {/* Status banners */}
-        {error && (
-          <div className="flex shrink-0 items-center gap-2 rounded-lg border border-danger-border bg-danger px-4 py-2 text-xs text-danger-fg">
-            <span className="flex-1">{error}</span>
-            <button type="button" aria-label="Dismiss error" onClick={() => setError(null)} className="rounded p-0.5 text-danger-fg opacity-70 hover:opacity-100"><X size={13} /></button>
-          </div>
-        )}
-        {notice && (
-          <div className="flex shrink-0 items-center gap-2 rounded-lg border border-success-border bg-success px-4 py-2 text-xs text-success-fg">
-            <span className="flex-1">{notice}</span>
-            <button type="button" aria-label="Dismiss notice" onClick={() => setNotice(null)} className="rounded p-0.5 text-success-fg opacity-70 hover:opacity-100"><X size={13} /></button>
-          </div>
-        )}
-
-        {/* Summary strip */}
-        {!filesQuery.isLoading && (
-          <div className="flex shrink-0 items-center gap-x-6 rounded-lg border border-border bg-card px-4 py-2 text-xs">
-            <span className="flex items-center gap-2 text-secondary">
-              <FolderOpen size={13} className="text-accent-solid" />
-              {files.length} file{files.length === 1 ? '' : 's'}
-            </span>
-            {totalBytes > 0 && (
-              <span className="flex items-center gap-2 text-secondary">
-                <FileUp size={13} className="text-muted-foreground" />
-                <span className="font-mono">{formatBytes(totalBytes)}</span> total
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* File table */}
-        {filesQuery.isLoading ? (
-          <div className="min-h-0 flex-1 rounded-lg border border-border bg-card">
-            <p className="px-4 py-6 text-sm text-muted-foreground">Loading repository…</p>
-          </div>
-        ) : (
-          <div className="min-h-0 flex-1">
-            <DataTable
-              columns={columns}
-              rows={files}
-              rowKey={(row) => row.id}
-              storageKey="files"
-              fillHeight
-              searchPlaceholder="Search files…"
-              selectable={canWrite}
-              bulkActions={canWrite ? [
-                { label: 'Add tags', onClick: (rows) => setBulkTags({ rows, mode: 'add' }) },
-                { label: 'Remove tags', onClick: (rows) => setBulkTags({ rows, mode: 'remove' }) },
-                { label: 'Set category', onClick: (rows) => setBulkCategoryRows(rows) },
-                {
-                  // Enabled only when EVERY selected row is a firmware image — the
-                  // Updates page filter shows update rows pointing at these files.
-                  label: 'Flash devices…',
-                  enabled: (sel) => sel.length > 0 && sel.every((r) => r.category === 'firmware'),
-                  onClick: (sel) => flashDevices(sel.map((r) => r.id)),
-                },
-                {
-                  label: 'Delete selected',
-                  confirm: (count) => `Delete ${count} file${count === 1 ? '' : 's'} from the repository? This removes their stored content. Usage history is kept.`,
-                  onClick: (rows) => bulkMutation.mutate({ ids: rows.map((r) => r.id), op: 'delete' }),
-                },
-              ] : undefined}
-              emptyMessage={`The repository is empty${category ? ` for category "${category}"` : ''}${tag ? ` with tag "${tag}"` : ''}.${canWrite ? ' Upload an ISO, firmware image or config backup — it becomes available to every device and plugin through the API.' : ''}`}
+          {usesEntry && <UsesDialog entry={usesEntry} onClose={() => setUsesEntry(null)} />}
+          {retentionEntry && canWrite && <FileRetentionDialog entry={retentionEntry} onClose={() => setRetentionEntry(null)} />}
+          {tagsEntry && canWrite && <TagsDialog entry={tagsEntry} onClose={() => setTagsEntry(null)} />}
+          {editEntry && canWrite && <EditFileDialog entry={editEntry} onClose={() => setEditEntry(null)} />}
+          {bulkTags && canWrite && (
+            <BulkTagsDialog
+              mode={bulkTags.mode}
+              count={bulkTags.rows.length}
+              busy={bulkMutation.isPending}
+              onApply={(tags) => bulkMutation.mutate({ ids: bulkTags.rows.map((r) => r.id), op: bulkTags.mode === 'add' ? 'add-tags' : 'remove-tags', tags })}
+              onClose={() => setBulkTags(null)}
             />
-          </div>
-        )}
-
-        {usesEntry && <UsesDialog entry={usesEntry} onClose={() => setUsesEntry(null)} />}
-        {retentionEntry && canWrite && <FileRetentionDialog entry={retentionEntry} onClose={() => setRetentionEntry(null)} />}
-        {tagsEntry && canWrite && <TagsDialog entry={tagsEntry} onClose={() => setTagsEntry(null)} />}
-        {editEntry && canWrite && <EditFileDialog entry={editEntry} onClose={() => setEditEntry(null)} />}
-        {bulkTags && canWrite && (
-          <BulkTagsDialog
-            mode={bulkTags.mode}
-            count={bulkTags.rows.length}
-            busy={bulkMutation.isPending}
-            onApply={(tags) => bulkMutation.mutate({ ids: bulkTags.rows.map((r) => r.id), op: bulkTags.mode === 'add' ? 'add-tags' : 'remove-tags', tags })}
-            onClose={() => setBulkTags(null)}
-          />
-        )}
-        {bulkCategoryRows && canWrite && (
-          <BulkCategoryDialog
-            rows={bulkCategoryRows}
-            busy={bulkMutation.isPending}
-            onApply={(category) => bulkMutation.mutate({ ids: bulkCategoryRows.map((r) => r.id), op: 'set-category', category })}
-            onClose={() => setBulkCategoryRows(null)}
-          />
-        )}
-        {policiesOpen && <RetentionPoliciesDialog onClose={() => setPoliciesOpen(false)} />}
+          )}
+          {bulkCategoryRows && canWrite && (
+            <BulkCategoryDialog
+              rows={bulkCategoryRows}
+              busy={bulkMutation.isPending}
+              onApply={(category) => bulkMutation.mutate({ ids: bulkCategoryRows.map((r) => r.id), op: 'set-category', category })}
+              onClose={() => setBulkCategoryRows(null)}
+            />
+          )}
+        </div>
       </div>
     </Layout>
   );
