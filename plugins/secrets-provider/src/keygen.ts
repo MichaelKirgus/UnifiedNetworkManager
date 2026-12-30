@@ -60,6 +60,17 @@ export function generateWireguardPsk(): { psk: string } {
 }
 
 /**
+ * Generates the passphrase for backup secrets-section envelopes. Returns a
+ * 32-byte random value as hex (64 chars) — same house pattern as
+ * generateTunnelPsk: unambiguous, copy-safe, and re-generatable in place by
+ * `POST /regenerate` / `POST /secrets/:id/regenerate` without any external
+ * input.
+ */
+export function generateBackupPassphrase(): { passphrase: string } {
+  return { passphrase: crypto.randomBytes(32).toString('hex') };
+}
+
+/**
  * Generates a self-signed CA + one leaf certificate/key signed by it — the
  * bundle an OpenVPN site-to-site instance needs (`ca`, `cert`, `key` PEMs).
  *
@@ -210,6 +221,7 @@ export const GENERATABLE_TYPES: Record<string, GeneratableType> = {
   wireguardKeyPair: { type: 'wireguardKeyPair', generate: () => generateWireguardKeyPair() },
   tunnelPsk: { type: 'tunnelPsk', generate: () => generateTunnelPsk() },
   wireguardPsk: { type: 'wireguardPsk', generate: () => generateWireguardPsk() },
+  backupPassphrase: { type: 'backupPassphrase', generate: () => generateBackupPassphrase() },
   openvpnProfile: { type: 'openvpnProfile', generate: (fields) => generateOpenvpnProfile(fields) },
   // Context fields (username, passphrase) are preserved across regeneration —
   // only the key material itself is re-rolled.
