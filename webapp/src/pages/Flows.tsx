@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, X, Map as MapIcon, RadioTower, History, Eye, EyeOff } from 'lucide-react';
+import { Activity, Globe, Network, Radio, ArrowLeftRight, Server, ShieldAlert, ShieldCheck, X, Map as MapIcon, RadioTower, History, Eye, EyeOff } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { PageTabs } from '../components/PageTabs';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -13,6 +13,7 @@ import { useTimeFormat } from '../utils/time';
 import { api, FlowTalker, FlowInternetDevice, FlowInternetCountry, FlowPair, FlowIpHistoryRow, FlowPortRow, FlowNetworkRow, FlowSecurityFinding, FlowCollectorSource, FLOW_SECURITY_FINDING_KIND_LABEL, type SecuritySuppressionInput } from '../api/client';
 import { btnGhostCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 import { SecuritySuppressionsDialog, suppressionPrefillFromFinding } from '../components/SecuritySuppressionsDialog';
+import { SecuritySuppressionsTab } from '../components/SecuritySuppressionsTab';
 import { orDash } from '../utils/format';
 
 /** Well-known L4 port names for the port-stats tables (0 = no transport header). */
@@ -144,7 +145,7 @@ export default function Flows() {
   const [drillIp, setDrillIp] = useState<string | null>(null);
   // Page tabs (Mail/Security pattern) — one long scroll was hard to read with
   // live traffic; each view group gets its own tab. Filters stay global above.
-  const [tab, setTab] = useState<'traffic' | 'internet' | 'map' | 'networks' | 'ipHistory' | 'security' | 'collectors'>('traffic');
+  const [tab, setTab] = useState<'traffic' | 'internet' | 'map' | 'networks' | 'ipHistory' | 'security' | 'suppressions' | 'collectors'>('traffic');
 
   // The Flows defaults come from central settings (system:read) so the page
   // opens on the configured range/site instead of hard-coded 24h / all sites.
@@ -256,6 +257,13 @@ export default function Flows() {
     refetchInterval: 60_000,
   });
   const [suppDialog, setSuppDialog] = useState<{ open: boolean; prefill?: SecuritySuppressionInput }>({ open: false });
+  // Invalidate the suppressions listing + the findings after a rule change —
+  // the server reconciles open findings inside the mutation itself, so the
+  // affected rows hide/appear on the next fetch of both queries.
+  const invalidateSuppressions = () => {
+    queryClient.invalidateQueries({ queryKey: ['security-suppressions'] });
+    queryClient.invalidateQueries({ queryKey: ['flows', 'security'] });
+  };
   // IP history — abuse-notice triage: every flow row for one IP across the
   // aggregate tiers. Inputs are committed by the Search button (not per
   // keystroke) and the query only runs once an IP is committed. No polling —
@@ -292,6 +300,7 @@ export default function Flows() {
   const internetTabLoading = initialLoad([internetQuery]);
   const networksTabLoading = initialLoad([networksQuery]);
   const securityTabLoading = initialLoad([securityQuery]);
+  const suppressionsTabLoading = initialLoad([suppressionsQuery]);
   const collectorsTabLoading = initialLoad([collectorsQuery, sourcesQuery]);
   const ipHistoryTabLoading = initialLoad([ipHistoryQuery]);
 
@@ -860,6 +869,7 @@ export default function Flows() {
           { id: 'networks', label: 'Networks', icon: <Network className="h-3.5 w-3.5" />, count: networksQuery.data?.networks.length ?? null, loading: networksTabLoading },
           { id: 'ipHistory', label: 'IP history', icon: <History className="h-3.5 w-3.5" />, count: ipHistoryQuery.data?.rows.length ?? null, loading: ipHistoryTabLoading },
           { id: 'security', label: 'Security', icon: <ShieldAlert className="h-3.5 w-3.5" />, count: securityQuery.data ? securityQuery.data.findings.length : null, loading: securityTabLoading },
+          { id: 'suppressions', label: 'Suppressions', icon: <ShieldCheck className="h-3.5 w-3.5" />, count: suppressionsQuery.data?.suppressions.length ?? null, loading: suppressionsTabLoading },
           { id: 'collectors', label: 'Collectors & sources', icon: <Server className="h-3.5 w-3.5" />, count: sourcesQuery.data?.sources.length ?? null, loading: collectorsTabLoading },
         ]}
         value={tab}
@@ -1143,7 +1153,7 @@ export default function Flows() {
           <button
             type="button"
             className={`${btnSecondaryCls} px-2 py-1 text-xs`}
-            onClick={() => setSuppDialog({ open: true })}
+            onClick={() => setTab('suppressions')}
           >
             Suppressions{suppressionsQuery.data ? ` (${suppressionsQuery.data.suppressions.length})` : ''}
           </button>
@@ -1195,15 +1205,18 @@ export default function Flows() {
         <SecuritySuppressionsDialog
           open
           prefill={suppDialog.prefill}
-          canWrite={can('flows:write')}
           onClose={() => setSuppDialog({ open: false })}
-          onChanged={() => {
-            queryClient.invalidateQueries({ queryKey: ['security-suppressions'] });
-            queryClient.invalidateQueries({ queryKey: ['flows', 'security'] });
-          }}
+          onChanged={invalidateSuppressions}
         />
       )}
       </>)}
+
+      {/* Suppression rules — the rule list as its own tab (DataTable with bulk
+          actions); the dialog stays the create/edit surface for the
+          "Suppress…" bridge on findings rows. */}
+      {tab === 'suppressions' && (
+        <SecuritySuppressionsTab canWrite={can('flows:write')} onChanged={invalidateSuppressions} />
+      )}
 
       {/* Collector health — live plugin stats + API ingest queue. */}
       {tab === 'collectors' && (<>
