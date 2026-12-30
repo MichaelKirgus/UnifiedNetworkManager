@@ -146,11 +146,14 @@ function RunHistory({ runs, loading, formatDateTime }: { runs: AutomationRun[]; 
                 <td className="py-1 pr-3"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${TRIGGER_CHIP[run.triggerType] ?? 'bg-muted'}`}>{run.triggerType}</span></td>
                 <td className="py-1 pr-3">
                   {run.status === 'succeeded' ? (
-                    <span className="text-status-ok">{run.status}</span>
+                    <>
+                      <span className="text-status-ok">{run.status}</span>
+                      {run.warning ? <span className="ml-2 text-status-warning" title={run.warning}>⚠ {run.warning}</span> : null}
+                    </>
                   ) : run.status === 'partial' || run.status === 'skipped' ? (
-                    <span className="text-status-warning" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}</span>
+                    <span className="text-status-warning" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}{run.warning ? ` — ⚠ ${run.warning}` : ''}</span>
                   ) : (
-                    <span className="text-danger" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}</span>
+                    <span className="text-danger" title={run.error ?? ''}>{run.status}{run.error ? ` — ${run.error}` : ''}{run.warning ? ` — ⚠ ${run.warning}` : ''}</span>
                   )}
                 </td>
                 {run.planIds.length > 0 && (
