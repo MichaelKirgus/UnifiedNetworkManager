@@ -256,6 +256,59 @@ describe('dnsCheckFor', () => {
     expect(res[0].status).toBe('ok');
   });
 
+  it('dNat ALIAS destIp → ok via extra.resolvedDest expansion (no fix suggested)', () => {
+    const proxy = device({ id: 'P', name: 'npm-host', managementAddress: '10.0.0.1' });
+    // OPNsense dNat whose destination is an ADDRESS ALIAS: destIp holds the alias
+    // name, the collection-time expansion (comma-joined public IPs) lives in
+    // extra.resolvedDest, and the redirect target lands on the proxy's IP.
+    const dnat = firewallRule({
+      deviceId: 'FW', pluginId: 'opnsense', vendorRuleId: 'nat-alias', ruleType: 'dnat',
+      destIp: 'WAN_VIPS',
+      extra: JSON.stringify({ uuid: 'nat-alias', forwardTo: '10.0.0.1', resolvedDest: '203.0.113.10, 203.0.113.11' }),
+    });
+    const zone = dnsZone({ deviceId: 'DNS', pluginId: 'netcup', domain: 'example.com' });
+    const rec = dnsRecord({
+      deviceId: 'DNS', pluginId: 'netcup', domain: 'example.com', hostname: 'www', type: 'A',
+      destination: '203.0.113.10', vendorRecordId: 'rec-alias',
+    });
+    const row = hostRow({ deviceId: 'P', vendorHostId: '1', domains: ['www.example.com'] });
+    const res = dnsCheckFor(row, makeCtx({ devices: [proxy], firewallRules: [dnat], dnsZones: [zone], dnsRecords: [rec] }));
+    // The record points at an expanded public IP of the alias → correctly 'ok' with
+    // NO suggested-fix fields. Pre-fix the literal alias 'WAN_VIPS' was the only
+    // ingress added, so this correct record was misdiagnosed 'points-elsewhere' and
+    // shipped suggestedType/target* telling the admin to "fix" a working record.
+    expect(res[0].status).toBe('ok');
+    expect(res[0].destination).toBe('203.0.113.10');
+    expect(res[0].suggestedType).toBeUndefined();
+    expect(res[0].targetDeviceId).toBeUndefined();
+    expect(res[0].targetPluginId).toBeUndefined();
+  });
+
+  it('dNat RouterOS dstAddressLists → ok (list contents folded into ingress)', () => {
+    const proxy = device({ id: 'P', name: 'npm-host', managementAddress: '10.0.0.1' });
+    // RouterOS dNat referencing an address LIST: contents stored in
+    // extra.dstAddressLists (listName → string[]).
+    const dnat = firewallRule({
+      deviceId: 'FW', pluginId: 'mikrotik-routeros', vendorRuleId: 'nat-list', ruleType: 'dnat',
+      destIp: 'WAN_VIPS',
+      extra: JSON.stringify({
+        'to-addresses': '10.0.0.1',
+        dstAddressLists: { WAN_VIPS: ['203.0.113.20', '203.0.113.21'] },
+      }),
+    });
+    const zone = dnsZone({ deviceId: 'DNS', pluginId: 'netcup', domain: 'example.com' });
+    const rec = dnsRecord({
+      deviceId: 'DNS', pluginId: 'netcup', domain: 'example.com', hostname: 'www', type: 'A',
+      destination: '203.0.113.20',
+    });
+    const row = hostRow({ deviceId: 'P', vendorHostId: '1', domains: ['www.example.com'] });
+    const res = dnsCheckFor(row, makeCtx({ devices: [proxy], firewallRules: [dnat], dnsZones: [zone], dnsRecords: [rec] }));
+    expect(res[0].status).toBe('ok');
+    expect(res[0].suggestedType).toBeUndefined();
+    expect(res[0].targetDeviceId).toBeUndefined();
+    expect(res[0].targetPluginId).toBeUndefined();
+  });
+
   it('not-in-zones when no zone matches the domain', () => {
     const proxy = device({ id: 'P', name: 'npm-host', managementAddress: '10.0.0.1' });
     const row = hostRow({ deviceId: 'P', vendorHostId: '1', domains: ['app.unknown-tld'] });

@@ -205,18 +205,39 @@ function ingressAddresses(row: ReverseProxyHostRow, ctx: EnrichCtx): Set<string>
   for (const a of deviceAddressSet(row.deviceId, ctx)) ingress.add(a);
   for (const rule of ctx.firewallRules) {
     if (rule.ruleType !== 'dnat') continue;
-    const destIp = rule.destIp?.trim();
-    if (!destIp) continue;
     const ex = parseJsonObject(rule.extra);
     // Redirect target: OPNsense `forwardTo` / RouterOS `to-addresses` (already
     // alias-expanded at ingest). If it lands on the proxy device, this rule's
-    // public destIp is an ingress address for the proxy.
+    // effective destinations (destIp + alias expansion) are ingress addresses.
     const targets = [ex.forwardTo, ex['to-addresses']]
       .filter((t): t is string => typeof t === 'string')
       .flatMap((t) => t.split(/[,\s]+/))
       .map((t) => t.trim().toLowerCase())
       .filter(Boolean);
-    if (targets.some((t) => ingress.has(t))) ingress.add(destIp.toLowerCase());
+    if (!targets.some((t) => ingress.has(t))) continue;
+    // Effective destination set - mirrors networks.ts's effective-dest fold
+    // (destIp + aliasExpansion(resolvedDest) + listAddresses(dstAddressLists)).
+    // destIp / resolvedDest may hold an address ALIAS name (e.g. 'WAN_VIPS') whose
+    // collection-time expansion lives in resolvedDest (comma-joined text); a
+    // literal alias never matches a record IP and is harmlessly inert in the set.
+    // dstAddressLists is { listName: string[] } (RouterOS). Interface-group aliases
+    // can resolve to INTERFACE NAMES - those simply won't match record IPs and stay
+    // inert. Same split/lowercase treatment as the redirect-target side.
+    const listVal = ex.dstAddressLists;
+    const destRaw: unknown[] = [
+      rule.destIp,
+      typeof ex.resolvedDest === 'string' ? ex.resolvedDest : '',
+      ...(listVal && typeof listVal === 'object'
+        ? Object.values(listVal as Record<string, unknown>).flat()
+        : []),
+    ];
+    for (const d of destRaw) {
+      if (typeof d !== 'string') continue;
+      for (const part of d.split(/[,\s]+/)) {
+        const p = part.trim().toLowerCase();
+        if (p) ingress.add(p);
+      }
+    }
   }
   return ingress;
 }
