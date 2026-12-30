@@ -2,6 +2,7 @@ import * as crypto from 'crypto';
 import { Pool } from 'pg';
 import { ensureSecurityEventsPartitioningWithRetry } from './db/securityEventsPartitioning';
 import { ensureAppLogPartitioning } from './db/appLogPartitioning';
+import { ensureTelemetryPartitionsWithRetry } from './db/telemetryPartitioning';
 import { FLOW_TIER_DDL } from './db/tier2Ddl';
 import { TIER2_INDEX_DDL } from './db/tier2Indexes';
 import { resolveTelemetrySplit } from './db/telemetrySplit';
@@ -92,6 +93,10 @@ export async function initDbTelemetry(): Promise<void> {
     // App-log tier (spec §6.2) — same statements the core path runs, so the
     // two instances can never drift (db/tier2Ddl.ts + db/appLogPartitioning.ts).
     await ensureAppLogPartitioning(poolTelemetry);
+    // Telemetry RANGE(collectedAt) daily partitioning + bounded-retry ensure —
+    // roadmap Step 1 (docs/superpowers/plans/2026-12-30-database-scaling-roadmap.md);
+    // the wrapper never throws into boot (hourly sweep is the safety net).
+    await ensureTelemetryPartitionsWithRetry(poolTelemetry);
     // pg_trgm backs idx_plugin_logs_message_trgm (the core pool creates it just
     // before that index in initDbSteps); extensions are per-database.
     await poolTelemetry.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');

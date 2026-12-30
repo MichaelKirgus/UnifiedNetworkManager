@@ -12,6 +12,9 @@ import {
   dailyPartitionDDL,
   partitionEndMs,
   partitionNameDayStartMs,
+  isoDayBounds,
+  dailyPartitionDDLText,
+  defaultPartitionDDLText,
 } from './partitioning';
 
 describe('utcDayStartMs', () => {
@@ -41,6 +44,40 @@ describe('dailyPartitionDDL', () => {
 describe('partitionEndMs', () => {
   it('is the start plus exactly one day', () => {
     expect(partitionEndMs(Date.UTC(2026, 11, 15))).toBe(Date.UTC(2026, 11, 16));
+  });
+});
+
+describe('isoDayBounds', () => {
+  it('produces ISO-8601 string bounds for a UTC day', () => {
+    expect(isoDayBounds(utcDayStartMs(Date.UTC(2027, 0, 1)))).toEqual({
+      from: '2027-01-01T00:00:00.000Z',
+      to: '2027-01-02T00:00:00.000Z',
+    });
+  });
+
+  it('handles a leap day (2028-02-29) via Date math, not hand-rolled arithmetic', () => {
+    expect(isoDayBounds(utcDayStartMs(Date.UTC(2028, 1, 29)))).toEqual({
+      from: '2028-02-29T00:00:00.000Z',
+      to: '2028-03-01T00:00:00.000Z',
+    });
+  });
+});
+
+describe('dailyPartitionDDLText', () => {
+  it('builds the exact PARTITION OF statement with quoted ISO-string bounds', () => {
+    const dayStart = utcDayStartMs(Date.UTC(2027, 0, 1));
+    expect(dailyPartitionDDLText('telemetry', dayStart)).toBe(
+      "CREATE TABLE IF NOT EXISTS telemetry_20270101 PARTITION OF telemetry " +
+        "FOR VALUES FROM ('2027-01-01T00:00:00.000Z') TO ('2027-01-02T00:00:00.000Z')"
+    );
+  });
+});
+
+describe('defaultPartitionDDLText', () => {
+  it('builds the exact default-partition statement', () => {
+    expect(defaultPartitionDDLText('telemetry')).toBe(
+      'CREATE TABLE IF NOT EXISTS telemetry_default PARTITION OF telemetry DEFAULT'
+    );
   });
 });
 

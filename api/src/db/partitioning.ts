@@ -63,3 +63,26 @@ export function partitionNameDayStartMs(table: string, name: string): number | n
   }
   return start;
 }
+
+// TEXT-key variants below mirror the epoch-ms helpers above for tables whose
+// partition key is an ISO-8601 string column instead of an epoch-millis one.
+
+/** Inclusive-exclusive ISO-8601 string bounds `[from, to)` for one UTC day. */
+export function isoDayBounds(dayStartMs: number): { from: string; to: string } {
+  return { from: new Date(dayStartMs).toISOString(), to: new Date(dayStartMs + DAY_MS).toISOString() };
+}
+
+/**
+ * Exact CREATE statement for one daily partition with quoted ISO-string
+ * bounds. DDL does not support bind parameters, so the internally-generated
+ * bounds are interpolated — never user input.
+ */
+export function dailyPartitionDDLText(table: string, dayStartMs: number): string {
+  const { from, to } = isoDayBounds(dayStartMs);
+  return `CREATE TABLE IF NOT EXISTS ${dailyPartitionName(table, dayStartMs)} PARTITION OF ${table} FOR VALUES FROM ('${from}') TO ('${to}')`;
+}
+
+/** Exact CREATE statement for the catch-all DEFAULT partition of `table`. */
+export function defaultPartitionDDLText(table: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${table}_default PARTITION OF ${table} DEFAULT`;
+}
