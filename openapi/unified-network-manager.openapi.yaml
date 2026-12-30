@@ -18415,16 +18415,17 @@ components:
       required: [sweptAt, totalDeleted, perPolicy]
       properties:
         sweptAt: { type: string, format: date-time }
-        totalDeleted: { type: integer }
+        totalDeleted: { type: integer, description: "files + backups deleted" }
         perPolicy:
           type: array
           items:
             type: object
-            required: [policyId, name, deleted]
+            required: [policyId, name, deleted, backupsDeleted]
             properties:
               policyId: { type: string }
               name: { type: string }
               deleted: { type: integer }
+              backupsDeleted: { type: integer }
 
     RepoFileUse:
       type: object
@@ -19861,7 +19862,10 @@ components:
         providerId: { type: string, description: File-repo plugin instance id (required for destination=repo) }
         passphrase:
           type: string
-          description: "Required when sections contains 'secrets' — encrypts the decrypted credentials into a portable envelope (scrypt + AES-256-GCM). Never stored; needed again to restore on another instance. The secrets section is in no preset and never crosses replication."
+          description: "Required when sections contains 'secrets' — encrypts the decrypted credentials into a portable envelope (scrypt + AES-256-GCM). Never stored; needed again to restore on another instance. The secrets section is in no preset and never crosses replication. (legacy — prefer secretsPassphraseSecretId/secretsPassphrase)"
+        retentionPolicyId: { type: string, nullable: true, description: "Assigned retention policy (unknown id → 400; disabled policies accepted — kept until re-enabled)" }
+        secretsPassphraseSecretId: { type: string, description: "Existing backupPassphrase secret to use for the secrets envelope (read server-side)" }
+        secretsPassphrase: { type: string, description: "TRANSIENT, write-only — provisions a backupPassphrase secret; never stored, never returned" }
     BackupEntry:
       type: object
       required: [id, name, scope, sections, sizeBytes, sha256, source, createdAt]
@@ -19877,6 +19881,9 @@ components:
         source: { type: string, enum: [local, repo] }
         providerId: { type: string, nullable: true, description: Bound file-repo instance (repo backups) }
         providerName: { type: string, nullable: true, description: Display name of the bound instance; "unknown provider <id>" when deregistered }
+        retentionPolicyId: { type: string, nullable: true, description: Retention policy assigned when the backup was created; null/absent = keep forever }
+        automationId: { type: string, nullable: true, description: Automation whose internal backup action produced this backup; null for manual/API-created backups }
+        secretsPassphraseSecretId: { type: string, nullable: true, description: backupPassphrase secret linked to this backup's secrets envelope; null when the backup is unencrypted or the secret was reclaimed }
         fileMissing: { type: boolean, description: Local bytes deleted out-of-band (metadata row remains) }
         createdAt: { type: string, format: date-time }
     BackupManifest:
@@ -20264,7 +20271,8 @@ components:
         destination: { type: string, enum: [local, repo], default: local, description: "backup only — 'local' (default) stores on the API-local volume; 'repo' stores on the selected file-repo instance (providerId required)" }
         providerId: { type: string, maxLength: 128, description: "backup only, destination=repo — REQUIRED at save time (the save route rejects a repo destination without a providerId with 400) and at fire time (registered file-repo plugin instance; strict binding, no fallback; a missing/blank id fails the run with an actionable error, predicted by dry-run)" }
         nameTemplate: { type: string, maxLength: 256, nullable: true, description: "backup only — optional archive-name template rendered with the engine tokens {{run.at}}, {{trigger.type}}, {{automation.name}}, {{device.name}}; trimmed, max 256 chars; empty/absent → automation-backup-<preset>-YYYY-MM-DD" }
-        secretsPassphraseSecretId: { type: string, nullable: true, description: "backup only — id of the provisioned UNM secret (type automation_backup_passphrase) holding the secrets-section passphrase; the route provisions/updates it from the transient write-only secretsPassphrase input on save and stores only this id; the plaintext is never part of the rule JSON and never served" }
+        retentionPolicyId: { type: string, nullable: true, description: "backup only — assigned retention policy; null/absent = keep forever; dangling id at fire time → backup kept + run warning" }
+        secretsPassphraseSecretId: { type: string, nullable: true, description: "backup only — id of the provisioned UNM secret (type `backupPassphrase`; legacy `automation_backup_passphrase` secrets remain readable and reclaimable) holding the secrets-section passphrase; the route provisions/updates it from the transient write-only secretsPassphrase input on save and stores only this id; the plaintext is never part of the rule JSON and never served" }
         targetId: { type: string, description: "replicationSync only — replication_targets.id" }
 
     AutomationDraft:
@@ -20387,6 +20395,7 @@ components:
         context: { type: object, additionalProperties: true, description: "Trigger context at firing time" }
         status: { type: string, enum: [succeeded, failed, partial, skipped] }
         error: { type: string, nullable: true }
+        warning: { type: string, nullable: true, description: "Non-fatal advisory from the firing (e.g. dangling retention policy); status stays succeeded" }
         planIds: { type: array, items: { type: string }, description: "Plans created by intent actions" }
 
     AutomationRunResponse:
