@@ -13,8 +13,17 @@ import * as schema from '../db/schema';
 import { and, like, ne } from 'drizzle-orm';
 import type { ActionBlock, AutomationDraft, InternalAction } from './types';
 
-/** Secret conventions for automation backup passphrase secrets. */
-export const PASSPHRASE_SECRET_TYPE = 'automation_backup_passphrase';
+/**
+ * Secret conventions for automation backup passphrase secrets.
+ *
+ * `backupPassphrase` is the CURRENT type — byte-identical to the type the
+ * secrets-provider plugin generates (plugins/secrets-provider/src/keygen.ts).
+ * Secrets created before the switch carry the legacy type and stay readable
+ * forever: the fire-time read keys off the `passphrase` field only, so both
+ * types work with no migration.
+ */
+export const PASSPHRASE_SECRET_TYPE = 'backupPassphrase';
+export const LEGACY_PASSPHRASE_SECRET_TYPE = 'automation_backup_passphrase';
 const PASSPHRASE_SECRET_LABEL = 'Automation backup passphrase';
 
 /**
@@ -27,6 +36,11 @@ const PASSPHRASE_SECRET_LABEL = 'Automation backup passphrase';
  *
  * Fresh read (no TTL cache): a rotated passphrase must take effect on the very
  * next backup, and backups are low-frequency — cache hits are worthless here.
+ *
+ * Type-agnostic by design: accepts secrets of EITHER `PASSPHRASE_SECRET_TYPE`
+ * (current) or `LEGACY_PASSPHRASE_SECRET_TYPE` (pre-switch rules). The read
+ * keys off the `passphrase` field only — no type check is applied, so both
+ * types work unchanged and the error messages below stay exactly as pinned.
  */
 export async function readBackupPassphrase(action: Pick<InternalAction, 'secretsPassphraseSecretId'>): Promise<string | undefined> {
   const id = typeof action.secretsPassphraseSecretId === 'string' ? action.secretsPassphraseSecretId.trim() : '';
@@ -44,7 +58,12 @@ export async function readBackupPassphrase(action: Pick<InternalAction, 'secrets
   return passphrase;
 }
 
-/** All passphrase secret ids referenced by the backup actions of a draft. */
+/**
+ * All passphrase secret ids referenced by the backup actions of a draft.
+ *
+ * Type-agnostic: scans the `secretsPassphraseSecretId` field of backup
+ * actions — the referenced secret's type (current or legacy) is irrelevant.
+ */
 export function collectPassphraseSecretIds(draft: Pick<AutomationDraft, 'actions'>): string[] {
   const ids: string[] = [];
   for (const a of Array.isArray(draft.actions) ? draft.actions : []) {
@@ -127,6 +146,10 @@ export async function provisionPassphraseSecrets(draft: AutomationDraft, userId:
  * — pass it when the row still exists; post-delete cleanup needs no exclusion.
  *
  * Never throws: reclamation is best-effort and must not fail the route.
+ *
+ * Type-agnostic: the reference scan matches the `%secretId%` substring over
+ * the automations.actions JSON — works for secrets of either type
+ * (current `backupPassphrase` or legacy `automation_backup_passphrase`).
  */
 export async function deleteOrphanedPassphraseSecret(secretId: string, opts: { exceptAutomationId?: string } = {}): Promise<boolean> {
   try {
