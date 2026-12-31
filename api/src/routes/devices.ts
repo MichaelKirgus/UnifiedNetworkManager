@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import {db, Device, Plugin, Telemetry, dbTelemetry} from '../db';
+import {db, Device, Plugin, Telemetry, dbTelemetry, pool} from '../db';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
 import { allowedDeviceIds, invalidateDeviceAccessCache } from '../deviceAccess';
 import { cachedResponse, devicesListCache, devicesListCacheBust, scopeKey, settingTtlMs } from '../responseCache';
@@ -889,6 +889,11 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
     await db.delete(schema.storageDisks).where(eq(schema.storageDisks.deviceId, deviceId));
     await db.delete(schema.deviceIps).where(eq(schema.deviceIps.deviceId, deviceId));
     await db.delete(schema.devicePlugins).where(eq(schema.devicePlugins.deviceId, deviceId));
+    // Device-health-catalog §5 hook 2: the device's override rules and
+    // per-check state (no FKs — explicit cleanup, keyed device_id only).
+    // Raw SQL (no drizzle entries for the health table family).
+    await pool.query(`DELETE FROM device_health_overrides WHERE device_id = $1`, [deviceId]);
+    await pool.query(`DELETE FROM device_health_check_state WHERE device_id = $1`, [deviceId]);
     await db.delete(schema.devices).where(eq(schema.devices.id, deviceId));
 
     // The device set changed — drop the in-memory snapshot + per-user allowed-id
@@ -959,6 +964,10 @@ router.post('/devices/bulk-delete', requireAuth, requirePermission('devices:writ
       await db.delete(schema.storageDisks).where(eq(schema.storageDisks.deviceId, d.id));
       await db.delete(schema.deviceIps).where(eq(schema.deviceIps.deviceId, d.id));
       await db.delete(schema.devicePlugins).where(eq(schema.devicePlugins.deviceId, d.id));
+      // Same health-table purge as the single-device route above (the two
+      // cascade lists are pinned identical by their comments).
+      await pool.query(`DELETE FROM device_health_overrides WHERE device_id = $1`, [d.id]);
+      await pool.query(`DELETE FROM device_health_check_state WHERE device_id = $1`, [d.id]);
       await db.delete(schema.devices).where(eq(schema.devices.id, d.id));
     }
 

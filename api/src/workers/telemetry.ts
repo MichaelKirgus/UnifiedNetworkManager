@@ -34,7 +34,7 @@ import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
 // Device-health rule semantics (pure, DB-free). Import direction rule: this
 // worker imports ../deviceHealthRules; the rules module never imports a worker
 // (cycle) — see the rules module header.
-import { applyOverrides, type OverrideRule, type ReasonLike } from '../deviceHealthRules';
+import { applyOverrides, parseHealthCheckResults, type OverrideRule, type ReasonLike } from '../deviceHealthRules';
 
 // --- Window-based staggered scheduling --------------------------------------
 // Instead of polling every device on a fixed beat (a synchronized burst that
@@ -118,6 +118,8 @@ interface MonitoringResponse {
   health?: Health;
   /** Optional human-readable reasons for a non-ok health (newer plugins only). */
   healthReasons?: unknown;
+  /** Per-check results (newer plugins only) — ingested into device_health_check_state. */
+  checks?: unknown;
   metrics?: Record<string, unknown>;
   metricDescriptors?: unknown[];
 }
@@ -355,6 +357,70 @@ export async function pollAssignment(target: AssignmentTarget, opts: PollOptions
       );
     }
 
+    // Per-check state ingestion (device-health-catalog §4/§5): the plugin's
+    // checks[] is parsed defensively (malformed entries DROPPED, never thrown;
+    // unknown ids tolerated). When the snapshot carries at least one parsed
+    // check, the table is refreshed for THIS assignment only:
+    //   1. upsert-per-poll — one INSERT … ON CONFLICT per check, stamped with
+    //      the same `collectedAt` instant as the snapshot above;
+    //   2. delete-on-absent — checks that stopped appearing are DELETED, so a
+    //      condition the plugin no longer reports cannot linger.
+    // An EMPTY/absent checks[] leaves the table untouched (pinned): a plugin
+    // that doesn't emit checks must not wipe what it reported before.
+    // Best-effort with the SAME contract as the snapshot insert: a write
+    // failure is DATA LOSS, never a device signal (count + log).
+    const checks = parseHealthCheckResults(response.data?.checks);
+    if (checks.length > 0) {
+      try {
+        for (const c of checks) {
+          await pool.query(
+            `INSERT INTO device_health_check_state (device_id, plugin_id, check_id, status, message, "observedAt")
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (device_id, plugin_id, check_id) DO UPDATE
+               SET status = EXCLUDED.status, message = EXCLUDED.message, "observedAt" = EXCLUDED."observedAt"`,
+            [target.deviceId, target.pluginId, c.id, c.status, c.message ?? null, collectedAt]
+          );
+        }
+        await pool.query(
+          `DELETE FROM device_health_check_state
+            WHERE device_id = $1 AND plugin_id = $2 AND check_id <> ALL($3::text[])`,
+          [target.deviceId, target.pluginId, checks.map((c) => c.id)]
+        );
+      } catch (checkStateErr) {
+        telemetryStats.persistFailures += 1;
+        // eslint-disable-next-line no-console
+        console.error(
+          `[telemetry] check-state persist failed for device ${target.deviceId} via plugin ${target.pluginId} (device answered ok; per-check state lost):`,
+          (checkStateErr as Error).message
+        );
+      }
+    }
+
+    // Checks → outcome mapping (pinned): when checks[] produced at least one
+    // parsed result, the OUTCOME's health/reasons are derived from the checks
+    // (worst-status wins; one reason per warning/critical check carrying the
+    // checkId so check-bound override rules match in the worker). This
+    // REPLACES the plugin aggregate for the outcome only — the telemetry row
+    // above still stores the plugin's raw health/healthReasons (raw stays raw).
+    let outcomeHealth = health;
+    let outcomeReasons = healthReasons;
+    if (checks.length > 0) {
+      outcomeHealth = checks.some((c) => c.status === 'critical')
+        ? 'critical'
+        : checks.some((c) => c.status === 'warning')
+          ? 'warning'
+          : checks.some((c) => c.status === 'unknown')
+            ? 'unknown'
+            : 'ok';
+      outcomeReasons = checks
+        .filter((c) => c.status === 'warning' || c.status === 'critical')
+        .map((c) => ({
+          severity: c.status === 'critical' ? ('critical' as const) : ('warning' as const),
+          message: c.message ?? '',
+          checkId: c.id,
+        }));
+    }
+
     // Normalize the device clock (Time page) into the dedicated `device_times`
     // table — runs on EVERY poll (not inventory-gated) so drift stays fresh.
     // Best-effort; a parse failure must never break the telemetry cycle.
@@ -388,7 +454,7 @@ export async function pollAssignment(target: AssignmentTarget, opts: PollOptions
       ingestInventory(target.deviceId, target.pluginId, metrics, collectedAt);
     }
 
-    return { health, reachable: true, inventoryEmitted: hasInventoryKeys(metrics), healthReasons };
+    return { health: outcomeHealth, reachable: true, inventoryEmitted: hasInventoryKeys(metrics), healthReasons: outcomeReasons };
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(
@@ -3297,6 +3363,14 @@ async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
     await db.delete(schema.deviceDnsRecords).where(and(lt(schema.deviceDnsRecords.collectedAt, cutoff), notInArray(schema.deviceDnsRecords.deviceId, disabledIds)));
     await db.delete(schema.deviceDhcpNetworks).where(and(lt(schema.deviceDhcpNetworks.collectedAt, cutoff), notInArray(schema.deviceDhcpNetworks.deviceId, disabledIds)));
     await db.delete(schema.deviceDhcpReservations).where(and(lt(schema.deviceDhcpReservations.collectedAt, cutoff), notInArray(schema.deviceDhcpReservations.deviceId, disabledIds)));
+    // Per-check health state (device-health-catalog §5): a check that stops
+    // being reported ages out on the SAME cutoff with the SAME disabled-device
+    // exemption — the Health tab renders rows past 2× the poll window as
+    // "stale" before this sweep reaps them. Raw SQL (no drizzle entry).
+    await pool.query(
+      `DELETE FROM device_health_check_state WHERE "observedAt" < $1 AND device_id <> ALL($2::text[])`,
+      [cutoff, disabledIds]
+    );
   } else {
     await db.delete(schema.hosts).where(lt(schema.hosts.lastSeenAt, cutoff));
     await db.delete(schema.networks).where(lt(schema.networks.collectedAt, cutoff));
@@ -3306,6 +3380,10 @@ async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
     await db.delete(schema.deviceDnsRecords).where(lt(schema.deviceDnsRecords.collectedAt, cutoff));
     await db.delete(schema.deviceDhcpNetworks).where(lt(schema.deviceDhcpNetworks.collectedAt, cutoff));
     await db.delete(schema.deviceDhcpReservations).where(lt(schema.deviceDhcpReservations.collectedAt, cutoff));
+    await pool.query(
+      `DELETE FROM device_health_check_state WHERE "observedAt" < $1`,
+      [cutoff]
+    );
   }
   // Tunnels/routes/Wi-Fi rows carry no deviceId — they are only ever refreshed
   // by polling enabled devices, so the plain stale sweep applies to them.

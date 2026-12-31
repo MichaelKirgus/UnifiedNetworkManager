@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
-import { db, dbTelemetry, poolTelemetry } from './db';
+import { db, dbTelemetry, pool, poolTelemetry } from './db';
 import * as schema from './db/schema';
 import {
   CredentialSlotDescriptor,
@@ -543,6 +543,19 @@ export async function removeAssignment(deviceId: string, pluginId: string): Prom
   if (!assignment) throw new AssignmentError(404, 'Plugin is not assigned to this device');
 
   await db.delete(schema.devicePlugins).where(eq(schema.devicePlugins.id, assignment.id));
+
+  // Device-health-catalog §5 hook 1: the assignment's override rules and
+  // per-check state die with it (no FKs in this schema — explicit cleanup).
+  // Keyed (device_id, plugin_id): other plugins on the device keep theirs.
+  // Raw SQL (no drizzle entries for the health table family).
+  await pool.query(
+    `DELETE FROM device_health_overrides WHERE device_id = $1 AND plugin_id = $2`,
+    [deviceId, pluginId]
+  );
+  await pool.query(
+    `DELETE FROM device_health_check_state WHERE device_id = $1 AND plugin_id = $2`,
+    [deviceId, pluginId]
+  );
 
   // Re-densify the remaining rows (0..n-1) and make sure position 0 is primary.
   const remaining = await orderedSiblings(deviceId);
