@@ -1,6 +1,6 @@
 import { pluginAxios } from '../utils/pluginHttp';
 import { v4 as uuidv4 } from 'uuid';
-import {db, dbTelemetry} from '../db';
+import {db, dbTelemetry, pool} from '../db';
 import { and, eq, inArray, lt, notInArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema';
 import { getSecret } from '../secretsProvider';
@@ -31,6 +31,10 @@ import {
 import { computeFailureBackoffDelay, normalizeFailureBackoffCap } from './telemetryBackoff';
 import { IngestMirror, canonicalJson, setHash } from './telemetryIngestMirror';
 import { registerWorkerTrigger, unregisterWorkerTrigger } from './trigger';
+// Device-health rule semantics (pure, DB-free). Import direction rule: this
+// worker imports ../deviceHealthRules; the rules module never imports a worker
+// (cycle) — see the rules module header.
+import { applyOverrides, type OverrideRule, type ReasonLike } from '../deviceHealthRules';
 
 // --- Window-based staggered scheduling --------------------------------------
 // Instead of polling every device on a fixed beat (a synchronized burst that
@@ -105,6 +109,8 @@ function normalizeMacColon(raw: string): string {
 interface PluginHealthReason {
   severity: 'warning' | 'critical';
   message: string;
+  /** Catalog check this reason is bound to; absent = uncategorized. */
+  checkId?: string;
 }
 
 interface MonitoringResponse {
@@ -126,7 +132,16 @@ function parseHealthReasons(raw: unknown): PluginHealthReason[] {
     const severity = o['severity'] === 'critical' ? 'critical' : o['severity'] === 'warning' ? 'warning' : null;
     const message = typeof o['message'] === 'string' ? o['message'].trim() : '';
     if (!severity || !message) continue;
-    out.push({ severity, message: message.slice(0, 300) });
+    const reason: PluginHealthReason = { severity, message: message.slice(0, 300) };
+    // checkId binds the reason to a catalog check so check-bound override
+    // rules can match inside the worker. Pass it through (trimmed, ≤100
+    // chars); non-string / empty stays absent (uncategorized) — same idiom
+    // as routes/deviceHealth.ts parseSnapshotReasons.
+    if (typeof o['checkId'] === 'string') {
+      const checkId = (o['checkId'] as string).trim().slice(0, 100);
+      if (checkId !== '') reason.checkId = checkId;
+    }
+    out.push(reason);
     if (out.length >= 10) break; // tooltip budget — keep it short by contract
   }
   return out;
@@ -3350,6 +3365,12 @@ interface DeviceHealthReason {
   pluginName: string | null;
   severity: 'warning' | 'critical';
   message: string;
+  /** Catalog check this reason is bound to (absent = uncategorized). */
+  checkId?: string;
+  /** True when a health-check override muted this condition (muted-but-visible). */
+  muted?: boolean;
+  /** Override rule that muted this entry (set iff muted). */
+  overrideId?: string;
 }
 
 /**
@@ -3357,23 +3378,62 @@ interface DeviceHealthReason {
  * one entry per non-ok assignment, worst first (unreachable → critical →
  * warning). Plugins that report `healthReasons` contribute their own lines;
  * everyone else gets a generic fallback so the tooltip is never empty for a
- * degraded/critical/offline device. Online/unknown devices get no reasons.
+ * degraded/critical/offline device. Online/unknown devices get no reasons —
+ * EXCEPT their muted entries: a device that derives online because every
+ * condition was muted keeps exactly what the operator muted, visible on
+ * devices.healthReasons (muted-but-visible, edit 1), stamped with
+ * muted/overrideId/checkId. Muted entries also trail the surviving reasons
+ * of their assignment in the rollup of a non-online device.
  * The map keys are `${deviceId}|${pluginId}` — the plugin id comes from there.
  */
 function deriveDeviceHealthReasons(
   byAssignment: Map<string, PollOutcome>,
-  pluginNameByPluginId: Map<string, string>
+  pluginNameByPluginId: Map<string, string>,
+  mutedByAssignment?: Map<string, (ReasonLike & { overrideId: string })[]>
 ): DeviceHealthReason[] {
   const outcomes = Array.from(byAssignment.values());
   const status = deriveDeviceStatus(outcomes);
-  if (status === 'online' || status === 'unknown') return [];
+
+  /** Stamped muted entries for one assignment key (muted-but-visible). */
+  const mutedEntriesFor = (key: string): DeviceHealthReason[] => {
+    const mutes = mutedByAssignment?.get(key);
+    if (!mutes || mutes.length === 0) return [];
+    const pluginId = key.split('|')[1] ?? '';
+    const pluginName = pluginNameByPluginId.get(pluginId) ?? null;
+    return mutes.map((m) => ({
+      pluginId,
+      pluginName,
+      severity: m.severity,
+      message: m.message,
+      ...(m.checkId !== undefined ? { checkId: m.checkId } : {}),
+      muted: true,
+      overrideId: m.overrideId,
+    }));
+  };
+
+  if (status === 'online' || status === 'unknown') {
+    // Edit 1: NO bare [] early-return anymore. A fully-muted device derives
+    // online and persists exactly the entries the operator muted; a device
+    // with nothing muted still produces an empty list (reasonsJson stays
+    // NULL — write-only-on-change semantics untouched).
+    const mutedOnly: DeviceHealthReason[] = [];
+    if (mutedByAssignment) {
+      for (const key of mutedByAssignment.keys()) mutedOnly.push(...mutedEntriesFor(key));
+    }
+    return mutedOnly.slice(0, 12); // tooltip budget — same cap as the rollup
+  }
 
   const rank = (o: PollOutcome): number =>
     !o.reachable ? 0 : o.health === 'critical' ? 1 : o.health === 'warning' ? 2 : 3;
 
   const reasons: DeviceHealthReason[] = [];
   for (const [key, o] of [...byAssignment.entries()].sort((a, b) => rank(a[1]) - rank(b[1]))) {
-    if (o.reachable && o.health === 'ok') continue;
+    if (o.reachable && o.health === 'ok') {
+      // A fully-muted assignment lands here (effective health 'ok', empty
+      // surviving reasons) — its muted entries still belong in the rollup.
+      reasons.push(...mutedEntriesFor(key));
+      continue;
+    }
     const pluginId = key.split('|')[1] ?? '';
     const pluginName = pluginNameByPluginId.get(pluginId) ?? null;
     if (!o.reachable) {
@@ -3385,13 +3445,21 @@ function deriveDeviceHealthReasons(
       });
     } else if (o.healthReasons.length > 0) {
       for (const r of o.healthReasons) {
-        reasons.push({ pluginId, pluginName, severity: r.severity, message: r.message });
+        reasons.push({
+          pluginId,
+          pluginName,
+          severity: r.severity,
+          message: r.message,
+          ...(r.checkId !== undefined ? { checkId: r.checkId } : {}),
+        });
       }
     } else {
       const generic =
         o.health === 'critical' ? 'Reports a critical problem' : 'Reports degraded health';
       reasons.push({ pluginId, pluginName, severity: o.health === 'critical' ? 'critical' : 'warning', message: generic });
     }
+    // Edit 1: the assignment's muted entries trail its surviving reasons.
+    reasons.push(...mutedEntriesFor(key));
   }
   return reasons.slice(0, 12); // tooltip budget — keep it scannable
 }
@@ -3737,10 +3805,61 @@ export async function dispatchPoll(state: TargetState, settings: SystemSettings)
 }
 
 /**
+ * Health-check overrides — the device's ENABLED rules, loaded fresh for EVERY
+ * derivation. ONE indexed query per derivation, NO cache (pinned decision:
+ * CRUD is effective on the very next poll with no invalidation surface).
+ * Raw SQL in the securitySuppressions/deviceHealth idiom; row mapping mirrors
+ * routes/deviceHealth.ts mapOverrideRow. Load order createdAt ASC, id — the
+ * matcher's deterministic tier priority (check > pattern > plugin-wide,
+ * first-wins within a tier) depends on it.
+ *
+ * FAIL-OPEN (pinned): a DB error loading overrides must NEVER flip a device's
+ * status — log and proceed with no overrides applied.
+ */
+async function loadEnabledOverrides(deviceId: string): Promise<OverrideRule[]> {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, device_id, plugin_id, check_id, match_pattern, action, severity_override, enabled, note, "createdAt", "updatedAt"
+         FROM device_health_overrides
+        WHERE device_id = $1 AND enabled = TRUE
+        ORDER BY "createdAt" ASC, id`,
+      [deviceId]
+    );
+    return (rows as Record<string, unknown>[]).map((r) => ({
+      id: String(r.id),
+      deviceId: String(r.device_id),
+      pluginId: String(r.plugin_id),
+      checkId: typeof r.check_id === 'string' ? r.check_id : null,
+      matchPattern: typeof r.match_pattern === 'string' ? r.match_pattern : null,
+      action: r.action === 'severity' ? 'severity' : 'ignore',
+      severityOverride:
+        r.severity_override === 'warning' || r.severity_override === 'critical' ? r.severity_override : null,
+      enabled: Boolean(r.enabled),
+      note: typeof r.note === 'string' ? r.note : '',
+      createdAt: String(r['createdAt'] ?? ''),
+      updatedAt: String(r['updatedAt'] ?? ''),
+    }));
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(
+      `[telemetry] failed to load health overrides for device ${deviceId} — proceeding with NONE applied (fail-open):`,
+      (err as Error).message
+    );
+    return [];
+  }
+}
+
+/**
  * Device status = worst-wins over the LAST KNOWN outcome of every assignment.
  * With staggered deadlines each assignment polls at its own pace, so we keep a
  * per-assignment outcome cache and only derive once all of the device's
  * assignments have reported at least once (no boot-time flapping).
+ *
+ * Health-check overrides (device-health-catalog §4) are applied HERE, at the
+ * derivation chokepoint, BEFORE deriveDeviceStatus/hysteresis: a muted
+ * condition never drives a status change, and an override-induced transition
+ * persists the new status while staying silent (no notification, no
+ * deviceStatus automation hook).
  */
 export async function updateDeviceStatus(
   deviceId: string,
@@ -3763,14 +3882,44 @@ export async function updateDeviceStatus(
   const expected = assignmentsPerDevice.get(deviceId) ?? 1;
   if (byAssignment.size < expected) return; // wait for the full picture
 
-  const derived = deriveDeviceStatus(Array.from(byAssignment.values()));
+  // Override transform — ONE indexed query per derivation, fail-open (above).
+  // With NO rules the transform is SKIPPED (identity): rule-less devices stay
+  // bit-identical to pre-override behavior — including legacy plugins that
+  // report a bare critical/warning verdict with no healthReasons, which
+  // applyOverrides would otherwise normalize to 'ok' (zero surviving reasons
+  // → 'ok', Task 2 pinned semantics). With rules present, `derived` may
+  // differ from `rawDerived` — that difference is edit 2's discriminator.
+  const overrides = await loadEnabledOverrides(deviceId);
+  const effectiveByAssignment = new Map<string, PollOutcome>();
+  const mutedByAssignment = new Map<string, (ReasonLike & { overrideId: string })[]>();
+  if (overrides.length === 0) {
+    for (const [key, entry] of byAssignment) effectiveByAssignment.set(key, entry);
+  } else {
+    for (const [key, entry] of byAssignment) {
+      const pluginId = key.split('|')[1] ?? '';
+      const res = applyOverrides(entry, pluginId, overrides);
+      effectiveByAssignment.set(key, {
+        ...entry,
+        health: res.health as PollOutcome['health'],
+        healthReasons: res.reasons,
+      });
+      if (res.muted.length > 0) mutedByAssignment.set(key, res.muted);
+    }
+  }
+
+  const derived = deriveDeviceStatus(Array.from(effectiveByAssignment.values()));
+  // Raw verdict WITHOUT overrides — edit 2's discriminator. Computed
+  // unconditionally (pure, cheap) so change detection is unaffected:
+  // derived !== rawDerived means an override CAUSED this transition.
+  const rawDerived = deriveDeviceStatus(Array.from(byAssignment.values()));
   const committed = lastKnownStatus.get(deviceId) ?? 'unknown';
 
   // Hysteresis (see STATUS_TRANSITION_GRACE_MS): a transition only commits once
   // it has been SUSTAINED for the grace window. Until then the device keeps its
   // previous stable status AND reasons — no partial updates, no notification
   // churn from single bad polls (one lost ping out of four must not flip a
-  // healthy device to degraded and back within a minute).
+  // healthy device to degraded and back within a minute). Override-induced
+  // transitions wait the SAME window — nothing about the hysteresis changed.
   let status = committed;
   if (derived !== committed) {
     const since = pendingStatusSince.get(deviceId);
@@ -3785,7 +3934,9 @@ export async function updateDeviceStatus(
   }
 
   // Human-readable reasons for the current outcome set (NULL when healthy).
-  const healthReasons = deriveDeviceHealthReasons(byAssignment, pluginNames);
+  // Muted entries ride along (edit 1): a fully-muted device that derives online
+  // still persists exactly what the operator muted.
+  const healthReasons = deriveDeviceHealthReasons(effectiveByAssignment, pluginNames, mutedByAssignment);
   const reasonsJson = healthReasons.length > 0 ? JSON.stringify(healthReasons) : null;
 
   if (status === committed && (lastHealthReasonsJson.get(deviceId) ?? null) === reasonsJson) return;
@@ -3820,13 +3971,22 @@ export async function updateDeviceStatus(
   if (status !== committed) {
     lastKnownStatus.set(deviceId, status);
     pendingStatusSince.set(deviceId, null); // re-arm for the next transition
-    void emitDeviceStatusNotification(deviceId, committed, status);
-    // Actions & Schedules — deviceStatus triggers fire on the SETTLED transition
-    // (post-hysteresis), never disturbing telemetry bookkeeping.
-    void onDeviceStatusTransition(deviceId, committed as DeviceStatus, status as DeviceStatus).catch((err) => {
-      // eslint-disable-next-line no-console
-      console.error('[telemetry] automation device-status hook failed:', err);
-    });
+    // Edit 2 (silent override-induced transitions): when an override CAUSED
+    // the committed change (derived !== rawDerived), the status + reasons
+    // persist but the announcement stays silent — the operator muted the
+    // condition themselves; telling them (and their automations) about it
+    // would be noise. Unmuting a still-bad condition derives identically raw
+    // and effective, so it fires both through the untouched existing paths.
+    const overrideInduced = derived !== rawDerived;
+    if (!overrideInduced) {
+      void emitDeviceStatusNotification(deviceId, committed, status);
+      // Actions & Schedules — deviceStatus triggers fire on the SETTLED transition
+      // (post-hysteresis), never disturbing telemetry bookkeeping.
+      void onDeviceStatusTransition(deviceId, committed as DeviceStatus, status as DeviceStatus).catch((err) => {
+        // eslint-disable-next-line no-console
+        console.error('[telemetry] automation device-status hook failed:', err);
+      });
+    }
   }
   // Reasons are now durable alongside the status — record the mirror value.
   lastHealthReasonsJson.set(deviceId, reasonsJson);
