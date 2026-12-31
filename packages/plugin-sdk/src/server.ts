@@ -32,6 +32,7 @@ import {
   QuickActionResponseBody,
   ProbeResponseBody,
   StateRequestBody,
+  HealthCheckDescriptor,
 } from './types';
 import { DeviceSupport } from './deviceSupport';
 import type { AutomationTemplate } from './automations';
@@ -77,7 +78,13 @@ export interface DiscoveryExtras {
    *  to (capability 'notificationSender'). The API persists it on the plugin row
    *  and renders per-channel config forms from `fields`; delivery goes through
    *  POST /notify with a rendered title+body. */
-  notificationChannels?: NotificationChannelDescriptor[];}
+  notificationChannels?: NotificationChannelDescriptor[];
+  /** Per-device health-check catalog (device-health-catalog §1): what this
+   *  plugin checks, with plugin-declared default severities. The API persists
+   *  it on the plugin row; per-check results ride POST /monitoring `checks`
+   *  (see HealthCheckResult). Optional/additive — plugins without a catalog
+   *  keep the legacy aggregate health path. */
+  healthChecks?: HealthCheckDescriptor[];}
 
 export interface PluginServerOptions {
   identity: PluginIdentity;
