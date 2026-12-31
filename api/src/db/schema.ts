@@ -491,6 +491,13 @@ export const plugins = pgTable('plugins', {
   // the webapp renders intent/step forms from it and the API validates
   // plan step inputs against it.
   actionDescriptors: text('actionDescriptors'),
+  // Per-device health-check catalog declared by the plugin in /discover (JSON
+  // array of HealthCheckDescriptor: { id, label, description?,
+  // defaultSeverity: 'warning'|'critical', group? } — see
+  // packages/plugin-sdk/src/types.ts). Overrides bind to the stable check id;
+  // per-check results ride POST /monitoring `checks` (HealthCheckResult).
+  // NULL = plugin advertises no health catalog (legacy aggregate path).
+  healthChecks: text('healthChecks'),
   // Icon path relative to the plugin root (e.g. "/icons/lancom.svg"), declared
   // in /discover. Served to the webapp via GET /plugins/:pluginId/icon, which
   // proxies the bytes from the plugin — no icon data is stored here or in the DB.
