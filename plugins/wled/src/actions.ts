@@ -15,7 +15,7 @@
  * with an Origin header + response-body verification.
  */
 
-import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, RETENTION_POLICY_INPUT, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, isDestructiveActionId, RETENTION_POLICY_INPUT, webFetchViaApi } from '@unm/plugin-sdk';
 import { WledClientOptions, getCfg, get, getInfo, postJson, postMultipart } from './client';
 
 /** Hard cap for a firmware image (WLED bins are ~1–2 MB; 20 MB is generous). */
@@ -400,5 +400,37 @@ const setStateAction: ActionDescriptor<WledActionContext> = {
   },
 };
 
+/**
+ * Writes promoted from `wled:write` to a per-action permission by the D1
+ * audit (irrecoverable software replacement / forced device reboot).
+ * One-line rationale for each lives in docs/README.md.
+ */
+const WLED_AUDIT_PROMOTED_WRITES = [
+  'wled.firmware.revert',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `wled`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `wled:<actionId>`; every other
+ * write shares `wled:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareWledPermissions(
+  actions: ActionDescriptor<WledActionContext>[],
+): ActionDescriptor<WledActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (WLED_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `wled:${a.id}` : 'wled:write' };
+  });
+}
+
 /** The full WLED action registry. */
-export const wledActions = createRegistry<WledActionContext>([firmwareUpdateAction, firmwareRevertAction, configBackupAction, renameAction, setStateAction]);
+export const wledActions = createRegistry<WledActionContext>(declareWledPermissions([firmwareUpdateAction, firmwareRevertAction, configBackupAction, renameAction, setStateAction]), { permissionPrefix: 'wled' });
