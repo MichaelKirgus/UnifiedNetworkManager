@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Boxes, ChevronDown, Copy, Eye, Pencil, Plus, Power, RefreshCw, Save, Server, Settings2, Tag, Trash2, X } from 'lucide-react';
+import { Boxes, ChevronDown, Copy, Eye, Pencil, Plus, Power, RefreshCw, Save, Server, Settings2, Tag, Trash2, VolumeX, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { ChipInput } from '../components/ChipInput';
-import { StatusBadge, statusReasonsTitle } from '../components/StatusBadge';
+import { StatusBadge, hasMutedReasons, statusReasonsTitle } from '../components/StatusBadge';
 import { MetricCell } from '../components/MetricCell';
 import { DeviceIcon } from '../components/DeviceIcon';
 import { DeviceActionsCell } from '../components/DeviceActionsCell';
@@ -610,7 +610,28 @@ export default function Devices() {
           </span>
         ) : (
           // Tooltip lists which plugin is non-ok and why (worst-wins rollup).
-          <StatusBadge status={row.status} title={statusReasonsTitle(row.status, row.healthReasons)} />
+          // Conditions muted by health-override rules get a VolumeX affordance
+          // beside the badge; clicking it jumps to the Health tab, where the
+          // overrides live (DeviceDetail reads ?tab= and lands on that tab).
+          <span className="inline-flex items-center gap-1">
+            <StatusBadge status={row.status} title={statusReasonsTitle(row.status, row.healthReasons)} />
+            {/* The ternary guard above already excludes enabled === false, so
+                the affordance only renders for polling-enabled rows. */}
+            {hasMutedReasons(row.healthReasons) && (
+              <button
+                type="button"
+                aria-label={`Muted health conditions for ${row.name}`}
+                title={`${(row.healthReasons ?? []).filter((r) => r.muted === true).length} conditions muted by health rules`}
+                className={btnIconCls}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate(`/devices/${row.id}?tab=health`);
+                }}
+              >
+                <VolumeX className="h-4 w-4" />
+              </button>
+            )}
+          </span>
         ),
     },
     {

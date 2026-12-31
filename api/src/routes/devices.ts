@@ -67,10 +67,18 @@ export interface DeviceHealthReason {
   pluginName: string | null;
   severity: 'warning' | 'critical';
   message: string;
+  /** Binds the reason to a catalog check id; absent = uncategorized. */
+  checkId?: string;
+  /** True when a health-override rule muted this reason. */
+  muted?: boolean;
+  /** The override rule that muted/re-graded this reason. */
+  overrideId?: string;
 }
 
-/** Tolerant parser for the persisted healthReasons JSON column. */
-function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
+/** Tolerant parser for the persisted healthReasons JSON column. Exported as
+ * the serializer seam for devices.healthReasons.test.ts (the list endpoint and
+ * the per-assignment telemetry snapshot both route through it). */
+export function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
   if (typeof raw !== 'string' || raw.length === 0) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -90,6 +98,14 @@ function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
         pluginName: typeof pluginNameRaw === 'string' ? pluginNameRaw : null,
         severity: severityRaw === 'critical' ? 'critical' : 'warning',
         message,
+        // Additive health-override flags (persisted by Task 6 on
+        // devices.healthReasons). Purely additive passthrough so GET /devices
+        // surfaces muted state for the Devices-list affordance. Legacy rows
+        // lack these keys: checkId/overrideId serialize as undefined and
+        // muted coerces to an explicit false (never undefined-as-truthy).
+        checkId: typeof o['checkId'] === 'string' ? o['checkId'] : undefined,
+        muted: o['muted'] === true,
+        overrideId: typeof o['overrideId'] === 'string' ? o['overrideId'] : undefined,
       });
     }
     return out;
