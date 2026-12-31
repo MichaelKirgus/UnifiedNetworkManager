@@ -21,6 +21,7 @@ import { registerWorkerTrigger, unregisterWorkerTrigger } from '../workers/trigg
 import { setWorkerSchedule, trackBeat } from '../workers/stats';
 import { normalizeAutomationTemplates } from '../automations/templates';
 import type { AutomationTemplate } from '../automations/templates';
+import { parseHealthCheckDescriptors } from '../deviceHealthRules';
 
 /**
  * Self-describing identity that every plugin MUST expose, either via its
@@ -69,6 +70,9 @@ export interface PluginIdentity {
   automationTemplates?: AutomationTemplate[];
   /** Notification channel catalog of a notification-sender plugin (validated at normalization). */
   notificationChannels?: unknown[];
+  /** Per-device health-check catalog declared by the plugin (drives device
+   *  health overrides; sanitized by parseHealthCheckDescriptors at persistence). */
+  healthChecks?: unknown[];
   /** mTLS state — true when this discovery pass reached the plugin over https. */
   tlsLive?: boolean;
 }
@@ -420,6 +424,7 @@ interface RawDiscover {
   deviceSupport?: unknown;
   automationTemplates?: unknown;
   notificationChannels?: unknown;
+  healthChecks?: unknown;
 }
 
 /**
@@ -462,6 +467,11 @@ export function normalizeDiscoverPayload(raw: RawDiscover, sourceEndpoint: strin
     deviceSupport: normalizeDeviceSupport(raw.deviceSupport as DeviceSupport | undefined),
     automationTemplates: normalizeAutomationTemplates(raw.automationTemplates),
     notificationChannels: normalizeNotificationChannels(raw.notificationChannels),
+    // Health-check catalog — passed through as-is; malformed entries are
+    // dropped by parseHealthCheckDescriptors at persistence time (same-guard
+    // idiom as metrics/actions: the raw array rides the identity, the guard
+    // decides what is stored).
+    healthChecks: Array.isArray(raw.healthChecks) ? raw.healthChecks : undefined,
   };
 }
 
@@ -570,6 +580,16 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
   // so a TXT upsert must never wipe the catalog set by the HTTP polling path.
   const hasChannels = Array.isArray(identity.notificationChannels) && identity.notificationChannels.length > 0;
   const notificationChannelsJson = hasChannels ? JSON.stringify(identity.notificationChannels) : null;
+  // Per-device health-check catalog: same guard — persist ONLY when this
+  // discovery source actually carries a non-empty descriptor array. Entries
+  // are sanitized by parseHealthCheckDescriptors first (malformed dropped,
+  // duplicates collapsed); an all-malformed array parses to [] and is treated
+  // as "no catalog" (persist NULL, never store '[]'). A descriptor-less upsert
+  // (the mDNS TXT path carries no catalog) must NEVER wipe one set by the
+  // HTTP polling path — hence the conditional spread below (Review Focus 5).
+  const parsedHealthChecks = parseHealthCheckDescriptors(identity.healthChecks);
+  const hasHealthChecks = Array.isArray(identity.healthChecks) && identity.healthChecks.length > 0;
+  const healthChecksJson = hasHealthChecks && parsedHealthChecks.length > 0 ? JSON.stringify(parsedHealthChecks) : null;
   // mTLS state: only the HTTP-polling path knows it (mDNS TXT carries none),
   // so an undefined value must never wipe what a probe established.
   const hasTlsLive = typeof identity.tlsLive === 'boolean';
@@ -604,6 +624,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
         ...(deviceSupportJson !== null ? { deviceSupport: deviceSupportJson } : {}),
         ...(automationTemplatesJson !== null ? { automationTemplates: automationTemplatesJson } : {}),
         ...(notificationChannelsJson !== null ? { notificationChannels: notificationChannelsJson } : {}),
+        ...(healthChecksJson !== null ? { healthChecks: healthChecksJson } : {}),
         ...(hasBuildTag ? { buildTag: identity.buildTag } : {}),
         ...(hasTlsLive ? { tlsLive: identity.tlsLive ?? false } : {}),
         lastSeenAt: now,
@@ -631,6 +652,7 @@ async function upsertPlugin(identity: PluginIdentity): Promise<void> {
       deviceSupport: deviceSupportJson,
       automationTemplates: automationTemplatesJson,
       notificationChannels: notificationChannelsJson,
+      healthChecks: healthChecksJson,
       buildTag: hasBuildTag ? identity.buildTag : null,
       ...(hasTlsLive ? { tlsLive: identity.tlsLive ?? false } : {}),
       createdAt: now,
