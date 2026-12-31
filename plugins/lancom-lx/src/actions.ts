@@ -22,7 +22,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, RETENTION_POLICY_INPUT, webFetchViaApi } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, compareVersions, configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, FileRepoClient, isDestructiveActionId, RETENTION_POLICY_INPUT, webFetchViaApi } from '@unm/plugin-sdk';
 import { isWriteOk, LcosWebClient, parseLcosConfigText, REDACTED, redactConfig, tableCell, type ParsedLcosConfig } from './webapi';
 import { ianaToLxTimezoneEnum } from './lcosOids';
 import { deviceModelDigits, findRepoFirmwareTarget, liveVersionCore, parseLxFwFileName } from './firmwareFiles';
@@ -2083,7 +2083,39 @@ const firmwareUpdate: ActionDescriptor<LxActionContext> = {
 
 // --- Registry -----------------------------------------------------------------------------
 
-export const registry = createRegistry<LxActionContext>([
+/**
+ * Writes promoted from `lancom-lx:write` to a per-action permission by the D1
+ * audit (security-boundary change: mints an SNMP community credential that the
+ * action surface can never remove). One-line rationale lives in docs/README.md.
+ */
+const LANCOM_LX_AUDIT_PROMOTED_WRITES = [
+  'snmp.community.add',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC `requiredPermission` declarations (D1 rule of
+ * thumb) for every action: reads declare nothing; dangerous actions,
+ * destructive-id actions and audit-promoted writes declare their own
+ * `lancom-lx:<actionId>`; every other write shares `lancom-lx:write`. Applied
+ * to the actions array before `createRegistry` — the SDK validator then runs
+ * at module import (fail-fast), and `src/permissions.test.ts` pins the final
+ * values so derivation and contract cannot drift. Mirrors plugins/docker's
+ * `declareDockerPermissions`.
+ */
+function declareLancomLxPermissions(
+  actions: ActionDescriptor<LxActionContext>[],
+): ActionDescriptor<LxActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (LANCOM_LX_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `lancom-lx:${a.id}` : 'lancom-lx:write' };
+  });
+}
+
+export const registry = createRegistry<LxActionContext>(declareLancomLxPermissions([
   configRead,
   wlanNetworksRead,
   radiosRead,
@@ -2123,4 +2155,4 @@ export const registry = createRegistry<LxActionContext>([
   configBackupDownload,
   configRestore,
   firmwareUpdate,
-]);
+]), { permissionPrefix: 'lancom-lx' });
