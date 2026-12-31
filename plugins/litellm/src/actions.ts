@@ -20,6 +20,7 @@ import {
   LLM_DEPLOYMENT_TOGGLE_SCHEMA,
   LLM_TEST_CONNECTION_SCHEMA,
   createRegistry,
+  isDestructiveActionId,
   pollUntil,
   validateInput,
 } from '@unm/plugin-sdk';
@@ -214,10 +215,44 @@ const testConnectionDescriptor: ActionDescriptor<LiteLLMActionContext> = {
   },
 };
 
-export const litellmActions = createRegistry<LiteLLMActionContext>([
+/**
+ * Writes the D1 audit promoted from `litellm:write` to a per-action
+ * `litellm:<actionId>` permission. Currently EMPTY: both catalog writes were
+ * audited against the four D1 boxes (irreversible data loss / irrecoverable
+ * replacement / forced workload termination / security-boundary change) and
+ * neither hit one — see docs/README.md for the per-action rationale. The
+ * mechanism is kept (mirroring plugins/docker's declareDockerPermissions) so
+ * a future write that crosses a box has an obvious promotion point.
+ */
+const LITELLM_AUDIT_PROMOTED_WRITES: readonly string[] = [];
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `litellm`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `litellm:<actionId>`; every other
+ * write shares `litellm:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareLitellmPermissions(
+  actions: ActionDescriptor<LiteLLMActionContext>[],
+): ActionDescriptor<LiteLLMActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      LITELLM_AUDIT_PROMOTED_WRITES.includes(a.id);
+    return { ...a, requiredPermission: perAction ? `litellm:${a.id}` : 'litellm:write' };
+  });
+}
+
+export const litellmActions = createRegistry<LiteLLMActionContext>(declareLitellmPermissions([
   deploymentToggleDescriptor,
   testConnectionDescriptor,
-]);
+]), { permissionPrefix: 'litellm' });
 
 /**
  * Direct-dispatch entry point (mirrors homeassistant's execute()) — the
