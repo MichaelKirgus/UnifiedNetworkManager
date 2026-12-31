@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import clsx from 'clsx';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
-import { Copy, FolderOpen, Power, Plus, RefreshCw, Settings, Settings2, Star, Terminal as TerminalIcon, Trash2 } from 'lucide-react';
+import { Copy, FolderOpen, Power, Plus, RefreshCw, Settings, Star, Terminal as TerminalIcon, Trash2 } from 'lucide-react';
 import { DialogShell } from '../components/DialogShell';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
@@ -16,12 +16,17 @@ import { OptionForm } from '../components/OptionForm';
 import { DeviceIcon } from '../components/DeviceIcon';
 import { PluginAssignmentBuilder } from '../components/PluginAssignmentBuilder';
 import DeviceDiagnosticsSection from '../components/DeviceDiagnosticsSection';
+import DeviceConfigPanel from '../components/DeviceConfigPanel';
+import { PageTabs, type PageTab } from '../components/PageTabs';
 import { findDiagnosticsPlugin } from '../components/diagnostics/params';
 import { api, DeviceAddress, LogEntry, DevicePluginAssignmentInput, MetricDescriptor, Plugin } from '../api/client';
 import { can } from '../auth/permissions';
 import { isValidAddress, addressError } from '../utils/address';
 import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
+
+/** The Device Detail page's tabs — Config replaces the old standalone page. */
+type DetailTab = 'overview' | 'metrics' | 'diagnostics' | 'logs' | 'config';
 
 /** Resolves the current value for a metric descriptor from a metrics map. */
 function resolveValue(descriptor: MetricDescriptor, metrics: Record<string, unknown>): unknown {
@@ -320,6 +325,25 @@ export default function DeviceDetail() {
     [assignments, pluginsQuery.data],
   );
 
+  // --- Tabs (Devices.tsx pattern: URL-driven ?tab=…) ------------------------
+  // Overview is the default; an unknown or gated-off tab param falls back to
+  // it, so a stale ?tab=config deep link degrades gracefully (test 7).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const detailTabs: PageTab<DetailTab>[] = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'metrics', label: 'Metrics' },
+    ...(diagnosticsPlugin ? [{ id: 'diagnostics' as const, label: 'Diagnostics' }] : []),
+    ...(can('logs:read') ? [{ id: 'logs' as const, label: 'Logs' }] : []),
+    ...(hasDeviceConfig ? [{ id: 'config' as const, label: 'Config' }] : []),
+  ];
+  const tab: DetailTab = detailTabs.some((t) => t.id === tabParam) ? (tabParam as DetailTab) : 'overview';
+  const setTab = (next: DetailTab) => {
+    const p = new URLSearchParams(searchParams);
+    if (next === 'overview') p.delete('tab'); else p.set('tab', next);
+    setSearchParams(p, { replace: true });
+  };
+
   // Static descriptors (from /discover) as a fallback for plugins that have
   // not reported live descriptors yet. Needs plugins:read (API-gated).
   const [fallbackDescriptors, setFallbackDescriptors] = useState<Record<string, MetricDescriptor[]>>({});
@@ -462,15 +486,6 @@ export default function DeviceDetail() {
               disabled
             </span>
           )}
-          {device && hasDeviceConfig && (
-            <Link
-              to={`/devices/${device.id}/config`}
-              className={btnPrimaryCls}
-            >
-              <Settings2 className="h-4 w-4" />
-              Config
-            </Link>
-          )}
           {device && canWriteDevices && (
           <div className="flex items-center gap-2">
             {hasSshConsole && (
@@ -577,7 +592,11 @@ export default function DeviceDetail() {
         </div>
       )}
 
-      {/* --- Identity: firmware + serial (from the plugins' monitoring data) */}
+      <PageTabs tabs={detailTabs} value={tab} onChange={setTab} />
+
+      {tab === 'overview' && (
+        <>
+          {/* --- Identity: firmware + serial (from the plugins' monitoring data) */}
       <section className="mb-8 rounded-md border border-border bg-card p-4 shadow-sm">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">Identity</h2>
         <dl className="divide-y divide-border">
@@ -726,17 +745,6 @@ export default function DeviceDetail() {
         )}
       </section>
 
-      {/* --- Network diagnostics (capability-gated; the section renders its own
-           titled <section> matching the markup above and returns null without
-           diagnostics:execute) --------------------------------------------- */}
-      {diagnosticsPlugin && (
-        <DeviceDiagnosticsSection
-          deviceId={deviceId as string}
-          pluginId={diagnosticsPlugin.pluginId}
-          descriptor={diagnosticsPlugin.descriptor}
-        />
-      )}
-
       {/* --- IP addresses (primary + secondaries) -------------------------- */}
       <section className="mb-8 rounded-md border border-border bg-card p-4 shadow-sm">
         <div className="mb-3 flex items-center justify-between">
@@ -797,14 +805,28 @@ export default function DeviceDetail() {
           <p className="text-sm text-muted-foreground">No IP addresses registered yet.</p>
         )}
       </section>
-
-      {/* --- Per-plugin metrics ------------------------------------------- */}
-      {monitoringQuery.isLoading && <p className="text-sm text-muted-foreground">Loading telemetry...</p>}
-      {monitoringQuery.isError && (
-        <p className="text-sm text-danger-fg">Failed to load telemetry: {(monitoringQuery.error as Error).message}</p>
+        </>
       )}
 
-      {snapshots.map((snapshot) => {
+      {/* --- Network diagnostics (capability-gated; the section renders its own
+           titled <section> and returns null without diagnostics:execute) ---- */}
+      {tab === 'diagnostics' && diagnosticsPlugin && (
+        <DeviceDiagnosticsSection
+          deviceId={deviceId as string}
+          pluginId={diagnosticsPlugin.pluginId}
+          descriptor={diagnosticsPlugin.descriptor}
+        />
+      )}
+
+      {tab === 'metrics' && (
+        <>
+          {/* --- Per-plugin metrics ------------------------------------------- */}
+          {monitoringQuery.isLoading && <p className="text-sm text-muted-foreground">Loading telemetry...</p>}
+          {monitoringQuery.isError && (
+            <p className="text-sm text-danger-fg">Failed to load telemetry: {(monitoringQuery.error as Error).message}</p>
+          )}
+
+          {snapshots.map((snapshot) => {
         const assignment = assignments.find((a) => a.pluginId === snapshot.pluginId);
         const descriptors =
           snapshot.metricDescriptors?.length ?? 0 > 0
@@ -861,10 +883,12 @@ export default function DeviceDetail() {
             )}
           </section>
         );
-      })}
+          })}
+        </>
+      )}
 
       {/* --- Plugin logs (gated by logs:read) ------------------------------ */}
-      {can('logs:read') && (
+      {tab === 'logs' && can('logs:read') && (
         <section className="mb-8">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Logs</h2>
@@ -910,6 +934,12 @@ export default function DeviceDetail() {
             emptyMessage="No log entries for this device in the selected range — plugins ship failures and state changes here."
           />
         </section>
+      )}
+
+      {/* --- Config tab: the live device-state panel extracted from the old
+           standalone DeviceConfig page (capability-gated via hasDeviceConfig) */}
+      {tab === 'config' && hasDeviceConfig && device && (
+        <DeviceConfigPanel device={device} plugins={pluginsQuery.data ?? []} />
       )}
 
       {/* --- Add plugin modal --------------------------------------------- */}

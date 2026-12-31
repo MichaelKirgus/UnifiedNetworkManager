@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { EyeOff, Hourglass } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { NotificationCenter } from './NotificationCenter';
@@ -15,10 +16,15 @@ import { useExecutionMode } from '../executionMode';
 // so the prefix match below already covers them.
 const PLAN_ACTION_PATHS = ['/storage', '/shares', '/containers', '/vms', '/updates', '/services', '/mail', '/dns', '/dhcp', '/networks', '/radius', '/firewall'];
 
-function isPlanActionPath(pathname: string): boolean {
+function isPlanActionPath(pathname: string, search: string): boolean {
   if (PLAN_ACTION_PATHS.some((p) => pathname === p || pathname.startsWith(p + '/'))) return true;
-  // Per-device Config page — its state sections trigger catalog actions.
-  return /^\/devices\/[^/]+\/config$/.test(pathname);
+  // Device Detail's Config tab — its state sections trigger catalog actions.
+  // The old /devices/:id/config page was retired; the tab lives at
+  // /devices/:id?tab=config, so match on pathname + search string instead.
+  if (/^\/devices\/[^/]+$/.test(pathname)) {
+    return new URLSearchParams(search).get('tab') === 'config';
+  }
+  return false;
 }
 
 export interface LayoutProps {
@@ -38,18 +44,21 @@ export interface LayoutProps {
  */
 export function Layout({ children, title, actions }: LayoutProps) {
   const { mode, setApplicable } = useExecutionMode();
+  const location = useLocation();
   const session = useSessionState();
   // The "Extend" button opens a dialog that re-proves a second factor (TOTP or
   // passkey) before the server will mint an extended token.
   const [extendOpen, setExtendOpen] = useState(false);
 
   // The Read-Only/Plan/Execute toggle only applies on pages whose actions flow
-  // through the plan workflow — everywhere else it renders disabled.
+  // through the plan workflow — everywhere else it renders disabled. Deps on
+  // pathname + search so tab switches within a page (e.g. Device Detail's
+  // Config tab) re-evaluate applicability.
   useEffect(() => {
-    setApplicable(isPlanActionPath(window.location.pathname));
-  }, [setApplicable]);
+    setApplicable(isPlanActionPath(location.pathname, location.search));
+  }, [setApplicable, location.pathname, location.search]);
 
-  const readOnlyBanner = mode === 'readonly' && isPlanActionPath(window.location.pathname);
+  const readOnlyBanner = mode === 'readonly' && isPlanActionPath(location.pathname, location.search);
 
   return (
     <div className="flex h-screen overflow-hidden bg-background">

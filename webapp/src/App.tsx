@@ -1,9 +1,8 @@
-import { useNavigate, useLocation, Navigate, Route, Routes } from 'react-router-dom';
-import { ReactNode, useEffect } from 'react';
+import { useNavigate, useLocation, Navigate, Route, Routes, useParams } from 'react-router-dom';
+import { ReactElement, ReactNode, useEffect } from 'react';
 import Login from './pages/Login';
 import Devices from './pages/Devices';
 import DeviceDetail from './pages/DeviceDetail';
-import DeviceConfig from './pages/DeviceConfig';
 import Secrets from './pages/Secrets';
 import Plans from './pages/Plans';
 import PlanDetail from './pages/PlanDetail';
@@ -185,6 +184,15 @@ function HomeRedirect() {
   return <Navigate to={target} replace />;
 }
 
+/** Per-device Config page redirect — the config surface moved into the Device
+ *  Detail page's Config tab, so the retired URL lands on `?tab=config`
+ *  (bookmarks, deep links). Same bare-Navigate precedent as /groups; the
+ *  target route carries the `devices:read` guard. */
+export function DeviceConfigRedirect(): ReactElement {
+  const { deviceId } = useParams<{ deviceId: string }>();
+  return <Navigate to={`/devices/${deviceId}?tab=config`} replace />;
+}
+
 // First-run onboarding redirect (components/OnboardingRedirect.tsx): the seeded
 // `admin` account is sent to the setup wizard exactly once — when it has a session
 // token, is not already on /onboarding (or its login page), and users.onboardedAt
@@ -224,8 +232,9 @@ export default function App() {
       <Route path="/secrets" element={<Page permission={['secrets:read', 'secrets:self-write']}><Secrets /></Page>} />
       {/* Device detail is part of the Devices page (same read permission). */}
       <Route path="/devices/:deviceId" element={<Page permission="devices:read"><DeviceDetail /></Page>} />
-      {/* Per-device Config page — dynamic plugin state + actions via plans. */}
-      <Route path="/devices/:deviceId/config" element={<Page permission="devices:read"><DeviceConfig /></Page>} />
+      {/* Per-device Config page was merged into Device Detail as the Config tab —
+          keep the old URL working (bookmarks, deep links). */}
+      <Route path="/devices/:deviceId/config" element={<DeviceConfigRedirect />} />
       <Route path="/plans" element={<Page permission="plans:read"><Plans /></Page>} />
       <Route path="/plans/:id" element={<Page permission="plans:read"><PlanDetail /></Page>} />
       <Route path="/automations" element={<Page permission="automations:read"><Automations /></Page>} />
