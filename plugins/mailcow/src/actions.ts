@@ -12,7 +12,7 @@
  * `succeeded` when every non-best-effort write step reports verified.
  */
 
-import { ActionDescriptor, ActionResult, createRegistry } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, createRegistry, isDestructiveActionId } from '@unm/plugin-sdk';
 import type { AxiosInstance } from 'axios';
 import {
   MailcowApiError,
@@ -570,7 +570,42 @@ const aliasDeleteAction: ActionDescriptor<MailcowActionContext> = {
   },
 };
 
-export const registry = createRegistry<MailcowActionContext>([
+/**
+ * Writes promoted from `mailcow:write` to a per-action permission by the D1
+ * audit (irreversible data loss / irrecoverable replacement / forced workload
+ * termination / security-boundary change). The mailcow CRUD surface is entirely
+ * additive or reversible config (create/update domain, mailbox, alias) — the
+ * destructive half of every entity already sits behind a `dangerous`
+ * `*.delete` action with its own permission — so NO write needed promotion.
+ * One-line rationale for every promotion AND every borderline keep lives in
+ * docs/README.md (audit trail is part of the contract).
+ */
+const MAILCOW_AUDIT_PROMOTED_WRITES: readonly string[] = [] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `mailcow`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `mailcow:<actionId>`; every other
+ * write shares `mailcow:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareMailcowPermissions(
+  actions: ActionDescriptor<MailcowActionContext>[],
+): ActionDescriptor<MailcowActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      MAILCOW_AUDIT_PROMOTED_WRITES.includes(a.id);
+    return { ...a, requiredPermission: perAction ? `mailcow:${a.id}` : 'mailcow:write' };
+  });
+}
+
+export const registry = createRegistry<MailcowActionContext>(declareMailcowPermissions([
   domainCreateAction,
   domainUpdateAction,
   domainDeleteAction,
@@ -581,4 +616,4 @@ export const registry = createRegistry<MailcowActionContext>([
   aliasUpdateAction,
   aliasDeleteAction,
   stackUpdateAction,
-]);
+]), { permissionPrefix: 'mailcow' });
