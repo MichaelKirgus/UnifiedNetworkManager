@@ -1,4 +1,5 @@
 import { ActionDescriptor } from './types';
+import { createRegistry, isDestructiveActionId } from '@unm/plugin-sdk';
 import { systemActions } from './system';
 import { firewallActions } from './firewall';
 import { wireguardActions } from './wireguard';
@@ -21,7 +22,8 @@ import { dnsIntentActions } from './dnsIntents';
 /**
  * The action registry — the single source of truth for everything this plugin
  * can do. It serves three entry points:
- *  - /discover → listActions() (the catalog the API persists + validates against)
+ *  - /discover → listCatalog() (plan.ts), which serves these declared actions
+ *    (with requiredPermission passthrough) + the multi-device intents
  *  - /plan     → getAction(intent).provision(...) to request durable credentials
  *  - /config   → getAction(step.actionId).execute(ctx, input) to run one step
  */
@@ -52,7 +54,95 @@ const ALL_ACTIONS: ActionDescriptor[] = [
   ...dnsIntentActions,
 ];
 
-const byId = new Map<string, ActionDescriptor>(ALL_ACTIONS.map((a) => [a.id, a]));
+/**
+ * Writes promoted from the shared `opnsense:write` to a per-action permission
+ * by the D1 audit (docs/README.md — "Permission declarations"). One-line
+ * rationale for each promotion and every borderline keep lives there.
+ *
+ * The whole firewall module is promoted: filter rules, the aliases their match
+ * scope depends on, the NAT rule sets (dNat port-forwards expose internal
+ * services to the WAN) and the apply that activates staged changes are all
+ * security-boundary changes (D1 box 4). `system.user.add` creates/updates a
+ * local user and sets/resets its password (auth policy — box 4). Borderline
+ * keeps (security.rebaseline, service stop/restart, …) are reasoned in
+ * docs/README.md — "Permission declarations".
+ */
+const OPNSENSE_AUDIT_PROMOTED_WRITES = [
+  // Filter rules + apply.
+  'firewall.rule.add',
+  'firewall.rule.update',
+  'firewall.rule.toggle',
+  'firewall.apply',
+  // Aliases — they define the match scope of the rules that reference them.
+  'firewall.alias.add',
+  'firewall.alias.update',
+  'firewall.alias.reconfigure',
+  // NAT rule sets (dNat / sourceNat / oneToOne / npt) — one CRUD shape.
+  'firewall.dNat.add',
+  'firewall.dNat.update',
+  'firewall.dNat.toggle',
+  'firewall.sourceNat.add',
+  'firewall.sourceNat.update',
+  'firewall.sourceNat.toggle',
+  'firewall.oneToOne.add',
+  'firewall.oneToOne.update',
+  'firewall.oneToOne.toggle',
+  'firewall.npt.add',
+  'firewall.npt.update',
+  'firewall.npt.toggle',
+  // Auth policy — creates/updates a local user and sets/resets the password.
+  'system.user.add',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declaration for ONE (id, riskLevel) pair
+ * (docs/PLUGIN-DEVELOPMENT.md — "Permission declarations
+ * (ActionDescriptor.requiredPermission)"):
+ *  - riskLevel 'read'              → no requiredPermission;
+ *  - 'dangerous' OR destructive id → exactly `opnsense:<actionId>` (the D1
+ *    invariant — a shared domain id on a dangerous/destructive action is a
+ *    startup violation, enforced by the SDK validator below);
+ *  - audit-promoted write          → exactly `opnsense:<actionId>`;
+ *  - every other write             → the shared `opnsense:write`.
+ *
+ * Exported so the planner serves the SAME derivation for the multi-device
+ * intents (which are IntentDescriptors, never pass through createRegistry, and
+ * are still gated by the API via their intentActionId) — one source of truth,
+ * no drift between the action catalog and the intent catalog.
+ */
+export function declareOpnsensePermission(
+  id: string,
+  riskLevel: ActionDescriptor['riskLevel'],
+): string | undefined {
+  if (riskLevel === 'read') return undefined;
+  const perAction =
+    riskLevel === 'dangerous' ||
+    isDestructiveActionId(id) ||
+    (OPNSENSE_AUDIT_PROMOTED_WRITES as readonly string[]).includes(id);
+  return perAction ? `opnsense:${id}` : 'opnsense:write';
+}
+
+function declareOpnsensePermissions(actions: ActionDescriptor[]): ActionDescriptor[] {
+  return actions.map((a) => {
+    const requiredPermission = declareOpnsensePermission(a.id, a.riskLevel);
+    return requiredPermission === undefined ? a : { ...a, requiredPermission };
+  });
+}
+
+const DECLARED_ACTIONS: ActionDescriptor[] = declareOpnsensePermissions(ALL_ACTIONS);
+
+/**
+ * The SDK registry. `permissionPrefix: 'opnsense'` runs
+ * validatePermissionDeclarations at module import — fail-fast: a declaration
+ * outside the namespace, or a dangerous/destructive action hiding behind the
+ * shared `opnsense:write`, throws here instead of drifting into the persisted
+ * catalog. The hand-rolled accessors below remain the public surface (they add
+ * the edition-aware filtering + the beOnly field the SDK factory does not
+ * model) and serve the DECLARED actions, so /discover carries requiredPermission.
+ */
+export const registry = createRegistry(DECLARED_ACTIONS, { permissionPrefix: 'opnsense' });
+
+const byId = new Map<string, ActionDescriptor>(DECLARED_ACTIONS.map((a) => [a.id, a]));
 
 /** Returns the action for an id, or undefined. */
 export function getAction(id: string): ActionDescriptor | undefined {
@@ -61,7 +151,7 @@ export function getAction(id: string): ActionDescriptor | undefined {
 
 /** All actions (the full catalog). */
 export function listActions(): ActionDescriptor[] {
-  return ALL_ACTIONS;
+  return DECLARED_ACTIONS;
 }
 
 /**
@@ -70,8 +160,8 @@ export function listActions(): ActionDescriptor[] {
  * planner substitutes the fallback action id instead).
  */
 export function listActionsForEdition(edition: 'ce' | 'be'): ActionDescriptor[] {
-  if (edition === 'be') return ALL_ACTIONS;
-  return ALL_ACTIONS.filter((a) => !a.beOnly || a.ceFallback);
+  if (edition === 'be') return DECLARED_ACTIONS;
+  return DECLARED_ACTIONS.filter((a) => !a.beOnly || a.ceFallback);
 }
 
 /** Resolves the effective action id for an edition (applies ceFallback). */
@@ -86,5 +176,5 @@ export function resolveActionForEdition(id: string, edition: 'ce' | 'be'): Actio
 
 /** Distinct module names, for catalog grouping in the webapp. */
 export function listModules(): string[] {
-  return [...new Set(ALL_ACTIONS.map((a) => a.module))];
+  return [...new Set(DECLARED_ACTIONS.map((a) => a.module))];
 }
