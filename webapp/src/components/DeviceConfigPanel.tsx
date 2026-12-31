@@ -1,26 +1,28 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, CheckSquare, RefreshCw, Settings2, X } from 'lucide-react';
+import { CheckSquare, RefreshCw, X } from 'lucide-react';
 import clsx from 'clsx';
-import { Layout } from '../components/Layout';
-import { useNavLock } from '../components/NavLock';
-import { StatusBadge } from '../components/StatusBadge';
-import { ActionDialog } from '../components/ActionDialog';
-import { BulkActionDialog } from '../components/BulkActionDialog';
-import { VirtualSwitch } from '../components/VirtualSwitch';
-import { EnclosureTray } from '../components/EnclosureTray';
-import { api, CatalogEntry, DeviceStateResponse, StateItem, StateSection } from '../api/client';
+import { useNavLock } from './NavLock';
+import { StatusBadge } from './StatusBadge';
+import { ActionDialog } from './ActionDialog';
+import { BulkActionDialog } from './BulkActionDialog';
+import { VirtualSwitch } from './VirtualSwitch';
+import { EnclosureTray } from './EnclosureTray';
+import { api, CatalogEntry, Device, DeviceStateResponse, Plugin, StateItem, StateSection } from '../api/client';
 import { actionAllowed, can } from '../auth/permissions';
-import { bannerDangerCls, btnSecondaryCls } from '../components/styles';
+import { bannerDangerCls, btnSecondaryCls } from './styles';
 
 /**
- * DeviceConfig — the per-device "Config" page. Renders the DYNAMIC device-state
- * document served by an assigned plugin's GET /state endpoint (capability
- * 'deviceState'): sections of items (ports with live states + per-port MACs,
- * interfaces, ZFS pools, system info) plus context-aware action buttons. Every
- * change flows through the plan workflow — ActionDialog creates a 1-step plan
- * and executes it immediately (2FA + configs:apply apply uniformly).
+ * DeviceConfigPanel — the per-device "Config" TAB content, extracted from the
+ * old standalone DeviceConfig page. Renders the DYNAMIC device-state document
+ * served by an assigned plugin's GET /state endpoint (capability 'deviceState'):
+ * sections of items (ports with live states + per-port MACs, interfaces, ZFS
+ * pools, system info) plus context-aware action buttons. Every change flows
+ * through the plan workflow — ActionDialog creates a 1-step plan and executes
+ * it immediately (2FA + configs:apply apply uniformly).
+ *
+ * The device row and the plugin catalog are passed in by the parent
+ * (DeviceDetail already holds both queries) — no duplicate queries here.
  */
 
 /** The dialog target: one catalog entry + its prefill values. */
@@ -30,28 +32,16 @@ interface DialogTarget {
   prefill?: Record<string, unknown>;
 }
 
-export default function DeviceConfig() {
-  const { deviceId } = useParams<{ deviceId: string }>();
+export default function DeviceConfigPanel({ device, plugins }: { device: Device; plugins: Plugin[] }) {
   const canApply = can('configs:apply');
 
-  // The device row (for the header) + its plugin assignments.
-  const devicesQuery = useQuery({ queryKey: ['devices'], queryFn: api.devices, enabled: Boolean(deviceId) });
-  const device = (devicesQuery.data ?? []).find((d) => d.id === deviceId);
-
-  // Plugins feed the capability check — only fetched when allowed.
-  const pluginsQuery = useQuery({
-    queryKey: ['plugins'],
-    queryFn: api.plugins,
-    enabled: Boolean(deviceId) && can('plugins:read'),
-  });
-
-  // Assignments whose plugin advertises 'deviceState' (the Config page's scope).
+  // Assignments whose plugin advertises 'deviceState' (the panel's scope).
   const configAssignments = useMemo(() => {
-    const capsByPlugin = new Map((pluginsQuery.data ?? []).map((p) => [p.id, p.capabilities ?? []]));
-    return (device?.plugins ?? []).filter(
+    const capsByPlugin = new Map(plugins.map((p) => [p.id, p.capabilities ?? []]));
+    return (device.plugins ?? []).filter(
       (a) => a.pluginCapabilities?.includes('deviceState') || capsByPlugin.get(a.pluginId)?.includes('deviceState')
     );
-  }, [device, pluginsQuery.data]);
+  }, [device, plugins]);
 
   // Which plugin's state to show — defaults to the primary config-capable one.
   const defaultPluginId = useMemo(() => {
@@ -65,9 +55,9 @@ export default function DeviceConfig() {
 
   // Live state document + the plugin's action catalog (for dialog rendering).
   const stateQuery = useQuery({
-    queryKey: ['deviceState', deviceId, activePluginId],
-    queryFn: () => api.deviceState(deviceId as string, activePluginId ?? undefined),
-    enabled: Boolean(deviceId) && Boolean(activePluginId),
+    queryKey: ['deviceState', device.id, activePluginId],
+    queryFn: () => api.deviceState(device.id, activePluginId ?? undefined),
+    enabled: Boolean(activePluginId),
     refetchInterval: 30_000,
   });
 
@@ -89,52 +79,37 @@ export default function DeviceConfig() {
     else unlock();
   }, [dialog, bulkDialog, lock, unlock]);
 
-  if (!device) {
-    return (
-      <Layout>
-        <div className="p-6 text-sm text-muted-foreground">Loading device…</div>
-      </Layout>
-    );
-  }
-
   const state: DeviceStateResponse | undefined = stateQuery.data?.state;
   const catalogById = new Map((actionsQuery.data?.actions ?? []).map((a) => [a.id, a]));
 
   return (
-    <Layout
-      title={`${device.name} — Config`}
-      actions={
-        <>
-          {/* Plugin selector (only when several config-capable plugins) + refresh. */}
-          {configAssignments.length > 1 && (
-            <select
-              value={activePluginId ?? ''}
-              onChange={(e) => setSelectedPluginId(e.target.value)}
-              className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
-            >
-              {configAssignments.map((a) => (
-                <option key={a.pluginId} value={a.pluginId}>
-                  {(a.pluginName ?? a.pluginId) + (a.isPrimary ? ' (primary)' : '')}
-                </option>
-              ))}
-            </select>
-          )}
-          {activePluginId && (
-            <button
-              type="button"
-              onClick={() => stateQuery.refetch()}
-              disabled={stateQuery.isFetching}
-              className={btnSecondaryCls}
-            >
-              <RefreshCw className={clsx('h-4 w-4', stateQuery.isFetching && 'animate-spin')} /> Refresh
-            </button>
-          )}
-        </>
-      }
-    >
-      <Link to={`/devices/${device.id}`} className="mb-3 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
-        <ArrowLeft className="h-3.5 w-3.5" /> Back to {device.name}
-      </Link>
+    <div>
+      {/* Plugin selector (only when several config-capable plugins) + refresh. */}
+      <div className="mb-3 flex items-center justify-end gap-2">
+        {configAssignments.length > 1 && (
+          <select
+            value={activePluginId ?? ''}
+            onChange={(e) => setSelectedPluginId(e.target.value)}
+            className="rounded-md border border-strong bg-card px-2 py-1.5 text-sm"
+          >
+            {configAssignments.map((a) => (
+              <option key={a.pluginId} value={a.pluginId}>
+                {(a.pluginName ?? a.pluginId) + (a.isPrimary ? ' (primary)' : '')}
+              </option>
+            ))}
+          </select>
+        )}
+        {activePluginId && (
+          <button
+            type="button"
+            onClick={() => stateQuery.refetch()}
+            disabled={stateQuery.isFetching}
+            className={btnSecondaryCls}
+          >
+            <RefreshCw className={clsx('h-4 w-4', stateQuery.isFetching && 'animate-spin')} /> Refresh
+          </button>
+        )}
+      </div>
 
       {configAssignments.length === 0 ? (
         <div className="rounded-md border border-border bg-card p-6 text-center text-sm text-muted-foreground">
@@ -180,7 +155,7 @@ export default function DeviceConfig() {
           onClose={() => setBulkDialog(null)}
         />
       )}
-    </Layout>
+    </div>
   );
 }
 

@@ -662,9 +662,9 @@ export default function Devices() {
           {hasDeviceConfig(row, pluginsQuery.data) && (
             <button
               aria-label={`Configure ${row.name}`}
-              title="Open config page"
+              title="Open configuration"
               className={btnIconCls}
-              onClick={() => navigate(`/devices/${row.id}/config`)}
+              onClick={() => navigate(`/devices/${row.id}?tab=config`)}
             >
               <Settings2 className="h-4 w-4" />
             </button>

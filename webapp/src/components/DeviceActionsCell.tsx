@@ -110,7 +110,7 @@ export function DeviceActionsCell({ device }: DeviceActionsCellProps) {
   const catalogQueries = useQueries({
     queries: actionPluginIds.map((pluginId) => ({
       // Canonical single-plugin key — shares the cache with every other
-      // per-plugin catalog read (DeviceConfig, PlanDetail, Plans, …).
+      // per-plugin catalog read (DeviceConfigPanel, PlanDetail, Plans, …).
       queryKey: ['pluginActions', pluginId],
       queryFn: () => api.pluginActions(pluginId),
       staleTime: 5 * 60_000,
