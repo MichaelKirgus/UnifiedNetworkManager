@@ -3138,8 +3138,18 @@ export interface SerializedApplication {
   status: string;
   /** Parsed health reasons (server parses the text column defensively —
    *  malformed data degrades to []). Field-for-field parity with
-   *  api/src/applications/rows.ts SerializedApplication. */
-  healthReasons: { severity: 'warning' | 'critical'; message: string }[];
+   *  api/src/applications/rows.ts SerializedApplication, plus the additive
+   *  health-override flags below (optional — older writers omit them). */
+  healthReasons: {
+    severity: 'warning' | 'critical';
+    message: string;
+    /** Binds the reason to a catalog check id; absent = uncategorized. */
+    checkId?: string;
+    /** True when a health-override rule muted this reason. */
+    muted?: boolean;
+    /** The override rule that muted/re-graded this reason. */
+    overrideId?: string;
+  }[];
   image: string | null;
   lastSeenAt: string | null;
   staleSince: string | null;
@@ -4253,6 +4263,12 @@ export interface DeviceHealthReason {
   pluginName?: string | null;
   severity: 'warning' | 'critical';
   message: string;
+  /** Binds the reason to a catalog check id; absent = uncategorized. */
+  checkId?: string;
+  /** True when a health-override rule muted this reason. */
+  muted?: boolean;
+  /** The override rule that muted/re-graded this reason. */
+  overrideId?: string;
 }
 
 /** One plugin's monitoring snapshot for a device. */
@@ -4274,6 +4290,94 @@ export interface DeviceMonitoring {
   /** Worst-wins rollup of the last poll outcomes (same as devices.healthReasons). */
   healthReasons?: DeviceHealthReason[];
   snapshots: PluginTelemetrySnapshot[];
+}
+
+// ── Device health overrides (Health tab; api/src/routes/deviceHealth.ts) ─────
+// Wire shapes mirror the API's composite health read + override CRUD exactly
+// (field names and nullability). Reads are devices:read-gated; the PUT/DELETE
+// are devices:write-gated server-side — the tab renders read-only without it.
+
+/** One catalog check a plugin declares (mirrors HealthCheckDescriptorShape). */
+export interface HealthCheckDescriptor {
+  /** Stable id — the identity overrides bind to. */
+  id: string;
+  label: string;
+  description?: string;
+  /** Severity this condition carries by default (plugin-declared). */
+  defaultSeverity: 'warning' | 'critical';
+  /** Optional display grouping inside the plugin's section. */
+  group?: string;
+}
+
+/** One override rule (device_health_overrides row, camelCased by the API). */
+export interface HealthOverrideRule {
+  id: string;
+  deviceId: string;
+  pluginId: string;
+  /** Bound catalog check id; null for pattern/plugin-wide rules. */
+  checkId: string | null;
+  /** Wildcard pattern (only `*` is a wildcard); null for check-bound/plugin-wide rules. */
+  matchPattern: string | null;
+  action: 'ignore' | 'severity';
+  severityOverride: 'warning' | 'critical' | null;
+  enabled: boolean;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** PUT body for an override upsert — the API validates and defaults omissions.
+ *  checkId and matchPattern are mutually exclusive; both null = plugin-wide. */
+export interface HealthOverrideInput {
+  pluginId: string;
+  checkId?: string | null;
+  matchPattern?: string | null;
+  action: 'ignore' | 'severity';
+  severityOverride?: 'warning' | 'critical' | null;
+  enabled?: boolean;
+  note?: string;
+}
+
+/** One per-check observation (device_health_check_state row). */
+export interface DeviceHealthCheckObservation {
+  checkId: string;
+  status: string;
+  message: string | null;
+  observedAt: string;
+}
+
+/** One reason line in the composite health view (ReasonLike + the override
+ *  bookkeeping the effective view adds). */
+export interface DeviceHealthViewReason {
+  severity: 'warning' | 'critical';
+  message: string;
+  /** Binds the reason to a catalog check id; absent = uncategorized. */
+  checkId?: string;
+  /** True when an enabled ignore override muted this reason. */
+  muted?: boolean;
+  /** The override rule that muted this reason. */
+  overrideId?: string;
+}
+
+/** One assignment's composite health view — the Health tab renders `effective`
+ *  (pinned decision 6), alongside the rules that produced it. */
+export interface DeviceHealthAssignmentView {
+  pluginId: string;
+  pluginName: string | null;
+  catalog: HealthCheckDescriptor[];
+  checks: DeviceHealthCheckObservation[];
+  latestSnapshot: { collectedAt: string; health: string; healthReasons: DeviceHealthViewReason[] } | null;
+  /** Post-override view — what the tab shows. */
+  effective: { health: string; reasons: DeviceHealthViewReason[] };
+  overrides: HealthOverrideRule[];
+  /** Snapshot reasons without a checkId (raw, pre-override). */
+  uncategorized: DeviceHealthViewReason[];
+}
+
+/** GET /devices/:id/health — composite Health-tab read, one entry per assignment. */
+export interface DeviceHealthResponse {
+  deviceId: string;
+  assignments: DeviceHealthAssignmentView[];
 }
 
 /** GET /info — stack identity for the sidebar (product name + API version + build tag). */
@@ -5781,6 +5885,20 @@ export const api = {
   resetDevicePluginSettings: (deviceId: string, pluginId: string) =>
     apiFetch<PluginOptionsResponse>(`/devices/${deviceId}/plugins/${pluginId}/settings`, { method: 'DELETE' }),
   monitoring: (deviceId: string) => apiFetch<DeviceMonitoring>(`/devices/${deviceId}/monitoring`),
+  // ── Device health overrides (Health tab) ──
+  // Composite read: catalog + per-check observations + the effective
+  // (post-override) view + rules, one entry per assigned plugin.
+  deviceHealth: (deviceId: string) => apiFetch<DeviceHealthResponse>(`/devices/${deviceId}/health`),
+  // Upsert one override rule — keyed NULL-safely on (device, plugin, checkId,
+  // matchPattern); both insert and update answer 200 with the stored rule.
+  setHealthOverride: (deviceId: string, body: HealthOverrideInput) =>
+    apiFetch<HealthOverrideRule>(`/devices/${deviceId}/health/overrides`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  // Delete one rule; 204 on success, 404 when it is not on this device.
+  deleteHealthOverride: (deviceId: string, overrideId: string) =>
+    apiFetch<void>(`/devices/${deviceId}/health/overrides/${overrideId}`, { method: 'DELETE' }),
   // Live device state from one assigned plugin's GET /state endpoint.
   deviceState: (deviceId: string, pluginId?: string) =>
     apiFetch<DeviceState>(`/devices/${deviceId}/state${pluginId ? `?pluginId=${encodeURIComponent(pluginId)}` : ''}`),
