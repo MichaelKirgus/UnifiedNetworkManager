@@ -41,6 +41,46 @@ no third-party software on the target, only built-in Windows features
 | `system.reboot.cancel` | write | `shutdown /a` (idempotent) |
 | `system.info.read` | read | Identity/OS/uptime echo |
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the `windows:`
+namespace (`createRegistry(..., { permissionPrefix: 'windows' })` — the SDK validator
+enforces the shape at module import, fail-fast). Declarations are derived by
+`declareWindowsPermissions()` in `src/actions/index.ts` (documented helper applied to the
+actions array before `createRegistry`); `src/permissions.test.ts` pins the final registry
+values as shape tests, so derivation and contract cannot drift.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `windows:<actionId>` (exactly, unique) | 2 |
+| Audit-promoted writes (D1) | `windows:<actionId>` | 0 (mechanism kept, list empty) |
+| Every other write | `windows:write` | 1 |
+| Reads | — (none) | 2 |
+
+**Per-action ids (2).** Dangerous (2): `windows.update.install`, `system.reboot`.
+No phase-1 action id matches `DESTRUCTIVE_ID_PATTERN` (verified against the SDK's
+pattern) — phase-2 `firewall.rule.*` actions will.
+
+**Audit-promoted writes (0).** The D1 audit of every write's `execute()` semantics:
+
+- `windows.update.install` — WUA download+install replaces running OS software with
+  no rollback path: hits box 2 (irrecoverable replacement), but it is already
+  `riskLevel: 'dangerous'`, which mechanically forces the per-action id — nothing to
+  promote.
+- `system.reboot` — `shutdown /r /t <delay> /f` force-terminates every running
+  workload: hits box 3 (forced workload termination), already `dangerous` →
+  per-action automatically.
+- `WINDOWS_AUDIT_PROMOTED_WRITES` is therefore EMPTY for phase 1; the mechanism is
+  kept (mirroring plugins/docker) so phase-2 writes (e.g. firewall-rule actions —
+  security-boundary changes, box 4) have an obvious home.
+
+**Borderline keeps at `windows:write`** (audited, deliberately NOT promoted):
+`system.reboot.cancel` — `shutdown /a` aborts a *pending* scheduled shutdown;
+availability-only and fully recoverable (the reboot can simply be rescheduled, and
+canceling protects workloads rather than terminating them). No data loss, no
+replacement, no forced termination, no security-boundary change → stays at the
+shared domain write id.
+
 ## Security notes
 
 - NTLM over HTTP (5985) sends sealed+signed messages (MS-WSMV encryption) but

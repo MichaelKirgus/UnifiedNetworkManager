@@ -12,8 +12,8 @@
  * they ride the canonical SDK intent schemas then.
  */
 
-import { createRegistry } from '@unm/plugin-sdk';
-import type { ActionResult, InputSchema } from '@unm/plugin-sdk';
+import { createRegistry, isDestructiveActionId } from '@unm/plugin-sdk';
+import type { ActionDescriptor, ActionResult, InputSchema } from '@unm/plugin-sdk';
 import type { WinrmClient } from '@unm/plugin-sdk/winrm';
 import {
   buildRebootScript,
@@ -236,7 +236,46 @@ const WINDOWS_ACTIONS = [
 
 export type WindowsAction = (typeof WINDOWS_ACTIONS)[number];
 
-export const registry = createRegistry<WindowsActionContext>(WINDOWS_ACTIONS);
+/**
+ * Writes promoted from `windows:write` to a per-action permission by the D1
+ * audit (irreversible data loss / irrecoverable replacement / forced workload
+ * termination / security-boundary change). EMPTY for phase 1: the only writes
+ * that hit an audit box — `windows.update.install` (WUA download+install
+ * replaces running OS software with no rollback path) and `system.reboot`
+ * (`shutdown /r /t <delay> /f` force-terminates every workload) — are already
+ * `riskLevel: 'dangerous'`, which mechanically forces their per-action id.
+ * The mechanism is kept (mirroring plugins/docker) so phase-2 writes (e.g.
+ * firewall-rule actions) have an obvious home. One-line rationale for the
+ * audit lives in docs/README.md.
+ */
+const WINDOWS_AUDIT_PROMOTED_WRITES: readonly string[] = [];
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `windows`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `windows:<actionId>`; every other
+ * write shares `windows:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareWindowsPermissions(
+  actions: ActionDescriptor<WindowsActionContext>[],
+): ActionDescriptor<WindowsActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (WINDOWS_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `windows:${a.id}` : 'windows:write' };
+  });
+}
+
+export const registry = createRegistry<WindowsActionContext>(declareWindowsPermissions(WINDOWS_ACTIONS), {
+  permissionPrefix: 'windows',
+});
 
 export function getAction(id: string) {
   return registry.getAction(id);

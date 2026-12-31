@@ -95,6 +95,49 @@ service, which writes new firmware to the target hardware and typically reboots
 it. A failed flash can brick a device, so it is the only `dangerous` action and is
 meant to run through the plan workflow (2FA + settle-wait), not ad-hoc.
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the
+`homeassistant:` namespace (`createRegistry(..., { permissionPrefix: 'homeassistant' })`
+— the SDK validator enforces the shape at module import, fail-fast).
+Declarations are derived by `declareHomeassistantPermissions()` in `src/actions.ts`
+(documented helper applied to the actions array before `createRegistry`);
+`src/permissions.test.ts` pins the final registry values as shape tests, so
+derivation and contract cannot drift.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `homeassistant:<actionId>` (exactly, unique) | 1 |
+| Destructive-id writes (`isDestructiveActionId`) | — (none: no catalog id matches the pattern) | 0 |
+| Audit-promoted writes (D1) | `homeassistant:<actionId>` | 1 |
+| Every other write | `homeassistant:write` | 6 |
+| Reads | — (none) | 1 |
+
+**Per-action ids (2).** Dangerous (1): `ha.update.install` — writes new
+firmware to the target hardware and typically reboots it; a failed flash can
+brick the device (irrecoverable replacement + forced reboot).
+
+**Audit-promoted writes (1)** — promoted from `homeassistant:write` per the D1
+rule of thumb (irreversible data loss / irrecoverable replacement / forced
+workload termination / security-boundary change ⇒ per-action; reversible,
+additive, availability-only ⇒ `:write`), one-line rationale each:
+
+- `ha.entity.service` — unrestricted service escape hatch: the `<domain>.<service>`
+  input accepts ANY HA service (e.g. `update.install`, `homeassistant.restart`,
+  `shell_command.*`), so it can flash firmware or restart the HA host and must not
+  hide behind the shared `:write` id — granting `:write` would silently grant the
+  dangerous operation too.
+
+**Borderline keeps at `homeassistant:write`** (audited, deliberately NOT promoted):
+`ha.entity.turnOn` / `ha.entity.turnOff` / `ha.entity.toggle` (availability-only
+service calls on the bound control entity, restricted to the light/switch/fan/
+input_boolean/script/scene domains — recoverable by the inverse call; same class
+as docker's `containers.start`/`stop` keeps); `ha.entity.bind` (plugin
+bookkeeping in the UNM state store, reversible — rebinds preserve the other
+slot); `ha.update.skip` / `ha.update.clearSkipped` (reversible per-entity
+update suppression metadata — `clearSkipped` un-hides; the dangerous half of
+the update lifecycle is the separately-permissioned `ha.update.install`).
+
 ## Updates
 
 When a bound `update.*` entity has a pending update, the plugin emits it in

@@ -31,6 +31,42 @@ uploads on PIN-protected controllers; monitoring works without it.
    `update`, optional PIN), and the action polls `/json/info` after the reboot
    until the device reports the target version.
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the `wled:`
+namespace (`createRegistry(..., { permissionPrefix: 'wled' })` — the SDK validator
+enforces the shape at module import, fail-fast). Declarations are derived by
+`declareWledPermissions()` in `src/actions.ts` (documented helper applied to the
+actions array before `createRegistry`); `src/permissions.test.ts` pins the final
+registry values as shape tests, so derivation and contract cannot drift.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `wled:<actionId>` (exactly, unique) | 1 |
+| Audit-promoted writes (D1) | `wled:<actionId>` | 1 |
+| Every other write | `wled:write` | 2 |
+| Reads | — (none) | 1 |
+
+**Per-action ids (2).** Dangerous (1): `wled.firmware.update` — flashes new
+firmware and reboots the device (SDK invariant: dangerous ⇒ own permission).
+
+**Audit-promoted writes (1)** — promoted from `wled:write` per the D1 rule of
+thumb (irreversible data loss / irrecoverable replacement / forced workload
+termination / security-boundary change ⇒ per-action; reversible, additive,
+availability-only ⇒ `:write`), one-line rationale each:
+
+- `wled.firmware.revert` — restores the previous firmware (ESP32 rollback) and reboots the device: irrecoverable software replacement + forced termination, same class as `wled.firmware.update`.
+
+**Borderline keeps at `wled:write`** (audited, deliberately NOT promoted):
+`wled.rename` (name/hostname change — reversible, replaces no running software,
+no reboot); `wled.state.set` (light on/off + brightness — reversible,
+availability-only lighting state, exactly the reversible-write class the D1
+rule keeps at `:write`).
+
+No WLED action id matches `DESTRUCTIVE_ID_PATTERN` (no delete/reset/... verbs);
+the destructive-id floor of the D1 invariant holds vacuously and is pinned by
+`src/permissions.test.ts`.
+
 ## License
 
 EUPL-1.2 — see [LICENSE.md](../LICENSE.md).

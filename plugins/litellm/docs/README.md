@@ -116,6 +116,51 @@ re-read):
 
 Deployment CRUD, fallback chains and key management are phase-2 scope.
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the
+`litellm:` namespace (`createRegistry(..., { permissionPrefix: 'litellm' })` —
+the SDK validator enforces the shape at module import, fail-fast).
+Declarations are derived by `declareLitellmPermissions()` in `src/actions.ts`
+(documented helper applied to the actions array before `createRegistry`);
+`src/permissions.test.ts` pins the final registry values as shape tests, so
+derivation and contract cannot drift.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `litellm:<actionId>` (exactly, unique) | 0 |
+| Audit-promoted writes (D1) | `litellm:<actionId>` | 0 |
+| Every other write | `litellm:write` | 2 |
+| Reads | — (none) | 0 |
+
+**Audit-promoted writes (0).** Both catalog writes were audited against the D1
+rule of thumb (irreversible data loss / irrecoverable replacement / forced
+workload termination / security-boundary change ⇒ per-action; reversible,
+additive, availability-only ⇒ `:write`) and NONE was promoted — the promotion
+list `LITELLM_AUDIT_PROMOTED_WRITES` in `src/actions.ts` is empty but the
+mechanism is kept for future writes.
+
+**Borderline keeps at `litellm:write`** (audited, deliberately NOT promoted):
+
+- `llm.deployment.toggle` — blocks/unblocks a deployment via
+  `/model/block` | `/model/unblock`: a reversible availability/config toggle
+  (the inverse call restores the prior state; verify-by-re-read confirms
+  convergence). No data loss, no software replacement, no auth/key/credential
+  or channel change — the deployment stays configured, only its `blocked`
+  flag flips. Same class as docker's `containers.stop`/`restart` keeps
+  (availability-only, recoverable).
+- `llm.test_connection` — probes a model via `POST /health/test_connection`:
+  mutates no state at all. It is `riskLevel: write` only because the probe
+  consumes tokens/quota on the proxy (a real spend side effect, but
+  recoverable/irreversible in neither the data nor the security sense — no
+  D1 box hit). Quota consumption is the reason it is not a read; it is not
+  the reason it stays on the shared `:write` id.
+
+Note: the API core additionally hardcodes a generic `llm:write` gate for
+`llm.*` actions (api/src/routes/plans.ts) — that composes ON TOP of these
+catalog declarations; the plugin-side declarations above are the fine-grained
+layer this migration adds.
+
 ## Health & metrics
 
 `POST /monitoring` **always answers HTTP 200** — the verdict is carried in the

@@ -23,7 +23,7 @@
  *     <Component>.SetConfig). Take a fresh backup first.
  */
 
-import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT, RETENTION_POLICY_INPUT, type FileRepoClient } from '@unm/plugin-sdk';
+import { ActionResult, ActionDescriptor, createRegistry, configBackupFileName, createFileRepoClient, FILE_REPO_PROVIDER_INPUT, isDestructiveActionId, RETENTION_POLICY_INPUT, type FileRepoClient } from '@unm/plugin-sdk';
 import { gen1Get, gen1Post, rpc, type ShellyAuth, type ShellyClientOptions } from './client';
 import type { DeviceProfile } from './detect';
 import type { Gen1Status } from './monitoring';
@@ -415,5 +415,42 @@ const configRestoreAction: ActionDescriptor<ShellyActionContext> = {
   },
 };
 
+/**
+ * Writes promoted from `shelly:write` to a per-action permission by the D1
+ * audit (forced workload termination — a full device reboot). One-line
+ * rationale for each lives in docs/README.md.
+ */
+const SHELLY_AUDIT_PROMOTED_WRITES = [
+  'shelly.reboot',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `shelly`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `shelly:<actionId>`; every other
+ * write shares `shelly:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ *
+ * Note the double-prefix id shape (`shelly:shelly.reboot`): the action ids
+ * already carry the `shelly.` prefix and are never renamed, because persisted
+ * plans/grants reference them (same shape as nginxproxymanager's
+ * `npm:npm.proxyhost.delete`).
+ */
+function declareShellyPermissions(
+  actions: ActionDescriptor<ShellyActionContext>[],
+): ActionDescriptor<ShellyActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (SHELLY_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `shelly:${a.id}` : 'shelly:write' };
+  });
+}
+
 /** The full Shelly action registry. */
-export const shellyActions = createRegistry<ShellyActionContext>([firmwareUpdateAction, rebootAction, setRelayAction, configBackupAction, configRestoreAction]);
+export const shellyActions = createRegistry<ShellyActionContext>(declareShellyPermissions([firmwareUpdateAction, rebootAction, setRelayAction, configBackupAction, configRestoreAction]), { permissionPrefix: 'shelly' });

@@ -11,7 +11,7 @@
  * plugin options (see resolveSyncConfig) so every rule is user-tunable.
  */
 
-import { ActionDescriptor, ActionResult, createRegistry, isTransientTransportError } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, createRegistry, isDestructiveActionId, isTransientTransportError } from '@unm/plugin-sdk';
 import type { ZabbixClient } from './client/zabbixClient';
 import { ZabbixApiError } from './client/zabbixClient';
 import { runSync, resolveSyncConfig, SyncResult } from './sync';
@@ -182,4 +182,37 @@ const hostCreateAction: ActionDescriptor<ZabbixActionContext> = {
   },
 };
 
-export const registry = createRegistry<ZabbixActionContext>([hostSyncAction, hostCreateAction]);
+/**
+ * Writes promoted from `zabbix:write` to a per-action permission by the D1
+ * audit (irreversible data loss / irrecoverable replacement / forced workload
+ * termination / security-boundary change). EMPTY by audit outcome: both write
+ * actions are reversible/derived mirror operations (see docs/README.md for the
+ * per-action rationales). The mechanism is kept so a future promotion is a
+ * one-line list edit + README rationale.
+ */
+const ZABBIX_AUDIT_PROMOTED_WRITES = [] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `zabbix`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `zabbix:<actionId>`; every other
+ * write shares `zabbix:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareZabbixPermissions(
+  actions: ActionDescriptor<ZabbixActionContext>[],
+): ActionDescriptor<ZabbixActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (ZABBIX_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `zabbix:${a.id}` : 'zabbix:write' };
+  });
+}
+
+export const registry = createRegistry<ZabbixActionContext>(declareZabbixPermissions([hostSyncAction, hostCreateAction]), { permissionPrefix: 'zabbix' });

@@ -11,7 +11,7 @@
  * changes are applied and persisted immediately by the switch.
  */
 
-import { configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, isCanonicalIntent, FileRepoClient, RETENTION_POLICY_INPUT, pollUntil } from '@unm/plugin-sdk';
+import { configBackupFileName, createFileRepoClient, createRegistry, FILE_REPO_PROVIDER_INPUT, isCanonicalIntent, isDestructiveActionId, FileRepoClient, RETENTION_POLICY_INPUT, pollUntil } from '@unm/plugin-sdk';
 import { buildPostArray, buildPostData, encodeHexString, encodeIpLe, encodePortMask } from '../swosClient';
 import { getField, hasField } from '../swosPlatform';
 import { decodeFilePayload, FIRMWARE_MAX_BYTES, rebootSwitch, restoreConfig, runFirmwareUpgrade } from '../firmware';
@@ -753,6 +753,38 @@ const systemRebootAction: ActionDescriptor = {
 
 // --- Registry ---------------------------------------------------------------------------
 
+/**
+ * Writes promoted from `swos:write` to a per-action permission by the D1
+ * audit (security-boundary / credential-scope change). One-line rationale
+ * for each lives in docs/README.md.
+ */
+const SWOS_AUDIT_PROMOTED_WRITES = [
+  'snmp.config.set', // sets the SNMP community string — the device's SNMP auth credential — and the enable flag
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `swos`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `swos:<actionId>`; every other
+ * write shares `swos:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareSwosPermissions(
+  actions: ActionDescriptor[],
+): ActionDescriptor[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (SWOS_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `swos:${a.id}` : 'swos:write' };
+  });
+}
+
 const ALL_ACTIONS: ActionDescriptor[] = [
   systemInfoAction,
   backupDownloadAction,
@@ -772,8 +804,9 @@ const ALL_ACTIONS: ActionDescriptor[] = [
 ];
 
 // One registry serves /discover, /plan and /config — the byId map + listers come
-// from @unm/plugin-sdk's createRegistry.
-const registry = createRegistry(ALL_ACTIONS);
+// from @unm/plugin-sdk's createRegistry; `permissionPrefix` runs the SDK's
+// validatePermissionDeclarations at module import (fail-fast on any violation).
+const registry = createRegistry(declareSwosPermissions(ALL_ACTIONS), { permissionPrefix: 'swos' });
 
 /** Returns the action for an id, or undefined. */
 export function getAction(id: string): ActionDescriptor | undefined {

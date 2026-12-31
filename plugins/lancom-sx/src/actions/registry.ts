@@ -12,7 +12,7 @@
  * instead of touching an OID that doesn't exist there.
  */
 
-import { createRegistry, ianaZoneToOffsetMinutes } from '@unm/plugin-sdk';
+import { createRegistry, ianaZoneToOffsetMinutes, isDestructiveActionId } from '@unm/plugin-sdk';
 import { snmpGet, snmpSet, snmpWalk, SnmpValue } from '@unm/snmp-client';
 import { SX4_PORT_CONF, SX4_POE_CONF, SX4_LACP_CONF, SX4_VLAN, SX3_PORT_CONF, SX4_TIMEZONE, SX3_TIME } from '../sxOids';
 import { detectVariant, SxOptions } from '../sxClient';
@@ -423,8 +423,40 @@ const systemTimezoneSet: ActionDescriptor = {
 
 const ALL_ACTIONS: ActionDescriptor[] = [portSpeedModeSet, poeModeSet, poePrioritySet, lacpPortSet, vlanPvidSet, vlanModeSet, portsStateRead, systemTimezoneSet];
 
+/**
+ * Writes promoted from `lancom-sx:write` to a per-action permission by the D1
+ * audit (irreversible data loss / irrecoverable replacement / forced workload
+ * termination / security-boundary change). EMPTY for this plugin: every write
+ * here is a reversible, read-verified SNMP-SET config change — the audit trail
+ * (including the borderline keeps) lives in docs/README.md.
+ */
+const LANCOM_SX_AUDIT_PROMOTED_WRITES: readonly string[] = [];
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `lancom-sx`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `lancom-sx:<actionId>`; every other
+ * write shares `lancom-sx:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareLancomSxPermissions(
+  actions: ActionDescriptor[],
+): ActionDescriptor[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      LANCOM_SX_AUDIT_PROMOTED_WRITES.includes(a.id);
+    return { ...a, requiredPermission: perAction ? `lancom-sx:${a.id}` : 'lancom-sx:write' };
+  });
+}
+
 /** The shared registry factory (@unm/plugin-sdk) — one source for /discover, /plan and /config. */
-export const registry = createRegistry(ALL_ACTIONS);
+export const registry = createRegistry(declareLancomSxPermissions(ALL_ACTIONS), { permissionPrefix: 'lancom-sx' });
 
 /** Returns the action for an id, or undefined. */
 export function getAction(id: string): ActionDescriptor | undefined {

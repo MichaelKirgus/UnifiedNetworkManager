@@ -17,6 +17,51 @@ The generation and namespace family are **detected at runtime per device** (auth
 | Config backup / restore | `shelly.config.backup` (read-level): full device config (Gen1 `GET /settings`; Gen2+ `Shelly.GetConfig`) stored in the central file repository as `<device>__config-backup-<UTC-ts>.json`, category `config-backup`. `shelly.config.restore` (dangerous): restores a stored backup — Gen1 `POST /settings`; Gen2+ per-component `<Component>.SetConfig` (classic `WiFi.SetConfig`, modern `Wifi.SetConfig`) with read-only keys (`cfg_rev`) stripped; per-component failures reported, never silently swallowed. The `daily-config-backup` automation template (03:00) covers whole-fleet nightly backups. |
 | Plans | Fan-out plans for firmware updates prepend a `shelly.config.backup` rollback step, then a 120 s settle wait + inventory refresh (the device reboots mid-update and is unreachable for ~1–2 min) |
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the `shelly:`
+namespace (`createRegistry(..., { permissionPrefix: 'shelly' })` — the SDK validator
+enforces the shape at module import, fail-fast). Declarations are derived by
+`declareShellyPermissions()` in `src/actions.ts` (documented helper applied to the
+actions array before `createRegistry`); `src/permissions.test.ts` pins the final registry
+values as shape tests, so derivation and contract cannot drift.
+
+**Id-shape note.** The Shelly action ids already carry the `shelly.` prefix, so a
+per-action permission takes the double-prefix shape `shelly:shelly.<id>` (namespace
+`shelly:` + action id `shelly.<id>`). The ids are deliberately **not** renamed —
+persisted plans and grants reference them (same shape as nginxproxymanager's
+`npm:npm.proxyhost.delete`).
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `shelly:<actionId>` (exactly, unique) | 2 |
+| Audit-promoted writes (D1) | `shelly:<actionId>` | 1 |
+| Every other write | `shelly:write` | 1 |
+| Reads | — (none) | 1 |
+
+**Per-action ids (3).** Dangerous (2): `shelly.firmware.update`, `shelly.config.restore`.
+Destructive-id writes (`isDestructiveActionId`): **0** — no Shelly action id contains
+delete/destroy/kill/wipe/purge/remove/reset/unmount/unassign/decommission/terminate/detach;
+`src/permissions.test.ts` pins that zero count so a future destructive-id action cannot
+slip in behind the shared domain id.
+
+**Audit-promoted writes (1)** — promoted from `shelly:write` per the D1 rule of
+thumb (irreversible data loss / irrecoverable replacement / forced workload
+termination / security-boundary change ⇒ per-action; reversible, additive,
+availability-only ⇒ `:write`), one-line rationale each:
+
+- `shelly.reboot` — forces a full device restart: the Shelly is unreachable for ~30–60 s and every relay/automation drops mid-flight (forced workload termination; same class as ix-truenas's `system.reboot`).
+
+**Borderline keeps at `shelly:write`** (audited, deliberately NOT promoted):
+`shelly.setRelay` — an idempotent, reversible relay set with verification read-back;
+availability-only, no data or config is touched and the device keeps running (matches
+docker's `containers.start`/`containers.stop`/`containers.restart` keeps).
+
+**Reads (1):** `shelly.config.backup` declares nothing — it is read-level on the device
+(`GET /settings` / `Shelly.GetConfig`) and only stores the result in UNM's file repo.
+Note the asymmetry this creates with `shelly.config.restore`, which is dangerous and
+per-action: taking a backup is free, applying one is not.
+
 ## Options
 
 | Key | Default | Description |

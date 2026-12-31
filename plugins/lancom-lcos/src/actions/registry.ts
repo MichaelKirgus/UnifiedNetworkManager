@@ -25,6 +25,7 @@ import {
   FileRepoClient,
   ianaZoneToOffsetMinutes,
   createRegistry,
+  isDestructiveActionId,
   resolveSshCredentials,
   dynamicSshHostVerifier,
 } from '@unm/plugin-sdk';
@@ -1157,6 +1158,41 @@ const systemClockSync: ActionDescriptor = {
 
 // --- Registry ---------------------------------------------------------------------------
 
+/**
+ * Writes promoted from `lancom-lcos:write` to a per-action permission by the D1
+ * audit (irreversible data loss / irrecoverable replacement / forced workload
+ * termination / security-boundary change). The audit found NO writes needing
+ * promotion beyond the mechanical floor: every genuinely destructive operation
+ * already carries `riskLevel: 'dangerous'` (`config.restore`, `network.delete`)
+ * or a destructive id (`dns.delete`, `dhcp.staticMapping.delete`), and all
+ * remaining writes are reversible, additive or availability-only — see
+ * docs/README.md for the per-action rationales and the borderline keeps.
+ */
+const LANCOM_LCOS_AUDIT_PROMOTED_WRITES: readonly string[] = [];
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace
+ * `lancom-lcos`): reads declare nothing; dangerous actions, destructive-id
+ * actions and audit-promoted writes declare their own `lancom-lcos:<actionId>`;
+ * every other write shares `lancom-lcos:write`. Applied to the actions array
+ * before createRegistry — its `permissionPrefix` option then runs the SDK
+ * validator at module import, so a declaration violation fails the plugin's
+ * startup instead of drifting into the persisted catalog. Final values are
+ * pinned by src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareLancomLcosPermissions(
+  actions: ActionDescriptor[],
+): ActionDescriptor[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      LANCOM_LCOS_AUDIT_PROMOTED_WRITES.includes(a.id);
+    return { ...a, requiredPermission: perAction ? `lancom-lcos:${a.id}` : 'lancom-lcos:write' };
+  });
+}
+
 const ALL_ACTIONS: ActionDescriptor[] = [
   configBackupDownload,
   configRestore,
@@ -1191,7 +1227,7 @@ const ALL_ACTIONS: ActionDescriptor[] = [
 ];
 
 /** The shared registry factory (@unm/plugin-sdk) — one source for /discover, /plan and /config. */
-export const registry = createRegistry(ALL_ACTIONS);
+export const registry = createRegistry(declareLancomLcosPermissions(ALL_ACTIONS), { permissionPrefix: 'lancom-lcos' });
 
 /** Returns the action for an id, or undefined. */
 export function getAction(id: string): ActionDescriptor | undefined {

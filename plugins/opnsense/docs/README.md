@@ -19,6 +19,62 @@ storage inventory and security checks.
 | Security checks | **SSH slot bound** | File-integrity baselines, failed-login scans, rate-limit/account checks over SSH at inventory cadence. Read-only commands. |
 | Network diagnostics | — | Device-originated network tests — `ping`, `port-check`, `traceroute`, `dns-check`, `route-lookup`, packet **capture** — via `POST /diagnostics/<type>`; the appliance is the vantage point and every run is a typed result the API persists. All OPNsense REST — no SSH slot required. See *Network diagnostics* below. |
 
+## Permission declarations (fine-grained RBAC)
+
+Every action and multi-device intent declares its required permission **in the catalog**, in
+the `opnsense:` namespace (`createRegistry(..., { permissionPrefix: 'opnsense' })` — the SDK
+validator enforces the shape at module import, fail-fast). Declarations are derived by
+`declareOpnsensePermission()` in `src/actions/registry.ts` (documented helper applied to the
+aggregated action array before `createRegistry`, and to the intents inside `listCatalog()`);
+`src/permissions.test.ts` pins the final registry values as shape tests, so derivation and
+contract cannot drift. The hand-rolled `/discover` catalog (`listCatalog()` in `src/plan.ts`)
+is kept — it serves the `beOnly` field and merges the multi-device intents, neither of which
+the SDK factory models — with `requiredPermission` passthrough on both paths.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `opnsense:<actionId>` (exactly, unique) | 7 |
+| Destructive-id writes (`delete`… pattern) | `opnsense:<actionId>` | 24 |
+| Audit-promoted writes (D1) | `opnsense:<actionId>` | 20 |
+| Every other write | `opnsense:write` | 45 |
+| Reads | — (none) | 37 |
+| Multi-device intents | `opnsense:write` | 5 |
+
+**Per-action ids (51).** Dangerous (7): `config.restore`, `sync.section.apply`,
+`system.reboot`, `system.halt`, `snapshot.restore`, `firmware.update`, `firmware.upgrade`.
+Destructive-id (24): every `*.delete` — `firewall.rule.delete`, `firewall.alias.delete`,
+`firewall.dNat.delete`, `firewall.sourceNat.delete`, `firewall.oneToOne.delete`,
+`firewall.npt.delete`, `dhcp.staticMapping.delete`, `dhcp.network.delete`, `dns.host.delete`,
+`vlan.delete`, `lagg.delete`, `ipsec.connection.delete`, `openvpn.instance.delete`,
+`gateway.delete`, `route.delete`, `syslog.destination.delete`, `monit.service.delete`,
+`trafficshaper.pipe.delete`, `trafficshaper.rule.delete`, `system.user.delete`,
+`wireguard.server.delete`, `wireguard.peer.delete` — plus the SDK-intent actions `dns.delete`
+and `network.delete`.
+
+**Audit-promoted writes (20)** — promoted from `opnsense:write` per the D1 rule of thumb
+(irreversible data loss / irrecoverable replacement / forced workload termination /
+security-boundary change ⇒ per-action; reversible, additive, availability-only ⇒ `:write`),
+one-line rationale each. The whole firewall module is promoted: on a firewall appliance its
+rule writes *are* the security boundary (box 4).
+
+- `firewall.rule.add` / `firewall.rule.update` / `firewall.rule.toggle` — filter-rule changes (box 4: firewall rules).
+- `firewall.apply` — activates staged firewall changes into the running policy (box 4).
+- `firewall.alias.add` / `firewall.alias.update` / `firewall.alias.reconfigure` — aliases define the match scope of every rule that references them; an edit silently rewrites effective policy (box 4).
+- `firewall.dNat.add` / `firewall.dNat.update` / `firewall.dNat.toggle` — dNat port-forwards expose internal services to the WAN (box 4).
+- `firewall.sourceNat.*` / `firewall.oneToOne.*` / `firewall.npt.*` (add/update/toggle) — NAT rule sets are firewall rules (box 4).
+- `system.user.add` — creates/updates a local user and sets/resets the password: auth policy (box 4).
+
+**Borderline keeps** (audited, deliberately NOT promoted; each stays at `opnsense:write`):
+
+- `security.rebaseline` — resets the file-integrity baseline / clears open findings; it changes monitoring state, not auth policy, firewall rules, the update channel or credential scope (no D1 box strictly hits); findings regenerate on the next drift check and the action is already gated behind a bound SSH slot.
+- `services.stop` / `services.start` / `services.restart` / `system.service.restart` — availability-only control of the appliance's own daemons; graceful and recoverable (docker keeps `containers.start/stop/restart` at `docker:write`); host-level termination (`system.reboot`, `system.halt`) is `dangerous` → per-action anyway.
+- `system.clock.sync` — self-healing NTP sync; reversible (ix-truenas keeps the analogous action).
+- `snapshot.create` — protective and additive; creates a restore point, replaces nothing (ix-truenas keeps `storage.snapshot`).
+- The `*.reconfigure` family (dhcp/dns/interfaces/vlans/laggs/gateways/routes/ntpd/syslog/monit/trafficshaper/wireguard/ipsec/openvpn) — idempotent apply of staged non-boundary config; only `firewall.apply` is promoted (box 4's firewall-rule clause).
+- `interface.settings.set` — reversible interface configuration; not auth policy, firewall rules, update channel or credentials.
+- Additive creates (`vlan.add`, `lagg.add`, `dns.host.add`, `gateway.add`, `route.add`, `dhcp.network.create`, `dhcp.staticMapping.add/set`, `ipsec.connection.add`, `openvpn.instance.set`, `wireguard.server.set/update/toggle`, `wireguard.peer.add/set/toggle`, `syslog.destination.add`, `monit.service.add`, `trafficshaper.pipe.add`, `trafficshaper.rule.add`, `ntpd.settings.set`) — additive/reversible configuration writes; matches docker's `images.pull` / `containers.run-image` and ix-truenas's additive-create keeps.
+- The 5 multi-device intents (`tunnel.create`, `wireguard.tunnel.create`, `ipsec.tunnel.create`, `openvpn.sitesite.create`, `routes.backRoute.create`) — additive/reversible tunnel + route provisioning that fans out to individually declared steps; key material comes from the secrets provider as new references (not a scope change to existing credentials). Declared at `opnsense:write` so the plans gate (which resolves by `intentActionId`) enforces a real permission instead of passing on the baseline alone.
+
 ## Credential slots
 
 1. **Primary — API key** (`apiKey` secret type). The OPNsense REST API credential pair

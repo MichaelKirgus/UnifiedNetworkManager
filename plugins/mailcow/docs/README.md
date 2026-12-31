@@ -18,6 +18,47 @@ one-click/automated application through mailcow's own `update.sh`.
 | Firewall events | — | The netfilter jail log (`get/logs/netfilter`) is classified (brute-force pre-ban warnings, failed mail auth, non-SMTP port scans) and pushed to UNM's shared firewall-events table with a time cursor + deterministic dedupe key; rows appear on the Firewall Events page. Toggle: `netfilterLogEnabled` option. |
 | Stack updates | — | Detects a newer stable mailcow-dockerized release (GitHub release feed, cached 6 h) and applies it through mailcow's own `update.sh` over SSH. Feeds the Updates page and the `updateAvailable` automation trigger — see [Stack updates](#stack-updates). |
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the `mailcow:`
+namespace (`createRegistry(..., { permissionPrefix: 'mailcow' })` — the SDK validator
+enforces the shape at module import, fail-fast). Declarations are derived by
+`declareMailcowPermissions()` in `src/actions.ts` (documented helper applied to the
+actions array before `createRegistry`); `src/permissions.test.ts` pins the final registry
+values as shape tests, so derivation and contract cannot drift.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `mailcow:<actionId>` (exactly, unique) | 4 |
+| Audit-promoted writes (D1) | `mailcow:<actionId>` | 0 |
+| Every other write | `mailcow:write` | 6 |
+| Reads | — (none) | 0 |
+
+**Per-action ids (4).** Dangerous (4): `mail.domain.delete`, `mail.mailbox.delete`,
+`mail.alias.delete`, `mailcow.stack.update` (the last one's double prefix —
+`mailcow:mailcow.stack.update` — is deliberate: the permission id is
+`<prefix>:<actionId>` and the action id already carries the `mailcow.` vendor
+segment; renaming it would orphan persisted grants).
+
+**Audit-promoted writes (0)** — the D1 rule of thumb (irreversible data loss /
+irrecoverable replacement / forced workload termination / security-boundary change
+⇒ per-action; reversible, additive, availability-only ⇒ `:write`) promoted NOTHING:
+every write action is additive CRUD config (create domain/mailbox/alias) or a
+reversible field edit (update domain/mailbox/alias), and each entity's destructive
+operation already sits behind a `dangerous` `*.delete` action with its own
+per-action permission.
+
+**Borderline keeps at `mailcow:write`** (audited, deliberately NOT promoted):
+- `mail.mailbox.update` — can reset a mailbox password and toggle `forceTfa`: a
+  per-account credential change, but reversible (the old password is simply
+  replaced, no data or policy surface is destroyed) and scoped to one mailbox —
+  it does not change the server's auth policy or credential scope.
+- `mail.domain.update` — can flip `backupMx` (relay-domain flag) and `active`:
+  reversible mail-routing/availability config, no data loss, no security boundary.
+- `mail.alias.update` — reversible routing config (goto/active/sender flags).
+- `mail.domain.create` / `mail.mailbox.create` / `mail.alias.create` — purely
+  additive; the destructive half is the separately-gated `*.delete`.
+
 ## Stack updates
 
 ### Detection

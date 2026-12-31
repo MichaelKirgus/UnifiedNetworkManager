@@ -7,6 +7,58 @@ monitoring plus plan-gated VM and firewall management over the official SCP REST
 - **Auth:** OAuth2 Bearer tokens from netcup's Keycloak realm `scp` — see [Getting a token](#getting-an-api-token) below
 - **Secret types:** *OAuth2 Refresh Token* (preferred, auto-refreshing) or *API Key (without secret)* (static access token)
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the `netcup-scp:`
+namespace (`createRegistry(..., { permissionPrefix: 'netcup-scp' })` — the SDK validator
+enforces the shape at module import, fail-fast). Declarations are derived by
+`declareNetcupScpPermissions()` in `src/actions.ts` (documented helper applied to the
+actions array before `createRegistry`); `src/permissions.test.ts` pins the final registry
+values as shape tests, so derivation and contract cannot drift.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `netcup-scp:<actionId>` (exactly, unique) | 11 |
+| Destructive-id writes | `netcup-scp:<actionId>` | 2 |
+| Audit-promoted writes (D1) | `netcup-scp:<actionId>` | 6 |
+| Every other write | `netcup-scp:write` | 12 |
+| Reads | — (none) | 2 |
+
+**Per-action ids (19).** Dangerous (11): `server.stop`, `server.reboot`,
+`snapshot.delete`, `snapshot.revert`, `image.setup`, `firewall.policy.delete`,
+`firewall.interface.apply`, `task.cancel`, `vms.stop`, `vms.kill`,
+`firewall.rule.delete`. Destructive-id writes (2): `rdns.delete`, `iso.detach`
+(ids match the SDK's `DESTRUCTIVE_ID_PATTERN`, so they are per-action by the
+mechanical floor regardless of riskLevel).
+
+**Audit-promoted writes (6)** — promoted from `netcup-scp:write` per the D1 rule of
+thumb (irreversible data loss / irrecoverable replacement / forced workload
+termination / security-boundary change ⇒ per-action; reversible, additive,
+availability-only ⇒ `:write`), one-line rationale each:
+
+- `firewall.rule.add` — creates a policy AND attaches it to the interface (default `enabled: true`): changes the rule set a live interface enforces — security-boundary (firewall-rule) change.
+- `firewall.rule.update` — rewrites a policy's first rule; an attached policy enforces the new rules immediately — security-boundary (firewall-rule) change.
+- `firewall.rule.toggle` — attaches/detaches a policy on an interface, flipping what that interface enforces — security-boundary (firewall-rule) change.
+- `firewall.policy.update` — full PUT replacement of a policy's rule list; every interface referencing the policy enforces the new set — security-boundary (firewall-rule) change.
+- `vms.restart` — ON+RESET (POWERCYCLE fallback) over running guests: forced workload termination (reboot class — same semantics as the `dangerous`-rated `server.reboot`).
+- `rescue.activate` — boots the VM into the netcup rescue system: replaces the running boot environment and reboots the guest (running-environment replacement + forced termination).
+
+**Borderline keeps at `netcup-scp:write`** (audited, deliberately NOT promoted):
+`server.start` / `vms.start` / `vms.resume` (power-on/resume — availability-only,
+terminate nothing, recoverable); `vms.suspend` (freezes RAM and resumes exactly where
+it left off — state-preserving, not a termination); `server.hostname.set` /
+`server.nickname.set` (reversible metadata merge-patches); `snapshot.create`
+(additive, protective); `rescue.deactivate` (restorative — returns the VM to its own
+disk); `iso.attach` (additive boot media; only affects the next boot);
+`firewall.policy.create` (creates an UNATTACHED policy — no interface's enforcement
+changes until `firewall.interface.apply` (dangerous) or `firewall.rule.toggle`
+(promoted) attaches it); `rdns.set` (reversible PTR record; not an auth/firewall/
+credential boundary); `vms.vm-update` (reversible settings merge-patch — the UEFI
+warning is a boot-compatibility caveat, not a replacement of running software).
+
+Migration is fail-closed: roles holding only `netcup-scp:write` lose the six promoted
+capabilities until the per-action permissions are re-granted.
+
 ## Getting a token
 
 The SCP API has no non-interactive login: tokens are issued through the

@@ -4,7 +4,7 @@ import * as dnsClient from './client/dns';
 import * as dhcpClient from './client/dhcp';
 import { createClient, OpnsenseCredentials, OpnsensePorts, OpnsenseTransport } from './client/http';
 import { resolveEdition, SyncClass } from './client/editions';
-import { getAction, listActions } from './actions/registry';
+import { declareOpnsensePermission, getAction, listActions } from './actions/registry';
 import { ActionDescriptor, validateInput } from './actions/types';
 
 /**
@@ -427,6 +427,13 @@ export interface CatalogEntry {
   description?: string;
   module: string;
   riskLevel: RiskLevel;
+  /**
+   * Fine-grained RBAC declaration (docs/PLUGIN-DEVELOPMENT.md — "Permission
+   * declarations"). The API's plans gate enforces whatever the persisted
+   * catalog declares — absent = no extra permission beyond the baseline.
+   * Derived by declareOpnsensePermission (registry.ts); reads declare nothing.
+   */
+  requiredPermission?: string;
   /** Exact device count (1 = single-device action, 2 = tunnel intent...). */
   deviceCount: number | 'N';
   beOnly?: boolean;
@@ -444,6 +451,7 @@ export function listCatalog(): CatalogEntry[] {
     description: a.description,
     module: a.module,
     riskLevel: a.riskLevel,
+    requiredPermission: a.requiredPermission,
     deviceCount: 1 as const,
     beOnly: a.beOnly,
     timeoutMs: a.timeoutMs,
@@ -456,6 +464,10 @@ export function listCatalog(): CatalogEntry[] {
     description: i.description,
     module: i.module,
     riskLevel: i.riskLevel,
+    // Intents are gated by the API via their intentActionId, so they carry the
+    // SAME derivation as actions (additive/reversible provisioning → the shared
+    // opnsense:write today; a destructive or promoted intent would fail over).
+    requiredPermission: declareOpnsensePermission(i.id, i.riskLevel),
     // Report the intent's TRUE device count (e.g. 2 for tunnels) so callers
     // can enforce it — 'N' would hide the requirement from API/webapp.
     deviceCount: i.deviceCount,
