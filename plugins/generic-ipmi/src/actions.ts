@@ -19,7 +19,7 @@
  *     RE-READING chassis status afterwards (pollUntil).
  */
 
-import { ActionDescriptor, ActionResult, createRegistry, isTransientTransportError, pollUntil } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, createRegistry, isDestructiveActionId, isTransientTransportError, pollUntil } from '@unm/plugin-sdk';
 import type { IpmiClient } from './client/ipmiClient';
 import { IpmiError } from './client/ipmiClient';
 import { getChassisStatus, setSystemPower, setBootOptions, clearSel, setLanParam, getSensorReadings, getSensorThresholds, setSensorThresholds, convertToRaw, convertThresholdRaw } from './client/ipmiCommands';
@@ -535,7 +535,41 @@ const fanAspeedAutoRestoreAction: ActionDescriptor<IpmiActionContext> = {
 
 // --- Registry ---------------------------------------------------------------------
 
-export const registry = createRegistry<IpmiActionContext>([
+/**
+ * Writes promoted from `ipmi:write` to a per-action permission by the D1
+ * audit. This plugin is the power-control class: chassis power actions take
+ * the host DOWN (forced workload termination), so every power action carries
+ * its own `ipmi:<actionId>` even when its riskLevel is only 'write'.
+ * One-line rationale for each lives in docs/README.md.
+ */
+const IPMI_AUDIT_PROMOTED_WRITES = [
+  'power.on',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `ipmi`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `ipmi:<actionId>`; every other
+ * write shares `ipmi:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareIpmiPermissions(
+  actions: ActionDescriptor<IpmiActionContext>[],
+): ActionDescriptor<IpmiActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (IPMI_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `ipmi:${a.id}` : 'ipmi:write' };
+  });
+}
+
+export const registry = createRegistry<IpmiActionContext>(declareIpmiPermissions([
   powerOnAction,
   powerSoftOffAction,
   powerHardOffAction,
@@ -551,4 +585,11 @@ export const registry = createRegistry<IpmiActionContext>([
   fanAspeedGetAction,
   fanAspeedSetAction,
   fanAspeedAutoRestoreAction,
-]);
+]), {
+  // Fine-grained RBAC: opt into the `ipmi:` namespace contract —
+  // dangerous/destructive actions and audit-promoted writes must declare
+  // exactly `ipmi:<actionId>`, every declared permission must live in the
+  // namespace, and violations throw here at module import (fail-fast)
+  // instead of drifting into the persisted catalog.
+  permissionPrefix: 'ipmi',
+});

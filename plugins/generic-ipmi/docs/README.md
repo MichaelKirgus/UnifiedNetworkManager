@@ -22,6 +22,55 @@ password lives only in Node crypto memory, never in argv, env or on disk.
 | Aspeed OEM fans | Per-channel mode + duty read/set on AST2600 / AST2500 BMCs — the interface used by most **ASRock Rack** mainboards (e.g. B650D4U-2L2T/BCM). Actions `fan.aspeed.get` / `fan.aspeed.set` / `fan.aspeed.auto-restore`; optional per-poll fan table via the `aspeedFan` plugin option (`ipmi.fan`) |
 | Console | **SOL serial console** — the device's "Shell" button opens an interactive terminal on the server's serial port (IPMI Serial-over-LAN) |
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the `ipmi:`
+namespace (`createRegistry(..., { permissionPrefix: 'ipmi' })` — the SDK validator
+enforces the shape at module import, fail-fast). Declarations are derived by
+`declareIpmiPermissions()` in `src/actions.ts` (documented helper applied to the
+actions array before `createRegistry`); `src/permissions.test.ts` pins the final registry
+values as shape tests, so derivation and contract cannot drift.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `ipmi:<actionId>` (exactly, unique) | 4 |
+| Audit-promoted writes (D1) | `ipmi:<actionId>` | 1 |
+| Every other write | `ipmi:write` | 8 |
+| Reads | — (none) | 2 |
+
+**Per-action ids (5).** Dangerous (4): `power.soft-off`, `power.hard-off`,
+`power.reset`, `sel.clear`. (`power.reset` additionally matches
+`DESTRUCTIVE_ID_PATTERN` via "reset" — both floors agree, no conflict.)
+
+**Audit-promoted write (1)** — promoted from `ipmi:write` per the D1 rule of
+thumb (irreversible data loss / irrecoverable replacement / forced workload
+termination / security-boundary change ⇒ per-action; reversible, additive,
+availability-only ⇒ `:write`), one-line rationale each:
+
+- `power.on` — power-control class (box 3): this plugin's chassis power actions
+  change the power state of a bare-metal host; bringing up a host that was
+  deliberately left off (maintenance, decommission) must not ride the shared
+  `ipmi:write` grant. Same class as ix-truenas's per-action `system.reboot` /
+  `system.shutdown` precedents — the whole power-control family (on / soft-off /
+  hard-off / reset) carries its own permission here.
+
+**Borderline keeps at `ipmi:write`** (audited, deliberately NOT promoted):
+
+- `boot.device.set` — reversible BMC boot-options config (service partition +
+  flags); takes effect on the next boot, terminates no running workload.
+- `led.pulse-diag` — diagnostic NMI for hung-host debugging; not chassis power
+  control. (riskLevel `'write'` noted as debatable — an NMI can panic a running
+  host — but riskLevels are not changed by the RBAC migration.)
+- `lan.ip.set` / `lan.mask.set` / `lan.gateway.set` — reversible BMC LAN config;
+  a wrong value can cost BMC reachability (the action descriptions warn), but no
+  data loss and no workload termination; same class as ix-truenas's
+  `network.create` keep (reversible config).
+- `sensor.threshold.set` — reversible fan/thermal tuning; previous values are
+  readable via `sensor.threshold.get` before adjusting.
+- `fan.aspeed.set` — reversible OEM fan-duty tuning with a dedicated
+  `fan.aspeed.auto-restore`; manual mode does not persist across a BMC reboot.
+- `fan.aspeed.auto-restore` — protective: returns the fans to BMC auto control.
+
 ## BMC setup
 
 1. **Enable the LAN channel.** In your BMC firmware (AMI MegaRAC, IPMItool,
