@@ -64,4 +64,23 @@ describe('device health route gates', () => {
     expect(block).toContain("'override not found'");
     expect(block).toContain('res.status(404)');
   });
+
+  it('all three routes compensate the inert requireDeviceAccess (:id quirk) with an in-handler canAccessDevice 404', () => {
+    // requireDeviceAccess reads req.params.deviceId (auth/middleware.ts:151)
+    // but these routes parameterize as :id, so the middleware passes through
+    // unconditionally (house-wide quirk, deliberately NOT fixed here). Each
+    // handler must enforce device scope in-handler via canAccessDevice and
+    // 404 out-of-scope callers — the diagnostics.ts compensation pattern.
+    expect(deviceHealthSrc).toContain("from '../deviceAccess'");
+    const routes: Array<[string, string]> = [
+      ['get', '/devices/:id/health'],
+      ['put', '/devices/:id/health/overrides'],
+      ['delete', '/devices/:id/health/overrides/:overrideId'],
+    ];
+    for (const [method, path] of routes) {
+      const block = blockOf(deviceHealthSrc, method, path);
+      expect(block).toContain('canAccessDevice(req, deviceId)');
+      expect(block).toContain("res.status(404).json({ error: 'Device not found' })");
+    }
+  });
 });

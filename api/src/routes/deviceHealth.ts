@@ -23,6 +23,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import { db, dbTelemetry, pool } from '../db';
 import * as schema from '../db/schema';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
+import { canAccessDevice } from '../deviceAccess';
 import {
   applyOverrides,
   parseHealthCheckDescriptors,
@@ -207,6 +208,14 @@ async function buildAssignmentView(deviceId: string, pluginId: string): Promise<
 router.get('/devices/:id/health', requireAuth, requirePermission('devices:read'), requireDeviceAccess, async (req, res) => {
   const deviceId = String(req.params.id ?? '');
   try {
+    // Device scope is enforced in-handler via canAccessDevice: the
+    // requireDeviceAccess middleware reads req.params.deviceId while house
+    // device routes parameterize as :id (see diagnostics.ts). Out-of-scope
+    // answers 404 — device existence is never leaked.
+    if (!(await canAccessDevice(req, deviceId))) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
     const device = await db.query.devices.findFirst({
       where: (devices, { eq }) => eq(devices.id, deviceId),
     });
@@ -233,14 +242,23 @@ router.get('/devices/:id/health', requireAuth, requirePermission('devices:read')
 // dimension must match itself (plain `= NULL` never matches). Existing rule →
 // UPDATE the mutable fields; otherwise INSERT with a fresh uuid.
 router.put('/devices/:id/health/overrides', requireAuth, requirePermission('devices:write'), requireDeviceAccess, async (req, res) => {
-  const validation = validateOverrideInput(req.body);
-  if (!validation.ok) {
-    res.status(400).json({ error: validation.error });
-    return;
-  }
-  const input = validation.value;
   const deviceId = String(req.params.id ?? '');
   try {
+    // Device scope is enforced in-handler via canAccessDevice: the
+    // requireDeviceAccess middleware reads req.params.deviceId while house
+    // device routes parameterize as :id (see diagnostics.ts). Out-of-scope
+    // answers 404 — device existence is never leaked. Checked BEFORE body
+    // validation so an out-of-scope caller learns nothing about the device.
+    if (!(await canAccessDevice(req, deviceId))) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
+    const validation = validateOverrideInput(req.body);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+    const input = validation.value;
     const nowIso = new Date().toISOString();
     const { rows: existing } = await pool.query(
       `SELECT id FROM device_health_overrides
@@ -282,6 +300,14 @@ router.delete('/devices/:id/health/overrides/:overrideId', requireAuth, requireP
   const deviceId = String(req.params.id ?? '');
   const overrideId = String(req.params.overrideId ?? '');
   try {
+    // Device scope is enforced in-handler via canAccessDevice: the
+    // requireDeviceAccess middleware reads req.params.deviceId while house
+    // device routes parameterize as :id (see diagnostics.ts). Out-of-scope
+    // answers 404 — device existence is never leaked.
+    if (!(await canAccessDevice(req, deviceId))) {
+      res.status(404).json({ error: 'Device not found' });
+      return;
+    }
     const { rowCount } = await pool.query(
       `DELETE FROM device_health_overrides WHERE id = $1 AND device_id = $2`,
       [overrideId, deviceId],
