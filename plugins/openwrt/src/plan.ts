@@ -13,7 +13,7 @@
 
 import { finalizePlan, PlanningError, isCanonicalIntent } from '@unm/plugin-sdk';
 import type { CatalogEntry, Plan, PlanDevice as SdkPlanDevice, PlanRequest as SdkPlanRequest, PlanStep, ProvisionRequest, InputSchema, RiskLevel } from '@unm/plugin-sdk';
-import { getAction, listActions } from './actions/registry';
+import { getAction, listActions, openwrtPermission } from './actions/registry';
 
 export interface OpenWrtCredentials {
   username?: string;
@@ -175,6 +175,9 @@ export function listCatalog(): CatalogEntry[] {
     timeoutMs: a.timeoutMs,
     retryOnDispatchFailure: a.retryOnDispatchFailure,
     inputSchema: a.inputSchema,
+    // Fine-grained RBAC: the declared permission (derived in actions/registry)
+    // passes through verbatim so the API's plans gate can enforce it.
+    requiredPermission: a.requiredPermission,
   }));
   const fromIntents: CatalogEntry[] = MULTI_DEVICE_INTENTS.map((i) => ({
     id: i.id,
@@ -186,6 +189,10 @@ export function listCatalog(): CatalogEntry[] {
     // can enforce it — 'N' would hide the requirement from API/webapp.
     deviceCount: i.deviceCount,
     inputSchema: i.inputSchema,
+    // Fine-grained RBAC: multi-device intents are declared through the SAME
+    // shared derivation helper as the actions (single source of truth), so
+    // the served catalog has no undeclared-write gap.
+    requiredPermission: openwrtPermission(i.id, i.riskLevel),
   }));
   return [...fromActions, ...fromIntents];
 }
