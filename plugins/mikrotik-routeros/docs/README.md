@@ -18,6 +18,63 @@ console on top.
 | Security checks | — | Service-exposure scan (telnet/ftp/www) + failed-login analysis from `/log/print`, over the REST API at ~15-min cadence. No extra slots. |
 | WiFi | **Box has wireless radios** | Detected per device: an interface of type `wfi`/`wireless`, or associated clients in the ROS 7 registration table. Wired-only hardware (most CCRs, CHR) shows this capability as not effective — there is nothing to configure. |
 
+## Permission declarations (fine-grained RBAC)
+
+Every action declares its required permission **in the catalog**, in the `routeros:`
+namespace (`createRegistry(..., { permissionPrefix: 'routeros' })` — the SDK validator
+enforces the shape at module import, fail-fast). Declarations are derived by
+`declareRouterosPermissions()` in `src/actions/registry.ts` (documented helper applied to
+the aggregated action arrays before `createRegistry`); `src/permissions.test.ts` pins the
+final registry values as shape tests, so derivation and contract cannot drift. The
+hand-rolled `/discover` catalog mapper is kept (it reports `deviceCount: 'N'` for every
+entry on purpose — `buildPlan()` fans out each action to one step per device) and now
+passes `requiredPermission` through from the declared descriptor.
+
+| Class | Permission | Count |
+|---|---|---|
+| Dangerous actions | `routeros:<actionId>` (exactly, unique) | 4 |
+| Destructive-id writes | `routeros:<actionId>` | 14 |
+| Audit-promoted writes (D1) | `routeros:<actionId>` | 5 |
+| Every other write | `routeros:write` | 21 |
+| Reads | — (none) | 22 |
+
+**Per-action ids (23).** Dangerous (4): `config.restore`, `firmware.update`,
+`system.reboot`, `system.halt`. Destructive-id writes (14, `isDestructiveActionId`):
+`dns.delete`, `network.delete`, `system.user.delete`, `system.script.delete`,
+`system.scheduler.delete`, `vlan.delete`, `route.delete`, `gateway.delete`,
+`dhcp.staticMapping.delete`, `dns.host.delete`, `firewall.rule.delete`,
+`firewall.alias.delete`, `wireguard.server.delete`, `wireguard.peer.delete`.
+
+**Audit-promoted writes (5)** — promoted from `routeros:write` per the D1 rule of
+thumb (irreversible data loss / irrecoverable replacement / forced workload
+termination / security-boundary change ⇒ per-action; reversible, additive,
+availability-only ⇒ `:write`), one-line rationale each:
+
+- `firewall.rule.add` — installs a new filter/NAT rule: changes the router's packet-filtering security boundary (D1 box 4).
+- `firewall.rule.update` — rewrites an existing rule's chain/action/src-dst in place: silent security-boundary change (box 4).
+- `firewall.rule.toggle` — enables/disables a rule: flips enforcement on/off with no diff review (box 4).
+- `firewall.alias.add` — address-list membership feeds firewall rule matching; adding an address silently changes what existing rules block/allow (box 4).
+- `system.user.add` — creates OR UPDATES a local user in place (password, group up to `full`): auth-policy / credential-scope change (box 4).
+
+**Borderline keeps at `routeros:write`** (audited, deliberately NOT promoted):
+`services.start` / `services.stop` / `services.restart` / `system.service.restart`
+(availability-only management-service toggles, recoverable via the matching start —
+not workload termination; same class as ix-truenas's `containers.stop` keeps);
+`system.clock.sync` (self-healing NTP sync — ix-truenas keeps the same action);
+`dhcp.reconfigure` (idempotent in-place DHCP pool/server updates — reversible via
+the same action, replaces no software); `interface.settings.set` (reversible
+MTU/comment/disabled config — availability-only); `system.script.add` /
+`system.scheduler.add` (additive entries referencing existing scripts — nothing
+executes at declaration time; removal is destructive-gated);
+`wireguard.peer.add` (additive peer enrollment — revocation is gated by
+`wireguard.peer.delete`); `wireguard.server.set` (reversible VPN interface
+config — creation/update of a WG server, no running workload is replaced);
+`network.create` / `dns.set` / `dns.rename` (reversible, name-addressed config
+intents — ix-truenas keeps `network.create`); `vlan.add` / `route.add` /
+`gateway.add` / `dhcp.staticMapping.add` / `dns.host.add` / `dns.servers.set`
+(additive single-object config writes — removal is destructive-gated);
+`system.identity.set` (cosmetic device naming, reversible).
+
 ## Credential slots
 
 1. **Primary — username/password** (`usernamePassword` secret type). The RouterOS
