@@ -44,6 +44,7 @@ import {
   ActionResult,
   PluginStateStore,
   createRegistry,
+  isDestructiveActionId,
   validateInput,
 } from '@unm/plugin-sdk';
 import { HaChangedState, HaStateObject, resolveBaseUrl } from './client';
@@ -604,18 +605,53 @@ function updateSimpleDescriptor(spec: UpdateSimpleSpec): ActionDescriptor<HaActi
 // ---------------------------------------------------------------------------
 
 /**
+ * Writes promoted from `homeassistant:write` to a per-action permission by
+ * the D1 audit. `ha.entity.service` is an unrestricted service escape hatch
+ * (any <domain>.<service>, e.g. `update.install` or `homeassistant.restart`)
+ * — it can flash firmware or restart the HA host, so it must not hide behind
+ * the shared `:write` id. One-line rationale in docs/README.md.
+ */
+const HOMEASSISTANT_AUDIT_PROMOTED_WRITES = [
+  'ha.entity.service',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace
+ * `homeassistant`): reads declare nothing; dangerous actions, destructive-id
+ * actions and audit-promoted writes declare their own
+ * `homeassistant:<actionId>`; every other write shares `homeassistant:write`.
+ * Applied to the actions array before createRegistry — its `permissionPrefix`
+ * option then runs the SDK validator at module import, so a declaration
+ * violation fails the plugin's startup instead of drifting into the persisted
+ * catalog. Final values are pinned by src/permissions.test.ts (derivation and
+ * contract cannot drift).
+ */
+function declareHomeassistantPermissions(
+  actions: ActionDescriptor<HaActionContext>[],
+): ActionDescriptor<HaActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (HOMEASSISTANT_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `homeassistant:${a.id}` : 'homeassistant:write' };
+  });
+}
+
+/**
  * The nine-action catalog, in plan-table order. Modules: Entities (list,
  * bind, turnOn, turnOff, toggle, service) + Updates (install, skip,
  * clearSkipped).
  */
-export const haActions = createRegistry<HaActionContext>([
+export const haActions = createRegistry<HaActionContext>(declareHomeassistantPermissions([
   listDescriptor,
   bindDescriptor,
   ...TURN_SPECS.map(turnDescriptor),
   serviceDescriptor,
   installDescriptor,
   ...UPDATE_SIMPLE_SPECS.map(updateSimpleDescriptor),
-]);
+]), { permissionPrefix: 'homeassistant' });
 
 /**
  * Direct dispatch entry point: looks the action up in the registry and runs
