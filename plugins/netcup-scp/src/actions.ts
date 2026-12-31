@@ -25,7 +25,7 @@
  *     endpoints are verified via task polling.
  */
 
-import { ActionDescriptor, ActionResult, createRegistry, isTransientTransportError, pollUntil } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, createRegistry, isDestructiveActionId, isTransientTransportError, pollUntil } from '@unm/plugin-sdk';
 import type { ScpClient, ScpServer, ScpSnapshot, ScpFirewallPolicy, ScpFirewallRule, ScpTaskInfo } from './client/scpClient';
 import { ScpApiError } from './client/scpClient';
 import { normalizeVmState } from './monitoring';
@@ -1261,7 +1261,45 @@ const vmsVmUpdateAction: ActionDescriptor<ScpActionContext> = {
 
 // --- Registry ---------------------------------------------------------------------
 
-export const registry = createRegistry<ScpActionContext>([
+/**
+ * Writes promoted from `netcup-scp:write` to a per-action permission by the D1
+ * audit (security-boundary firewall-rule changes / forced workload termination /
+ * running-environment replacement). One-line rationale for each lives in
+ * docs/README.md.
+ */
+const NETCUP_SCP_AUDIT_PROMOTED_WRITES = [
+  'firewall.rule.add',
+  'firewall.rule.update',
+  'firewall.rule.toggle',
+  'firewall.policy.update',
+  'vms.restart',
+  'rescue.activate',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `netcup-scp`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `netcup-scp:<actionId>`; every other
+ * write shares `netcup-scp:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareNetcupScpPermissions(
+  actions: ActionDescriptor<ScpActionContext>[],
+): ActionDescriptor<ScpActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (NETCUP_SCP_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `netcup-scp:${a.id}` : 'netcup-scp:write' };
+  });
+}
+
+export const registry = createRegistry<ScpActionContext>(declareNetcupScpPermissions([
   serverStartAction,
   serverStopAction,
   serverRebootAction,
@@ -1292,4 +1330,4 @@ export const registry = createRegistry<ScpActionContext>([
   vmsVmEditSchemaAction,
   vmsVmGetAction,
   vmsVmUpdateAction,
-]);
+]), { permissionPrefix: 'netcup-scp' });
