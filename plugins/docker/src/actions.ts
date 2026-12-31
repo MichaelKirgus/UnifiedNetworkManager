@@ -15,7 +15,7 @@
  * state is skipped, not failed — mirroring ix-truenas's app.* actions.
  */
 
-import { ActionDescriptor, ActionResult, INTENT_CONTAINERS_IMAGE_SET, createRegistry, pollUntil, resolveSshCredentials } from '@unm/plugin-sdk';
+import { ActionDescriptor, ActionResult, INTENT_CONTAINERS_IMAGE_SET, createRegistry, isDestructiveActionId, pollUntil, resolveSshCredentials } from '@unm/plugin-sdk';
 import { createSshPool } from '@unm/plugin-sdk/ssh';
 import { DockerClientOptions, containerLogsRaw, demuxDockerStream, dockerDelete, dockerGet, dockerPost, dockerRequest, listComposeMembers, listContainers, listImages, pullImageStream } from './client';
 
@@ -1296,7 +1296,41 @@ const containersImageSetAction: ActionDescriptor<DockerActionContext> = {
   },
 };
 
-export const registry = createRegistry<DockerActionContext>([
+/**
+ * Writes promoted from `docker:write` to a per-action permission by the D1
+ * audit (irreversible software replacement / running-config replacement).
+ * One-line rationale for each lives in docs/README.md.
+ */
+const DOCKER_AUDIT_PROMOTED_WRITES = [
+  'images.update',
+  'containers.deploy-compose',
+  'containers.image.set',
+] as const;
+
+/**
+ * Derives the fine-grained RBAC declarations (permission namespace `docker`):
+ * reads declare nothing; dangerous actions, destructive-id actions and
+ * audit-promoted writes declare their own `docker:<actionId>`; every other
+ * write shares `docker:write`. Applied to the actions array before
+ * createRegistry — its `permissionPrefix` option then runs the SDK validator
+ * at module import, so a declaration violation fails the plugin's startup
+ * instead of drifting into the persisted catalog. Final values are pinned by
+ * src/permissions.test.ts (derivation and contract cannot drift).
+ */
+function declareDockerPermissions(
+  actions: ActionDescriptor<DockerActionContext>[],
+): ActionDescriptor<DockerActionContext>[] {
+  return actions.map((a) => {
+    if (a.riskLevel === 'read') return a;
+    const perAction =
+      a.riskLevel === 'dangerous' ||
+      isDestructiveActionId(a.id) ||
+      (DOCKER_AUDIT_PROMOTED_WRITES as readonly string[]).includes(a.id);
+    return { ...a, requiredPermission: perAction ? `docker:${a.id}` : 'docker:write' };
+  });
+}
+
+export const registry = createRegistry<DockerActionContext>(declareDockerPermissions([
   containersStartAction,
   containersStopAction,
   containersRestartAction,
@@ -1314,4 +1348,4 @@ export const registry = createRegistry<DockerActionContext>([
   imagesPruneAction,
   containersLogsReadAction,
   containersImageSetAction,
-]);
+]), { permissionPrefix: 'docker' });
