@@ -136,6 +136,28 @@ export function findOrphanPermissions(selected: string[], catalog: PermissionCat
   return out;
 }
 
+/**
+ * The permission set a user effectively holds: explicit grants ∪ every grant
+ * of the roles they carry (same union the API computes at login). Pure —
+ * takes the role list from the served catalog; unknown role names are
+ * ignored. Single owner of this computation: Users.tsx and the picker
+ * copy-from both call it.
+ */
+export function effectivePermissionIds(
+  user: { roles: string[]; permissions: string[] },
+  catalogRoles: { name: string; permissions: string[] }[] | undefined,
+): string[] {
+  const out: string[] = [...user.permissions];
+  const seen = new Set(out);
+  for (const role of catalogRoles ?? []) {
+    if (!user.roles.includes(role.name)) continue;
+    for (const p of role.permissions) {
+      if (!seen.has(p)) { seen.add(p); out.push(p); }
+    }
+  }
+  return out;
+}
+
 // --- Current-user identity -------------------------------------------------
 // The signed-in username is persisted at login so pages (e.g. My Account,
 // Users) know who "self" is without an extra API round-trip. Same staleness
