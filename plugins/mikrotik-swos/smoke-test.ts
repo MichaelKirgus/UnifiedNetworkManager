@@ -495,6 +495,30 @@ async function main(): Promise<void> {
   const models = (disc.deviceModels ?? []) as { model: string }[];
   check('device catalog has 10 entries incl. Custom', models.length === 10 && models.some((m) => m.model === 'Custom / SwOS'), `count=${models.length}`);
 
+  // --- healthChecks catalog declared in /discover (device-health-catalog) --------------
+  console.log('\n/discover (healthChecks catalog)');
+  const catalog = (disc.healthChecks ?? []) as { id: string; label?: string; defaultSeverity: string }[];
+  const catalogIds = catalog.map((c) => c.id);
+  check(
+    'healthChecks catalog declares the five pinned ids',
+    ['mikrotik-swos-address-configured', 'mikrotik-swos-credentials', 'mikrotik-swos-authentication', 'mikrotik-swos-device-identification', 'mikrotik-swos-collection'].every((id) => catalogIds.includes(id)),
+    catalogIds
+  );
+  check('catalog has exactly the pinned ids (no extras)', catalog.length === 5, catalogIds);
+  check(
+    'severities match the pinned table (device-identification=warning, rest critical)',
+    catalog.every((c) => c.defaultSeverity === (c.id === 'mikrotik-swos-device-identification' ? 'warning' : 'critical')),
+    catalog.map((c) => ({ id: c.id, sev: c.defaultSeverity }))
+  );
+  check('catalog entries carry non-empty labels', catalog.every((c) => typeof c.label === 'string' && c.label.length > 0), catalog.map((c) => c.label));
+  // Additivity: the pre-existing /discover fields are unchanged by the catalog
+  // (the per-field pins above still run; this re-checks the headline ones).
+  check(
+    'existing /discover fields unchanged alongside healthChecks',
+    disc.uuid === '00000000-0000-4000-8000-000000000005' && disc.requiredSecretType === 'usernamePassword' && disc.iconUrl === '/icons/swos.svg' && Array.isArray(disc.options) && Array.isArray(disc.deviceModels),
+    { uuid: disc.uuid }
+  );
+
   // --- /monitoring (SwOS Lite) -----------------------------------------------------------------
   const monLite = (await (
     await fetch(`${BASE}/monitoring`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: 'dev-lite', managementAddress: `localhost:${LITE_PORT}`, credentials: creds, model: 'CSS610-8G-2S+', firmwareVersion: '2.20' }) })
@@ -588,9 +612,43 @@ async function main(): Promise<void> {
   // --- /monitoring (bad credentials → critical) ------------------------------------------------------
   const monBad = (await (
     await fetch(`${BASE}/monitoring`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: 'dev-lite', managementAddress: `localhost:${LITE_PORT}`, credentials: { username: 'admin', password: 'wrong' } }) })
-  ).json()) as { health?: string; error?: string };
+  ).json()) as { health?: string; error?: string; checks?: { id: string; status: string; message?: string }[] };
   console.log('\n== /monitoring (bad creds) ==');
   check('health critical on auth failure', monBad.health === 'critical', monBad);
+  // Health-check catalog: the fired authentication check rides alongside the
+  // unchanged verdict/error (device-health-catalog wave-2 task 4).
+  const badChecks = monBad.checks ?? [];
+  check(
+    'checks carry mikrotik-swos-authentication critical (verdict + error unchanged)',
+    badChecks.length === 1 &&
+      badChecks[0].id === 'mikrotik-swos-authentication' &&
+      badChecks[0].status === 'critical' &&
+      badChecks[0].message === monBad.error &&
+      typeof monBad.error === 'string' &&
+      monBad.error.length > 0 &&
+      monBad.error.length <= 300,
+    { checks: badChecks, error: monBad.error }
+  );
+
+  // --- /monitoring (no management address → address-configured) ---------------------------------------
+  const monNoAddr = (await (
+    await fetch(`${BASE}/monitoring`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: 'dev-lite', managementAddress: '' }) })
+  ).json()) as { health?: string; error?: string; checks?: { id: string; status: string; message?: string }[] };
+  console.log('\n== /monitoring (no management address) ==');
+  check('health critical with no address', monNoAddr.health === 'critical', monNoAddr);
+  const noAddrChecks = monNoAddr.checks ?? [];
+  check(
+    'checks carry mikrotik-swos-address-configured critical, error text unchanged',
+    noAddrChecks.length === 1 &&
+      noAddrChecks[0].id === 'mikrotik-swos-address-configured' &&
+      noAddrChecks[0].status === 'critical' &&
+      monNoAddr.error === 'No target address — set the device management address.',
+    { checks: noAddrChecks, error: monNoAddr.error }
+  );
+
+  // --- /monitoring happy path emits NO checks array (fired-only contract) -------------------------------
+  console.log('\n== /monitoring (clean success omits checks) ==');
+  check('clean poll omits the checks key', !('checks' in (monLite as Record<string, unknown>)), Object.keys(monLite));
 
   // --- /plan -------------------------------------------------------------------------------------------
   const planRes = await fetch(`${BASE}/plan`, {

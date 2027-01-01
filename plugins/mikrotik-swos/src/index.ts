@@ -26,8 +26,17 @@ import {
   catalogFirmwareRow,
   type QuickAction,
   type AutomationTemplate,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { MIKROTIK_SWOS_DEVICE_SUPPORT } from './deviceSupport';
+import {
+  MIKROTIK_SWOS_ADDRESS_CONFIGURED,
+  MIKROTIK_SWOS_AUTHENTICATION,
+  MIKROTIK_SWOS_COLLECTION,
+  MIKROTIK_SWOS_CREDENTIALS,
+  MIKROTIK_SWOS_DEVICE_IDENTIFICATION,
+  MIKROTIK_SWOS_HEALTH_CHECK_CATALOG,
+} from './healthChecks';
 import { SwosClient, SwosAuthError } from './swosClient';
 import { createPlatform } from './swosPlatform';
 import { DEFAULT_OPTIONS, MonitoringResult, SwosOptions, buildDescriptors, buildMetrics, getMonitoring } from './monitoring';
@@ -202,6 +211,10 @@ const server = createPluginServer({
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: MIKROTIK_SWOS_DEVICE_SUPPORT,
     automationTemplates: AUTOMATION_TEMPLATES,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: MIKROTIK_SWOS_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -309,7 +322,11 @@ app.post('/monitoring', async (req, res) => {
   logger.setEnabled(settings.logToApi === true);
   const opts = resolveOptions(settings);
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -317,13 +334,20 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!managementAddress.trim()) return fail('critical', 'No target address — set the device management address.');
+  if (!managementAddress.trim()) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [{ id: MIKROTIK_SWOS_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   const { creds, error } = resolveCredentials(body);
-  if (error || !creds) return fail('critical', error ?? 'Missing credentials.');
+  if (error || !creds) {
+    const message = error ?? 'Missing credentials.';
+    return fail('critical', message, [{ id: MIKROTIK_SWOS_CREDENTIALS.id, status: 'critical', message: message.trim().slice(0, 300) }]);
+  }
 
   try {
     // Certificate pinning — verify the switch's TLS cert against UNM's inventory
@@ -423,16 +447,17 @@ app.post('/monitoring', async (req, res) => {
     const message = err instanceof Error ? err.message : String(err);
     if (err instanceof SwosAuthError) {
       logger.error(`SwOS authentication failed for ${managementAddress}: ${message}`, { deviceId, context: { host: managementAddress } });
-      return fail('critical', message);
+      return fail('critical', message, [{ id: MIKROTIK_SWOS_AUTHENTICATION.id, status: 'critical', message: message.trim().slice(0, 300) }]);
     }
     // "Not a recognized SwOS device" means the plugin is assigned to the wrong
     // device type — 'unknown' rather than 'critical' (mirrors LANCOM semantics).
     if (/not a recognized swos/i.test(message)) {
       logger.warn(`SwOS probe for ${managementAddress} found no SwOS device: ${message}`, { deviceId, context: { host: managementAddress } });
-      return fail('unknown', message);
+      return fail('unknown', message, [{ id: MIKROTIK_SWOS_DEVICE_IDENTIFICATION.id, status: 'unknown', message: message.trim().slice(0, 300) }]);
     }
+    const error = `SwOS monitoring failed: ${message}`;
     logger.error(`SwOS monitoring failed for ${managementAddress}: ${message}`, { deviceId, context: { host: managementAddress } });
-    return fail('critical', `SwOS monitoring failed: ${message}`);
+    return fail('critical', error, [{ id: MIKROTIK_SWOS_COLLECTION.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
 });
 
