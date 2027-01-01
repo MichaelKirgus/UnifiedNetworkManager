@@ -15,10 +15,11 @@
  */
 
 import { collectGpuRows, INVENTORY_INTERVAL_MS, buildDeviceTimeInfo, ianaZoneToOffsetMinutes, listInstalledPackages, listUpgradablePackages } from '@unm/plugin-sdk';
-import type { GpuRow, InstalledPackage, MetricDescriptor, UpdateRow } from '@unm/plugin-sdk';
+import type { GpuRow, HealthCheckResult, InstalledPackage, MetricDescriptor, UpdateRow } from '@unm/plugin-sdk';
 import type { CommandRunner } from './client/privilege';
 import { collectDockerInventory } from './containers';
 import { collectFirewallRules } from './firewallRules/collect';
+import { GENERIC_SSH_CORE_METRICS, GENERIC_SSH_METRICS } from './healthChecks';
 import type {
   BoardInfo,
   DiskRow,
@@ -724,6 +725,12 @@ export interface MonitoringResult {
   health: 'ok' | 'warning' | 'critical' | 'unknown';
   metrics: Record<string, unknown>;
   metricDescriptors: MetricDescriptor[];
+  /** Fired (non-ok) catalog checks for this poll (device-health-catalog §7) —
+   *  ADVISORY and additive: only the checks whose condition actually fired are
+   *  attached (the two non-ok verdict branches are mutually exclusive, so at
+   *  most one check rides a given poll), and a clean ok poll attaches none.
+   *  index.ts spreads this into the /monitoring response only when non-empty. */
+  checks?: HealthCheckResult[];
 }
 
 /** Per-host collection gates (from plugin options). Every gate defaults to ON
@@ -876,16 +883,23 @@ export async function collectMonitoring(
 
   // Health: anything collected at all → ok. A box that answers SSH but yields
   // no /proc data is still reachable — warning, not critical.
+  // Additive checks[] (device-health-catalog): each non-ok verdict branch
+  // attaches exactly one fired check (the branches are mutually exclusive);
+  // the verdict assignments below are untouched, and a clean ok poll attaches
+  // no checks at all.
   let health: MonitoringResult['health'];
+  let checks: HealthCheckResult[] | undefined;
   if (Object.keys(metrics).length === 0) {
     health = 'critical';
+    checks = [{ id: GENERIC_SSH_METRICS.id, status: 'critical', message: 'No metrics collected — the SSH session produced no readable data.' }];
   } else if (typeof metrics['cpu.percent'] !== 'number' && typeof metrics['memory.total'] !== 'number') {
     health = 'warning';
+    checks = [{ id: GENERIC_SSH_CORE_METRICS.id, status: 'warning', message: 'Core system metrics unavailable — neither cpu.percent nor memory.total was reported.' }];
   } else {
     health = 'ok';
   }
 
-  return { health, metrics, metricDescriptors: descriptorsFromMetrics(metrics) };
+  return { health, metrics, metricDescriptors: descriptorsFromMetrics(metrics), ...(checks && checks.length > 0 ? { checks } : {}) };
 }
 
 // --- Dynamic metric descriptors -------------------------------------------------

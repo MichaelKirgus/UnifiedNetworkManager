@@ -32,6 +32,7 @@ import {
   CertificateRow,
   type QuickAction,
   type AutomationTemplate,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import {
   createTerminalPool,
@@ -54,6 +55,16 @@ import { getAction, listCatalog, listModules } from './actions/registry';
 import { ActionContext, StepCredentials, validateInput } from './actions/types';
 import { buildPlan, PlanningError, PlanRequest } from './plan';
 import { PREFLIGHT_RESOLVERS } from './actions/preflight';
+import {
+  LANCOM_LCOS_ADDRESS_CONFIGURED,
+  LANCOM_LCOS_COLLECTION,
+  LANCOM_LCOS_HEALTH_CHECK_CATALOG,
+  LANCOM_LCOS_INVENTORY,
+  LANCOM_LCOS_MIB_DATA,
+  LANCOM_LCOS_LAN_WAN_DATA,
+  LANCOM_LCOS_SNMP_CREDENTIALS,
+  LANCOM_LCOS_SYSTEM_SCALARS,
+} from './healthChecks';
 
 /** Every firmware line known across the LCOS catalog — the Updates page compares
  * a device's live swVersion against this set (always in sync with /discover). */
@@ -357,6 +368,10 @@ const server = createPluginServer({
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: LANCOM_LCOS_DEVICE_SUPPORT,
     automationTemplates: AUTOMATION_TEMPLATES,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: LANCOM_LCOS_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -441,7 +456,11 @@ app.post('/monitoring', async (req, res) => {
   // the response stays small until the next inventory-due poll.
   const emitInventory = body.collectInventory !== false;
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -453,13 +472,20 @@ app.post('/monitoring', async (req, res) => {
         errorDescriptor(),
       ],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!host) return fail('critical', 'No target address — set the device management address.');
+  if (!host) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [{ id: LANCOM_LCOS_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   const { creds, error } = resolveCredentials((body.credentials ?? {}) as Record<string, unknown>);
-  if (error || !creds) return fail('critical', error ?? 'Missing SNMP credentials.');
+  if (error || !creds) {
+    const message = error ?? 'Missing SNMP credentials.';
+    return fail('critical', message, [{ id: LANCOM_LCOS_SNMP_CREDENTIALS.id, status: 'critical', message: message.trim().slice(0, 300) }]);
+  }
 
   try {
     // Certificate pinning — verify the router's TLS cert against UNM's
@@ -481,7 +507,10 @@ app.post('/monitoring', async (req, res) => {
       // is misconfigured). 'unknown' rather than 'critical': the plugin may simply
       // be assigned to the wrong device type.
       logger.warn(`No usable LCOS data from ${host}: ${inventory.error ?? 'no LCOS MIB tree'}`, { deviceId, context: { host } });
-      return fail('unknown', inventory.error ?? 'No LCOS MIB data on this device.');
+      const message = inventory.error ?? 'No LCOS MIB data on this device.';
+      // Check status stays 'unknown' to match the verdict — never coerced (the
+      // device may just be wrong-assigned; escalating would be a false alarm).
+      return fail('unknown', message, [{ id: LANCOM_LCOS_MIB_DATA.id, status: 'unknown', message: message.trim().slice(0, 300) }]);
     }
 
     if (inventory.error) {
@@ -861,9 +890,22 @@ app.post('/monitoring', async (req, res) => {
     // --- Health -------------------------------------------------------------
     let health: Health = 'ok';
     const warnings: string[] = [];
-    if (!sys.name && !sys.swVersion) warnings.push('system scalars unavailable');
-    if (snapshot.lanPorts.length === 0 && snapshot.wanIps.length === 0) warnings.push('no LAN ports or WAN interfaces reported');
-    if (inventory.error) warnings.push(inventory.error);
+    // Additive checks[] (device-health-catalog): one warning-status check per
+    // fired warning, mapped to its catalog descriptor. Advisory only — the
+    // verdict logic below is untouched, and a clean poll emits NO checks key.
+    const firedChecks: HealthCheckResult[] = [];
+    if (!sys.name && !sys.swVersion) {
+      warnings.push('system scalars unavailable');
+      firedChecks.push({ id: LANCOM_LCOS_SYSTEM_SCALARS.id, status: 'warning', message: 'system scalars unavailable' });
+    }
+    if (snapshot.lanPorts.length === 0 && snapshot.wanIps.length === 0) {
+      warnings.push('no LAN ports or WAN interfaces reported');
+      firedChecks.push({ id: LANCOM_LCOS_LAN_WAN_DATA.id, status: 'warning', message: 'no LAN ports or WAN interfaces reported' });
+    }
+    if (inventory.error) {
+      warnings.push(inventory.error);
+      firedChecks.push({ id: LANCOM_LCOS_INVENTORY.id, status: 'warning', message: inventory.error.trim().slice(0, 300) });
+    }
     if (warnings.length > 0) {
       health = 'warning';
       metrics['system.error'] = warnings.join('; ');
@@ -917,6 +959,9 @@ app.post('/monitoring', async (req, res) => {
       health,
       metrics,
       metricDescriptors: descriptors,
+      // Additive checks[] — only the warnings that fired (advisory; the API
+      // ignores it for aggregate derivation). Clean success: key omitted.
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: {
         timeoutMs: opts.timeoutMs,
@@ -931,7 +976,8 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Monitoring poll for ${host} failed: ${(err as Error).message}`, { deviceId, context: { host } });
-    return fail('critical', (err as Error).message);
+    const message = (err as Error).message;
+    return fail('critical', message, [{ id: LANCOM_LCOS_COLLECTION.id, status: 'critical', message: message.trim().slice(0, 300) }]);
   }
 });
 

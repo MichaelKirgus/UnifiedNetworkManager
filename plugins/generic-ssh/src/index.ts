@@ -49,6 +49,11 @@ import {
 } from '@unm/plugin-sdk/ssh';
 import { GENERIC_SSH_DEVICE_SUPPORT } from './deviceSupport';
 import type { ProbeRequestBody, StateRequestBody } from '@unm/plugin-sdk';
+import {
+  GENERIC_SSH_COLLECTION,
+  GENERIC_SSH_CREDENTIALS,
+  GENERIC_SSH_HEALTH_CHECK_CATALOG,
+} from './healthChecks';
 
 import { SshBackend, applySshIdleTimeout, closeSshPools, resolveGenericSshCredentials } from './client/sshClient';
 import { createElevatedBackend } from './client/privilege';
@@ -526,6 +531,10 @@ const server = createPluginServer({
     iconUrl: '/icons/generic-ssh.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: GENERIC_SSH_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: GENERIC_SSH_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -593,12 +602,16 @@ app.post('/monitoring', async (req, res) => {
     if (!backend) {
       // No SSH credential bound — nothing to collect. The device stays visible
       // with a critical health so the user notices the missing assignment.
+      // Additive checks[] (device-health-catalog): the credentials condition
+      // fired — advisory only, the critical verdict is unchanged.
+      const error = 'No SSH credential bound — assign a usernamePassword or sshKeyPair secret to this device.';
       res.status(200).json({
         deviceId,
         collectedAt: new Date().toISOString(),
         health: 'critical',
         metrics: {},
-        error: 'No SSH credential bound — assign a usernamePassword or sshKeyPair secret to this device.',
+        error,
+        checks: [{ id: GENERIC_SSH_CREDENTIALS.id, status: 'critical', message: error.trim().slice(0, 300) }],
       });
       return;
     }
@@ -685,6 +698,10 @@ app.post('/monitoring', async (req, res) => {
       health: result.health,
       metrics: result.metrics,
       metricDescriptors: result.metricDescriptors,
+      // Additive checks[] (device-health-catalog): collectMonitoring attaches
+      // the fired checks on its non-ok verdict branches; a clean ok poll
+      // carries none and the key is omitted entirely (fired-only contract).
+      ...(result.checks && result.checks.length > 0 ? { checks: result.checks } : {}),
       // Echo back the effective settings we received — proof that the
       // API→plugin settings injection loop works end to end.
       activeSettings: {
@@ -696,12 +713,16 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Monitoring poll failed for ${managementAddress}: ${(err as Error).message}`, { deviceId, context: { host: managementAddress } });
+    // Additive checks[] (device-health-catalog): the poll threw — the
+    // collection condition fired; the critical verdict is unchanged.
+    const errorMessage = (err as Error).message;
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
       health: 'critical',
       metrics: {},
-      error: (err as Error).message,
+      error: errorMessage,
+      checks: [{ id: GENERIC_SSH_COLLECTION.id, status: 'critical', message: errorMessage.trim().slice(0, 300) }],
     });
   }
 });

@@ -35,12 +35,13 @@ import {
   readSettings,
   resolvePluginIdentity,
 } from '@unm/plugin-sdk';
-import type { AutomationTemplate } from '@unm/plugin-sdk';
+import type { AutomationTemplate, HealthCheckResult } from '@unm/plugin-sdk';
 import { WledClientOptions, getCfg, getInfo, WledCfg, WledInfo } from './client';
 import { getWledUpdateRows } from './updates';
 import { wledActions, WledActionContext } from './actions';
 import { buildPlan, PlanningError } from './plan';
 import { WLED_DEVICE_SUPPORT } from './deviceSupport';
+import { WLED_ADDRESS_CONFIGURED, WLED_COLLECTION, WLED_HEALTH_CHECK_CATALOG, WLED_REACHABLE } from './healthChecks';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-000000000016';
 export const PLUGIN_NAME = 'WLED Plugin';
@@ -194,6 +195,10 @@ const server = createPluginServer({
     quickActions: QUICK_ACTIONS,
     iconUrl: '/icons/wled.svg',
     automationTemplates: AUTOMATION_TEMPLATES,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: WLED_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -245,7 +250,11 @@ app.post('/monitoring', async (req, res) => {
   // the inventory window — one GitHub lookup per device per 15 min at most.
   const collectInventory = body.collectInventory !== false;
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -253,10 +262,14 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [...METRIC_DESCRIPTORS, errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!managementAddress.trim()) return fail('critical', 'No target address — set the device management address.');
+  if (!managementAddress.trim()) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [{ id: WLED_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   const client = clientOf(managementAddress, settings);
 
@@ -265,12 +278,14 @@ app.post('/monitoring', async (req, res) => {
     infoRes = await getInfo(client);
   } catch (err) {
     logger.error(`Monitoring poll for ${managementAddress} failed: ${(err as Error).message}`, { deviceId, context: { address: managementAddress } });
-    return fail('critical', `Monitoring failed: ${(err as Error).message}`);
+    const error = `Monitoring failed: ${(err as Error).message}`;
+    return fail('critical', error, [{ id: WLED_COLLECTION.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
 
   if (!infoRes.ok || !infoRes.data || typeof infoRes.data === 'string') {
     logger.error(`WLED not responding on ${managementAddress}: ${infoRes.error}`, { deviceId, context: { address: managementAddress } });
-    return fail('critical', `WLED not reachable — ${infoRes.error ?? 'no response'}`);
+    const error = `WLED not reachable — ${infoRes.error ?? 'no response'}`;
+    return fail('critical', error, [{ id: WLED_REACHABLE.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
 
   const info = infoRes.data as WledInfo;

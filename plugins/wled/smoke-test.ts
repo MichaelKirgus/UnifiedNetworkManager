@@ -489,6 +489,23 @@ async function main(): Promise<void> {
   check('firmware.update is dangerous + no retry', fwAction?.riskLevel === 'dangerous' && fwAction?.retryOnDispatchFailure === false, fwAction);
   check('quick action webui advertised', (disc.quickActions ?? []).some((q: any) => q.id === 'webui' && q.kind === 'url'), disc.quickActions);
 
+  // --- healthChecks catalog declared in /discover (device-health-catalog) --------------
+  console.log('\n/discover (healthChecks catalog)');
+  const catalog = (disc.healthChecks ?? []) as { id: string; label?: string; defaultSeverity: string }[];
+  const catalogIds = catalog.map((c) => c.id);
+  check(
+    'healthChecks catalog declares the three pinned ids',
+    ['wled-address-configured', 'wled-reachable', 'wled-collection'].every((id) => catalogIds.includes(id)),
+    catalogIds
+  );
+  check('catalog has exactly the pinned ids (no extras)', catalog.length === 3, catalogIds);
+  check(
+    'all three checks default to critical',
+    catalog.every((c) => c.defaultSeverity === 'critical'),
+    catalog.map((c) => ({ id: c.id, sev: c.defaultSeverity }))
+  );
+  check('catalog entries carry non-empty labels', catalog.every((c) => typeof c.label === 'string' && c.label.length > 0), catalog.map((c) => c.label));
+
   // --- /monitoring with feed DOWN → updates key OMITTED (never wiped on outage) --------
   console.log('\n/monitoring (feed down — updates key must be omitted)');
   brokerState.fail = true;
@@ -551,6 +568,41 @@ async function main(): Promise<void> {
   mon = await post('/monitoring', monitoringBody(`localhost:${CLOSED_PORT}`));
   check('HTTP 200 with health critical', mon.status === 200 && mon.data.health === 'critical', { status: mon.status, health: mon.data.health });
   check('system.error present', typeof (mon.data.metrics ?? {})['system.error'] === 'string', mon.data.metrics);
+  // Health-check catalog: the fired check rides alongside the unchanged verdict.
+  const unreachableChecks = (mon.data.checks ?? []) as { id: string; status: string; message?: string }[];
+  check(
+    'checks carry wled-reachable critical (verdict + error unchanged)',
+    unreachableChecks.length === 1 &&
+      unreachableChecks[0].id === 'wled-reachable' &&
+      unreachableChecks[0].status === 'critical' &&
+      unreachableChecks[0].message === mon.data.error &&
+      typeof mon.data.error === 'string' &&
+      (mon.data.error as string).length > 0 &&
+      (mon.data.error as string).length <= 300,
+    { checks: unreachableChecks, error: mon.data.error }
+  );
+
+  // --- /monitoring no target address → wled-address-configured --------------------------
+  console.log('\n/monitoring (no management address)');
+  mon = await post('/monitoring', { deviceId: 'test-device', managementAddress: '' });
+  check('HTTP 200 with health critical', mon.status === 200 && mon.data.health === 'critical', { status: mon.status, health: mon.data.health });
+  const noAddrChecks = (mon.data.checks ?? []) as { id: string; status: string; message?: string }[];
+  check(
+    'checks carry wled-address-configured critical, error text unchanged',
+    noAddrChecks.length === 1 &&
+      noAddrChecks[0].id === 'wled-address-configured' &&
+      noAddrChecks[0].status === 'critical' &&
+      mon.data.error === 'No target address — set the device management address.',
+    { checks: noAddrChecks, error: mon.data.error }
+  );
+
+  // --- /monitoring happy path emits NO checks array (fired-only contract) ---------------
+  console.log('\n/monitoring (clean success omits checks)');
+  deviceState.freeheap = 131_616;
+  deviceState.rssi = -73;
+  mon = await post('/monitoring', monitoringBody(`localhost:${MOCK_DEVICE_PORT}`));
+  check('health ok', mon.data.health === 'ok', mon.data.health);
+  check('checks key absent on a clean poll', !('checks' in (mon.data ?? {})), Object.keys(mon.data ?? {}));
 
   // --- /monitoring low heap + weak wifi → warning ---------------------------------------
   console.log('\n/monitoring (low heap + weak WiFi)');
