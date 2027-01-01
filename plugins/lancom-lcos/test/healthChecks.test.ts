@@ -24,7 +24,7 @@ import {
   LANCOM_LCOS_HEALTH_CHECK_CATALOG,
   LANCOM_LCOS_INVENTORY,
   LANCOM_LCOS_MIB_DATA,
-  LANCOM_LCOS_RADIO_PORT_DATA,
+  LANCOM_LCOS_LAN_WAN_DATA,
   LANCOM_LCOS_SNMP_CREDENTIALS,
   LANCOM_LCOS_SYSTEM_SCALARS,
 } from '../src/healthChecks';
@@ -51,7 +51,7 @@ describe('LANCOM_LCOS_HEALTH_CHECK_CATALOG', () => {
       { id: 'lancom-lcos-mib-data', label: 'LCOS MIB data', defaultSeverity: 'warning' },
       { id: 'lancom-lcos-collection', label: 'Monitoring collection', defaultSeverity: 'critical' },
       { id: 'lancom-lcos-system-scalars', label: 'System scalars', defaultSeverity: 'warning' },
-      { id: 'lancom-lcos-radio-port-data', label: 'Radio and port data', defaultSeverity: 'warning' },
+      { id: 'lancom-lcos-lan-wan-data', label: 'LAN port and WAN data', defaultSeverity: 'warning' },
       { id: 'lancom-lcos-inventory', label: 'Inventory fetch', defaultSeverity: 'warning' },
     ]);
   });
@@ -65,14 +65,14 @@ describe('LANCOM_LCOS_HEALTH_CHECK_CATALOG', () => {
     expect(LANCOM_LCOS_HEALTH_CHECK_CATALOG).toContain(LANCOM_LCOS_MIB_DATA);
     expect(LANCOM_LCOS_HEALTH_CHECK_CATALOG).toContain(LANCOM_LCOS_COLLECTION);
     expect(LANCOM_LCOS_HEALTH_CHECK_CATALOG).toContain(LANCOM_LCOS_SYSTEM_SCALARS);
-    expect(LANCOM_LCOS_HEALTH_CHECK_CATALOG).toContain(LANCOM_LCOS_RADIO_PORT_DATA);
+    expect(LANCOM_LCOS_HEALTH_CHECK_CATALOG).toContain(LANCOM_LCOS_LAN_WAN_DATA);
     expect(LANCOM_LCOS_HEALTH_CHECK_CATALOG).toContain(LANCOM_LCOS_INVENTORY);
     expect(LANCOM_LCOS_ADDRESS_CONFIGURED.id).toBe('lancom-lcos-address-configured');
     expect(LANCOM_LCOS_SNMP_CREDENTIALS.id).toBe('lancom-lcos-snmp-credentials');
     expect(LANCOM_LCOS_MIB_DATA.id).toBe('lancom-lcos-mib-data');
     expect(LANCOM_LCOS_COLLECTION.id).toBe('lancom-lcos-collection');
     expect(LANCOM_LCOS_SYSTEM_SCALARS.id).toBe('lancom-lcos-system-scalars');
-    expect(LANCOM_LCOS_RADIO_PORT_DATA.id).toBe('lancom-lcos-radio-port-data');
+    expect(LANCOM_LCOS_LAN_WAN_DATA.id).toBe('lancom-lcos-lan-wan-data');
     expect(LANCOM_LCOS_INVENTORY.id).toBe('lancom-lcos-inventory');
   });
 
@@ -139,7 +139,7 @@ describe('emission-site source guards (src/index.ts)', () => {
     expect(body).toContain('inventory.error');
     // Each fired warning maps to its catalog descriptor, status 'warning'.
     expect(body).toContain('LANCOM_LCOS_SYSTEM_SCALARS.id');
-    expect(body).toContain('LANCOM_LCOS_RADIO_PORT_DATA.id');
+    expect(body).toContain('LANCOM_LCOS_LAN_WAN_DATA.id');
     expect(body).toContain('LANCOM_LCOS_INVENTORY.id');
     expect(body).toContain("status: 'warning'");
     // The verdict logic is untouched — warnings still drive health and the

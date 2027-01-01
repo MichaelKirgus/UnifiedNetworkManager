@@ -61,7 +61,7 @@ import {
   LANCOM_LCOS_HEALTH_CHECK_CATALOG,
   LANCOM_LCOS_INVENTORY,
   LANCOM_LCOS_MIB_DATA,
-  LANCOM_LCOS_RADIO_PORT_DATA,
+  LANCOM_LCOS_LAN_WAN_DATA,
   LANCOM_LCOS_SNMP_CREDENTIALS,
   LANCOM_LCOS_SYSTEM_SCALARS,
 } from './healthChecks';
@@ -900,7 +900,7 @@ app.post('/monitoring', async (req, res) => {
     }
     if (snapshot.lanPorts.length === 0 && snapshot.wanIps.length === 0) {
       warnings.push('no LAN ports or WAN interfaces reported');
-      firedChecks.push({ id: LANCOM_LCOS_RADIO_PORT_DATA.id, status: 'warning', message: 'no LAN ports or WAN interfaces reported' });
+      firedChecks.push({ id: LANCOM_LCOS_LAN_WAN_DATA.id, status: 'warning', message: 'no LAN ports or WAN interfaces reported' });
     }
     if (inventory.error) {
       warnings.push(inventory.error);

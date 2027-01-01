@@ -56,11 +56,11 @@ export const LANCOM_LCOS_SYSTEM_SCALARS: HealthCheckDescriptor = {
 };
 
 /** Neither LAN ports nor WAN interfaces were reported — the device exposes no port/interface data through the MIB. */
-export const LANCOM_LCOS_RADIO_PORT_DATA: HealthCheckDescriptor = {
-  id: 'lancom-lcos-radio-port-data',
-  label: 'Radio and port data',
+export const LANCOM_LCOS_LAN_WAN_DATA: HealthCheckDescriptor = {
+  id: 'lancom-lcos-lan-wan-data',
+  label: 'LAN port and WAN data',
   description:
-    'The device reported neither LAN ports nor WAN interfaces (and no radio data) — port/WLAN monitoring has no data to show. Check that the LCOS MIB subtrees are readable with the bound SNMP credentials.',
+    'The device reported neither LAN ports nor WAN interfaces — port/WAN monitoring has no data to show. Check that the LCOS MIB subtrees are readable with the bound SNMP credentials.',
   defaultSeverity: 'warning',
 };
 
@@ -80,6 +80,6 @@ export const LANCOM_LCOS_HEALTH_CHECK_CATALOG: HealthCheckDescriptor[] = [
   LANCOM_LCOS_MIB_DATA,
   LANCOM_LCOS_COLLECTION,
   LANCOM_LCOS_SYSTEM_SCALARS,
-  LANCOM_LCOS_RADIO_PORT_DATA,
+  LANCOM_LCOS_LAN_WAN_DATA,
   LANCOM_LCOS_INVENTORY,
 ];
