@@ -41,11 +41,20 @@ import {
   readSettings,
   resolvePluginIdentity,
   validateInput,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { registry as dnsActionRegistry, errMsg as dnsErrMsg, type NetcupDnsActionContext } from './actions';
 import path from 'node:path';
 import { createNetcupDnsClient, NetcupDnsApiError } from './client/netcupDnsClient';
 import { NETCUP_DNS_DEVICE_SUPPORT } from './deviceSupport';
+import {
+  NETCUP_DNS_AUTHENTICATION,
+  NETCUP_DNS_COLLECTION,
+  NETCUP_DNS_CREDENTIALS,
+  NETCUP_DNS_DOMAINS_CONFIGURED,
+  NETCUP_DNS_FRESHNESS,
+  NETCUP_DNS_HEALTH_CHECK_CATALOG,
+} from './healthChecks';
 import {
   collectDnsSnapshot,
   healthVerdict,
@@ -202,6 +211,10 @@ const server = createPluginServer({
     actions: dnsActionRegistry.listCatalog(),
     modules: dnsActionRegistry.listModules(),
     deviceSupport: NETCUP_DNS_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: NETCUP_DNS_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -264,7 +277,11 @@ app.post('/monitoring', async (req, res) => {
   const apiKey = typeof cred['apiKey'] === 'string' ? (cred['apiKey'] as string) : '';
   const apiSecret = typeof cred['apiSecret'] === 'string' ? (cred['apiSecret'] as string) : '';
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -272,14 +289,17 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
   if (domains.length === 0) {
-    return fail('critical', 'No domains configured — set the "domains" option (comma-separated FQDNs).');
+    const error = 'No domains configured — set the "domains" option (comma-separated FQDNs).';
+    return fail('critical', error, [{ id: NETCUP_DNS_DOMAINS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
   if (!customerNumber || !apiKey || !apiSecret) {
-    return fail('critical', 'Missing credentials — bind an "apiKey" secret (API key + API password) and set the customer number.');
+    const error = 'Missing credentials — bind an "apiKey" secret (API key + API password) and set the customer number.';
+    return fail('critical', error, [{ id: NETCUP_DNS_CREDENTIALS.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
 
   try {
@@ -331,12 +351,29 @@ app.post('/monitoring', async (req, res) => {
       snapshotAgeMs: result.snapshotAgeMs,
     });
 
+    // Additive checks[] (device-health-catalog): the freshness check consumes
+    // the SAME condition healthVerdict already computed — a stale serve
+    // (result.stale) or the >24 h snapshot age behind the 'warning' verdict.
+    // No recomputation, no re-derivation; a clean poll emits no checks key.
+    const firedChecks: HealthCheckResult[] = [];
+    if (health === 'warning' || result.stale) {
+      firedChecks.push({
+        id: NETCUP_DNS_FRESHNESS.id,
+        status: 'warning',
+        message: `Serving DNS data older than 24 h or after a failed collection (snapshot age ${Math.round((result.snapshotAgeMs ?? 0) / 1000)}s, stale=${String(result.stale)}).`.slice(0, 300),
+      });
+    }
+
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
       health,
       metrics,
       metricDescriptors: METRIC_DESCRIPTORS,
+      // Additive checks[] — only the fired (non-ok) checks ride along
+      // (advisory; the API ignores them for aggregate derivation). Clean
+      // success: key omitted.
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       activeSettings: {
         domains,
         customerNumber,
@@ -349,11 +386,14 @@ app.post('/monitoring', async (req, res) => {
     const kind = err instanceof NetcupDnsApiError ? err.kind : 'transient';
     const message = (err as Error)?.message ?? 'unknown error';
     logger.error(`DNS monitoring poll for ${deviceId} failed (${kind}): ${message}`, { deviceId, context: { baseUrl } });
-    return fail(
-      'critical',
+    const error =
       kind === 'auth'
         ? `netcup authentication failed — check the API key/password and customer number: ${message}`
-        : `netcup DNS collection failed: ${message}`,
+        : `netcup DNS collection failed: ${message}`;
+    return fail(
+      'critical',
+      error,
+      [{ id: kind === 'auth' ? NETCUP_DNS_AUTHENTICATION.id : NETCUP_DNS_COLLECTION.id, status: 'critical', message: error.trim().slice(0, 300) }],
     );
   }
 });
