@@ -17105,7 +17105,7 @@ components:
 
     ReverseProxyHostRow:
       type: object
-      required: [deviceId, pluginId, vendorHostId, domains, forwardScheme, forwardHost, forwardPort, enabled, certificateName, collectedAt]
+      required: [deviceId, pluginId, vendorHostId, domains, forwardScheme, forwardHost, forwardPort, enabled, certificateName, collectedAt, resolvedUpstream, dnsCheck]
       properties:
         deviceId: { type: string }
         deviceName: { type: [string, 'null'], description: "Display name of the device this reverse proxy runs on" }
@@ -17128,6 +17128,41 @@ components:
           additionalProperties: true
           description: "Vendor-specific extras (e.g. nginx_online)"
         collectedAt: { type: string, format: date-time, description: "When the reporting plugin last observed this host" }
+        resolvedUpstream:
+          type: object
+          description: "Upstream resolution — route-computed per request, never stored: which application / device / documented host the forwardHost points at, via the published-port -> container-ip -> device -> documented-host ladder"
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [application, device, documented-host, ambiguous, unknown] }
+            applicationId: { type: [string, 'null'] }
+            appName: { type: [string, 'null'] }
+            appStatus: { type: [string, 'null'] }
+            deviceName: { type: [string, 'null'] }
+            candidates:
+              type: array
+              description: "Multi-device / device-rung candidates — listed, never auto-picked"
+              items:
+                type: object
+                properties:
+                  deviceName: { type: string }
+                  appName: { type: [string, 'null'] }
+            basis: { type: [string, 'null'], description: "'published-port' | 'container-ip' | 'device-ip' | 'documented-host'" }
+        dnsCheck:
+          type: array
+          description: "DNS check per proxied domain — route-computed per request, never stored: does a DNS record point at this proxy's ingress addresses? One entry per non-empty domain"
+          items:
+            type: object
+            required: [domain, status]
+            properties:
+              domain: { type: string, description: "The domain exactly as proxied (original casing/whitespace)" }
+              status: { type: string, enum: [ok, no-record, points-elsewhere, not-in-zones, wildcard] }
+              hostname: { type: [string, 'null'], description: "Record hostname relative to the zone apex; '@' for the apex itself" }
+              zoneDomain: { type: [string, 'null'] }
+              vendorRecordId: { type: [string, 'null'] }
+              destination: { type: [string, 'null'] }
+              suggestedType: { type: [string, 'null'], description: "'A' or 'AAAA' — the record type a DNS fix would create" }
+              targetDeviceId: { type: [string, 'null'], description: "Zone-serving DNS device (NEVER the proxy device) — the update-fix target" }
+              targetPluginId: { type: [string, 'null'] }
 
     StorageFilesystemRow:
       type: object

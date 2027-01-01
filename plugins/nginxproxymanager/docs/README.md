@@ -90,9 +90,11 @@ hosts, and vice versa.
 
 ## Monitoring / health
 
-`POST /monitoring` performs the token-auth probe (the auth request IS the reachability check) and emits one metric:
+`POST /monitoring` performs the token-auth probe (the auth request IS the reachability check) and emits `npm.proxyHostCount` on every poll:
 
 - `npm.proxyHostCount` (number) — proxy hosts configured on the instance.
+
+Every `/monitoring` poll also carries the `reverseProxyHosts` inventory metric (emitted unconditionally — no inventory gate; see the Inventory metric section above), and inventory-due polls add `certificates` (see Certificates below).
 
 The canonical `system.swVersion` metric is NOT emitted: NPM's API exposes no version endpoint without an authenticated call, and the health probe already performs authentication. Auth failure → critical with a credential message; 2FA challenge → critical with the ruling-C4 guidance; every transport candidate dead → critical (no hang).
 
