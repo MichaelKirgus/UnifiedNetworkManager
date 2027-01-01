@@ -6,6 +6,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { collectGen2, gen2PollMethods, OVERTEMP_C } from '../src/monitoring';
+import { SHELLY_HEALTH_CHECK_CATALOG, classifyFailureCheckId, healthCheckFor } from '../src/healthChecks';
 import type { ShellyClientOptions } from '../src/client';
 import type { DeviceProfile } from '../src/detect';
 
@@ -211,6 +212,7 @@ describe('collectGen2 — degradation and health', () => {
     const r = await collectGen2(optsFor(deadPort), CLASSIC_PROFILE);
     expect(r.health).toBe('critical');
     expect(r.error).toMatch(/unreachable/);
+    expect(r.errorKind).toBe('unreachable'); // additive — drives the device-unreachable health check
     expect(r.metrics).toEqual({});
   });
 
@@ -225,6 +227,7 @@ describe('collectGen2 — degradation and health', () => {
       const r = await collectGen2(optsFor(port), CLASSIC_PROFILE);
       expect(r.health).toBe('critical');
       expect(r.error).toMatch(/authentication rejected/);
+      expect(r.errorKind).toBe('auth-rejected'); // additive — drives the auth-failed health check
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
@@ -278,6 +281,56 @@ describe('collectGen2 — /shelly fallback when POST /rpc is unavailable', () =>
       expect(r.metrics['shelly.fsFreeBytes']).toBe(4711178240);
       expect(r.metrics['shelly.fsUsedPct']).toBe(13.6); // (5450461184-4711178240)/5450461184
       expect(r.warnings.some((w) => /JSON-RPC endpoint unavailable/.test(w))).toBe(true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Health-check catalog (device-health-catalog task-11) — ids and severities
+// are a contract; the API persists the catalog from /discover and override
+// rules bind to these ids. The emission mapping is pinned end-to-end in
+// smoke-test.ts (every fail() site → check id).
+// ---------------------------------------------------------------------------
+describe('health-check catalog', () => {
+  it('declares exactly the three pinned ids with the brief-pinned severities', () => {
+    expect(SHELLY_HEALTH_CHECK_CATALOG.map((c) => [c.id, c.defaultSeverity])).toEqual([
+      ['device-unreachable', 'critical'],
+      ['auth-failed', 'critical'],
+      ['collection-failed', 'warning'],
+    ]);
+    for (const c of SHELLY_HEALTH_CHECK_CATALOG) {
+      expect(typeof c.label).toBe('string');
+      expect(c.label.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('classifyFailureCheckId maps errorKind → catalog id (pinned mapping)', () => {
+    expect(classifyFailureCheckId('auth-rejected')).toBe('auth-failed');
+    expect(classifyFailureCheckId('unreachable')).toBe('device-unreachable');
+    // A non-auth HTTP error (device answered, but not 2xx) is a collection
+    // failure — not unreachability.
+    expect(classifyFailureCheckId(undefined)).toBe('collection-failed');
+  });
+
+  it('healthCheckFor stamps the catalog defaultSeverity and caps the message at 160 chars', () => {
+    expect(healthCheckFor('device-unreachable', 'boom')).toEqual({ id: 'device-unreachable', status: 'critical', message: 'boom' });
+    expect(healthCheckFor('auth-failed')).toEqual({ id: 'auth-failed', status: 'critical' });
+    expect(healthCheckFor('collection-failed', 'x'.repeat(200)).message).toHaveLength(160);
+  });
+
+  it('a 401 poll maps through errorKind to the auth-failed check (end-to-end)', async () => {
+    const server = http.createServer((req, res) => {
+      res.statusCode = 401;
+      res.end('{}');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const r = await collectGen2(optsFor(port), CLASSIC_PROFILE);
+      const check = healthCheckFor(classifyFailureCheckId(r.errorKind), r.error);
+      expect(check).toEqual({ id: 'auth-failed', status: 'critical', message: expect.stringMatching(/authentication rejected/) });
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }

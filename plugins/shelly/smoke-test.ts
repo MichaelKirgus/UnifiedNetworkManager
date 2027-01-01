@@ -21,7 +21,8 @@
  * window → version bump → authoritative empty updates), stable-only/URL guards
  * on Gen1, reboot, relay control, config backup + restore per profile,
  * /plan fan-out with the config-backup prepend + settle-wait + inventory-refresh
- * tail, and the web-UI quick action.
+ * tail, the web-UI quick action, and the device-health-catalog healthChecks
+ * contract (/discover catalog + per-fail-site checks[] emission, task-11).
  *
  * Usage: npm run smoke-test   (from plugins/shelly)
  */
@@ -212,6 +213,17 @@ async function main(): Promise<void> {
       JSON.stringify(autoTemplate.draft?.actions?.[0]?.devices) === '{}',
     autoTemplate
   );
+  // Health-check catalog (device-health-catalog task-11) — declared in
+  // /discover, persisted by the API on the plugin row; override rules bind
+  // to these ids. Ids + severities are a contract (see src/healthChecks.ts).
+  const hc = disc.healthChecks ?? [];
+  check(
+    'healthChecks catalog: three pinned ids with brief-pinned severities',
+    JSON.stringify(hc.map((c: any) => [c.id, c.defaultSeverity])) ===
+      JSON.stringify([['device-unreachable', 'critical'], ['auth-failed', 'critical'], ['collection-failed', 'warning']]),
+    hc
+  );
+  check('every catalog entry has a label', hc.length === 3 && hc.every((c: any) => typeof c.label === 'string' && c.label.length > 0), hc);
   check('quick action webui advertised', (disc.quickActions ?? []).some((q: any) => q.id === 'webui' && q.kind === 'url'), disc.quickActions);
   check(
     'relay-on/relay-off quick actions target shelly.setRelay with prefill',
@@ -251,6 +263,7 @@ async function main(): Promise<void> {
     g1rows[0]
   );
   check('activeSettings echo (http, 5000ms)', m.data.activeSettings?.transport === 'http' && m.data.activeSettings?.timeoutMs === 5000, m.data.activeSettings);
+  check('checks key omitted when health ok (additive contract)', !('checks' in m.data), Object.keys(m.data));
 
   // --- /monitoring — Gen2 classic ----------------------------------------------
   console.log('\n/monitoring (gen2 classic)');
@@ -295,6 +308,11 @@ async function main(): Promise<void> {
   m = await mon(`localhost:${CLOSED_PORT}`);
   check('HTTP 200 with critical health', m.status === 200 && m.data.health === 'critical', [m.status, m.data.health]);
   check('system.error mentions detection failure', /could not detect/i.test(String(m.data.metrics?.['system.error'] ?? '')), m.data.metrics?.['system.error']);
+  check(
+    'checks: device-unreachable @ critical (fail site 2, nothing answers)',
+    m.data.checks?.length === 1 && m.data.checks[0].id === 'device-unreachable' && m.data.checks[0].status === 'critical',
+    m.data.checks
+  );
 
   // --- /monitoring — auth rejected (local login on, no creds bound) -------------
   console.log('\n/monitoring (auth rejected)');
@@ -306,6 +324,116 @@ async function main(): Promise<void> {
     m.data.metrics?.['system.error']
   );
   check('updates key omitted on failure', !('updates' in (m.data.metrics ?? {})), Object.keys(m.data.metrics ?? {}));
+  check(
+    'checks: auth-failed @ critical (fail site 2, detection 401)',
+    m.data.checks?.length === 1 && m.data.checks[0].id === 'auth-failed' && m.data.checks[0].status === 'critical',
+    m.data.checks
+  );
+
+  // --- /monitoring — health-check emission (device-health-catalog task-11) ------
+  // Fail-site → check-id mapping, pinned end-to-end (catalog pins live in
+  // /discover above; unit pins in test/monitoring-gen2.test.ts):
+  //   site 1  no target address       → collection-failed  (warning)
+  //   site 2  detection failure       → auth-failed        (critical)  [401 probe — pinned above]
+  //            (DetectionError.kind)  → device-unreachable (critical)  [nothing answers — pinned above]
+  //   site 3  collection failure      → auth-failed        (critical)  [poll 401]
+  //            (CollectResult.errorKind) → device-unreachable (critical) [poll transport failure]
+  //                                   → collection-failed  (warning)  [poll non-auth HTTP error]
+  // A successful poll fires no checks: checks[] is present-but-empty when the
+  // aggregate is non-ok (threshold warnings), omitted when ok.
+  console.log('\n/monitoring (no target address — fail site 1)');
+  m = await post('/monitoring', { deviceId: 'smoke-device', managementAddress: '' });
+  check(
+    'HTTP 200 critical, original message kept',
+    m.status === 200 && m.data.health === 'critical' && /No target address/.test(String(m.data.metrics?.['system.error'] ?? '')),
+    [m.status, m.data.health, m.data.metrics?.['system.error']]
+  );
+  check(
+    'checks: collection-failed @ warning, original message on the check (fail site 1)',
+    m.data.checks?.length === 1 &&
+      m.data.checks[0].id === 'collection-failed' &&
+      m.data.checks[0].status === 'warning' &&
+      /No target address/.test(String(m.data.checks[0].message ?? '')),
+    m.data.checks
+  );
+
+  // Switchable poll-failure mock — GET /shelly always answers (detection sticks
+  // in the profile cache), so every poll below exercises fail site 3. Ephemeral
+  // port (0) — fixed ports in the ephemeral range can collide with host sockets.
+  let pollFailMode: 'http500' | 'auth401' | 'warn' = 'http500';
+  const pollFail = http.createServer((req, res) => {
+    const send = (code: number, body: unknown): void => {
+      res.statusCode = code;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(body));
+    };
+    if (req.url === '/shelly') return send(200, { type: 'SHSW-1', name: 'PollFail Mock', mac: 'AABBCCDDEE05', fw: '4.5.0' });
+    if (pollFailMode === 'http500') return send(500, { error: 'boom' });
+    if (pollFailMode === 'auth401') return send(401, {});
+    return send(200, { uptime: 100, ram_free: 100, ram_total: 87300, ram_lwm: 4096 }); // warn: RAM low
+  });
+  await new Promise<void>((r) => pollFail.listen(0, '127.0.0.1', () => r()));
+  const pollFailPort = (pollFail.address() as any).port;
+
+  console.log('\n/monitoring (poll HTTP 500 — fail site 3, no errorKind)');
+  m = await mon(`localhost:${pollFailPort}`);
+  check('HTTP 200 critical (aggregate unchanged)', m.status === 200 && m.data.health === 'critical', [m.status, m.data.health]);
+  check(
+    'checks: collection-failed @ warning (fail site 3, HTTP error)',
+    m.data.checks?.length === 1 && m.data.checks[0].id === 'collection-failed' && m.data.checks[0].status === 'warning',
+    m.data.checks
+  );
+
+  pollFailMode = 'auth401';
+  console.log('\n/monitoring (poll 401 — fail site 3, auth-rejected)');
+  m = await mon(`localhost:${pollFailPort}`);
+  check('HTTP 200 critical (aggregate unchanged)', m.status === 200 && m.data.health === 'critical', [m.status, m.data.health]);
+  check(
+    'checks: auth-failed @ critical (fail site 3, 401)',
+    m.data.checks?.length === 1 && m.data.checks[0].id === 'auth-failed' && m.data.checks[0].status === 'critical',
+    m.data.checks
+  );
+
+  pollFailMode = 'warn';
+  console.log('\n/monitoring (warning aggregate, no checks fired)');
+  m = await mon(`localhost:${pollFailPort}`);
+  check('health warning from the RAM-low threshold', m.data.health === 'warning', m.data.health);
+  check(
+    'checks: present-but-empty when non-ok with no checks (success path)',
+    Array.isArray(m.data.checks) && m.data.checks.length === 0,
+    m.data.checks
+  );
+  await new Promise<void>((r) => {
+    pollFail.close(() => r());
+    pollFail.closeAllConnections?.();
+  });
+
+  // Site-3 unreachable branch: detection succeeds and is cached, then the device
+  // dies before the poll → transport failure with errorKind 'unreachable'.
+  console.log('\n/monitoring (device dies after detection — fail site 3, unreachable)');
+  const dieServer = http.createServer((req, res) => {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(
+      req.url === '/shelly'
+        ? JSON.stringify({ type: 'SHSW-1', name: 'Die Mock', mac: 'AABBCCDDEE06', fw: '4.5.0' })
+        : JSON.stringify({ uptime: 100, ram_free: 45000, ram_total: 87300 })
+    );
+  });
+  await new Promise<void>((r) => dieServer.listen(0, '127.0.0.1', () => r()));
+  const diePort = (dieServer.address() as any).port;
+  m = await mon(`localhost:${diePort}`);
+  check('baseline poll ok while the device is up (detection cached)', m.data.health === 'ok', m.data.health);
+  await new Promise<void>((r) => {
+    dieServer.close(() => r());
+    dieServer.closeAllConnections?.();
+  });
+  m = await mon(`localhost:${diePort}`);
+  check(
+    'checks: device-unreachable @ critical (fail site 3, transport)',
+    m.data.checks?.length === 1 && m.data.checks[0].id === 'device-unreachable' && m.data.checks[0].status === 'critical',
+    m.data.checks
+  );
 
   // --- /config — Gen1 firmware update end-to-end --------------------------------
   console.log('\n/config (gen1 firmware.update)');

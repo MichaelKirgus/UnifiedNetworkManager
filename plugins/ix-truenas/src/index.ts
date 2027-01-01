@@ -2,6 +2,8 @@ import path from 'path';
 import { Request, Response } from 'express';
 import {
   Health,
+  type HealthCheckDescriptor,
+  type HealthCheckResult,
   type HealthReason,
   MetricDescriptor,
   PluginOptionDescriptor,
@@ -917,6 +919,58 @@ const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
   },
 ];
 
+/**
+ * Health-check catalog (device-health-catalog §7) — declared in /discover and
+ * persisted by the API on the plugin row; override rules bind to these ids.
+ * The ids are a contract: never rename without a migration note.
+ *
+ * `appliance-alerts` is deliberately ONE check for the whole alert loop: the
+ * alert `klass` is appliance-supplied (no stable literal to bind per-alert
+ * checks to), so the loop itself is the stable unit and the check reports the
+ * worst active alert. Replication-specific muting, if ever needed, goes
+ * through the pattern dimension, not a catalog id.
+ */
+const HEALTH_CHECK_CATALOG: HealthCheckDescriptor[] = [
+  {
+    id: 'api-reachability',
+    label: 'TrueNAS API reachability',
+    description:
+      'All three core API calls (system.info, pool.query, alert.list) failed — the appliance is unreachable or rejecting credentials.',
+    defaultSeverity: 'critical',
+  },
+  {
+    id: 'pool-offline',
+    label: 'Pool offline',
+    description: 'A storage pool reports OFFLINE — its data is inaccessible.',
+    defaultSeverity: 'critical',
+  },
+  {
+    id: 'pool-state',
+    label: 'Pool state',
+    description:
+      'A storage pool is DEGRADED or FAULTED (kept separate from pool-offline so muting degradation can never hide an offline pool).',
+    defaultSeverity: 'warning',
+  },
+  {
+    id: 'appliance-alerts',
+    label: 'Appliance alerts',
+    description: 'Active TrueNAS alerts (SMART, replication, …), reported worst-of over the alert loop.',
+    defaultSeverity: 'critical',
+  },
+  {
+    id: 'monitoring-partial',
+    label: 'Monitoring partial',
+    description: 'At least one core API call failed while others succeeded — metrics may be incomplete.',
+    defaultSeverity: 'warning',
+  },
+  {
+    id: 'dataset-inventory',
+    label: 'Dataset inventory',
+    description: 'pool.dataset.query failed — dataset rows may be stale until a later poll succeeds.',
+    defaultSeverity: 'warning',
+  },
+];
+
 // Pre-wired app: cors + json + /healthz + /discover (+ static icons, mDNS on
 // listen) come from @unm/plugin-sdk — this file only registers its own routes.
 const server = createPluginServer({
@@ -968,6 +1022,7 @@ const server = createPluginServer({
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: IX_TRUENAS_DEVICE_SUPPORT,
     automationTemplates: AUTOMATION_TEMPLATES,
+    healthChecks: HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -2312,6 +2367,10 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   // UNM webapp can show them in the device status badge tooltip. One line per
   // finding, worst first (the API re-sorts by severity anyway).
   const healthReasons: HealthReason[] = [];
+  // Per-check results for the HEALTH_CHECK_CATALOG ids — ADDITIVE to the
+  // aggregate above (an old API ignores `checks` entirely). One entry per
+  // fired check; the alert loop aggregates to a single worst-of entry.
+  const checks: HealthCheckResult[] = [];
 
   // Core calls in parallel (the API's monitoring budget is ~30 s; the slowest
   // call dominates). allSettled (NOT all): a failed login (unreachable host /
@@ -2588,7 +2647,9 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     if (dsResult?.error) {
       const dsErr = dsResult.error;
       metrics['storage.datasetInventoryError'] = `pool.dataset.query failed — ${dsErr}`.slice(0, 300);
-      healthReasons.push({ severity: 'warning', message: `Dataset inventory incomplete — ${dsErr}`.slice(0, 160) });
+      const dsMsg = `Dataset inventory incomplete — ${dsErr}`.slice(0, 160);
+      healthReasons.push({ severity: 'warning', message: dsMsg, checkId: 'dataset-inventory' });
+      checks.push({ id: 'dataset-inventory', status: 'warning', message: dsMsg });
       if (!storageDebugLogged.has(`${host}|pool.dataset.query`)) {
         storageDebugLogged.add(`${host}|pool.dataset.query`);
         console.warn(`[storage-debug] pool.dataset.query failed: ${dsErr}`);
@@ -2735,12 +2796,21 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       }
       // Worst active alerts become status-reason lines (tooltip budget: 3).
       const sevRank = (s: string) => (s === 'CRITICAL' ? 0 : s === 'WARNING' ? 1 : 2);
+      // The loop aggregates to ONE `appliance-alerts` check (worst-of): the
+      // klass is appliance-supplied, so per-klass check ids would be
+      // unstable — see HEALTH_CHECK_CATALOG. The sort is worst-first, so the
+      // first C/W alert encountered IS the worst one.
+      let worstAlert: { severity: 'critical' | 'warning'; message: string } | null = null;
       for (const a of [...active].sort((x, y) => sevRank(parseAlertSeverity(x)) - sevRank(parseAlertSeverity(y))).slice(0, 3)) {
         const sev = parseAlertSeverity(a);
         if (sev !== 'CRITICAL' && sev !== 'WARNING') continue;
         const klass = pickString(a, ['klass']) ?? 'Unknown';
-        healthReasons.push({ severity: sev === 'CRITICAL' ? 'critical' : 'warning', message: `${klass}: ${formatAlertText(a)}`.slice(0, 160) });
+        const alertMsg = `${klass}: ${formatAlertText(a)}`.slice(0, 160);
+        const alertSev: 'critical' | 'warning' = sev === 'CRITICAL' ? 'critical' : 'warning';
+        healthReasons.push({ severity: alertSev, message: alertMsg, checkId: 'appliance-alerts' });
+        if (!worstAlert) worstAlert = { severity: alertSev, message: alertMsg };
       }
+      if (worstAlert) checks.push({ id: 'appliance-alerts', status: worstAlert.severity, message: worstAlert.message });
     }
     alertsOk = true;
 
@@ -3207,20 +3277,36 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
   if (failures === 3) {
     health = 'critical';
     metrics['system.error'] = firstError || 'All TrueNAS API calls failed';
-    healthReasons.push({ severity: 'critical', message: `All TrueNAS API calls failed${firstError ? ` — ${firstError}` : ''}`.slice(0, 160) });
+    const reachMsg = `All TrueNAS API calls failed${firstError ? ` — ${firstError}` : ''}`.slice(0, 160);
+    healthReasons.push({ severity: 'critical', message: reachMsg, checkId: 'api-reachability' });
+    checks.push({ id: 'api-reachability', status: 'critical', message: reachMsg });
   } else {
     const poolRows = metrics['pools'] as { name?: string; status?: string }[] | undefined;
     const offlinePools = (poolRows ?? []).filter((r) => r.status === 'OFFLINE');
     const degradedPools = (poolRows ?? []).filter((r) => r.status === 'DEGRADED' || r.status === 'FAULTED');
-    for (const p of offlinePools.slice(0, 2)) healthReasons.push({ severity: 'critical', message: `Pool ${p.name} is OFFLINE` });
-    for (const p of degradedPools.slice(0, 2)) healthReasons.push({ severity: 'warning', message: `Pool ${p.name} is ${p.status}` });
+    for (const p of offlinePools.slice(0, 2)) {
+      const poolMsg = `Pool ${p.name} is OFFLINE`;
+      healthReasons.push({ severity: 'critical', message: poolMsg, checkId: 'pool-offline' });
+      checks.push({ id: 'pool-offline', status: 'critical', message: poolMsg });
+    }
+    for (const p of degradedPools.slice(0, 2)) {
+      const poolMsg = `Pool ${p.name} is ${p.status}`;
+      healthReasons.push({ severity: 'warning', message: poolMsg, checkId: 'pool-state' });
+      checks.push({ id: 'pool-state', status: 'warning', message: poolMsg });
+    }
     if (offlinePools.length > 0 || metrics['health.alertCritical']) health = 'critical';
     else if (degradedPools.length > 0 || metrics['health.alertWarning'] || failures > 0) {
       health = 'warning';
       // Partial core-call failure — say which call, not just "degraded".
-      if (failures > 0 && firstError) healthReasons.push({ severity: 'warning', message: `Monitoring partial — ${firstError}`.slice(0, 160) });
+      if (failures > 0 && firstError) {
+        const partialMsg = `Monitoring partial — ${firstError}`.slice(0, 160);
+        healthReasons.push({ severity: 'warning', message: partialMsg, checkId: 'monitoring-partial' });
+        checks.push({ id: 'monitoring-partial', status: 'warning', message: partialMsg });
+      }
     } else {
       health = sysInfoOk && poolsOk ? 'ok' : 'warning';
+      // Uncategorized fallback — no catalog id binds to it, so it stays a
+      // reason-only line (no checkId, no checks[] entry).
       if (health === 'warning') healthReasons.push({ severity: 'warning', message: 'Core monitoring calls did not all succeed' });
     }
   }
@@ -3240,6 +3326,11 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
     // Human-readable reasons for a non-ok health (status-badge tooltip in the
     // webapp) — omitted when healthy so old APIs see an unchanged response.
     ...(health !== 'ok' && healthReasons.length > 0 ? { healthReasons: healthReasons.slice(0, 8) } : {}),
+    // Per-check results (device-health-catalog): present whenever any check
+    // fired OR the aggregate is non-ok, so the API can reconcile per-check
+    // state (upsert the fired ids, delete the rest) from this one payload.
+    // Additive — an old API ignores the key entirely.
+    ...(checks.length > 0 || health !== 'ok' ? { checks } : {}),
     metrics,
     metricDescriptors: descriptorsFromMetrics(metrics),
     // Echo of the effective settings — proof the API→plugin injection loop works.

@@ -31,6 +31,35 @@ export interface HealthReason {
   severity: 'warning' | 'critical';
   /** Short human-readable reason, e.g. "Pool tank is DEGRADED". */
   message: string;
+  /**
+   * Binds this reason line to a catalog check id (see HealthCheckDescriptor);
+   * optional for old-API compatibility — absent means "uncategorized" and the
+   * UI shows the line under the device status instead of a specific check.
+   */
+  checkId?: string;
+}
+
+/** One declared health check on a plugin's catalog (/discover `healthChecks`). */
+export interface HealthCheckDescriptor {
+  /** Stable id — the identity overrides bind to. Never rename without a migration note. */
+  id: string;
+  label: string;
+  description?: string;
+  /** Severity this condition carries by default (plugin-declared). */
+  defaultSeverity: 'warning' | 'critical';
+  /** Optional display grouping inside the plugin's section (e.g. "Storage"). */
+  group?: string;
+}
+
+/** One per-check result as emitted in /monitoring `checks`. */
+export interface HealthCheckResult {
+  /** MUST match a catalog descriptor id; unknown ids are tolerated by the API
+   *  (treated as an ad-hoc condition, still overridable by pattern/plugin-wide
+   *  rules) — a stale plugin catalog must never blind a real condition. */
+  id: string;
+  status: 'ok' | 'warning' | 'critical' | 'unknown';
+  /** Short human-readable detail for this observation (message body, no severity). */
+  message?: string;
 }
 
 /** Capability strings a plugin may advertise in /discover. */
@@ -614,7 +643,7 @@ export interface MonitoringRequestBody {
   collectInventory?: boolean;
 }
 
-/** Response of POST /monitoring — the API reads exactly these four fields. */
+/** Response of POST /monitoring — the API reads exactly these five fields. */
 export interface MonitoringResponseBody {
   health?: Health;
   /**
@@ -624,6 +653,15 @@ export interface MonitoringResponseBody {
    * ignore this field, so it is safe to send unconditionally.
    */
   healthReasons?: HealthReason[];
+  /**
+   * Per-check results (see HealthCheckResult). ADVISORY and additive: old APIs
+   * ignore this field, so plugins keep sending the aggregate `health` /
+   * `healthReasons` unconditionally (old-API compatibility, and the
+   * uncategorized-reasons channel). When present the NEW API recomputes the
+   * assignment's effective health from the checks; when absent it falls back to
+   * the legacy aggregate path. Omit when the plugin declares no catalog.
+   */
+  checks?: HealthCheckResult[];
   metrics?: Record<string, unknown>;
   metricDescriptors?: MetricDescriptor[];
 }

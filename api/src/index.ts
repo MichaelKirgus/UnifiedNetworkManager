@@ -9,6 +9,10 @@ import { initDb, backfillSecrets, backfillAdminPermissions, backfillDeviceSites,
 import { ensureSchemaBootstrapped } from './schemaBootstrap';
 import authRouter from './routes/auth';
 import devicesRouter from './routes/devices';
+// Per-device health-check overrides + composite Health-tab read
+// (/devices/:id/health*). Self-defining full paths; requires the OpenAPI
+// spec entries added in Task 5 (validator 404s undocumented paths).
+import deviceHealthRouter from './routes/deviceHealth';
 import pluginsRouter from './routes/plugins';
 import secretsRouter from './routes/secrets';
 import sitesRouter from './routes/sites';
@@ -326,6 +330,9 @@ async function main(): Promise<void> {
   mountAuthLimiter(api);
   api.use(authRouter);
   api.use(devicesRouter);
+  // Device health overrides + composite health read (Task 5) — mounted after
+  // the validator like devicesRouter; its paths are in the OpenAPI spec.
+  api.use(deviceHealthRouter);
   api.use(pluginsRouter);
   api.use('/secrets', secretsRouter);
   api.use(sitesRouter);

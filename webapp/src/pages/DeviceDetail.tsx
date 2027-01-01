@@ -17,6 +17,7 @@ import { DeviceIcon } from '../components/DeviceIcon';
 import { PluginAssignmentBuilder } from '../components/PluginAssignmentBuilder';
 import DeviceDiagnosticsSection from '../components/DeviceDiagnosticsSection';
 import DeviceConfigPanel from '../components/DeviceConfigPanel';
+import DeviceHealthTab from '../components/DeviceHealthTab';
 import { PageTabs, type PageTab } from '../components/PageTabs';
 import { findDiagnosticsPlugin } from '../components/diagnostics/params';
 import { api, DeviceAddress, LogEntry, DevicePluginAssignmentInput, MetricDescriptor, Plugin } from '../api/client';
@@ -26,7 +27,7 @@ import { useTimeFormat } from '../utils/time';
 import { bannerDangerCls, btnIconCls, btnPrimaryCls, btnSecondaryCls, chipNeutralCls } from '../components/styles';
 
 /** The Device Detail page's tabs — Config replaces the old standalone page. */
-type DetailTab = 'overview' | 'metrics' | 'diagnostics' | 'logs' | 'config';
+type DetailTab = 'overview' | 'metrics' | 'health' | 'diagnostics' | 'logs' | 'config';
 
 /** Resolves the current value for a metric descriptor from a metrics map. */
 function resolveValue(descriptor: MetricDescriptor, metrics: Record<string, unknown>): unknown {
@@ -333,6 +334,9 @@ export default function DeviceDetail() {
   const detailTabs: PageTab<DetailTab>[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'metrics', label: 'Metrics' },
+    // Health is unconditional — every device gets the tab; plugins without a
+    // declared catalog see the honest empty state (pinned Task 8 decision).
+    { id: 'health', label: 'Health' },
     ...(diagnosticsPlugin ? [{ id: 'diagnostics' as const, label: 'Diagnostics' }] : []),
     ...(can('logs:read') ? [{ id: 'logs' as const, label: 'Logs' }] : []),
     ...(hasDeviceConfig ? [{ id: 'config' as const, label: 'Config' }] : []),
@@ -885,6 +889,12 @@ export default function DeviceDetail() {
         );
           })}
         </>
+      )}
+
+      {/* --- Health (catalog × observations × overrides; read-only render
+             without devices:write — the same gate the API enforces) -------- */}
+      {tab === 'health' && device && (
+        <DeviceHealthTab device={device} canWrite={canWriteDevices} />
       )}
 
       {/* --- Plugin logs (gated by logs:read) ------------------------------ */}

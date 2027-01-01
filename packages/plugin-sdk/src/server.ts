@@ -32,6 +32,7 @@ import {
   QuickActionResponseBody,
   ProbeResponseBody,
   StateRequestBody,
+  HealthCheckDescriptor,
 } from './types';
 import { DeviceSupport } from './deviceSupport';
 import type { AutomationTemplate } from './automations';
@@ -77,7 +78,13 @@ export interface DiscoveryExtras {
    *  to (capability 'notificationSender'). The API persists it on the plugin row
    *  and renders per-channel config forms from `fields`; delivery goes through
    *  POST /notify with a rendered title+body. */
-  notificationChannels?: NotificationChannelDescriptor[];}
+  notificationChannels?: NotificationChannelDescriptor[];
+  /** Per-device health-check catalog (device-health-catalog §1): what this
+   *  plugin checks, with plugin-declared default severities. The API persists
+   *  it on the plugin row; per-check results ride POST /monitoring `checks`
+   *  (see HealthCheckResult). Optional/additive — plugins without a catalog
+   *  keep the legacy aggregate health path. */
+  healthChecks?: HealthCheckDescriptor[];}
 
 export interface PluginServerOptions {
   identity: PluginIdentity;
@@ -174,6 +181,14 @@ export function buildDiscoverPayload(identity: PluginIdentity, extras?: Discover
       : {}),
     ...(Array.isArray(e.notificationChannels) && e.notificationChannels.length > 0
       ? { notificationChannels: e.notificationChannels }
+      : {}),
+    // Per-device health-check catalog (device-health-catalog §1) — the plugin
+    // declares what it checks in DiscoveryExtras.healthChecks; the API
+    // persists it on the plugin row at discovery and override rules bind to
+    // its ids. Absent when the plugin declares no catalog (the legacy
+    // aggregate health path keeps working).
+    ...(Array.isArray(e.healthChecks) && e.healthChecks.length > 0
+      ? { healthChecks: e.healthChecks }
       : {}),
   };
 }

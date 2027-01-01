@@ -47,17 +47,37 @@ const STATUS_STYLES: Record<string, string> = {
 
 /**
  * Builds the hover tooltip for a non-ok status badge from its reasons — one
- * line per finding, worst first (the API already sorts them). Returns null for
- * healthy/unknown statuses or when no reasons are available.
+ * line per finding, worst first (the API already sorts them). Entries muted
+ * by a health-override rule carry a ` — muted` suffix so the suppression is
+ * visible instead of silent. Returns null for healthy/unknown statuses or
+ * when no reasons are available.
  */
 export function statusReasonsTitle(
   status: string,
-  reasons?: { pluginName?: string | null; severity: 'warning' | 'critical'; message: string }[]
+  reasons?: {
+    pluginName?: string | null;
+    severity: 'warning' | 'critical';
+    message: string;
+    /** True when a health-override rule muted this reason (Task 6/9). */
+    muted?: boolean;
+  }[]
 ): string | null {
   if (!reasons || reasons.length === 0) return null;
-  const lines = reasons.map((r) => `${r.pluginName ? `[${r.pluginName}] ` : ''}${r.message}`);
+  const lines = reasons.map(
+    (r) =>
+      `${r.pluginName ? `[${r.pluginName}] ` : ''}${r.message}${r.muted ? ' — muted' : ''}`
+  );
   // Prefix with the status so the tooltip reads as a full sentence.
   return [status, ...lines].join('\n');
+}
+
+/**
+ * True when at least one health reason was muted by a health-override rule —
+ * gates the Devices-list VolumeX affordance (Task 9). Tolerates null/undefined
+ * (rows without stored reasons) and legacy entries lacking the flag.
+ */
+export function hasMutedReasons(reasons?: { muted?: boolean }[] | null): boolean {
+  return !!reasons && reasons.some((r) => r?.muted === true);
 }
 
 export function StatusBadge({ status, title }: { status: string; title?: string | null }) {

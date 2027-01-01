@@ -2322,6 +2322,96 @@ paths:
         '404':
           description: Device not found
 
+  /devices/{id}/health:
+    get:
+      tags: [Devices]
+      summary: Get composite device health view (Health tab)
+      description: >-
+        One round trip for the device Health tab: per assigned plugin the
+        declared health-check catalog, the latest per-check observations,
+        the latest telemetry snapshot, the effective post-override view
+        (muted conditions stay visible as muted), the device's override
+        rules for that plugin, and uncategorized legacy reasons. Gated on
+        `devices:read`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Composite health view for every assigned plugin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceHealthView'
+        '401':
+          description: Authentication required
+        '404':
+          description: Device not found
+
+  /devices/{id}/health/overrides:
+    put:
+      tags: [Devices]
+      summary: Upsert a device health-check override rule
+      description: >-
+        NULL-safe upsert keyed on (device, plugin, checkId, matchPattern):
+        an existing rule with the same target is updated in place (idempotent
+        re-save), otherwise a new rule is inserted. checkId and matchPattern
+        are mutually exclusive; action 'severity' requires severityOverride,
+        'ignore' rejects it. Gated on `devices:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceHealthOverrideInput' }
+      responses:
+        '200':
+          description: The stored rule (created or updated)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceHealthOverride' }
+        '400':
+          description: Validation failed (offending rule named)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '401':
+          description: Authentication required
+
+  /devices/{id}/health/overrides/{overrideId}:
+    delete:
+      tags: [Devices]
+      summary: Delete a device health-check override rule
+      description: >-
+        Removes the rule when it belongs to the device in the path; a rule
+        belonging to another device (or already gone) answers 404 — device
+        existence is never leaked across scopes. Gated on `devices:write`.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: overrideId
+          required: true
+          schema: { type: string }
+      responses:
+        '204':
+          description: Rule deleted
+        '401':
+          description: Authentication required
+        '404':
+          description: Override not found (or belongs to another device)
+
   /devices/{id}/state:
     get:
       tags: [Devices]
@@ -15386,6 +15476,146 @@ components:
         rule: { $ref: '#/components/schemas/SecuritySuppression' }
         suppressedCount: { type: integer, description: 'Findings stamped by this rule within the findings retention window (includes resolved rows not yet aged out by the retention sweep)' }
         lastSuppressedAt: { type: [string, 'null'], format: date-time, description: 'Newest lastSeenAt among the stamped rows (null = none)' }
+
+    # Per-device health-check override rules + composite Health-tab read
+    # (GET/PUT/DELETE /devices/{id}/health…). A rule mutes ('ignore') or
+    # re-grades ('severity') plugin-reported conditions for ONE device; the
+    # telemetry worker and the Health tab apply them through the pure matcher
+    # in api/src/deviceHealthRules.ts (first match in "createdAt" order wins;
+    # check-bound beats pattern-bound beats plugin-wide). Muted conditions
+    # stay stored, counted and visible as muted — they only stop driving
+    # health.
+    DeviceHealthOverride:
+      type: object
+      required: [id, deviceId, pluginId, checkId, matchPattern, action, severityOverride, enabled, note, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        deviceId: { type: string }
+        pluginId: { type: string }
+        checkId: { type: [string, 'null'], description: 'Bound catalog check id; null = not check-bound' }
+        matchPattern: { type: [string, 'null'], description: "Wildcard glob over the condition message ('*' is the only wildcard); null = no pattern" }
+        action: { type: string, enum: [ignore, severity] }
+        severityOverride: { type: [string, 'null'], enum: [warning, critical, null], description: "Re-graded severity (action 'severity' only)" }
+        enabled: { type: boolean }
+        note: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    DeviceHealthOverrideInput:
+      type: object
+      description: >-
+        PUT body — mirrors NormalizedOverrideInput's wire shape
+        (api/src/deviceHealthRules.ts). checkId and matchPattern are mutually
+        exclusive; action 'severity' requires severityOverride, 'ignore'
+        rejects it. Unknown fields are rejected (additionalProperties: false).
+      additionalProperties: false
+      required: [pluginId, action]
+      properties:
+        pluginId: { type: string, minLength: 1 }
+        checkId: { type: [string, 'null'], description: 'Bound catalog check id; null/absent = not check-bound' }
+        matchPattern: { type: [string, 'null'], description: "Wildcard glob over the condition message; null/absent = no pattern" }
+        action: { type: string, enum: [ignore, severity] }
+        severityOverride: { type: [string, 'null'], enum: [warning, critical, null] }
+        enabled: { type: boolean, default: true }
+        note: { type: string, default: '' }
+
+    DeviceHealthCheckDescriptor:
+      type: object
+      description: One declared health check (a plugins.healthChecks catalog entry)
+      required: [id, label, defaultSeverity]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        description: { type: string }
+        defaultSeverity: { type: string, enum: [warning, critical] }
+        group: { type: string }
+
+    DeviceHealthCheckObservation:
+      type: object
+      description: Latest persisted per-check state (device_health_check_state), upserted on every /monitoring
+      required: [checkId, status, message, observedAt]
+      properties:
+        checkId: { type: string }
+        status: { type: string, description: "Expected: 'ok' | 'warning' | 'critical' | 'unknown'" }
+        message: { type: [string, 'null'] }
+        observedAt: { type: string, format: date-time }
+
+    DeviceHealthReasonEntry:
+      type: object
+      description: One health condition (ReasonLike wire shape)
+      required: [severity, message]
+      properties:
+        severity: { type: string, enum: [warning, critical] }
+        message: { type: string }
+        checkId: { type: string, description: 'Bound catalog check id; absent = legacy uncategorized channel' }
+
+    DeviceHealthEffectiveReason:
+      type: object
+      description: One condition in the effective view; muted entries carry muted + overrideId
+      required: [severity, message]
+      properties:
+        severity: { type: string, enum: [warning, critical] }
+        message: { type: string }
+        checkId: { type: string }
+        muted: { type: boolean, description: 'true when an ignore rule muted this condition (visible, but not driving health)' }
+        overrideId: { type: string, description: 'Id of the rule that muted this condition' }
+
+    DeviceHealthLatestSnapshot:
+      type: object
+      description: Latest telemetry snapshot for the (device, plugin) pair
+      required: [collectedAt, health, healthReasons]
+      properties:
+        collectedAt: { type: string, format: date-time }
+        health: { type: string, enum: [ok, warning, degraded, critical, unknown] }
+        healthReasons:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceHealthReasonEntry' }
+
+    DeviceHealthEffective:
+      type: object
+      description: Post-override view — applyOverrides(outcome, pluginId, overrides)
+      required: [health, reasons]
+      properties:
+        health: { type: string, description: "Effective health after overrides ('ok' | 'warning' | 'critical' | 'unknown'; the snapshot health passes through while the plugin is unreachable)" }
+        reasons:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceHealthEffectiveReason' }
+
+    DeviceHealthAssignment:
+      type: object
+      description: One plugin assignment's composite health view
+      required: [pluginId, pluginName, catalog, checks, latestSnapshot, effective, overrides, uncategorized]
+      properties:
+        pluginId: { type: string }
+        pluginName: { type: [string, 'null'], description: 'Plugin display name (null when the plugin row is gone)' }
+        catalog:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceHealthCheckDescriptor' }
+        checks:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceHealthCheckObservation' }
+        latestSnapshot:
+          description: Latest telemetry snapshot, or null when the plugin never reported
+          anyOf:
+            - type: 'null'
+            - $ref: '#/components/schemas/DeviceHealthLatestSnapshot'
+        effective: { $ref: '#/components/schemas/DeviceHealthEffective' }
+        overrides:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceHealthOverride' }
+        uncategorized:
+          type: array
+          description: Snapshot reasons WITHOUT a checkId (legacy aggregate channel)
+          items: { $ref: '#/components/schemas/DeviceHealthReasonEntry' }
+
+    DeviceHealthView:
+      type: object
+      required: [deviceId, assignments]
+      properties:
+        deviceId: { type: string }
+        assignments:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceHealthAssignment' }
 
     FlowTalker:
       type: object

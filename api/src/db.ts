@@ -418,6 +418,13 @@ async function initDbSteps(): Promise<void> {
   await pool.query(
     `ALTER TABLE plugins ADD COLUMN IF NOT EXISTS "actionDescriptors" TEXT`
   );
+  // Per-device health-check catalog (see schema.plugins.healthChecks): what
+  // this plugin checks, with plugin-declared default severities; per-check
+  // results ride POST /monitoring `checks`. Additive — existing rows keep
+  // NULL (legacy aggregate health path).
+  await pool.query(
+    `ALTER TABLE plugins ADD COLUMN IF NOT EXISTS "healthChecks" TEXT`
+  );
 
   // Permission provenance (fine-grained RBAC): which plugin DECLARED each
   // plugin-scoped permission id, recorded on every /discover upsert that
@@ -2262,6 +2269,47 @@ async function initDbSteps(): Promise<void> {
   // Stamp column on findings: NULL = visible; a rule id = suppressed by that
   // rule. Additive — existing rows keep their current visibility.
   await pool.query(`ALTER TABLE flow_security_findings ADD COLUMN IF NOT EXISTS "suppressedBy" TEXT`);
+
+  // ── Per-device health-check overrides + check state (device-health-catalog) ──
+  // Overrides let operators retune/disable/annotate a plugin's advertised
+  // health checks per device (bind by check_id, match_pattern, or plugin-wide);
+  // check_state caches the latest per-check observation from POST /monitoring.
+  // Snake_case columns (new table family); the TS layer exposes camelCase.
+  // No hard FKs (house style) — cleanup of a device/plugin's rows is explicit
+  // in the delete hooks (plan Task 7). No unique index on overrides: the
+  // matcher's deterministic priority (check > pattern > plugin-wide) makes
+  // duplicates well-defined. Additive — existing rows unaffected.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS device_health_overrides (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      plugin_id TEXT NOT NULL,
+      check_id TEXT,
+      match_pattern TEXT,
+      action TEXT NOT NULL,
+      severity_override TEXT,
+      enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      note TEXT NOT NULL DEFAULT '',
+      "createdAt" TEXT NOT NULL,
+      "updatedAt" TEXT NOT NULL
+    )`);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS device_health_overrides_device_idx
+      ON device_health_overrides (device_id)`);
+
+  // Latest observation per (device, plugin, check) — one row, upserted on
+  // every /monitoring. No extra index (pinned decision): lookups go through
+  // the primary key. Additive — existing rows unaffected.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS device_health_check_state (
+      device_id TEXT NOT NULL,
+      plugin_id TEXT NOT NULL,
+      check_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      message TEXT,
+      "observedAt" TEXT NOT NULL,
+      PRIMARY KEY (device_id, plugin_id, check_id)
+    )`);
 
   // ── Flow-security seen-destination baseline (workers/flowSecurity.ts) ────
   // Persistent replacement for the old boot-time full-table DISTINCT scans over

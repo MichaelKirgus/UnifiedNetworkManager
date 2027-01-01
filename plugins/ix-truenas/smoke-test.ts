@@ -532,10 +532,20 @@ async function main(): Promise<void> {
   check('config.backup.download is a READ action (non-destructive)', actions.find((a) => a.id === 'config.backup.download')?.riskLevel === 'read', actions.find((a) => a.id === 'config.backup.download'));
   check('update.profile.read is read / update.profile.set is write', actions.find((a) => a.id === 'update.profile.read')?.riskLevel === 'read' && actions.find((a) => a.id === 'update.profile.set')?.riskLevel === 'write');
   check('updates capability advertised', caps.includes('updates'), caps);
+  // Health-check catalog (device-health-catalog §7): six pinned ids with
+  // their plugin-declared default severities — the API persists this on the
+  // plugin row at discovery and override rules bind to these ids, so a
+  // rename is a migration, not a refactor.
+  const catalog = (disc.healthChecks ?? []) as { id: string; label?: string; defaultSeverity: string }[];
+  const catalogIds = catalog.map((c) => c.id);
+  check('healthChecks catalog declares the six pinned ids', ['api-reachability', 'pool-offline', 'pool-state', 'appliance-alerts', 'monitoring-partial', 'dataset-inventory'].every((id) => catalogIds.includes(id)), catalogIds);
+  const sevOf = (id: string) => catalog.find((c) => c.id === id)?.defaultSeverity;
+  check('catalog defaultSeverities pinned', sevOf('api-reachability') === 'critical' && sevOf('pool-offline') === 'critical' && sevOf('appliance-alerts') === 'critical' && sevOf('pool-state') === 'warning' && sevOf('monitoring-partial') === 'warning' && sevOf('dataset-inventory') === 'warning', catalog.map((c) => `${c.id}:${c.defaultSeverity}`));
+  check('catalog entries carry non-empty labels', catalog.length === 6 && catalog.every((c) => typeof c.label === 'string' && c.label.length > 0), catalog);
 
   // --- /monitoring ---------------------------------------------------------------------
   const mon = (await post('/monitoring', { deviceId: 'dev-tnas', managementAddress: ADDR, credentials: creds })) as Response;
-  const monJson = (await mon.json()) as { health?: string; metrics?: Record<string, unknown>; healthReasons?: { severity: string; message: string }[] };
+  const monJson = (await mon.json()) as { health?: string; metrics?: Record<string, unknown>; healthReasons?: { severity: string; message: string; checkId?: string }[]; checks?: { id: string; status: string; message?: string }[] };
   console.log('\n== /monitoring ==');
   // The mock includes a DEGRADED pool ('cache') → health must be warning, not ok.
   check('health warning (degraded pool present)', monJson.health === 'warning', { health: monJson.health, err: monJson.metrics?.['system.error'] });
@@ -547,6 +557,21 @@ async function main(): Promise<void> {
   check('healthReasons include active alert lines (dismissed excluded)', reasons.some((r) => r.message.includes('SMARTFailedSelfTestAlert')) && reasons.some((r) => r.message.includes('SMARTUncorrectedErrorsAlert')) && !reasons.some((r) => r.message.includes('SpareBlockCount')), reasons);
   // TrueNAS ≥ 25 template text must be formatted with args — no raw %(key)s.
   check('healthReasons alert text is template-formatted', reasons.some((r) => r.message === 'SMARTFailedSelfTestAlert: da1 (SAMSUNG-XYZ) failed a SMART selftest.') && !reasons.some((r) => r.message.includes('%(')), reasons);
+  // Per-check emission (device-health-catalog): checks[] is ADDITIVE to the
+  // aggregate above — an old API simply ignores it. The mock has a DEGRADED
+  // pool ('cache') + two active WARNING SMART alerts (dismissed CRITICAL
+  // excluded), so exactly two checks fire: pool-state + appliance-alerts.
+  const checks = monJson.checks ?? [];
+  check('checks[] emitted for non-ok health (exactly the two fired checks)', Array.isArray(monJson.checks) && checks.length === 2, monJson.checks);
+  const poolStateCheck = checks.find((c) => c.id === 'pool-state');
+  check('checks[] pool-state warning for the degraded-pool fixture', poolStateCheck?.status === 'warning' && poolStateCheck?.message === 'Pool cache is DEGRADED', poolStateCheck);
+  const alertCheck = checks.find((c) => c.id === 'appliance-alerts');
+  const worstAlertReason = reasons.find((r) => r.checkId === 'appliance-alerts');
+  check('checks[] appliance-alerts = worst-of active alerts (dismissed CRITICAL excluded, message = worst alert reason text)', !!alertCheck && alertCheck.status === 'warning' && !String(alertCheck.message).includes('SpareBlockCount') && !!worstAlertReason && alertCheck.message === worstAlertReason.message, { check: alertCheck, worstReason: worstAlertReason });
+  check('no spurious checks fired (api-reachability/pool-offline/monitoring-partial/dataset-inventory)', !checks.some((c) => ['api-reachability', 'pool-offline', 'monitoring-partial', 'dataset-inventory'].includes(c.id)), checks.map((c) => c.id));
+  // Aggregate behavior is preserved: every reason line carries a checkId stamp
+  // bound to a catalog id (the plugin keeps sending health/healthReasons as before).
+  check('healthReasons carry checkId stamps bound to catalog ids', reasons.length === 3 && reasons.every((r) => typeof r.checkId === 'string' && ['api-reachability', 'pool-offline', 'pool-state', 'appliance-alerts', 'monitoring-partial', 'dataset-inventory'].includes(r.checkId)), reasons);
   const m = monJson.metrics ?? {};
   check('hostname + version collected (canonical key)', m['system.hostname'] === 'mock-truenas' && m['system.swVersion'] === 'SCALE 25.04.2', { hostname: m['system.hostname'], sw: m['system.swVersion'] });
   check('CPU load computed from loadavg/cores', typeof m['system.cpuLoad'] === 'number', m['system.cpuLoad']);

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import {db, Device, Plugin, Telemetry, dbTelemetry} from '../db';
+import {db, Device, Plugin, Telemetry, dbTelemetry, pool} from '../db';
 import { requireAuth, requirePermission, requireDeviceAccess } from '../auth/middleware';
 import { allowedDeviceIds, invalidateDeviceAccessCache } from '../deviceAccess';
 import { cachedResponse, devicesListCache, devicesListCacheBust, scopeKey, settingTtlMs } from '../responseCache';
@@ -67,10 +67,18 @@ export interface DeviceHealthReason {
   pluginName: string | null;
   severity: 'warning' | 'critical';
   message: string;
+  /** Binds the reason to a catalog check id; absent = uncategorized. */
+  checkId?: string;
+  /** True when a health-override rule muted this reason. */
+  muted?: boolean;
+  /** The override rule that muted/re-graded this reason. */
+  overrideId?: string;
 }
 
-/** Tolerant parser for the persisted healthReasons JSON column. */
-function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
+/** Tolerant parser for the persisted healthReasons JSON column. Exported as
+ * the serializer seam for devices.healthReasons.test.ts (the list endpoint and
+ * the per-assignment telemetry snapshot both route through it). */
+export function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
   if (typeof raw !== 'string' || raw.length === 0) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -90,6 +98,14 @@ function parseHealthReasonsField(raw: unknown): DeviceHealthReason[] {
         pluginName: typeof pluginNameRaw === 'string' ? pluginNameRaw : null,
         severity: severityRaw === 'critical' ? 'critical' : 'warning',
         message,
+        // Additive health-override flags (persisted by Task 6 on
+        // devices.healthReasons). Purely additive passthrough so GET /devices
+        // surfaces muted state for the Devices-list affordance. Legacy rows
+        // lack these keys: checkId/overrideId serialize as undefined and
+        // muted coerces to an explicit false (never undefined-as-truthy).
+        checkId: typeof o['checkId'] === 'string' ? o['checkId'] : undefined,
+        muted: o['muted'] === true,
+        overrideId: typeof o['overrideId'] === 'string' ? o['overrideId'] : undefined,
       });
     }
     return out;
@@ -889,6 +905,11 @@ router.delete('/devices/:id', requireAuth, requirePermission('devices:write'), a
     await db.delete(schema.storageDisks).where(eq(schema.storageDisks.deviceId, deviceId));
     await db.delete(schema.deviceIps).where(eq(schema.deviceIps.deviceId, deviceId));
     await db.delete(schema.devicePlugins).where(eq(schema.devicePlugins.deviceId, deviceId));
+    // Device-health-catalog §5 hook 2: the device's override rules and
+    // per-check state (no FKs — explicit cleanup, keyed device_id only).
+    // Raw SQL (no drizzle entries for the health table family).
+    await pool.query(`DELETE FROM device_health_overrides WHERE device_id = $1`, [deviceId]);
+    await pool.query(`DELETE FROM device_health_check_state WHERE device_id = $1`, [deviceId]);
     await db.delete(schema.devices).where(eq(schema.devices.id, deviceId));
 
     // The device set changed — drop the in-memory snapshot + per-user allowed-id
@@ -959,6 +980,10 @@ router.post('/devices/bulk-delete', requireAuth, requirePermission('devices:writ
       await db.delete(schema.storageDisks).where(eq(schema.storageDisks.deviceId, d.id));
       await db.delete(schema.deviceIps).where(eq(schema.deviceIps.deviceId, d.id));
       await db.delete(schema.devicePlugins).where(eq(schema.devicePlugins.deviceId, d.id));
+      // Same health-table purge as the single-device route above (the two
+      // cascade lists are pinned identical by their comments).
+      await pool.query(`DELETE FROM device_health_overrides WHERE device_id = $1`, [d.id]);
+      await pool.query(`DELETE FROM device_health_check_state WHERE device_id = $1`, [d.id]);
       await db.delete(schema.devices).where(eq(schema.devices.id, d.id));
     }
 
