@@ -48,10 +48,11 @@ import {
   readSettings,
   resolvePluginIdentity,
 } from '@unm/plugin-sdk';
-import type { AutomationTemplate } from '@unm/plugin-sdk';
+import type { AutomationTemplate, HealthCheckResult } from '@unm/plugin-sdk';
 import type { ShellyClientOptions } from './client';
 import { authSessionFor, ShellyCredentials } from './auth';
-import { detectDevice, DeviceProfile } from './detect';
+import { DetectionError, detectDevice, DeviceProfile } from './detect';
+import { SHELLY_HEALTH_CHECK_CATALOG, classifyFailureCheckId, healthCheckFor } from './healthChecks';
 import { collectGen1, collectGen2 } from './monitoring';
 import { getShellyUpdateRows } from './updates';
 import { shellyActions, ShellyActionContext } from './actions';
@@ -224,6 +225,9 @@ const server = createPluginServer({
     quickActions: QUICK_ACTIONS,
     iconUrl: '/icons/shelly.svg',
     automationTemplates: AUTOMATION_TEMPLATES,
+    // Health-check catalog (device-health-catalog) — declared here so the API
+    // persists it on the plugin row; per-device override rules bind to these ids.
+    healthChecks: SHELLY_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -277,7 +281,9 @@ app.post('/monitoring', async (req, res) => {
   // detection ride the inventory window.
   const collectInventory = body.collectInventory !== false;
 
-  const fail = (health: Health, error: string) => {
+  // `check` is required: every fail() site must map to a catalog check id
+  // (device-health-catalog) — a new failure path cannot ship without one.
+  const fail = (health: Health, error: string, check: HealthCheckResult) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -285,10 +291,17 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [...METRIC_DESCRIPTORS, errorDescriptor()],
       error,
+      // Per-check results: every fail() path fires exactly one check and the
+      // aggregate is always non-ok here, so the key is always present.
+      // Additive — an old API ignores it entirely.
+      checks: [check],
     });
   };
 
-  if (!managementAddress.trim()) return fail('critical', 'No target address — set the device management address.');
+  if (!managementAddress.trim()) {
+    const message = 'No target address — set the device management address.';
+    return fail('critical', message, healthCheckFor('collection-failed', message));
+  }
 
   const client = clientOf(managementAddress, settings);
   const creds = loginCreds((body.credentials && typeof body.credentials === 'object' ? body.credentials : undefined) as Record<string, unknown> | undefined);
@@ -301,14 +314,23 @@ app.post('/monitoring', async (req, res) => {
     profile = await detectDevice(client, auth);
   } catch (err) {
     logger.error(`Detection failed for ${managementAddress}: ${(err as Error).message}`, { deviceId, context: { address: managementAddress } });
-    return fail('critical', `Could not detect Shelly generation — ${(err as Error).message}`);
+    const message = `Could not detect Shelly generation — ${(err as Error).message}`;
+    // Detection failures classify off the probe outcome: a transport-level
+    // 401/403 is auth-failed; anything else (no probe answered) is
+    // device-unreachable. The kind rides on DetectionError and survives the
+    // negative cache, so a cached re-throw maps to the same check id.
+    const kind = err instanceof DetectionError ? err.kind : 'unreachable';
+    return fail('critical', message, healthCheckFor(classifyFailureCheckId(kind), message));
   }
 
   // One request per poll: Gen1 = GET /status; Gen2+ = ONE batched POST /rpc.
   const collected = profile.gen === 1 ? await collectGen1(client, profile, auth) : await collectGen2(client, profile, auth);
   if (collected.error) {
     logger.error(`Monitoring poll for ${managementAddress} failed: ${collected.error}`, { deviceId, context: { address: managementAddress } });
-    return fail(collected.health, collected.error);
+    // Map the poll failure to its check id off the additive errorKind:
+    // auth-rejected → auth-failed, unreachable → device-unreachable, a
+    // non-auth HTTP error → collection-failed.
+    return fail(collected.health, collected.error, healthCheckFor(classifyFailureCheckId(collected.errorKind), collected.error));
   }
 
   const metrics: Record<string, unknown> = { ...collected.metrics };
@@ -333,6 +355,12 @@ app.post('/monitoring', async (req, res) => {
     health: collected.health,
     metrics,
     metricDescriptors: METRIC_DESCRIPTORS,
+    // Per-check results (device-health-catalog): a successful poll fires no
+    // checks — uncategorized threshold warnings (weak RSSI, RAM, flash,
+    // overtemp, Wall Display) stay checkless — so this is an empty array when
+    // the aggregate is non-ok and omitted when ok. The API reconciles per-check
+    // state from this one payload. Additive — an old API ignores the key.
+    ...(collected.health !== 'ok' ? { checks: [] } : {}),
     // Echo back the effective settings — proof of the API→plugin loop.
     activeSettings: { transport: client.transport ?? 'http', timeoutMs: client.timeoutMs },
   });

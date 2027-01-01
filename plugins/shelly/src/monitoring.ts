@@ -33,6 +33,11 @@ export interface CollectResult {
   warnings: string[];
   /** Set when the poll failed at transport level (health = critical). */
   error?: string;
+  /** Additive classification of `error` (device-health-catalog) — drives the
+   *  health-check id: 'auth-rejected' → auth-failed, 'unreachable' →
+   *  device-unreachable, undefined (non-auth HTTP error) → collection-failed.
+   *  Old APIs ignore it; only set on failure paths. */
+  errorKind?: ShellyErrorKind;
 }
 
 // ---------------------------------------------------------------------------
@@ -53,12 +58,14 @@ function usedPct(free: number | undefined, total: number | undefined): number | 
   return Math.round(((total - free) / total) * 1000) / 10;
 }
 
-/** Health for a transport-level failure — unreachable vs auth-rejected. */
-export function failureHealth(r: { ok: boolean; status: number; errorKind?: ShellyErrorKind; error?: string }): Pick<CollectResult, 'health' | 'error'> {
+/** Health for a transport-level failure — unreachable vs auth-rejected. The
+ *  errorKind rides along (additive) so index.ts can map the failure to a
+ *  health-check id without re-deriving it from the message. */
+export function failureHealth(r: { ok: boolean; status: number; errorKind?: ShellyErrorKind; error?: string }): Pick<CollectResult, 'health' | 'error' | 'errorKind'> {
   if (r.errorKind === 'auth-rejected') {
-    return { health: 'critical', error: `authentication rejected by device (HTTP ${r.status}) — check the bound credentials` };
+    return { health: 'critical', error: `authentication rejected by device (HTTP ${r.status}) — check the bound credentials`, errorKind: 'auth-rejected' };
   }
-  return { health: 'critical', error: r.error ?? `device answered HTTP ${r.status}` };
+  return { health: 'critical', error: r.error ?? `device answered HTTP ${r.status}`, errorKind: r.errorKind };
 }
 
 /** WLAN RSSI warning threshold (dBm). */

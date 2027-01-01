@@ -46,8 +46,15 @@ export interface DeviceProfile {
   fw?: string;
 }
 
-/** Thrown when no probe answered — message carries the last failure reason. */
-export class DetectionError extends Error {}
+/** Thrown when no probe answered — message carries the last failure reason.
+ *  `kind` (additive, device-health-catalog) classifies the failure so the
+ *  /monitoring handler can emit the right health-check id: 'auth-rejected'
+ *  when a probe got a transport-level 401/403, 'unreachable' otherwise. */
+export class DetectionError extends Error {
+  constructor(message: string, public readonly kind: 'auth-rejected' | 'unreachable' = 'unreachable') {
+    super(message);
+  }
+}
 
 /** Profiles are good for one inventory window (device generation never changes). */
 export const DETECT_TTL_MS = 15 * 60_000;
@@ -56,10 +63,17 @@ const profiles = new TtlCache<DeviceProfile>({ isFresh: (v) => Boolean(v) });
 
 /** Failed detections are cached too, but only briefly — long enough to skip the
  *  probe chain on the next poll or two, short enough that a recovering device
- *  is re-probed within minutes. The stored value is the DetectionError message. */
+ *  is re-probed within minutes. The stored value is the DetectionError message
+ *  plus its kind, so a negative-cache hit re-throws with the same classification
+ *  (and therefore the same health-check id) as a fresh failure. */
 export const DETECT_FAIL_TTL_MS = 2 * 60_000;
 
-const failures = new TtlCache<string>({ isFresh: (v) => typeof v === 'string' && v.length > 0 });
+interface FailureEntry {
+  message: string;
+  kind: 'auth-rejected' | 'unreachable';
+}
+
+const failures = new TtlCache<FailureEntry>({ isFresh: (v) => typeof v === 'object' && v !== null && typeof (v as FailureEntry).message === 'string' && (v as FailureEntry).message.length > 0 });
 
 /** Cache key — stable per assignment address + bound user. */
 export function detectKey(address: string, username?: string): string {
@@ -109,7 +123,7 @@ export async function detectDevice(
   // expired: re-throw the remembered error WITHOUT paying for another full
   // probe chain (3× multi-second timeouts on an unreachable device).
   const cachedFail = failures.get(key, DETECT_FAIL_TTL_MS);
-  if (cachedFail !== undefined) throw new DetectionError(cachedFail);
+  if (cachedFail !== undefined) throw new DetectionError(cachedFail.message, cachedFail.kind);
 
   // 1. Gen1 probe — GET /shelly is the auth-free fingerprint of an ESP8266 device.
   const shelly = await gen1Get<Record<string, unknown>>(opts, '/shelly', auth);
@@ -185,6 +199,7 @@ export async function detectDevice(
   //    `.error`, so include those too — that is what previously surfaced as the useless
   //    "last failure: undefined".
   const rejectedStatus = [shelly, classic, modern].find((r) => r.errorKind === 'auth-rejected')?.status;
+  const kind: 'auth-rejected' | 'unreachable' = rejectedStatus !== undefined ? 'auth-rejected' : 'unreachable';
   const reason =
     rejectedStatus !== undefined
       ? `authentication rejected by device (HTTP ${rejectedStatus}) — check the bound credentials`
@@ -193,8 +208,8 @@ export async function detectDevice(
   const message = `could not detect Shelly generation (last failure: ${reason})`;
   // Negative-cache the outcome so the next poll within DETECT_FAIL_TTL_MS skips
   // straight to this error instead of re-running every probe.
-  failures.set(key, message);
-  throw new DetectionError(message);
+  failures.set(key, { message, kind });
+  throw new DetectionError(message, kind);
 }
 
 /** Test hook — drop the detection cache (successes and negative entries). */
