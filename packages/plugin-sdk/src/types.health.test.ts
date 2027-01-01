@@ -3,8 +3,8 @@
  *
  * Compile-time guards: the @ts-expect-error lines below are negative guards —
  * an unused one is itself a build error, so they prove the literal unions are
- * closed. Runtime assertions on the constructed values keep the test
- * assertion-free-proof. Types are imported from the package entry to verify
+ * closed. Runtime assertions on the constructed values confirm the fixtures
+ * evaluate as expected. Types are imported from the package entry to verify
  * the re-export path too.
  */
 import type {

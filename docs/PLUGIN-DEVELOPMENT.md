@@ -425,7 +425,65 @@ for you from `resolvePluginIdentity`. Optional extras:
 | `deviceModels: DeviceModelEntry[]` | `{vendor, model, iconPath?, firmwareVersions?}` — drives Model/Firmware dropdowns; the selection is forwarded to every `/monitoring` call as `model`/`firmwareVersion`. |
 | `credentialSlots: CredentialSlotDescriptor[]` | Extra named credentials beyond the primary secret (e.g. a web-UI login for backup actions). `{name, secretType, required?, description?}`. The API passes decrypted slot fields under `credentials.slots.<name>`. |
 | `quickActions: QuickAction[]` | One-click shortcuts for the Devices page "Device Actions" column — see §4a below. Advertise the `'quickActions'` capability when at least one entry has `kind: 'url'`. |
+| `healthChecks: HealthCheckDescriptor[]` | Per-device health-check catalog — what this plugin checks, with plugin-declared default severities. The API persists it on the plugin row; per-check override rules bind to the `id`s. See §4c below. |
 | `identityProvider` / `secretsProvider` | Special capabilities — see basic-auth / secrets-provider plugins. |
+
+### 4c. Health-check catalog (`/discover healthChecks`, monitoring `checks`)
+
+Plugins that monitor device conditions can declare WHAT they check and report
+per-check results, so operators can mute or re-grade individual conditions per
+device (Health tab) instead of only seeing one opaque device-wide badge. This
+is an **additive wire contract**: every field is optional, old APIs ignore it,
+and plugins without a catalog keep the legacy aggregate `health` path unchanged.
+
+**Declare the catalog** in `/discover` extras (SDK type `HealthCheckDescriptor`,
+re-exported from `@unm/plugin-sdk`):
+
+```ts
+{ id: 'icmp-unreachable',        // stable id — overrides bind to it. Never rename without a migration note.
+  label: 'ICMP reachability',    // human-readable check name (Health tab rows)
+  description?: string,          // what the check means (tooltip)
+  defaultSeverity: 'warning' | 'critical',  // severity the condition carries by default
+  group?: string }               // optional display grouping (e.g. "Storage")
+```
+
+The API persists the array on the plugin row at discovery. Per-device override
+rules (mute, severity re-grade) target these `id`s; pattern and plugin-wide
+rules work even for ids a plugin never declared.
+
+**Emit per-check results** in `POST /monitoring` as `checks` (SDK type
+`HealthCheckResult`; `HealthReason.checkId` optionally links a tooltip reason
+line to one of these ids):
+
+```ts
+{ health: 'ok'|'warning'|'critical'|'unknown',   // STILL send the aggregate — old APIs read only this
+  healthReasons?: HealthReason[],                 // tooltip lines; may carry checkId
+  checks?: [{ id: string,                         // MUST match a catalog descriptor id
+              status: 'ok'|'warning'|'critical'|'unknown',
+              message?: string }] }               // short per-observation detail
+```
+
+Contract rules (all additive — nothing here can break an old API or an
+old/new plugin mix):
+
+- **Advisory.** `checks` is derived detail: when present, the new API recomputes
+  the assignment's effective health from the checks; when absent it falls back
+  to the legacy aggregate `health`/`healthReasons` path. Keep sending the
+  aggregate unconditionally.
+- **Old APIs ignore unknown fields.** An API predating this contract never reads
+  `healthChecks`/`checks`; nothing about the legacy poll path changes.
+- **Unknown check ids are tolerated.** A result whose `id` is not in any catalog
+  still surfaces as an ad-hoc condition (overridable by pattern/plugin-wide
+  rules) — a stale plugin catalog must never blind a real condition.
+- **Malformed entries are dropped, never thrown.** The API parses `checks`
+  defensively; invalid entries (missing/empty `id`, unknown `status`) are
+  skipped silently, and a parse failure never sinks the telemetry poll.
+- **Absent ≠ empty.** Omit `checks` when the plugin declares no catalog; a
+  non-empty array updates the stored per-check state (entries that stop
+  appearing are removed), so emit every check you monitor on every poll.
+
+Reference implementations: `plugins/icmp` (simplest — one catalog module
+deriving checks from the ping result), `plugins/opnsense`, `plugins/shelly`.
 
 ### 4a. Quick actions (`/discover quickActions`, `POST /quick-action`)
 
@@ -472,7 +530,8 @@ The API's telemetry worker polls every ~30 s with a **hard 10 s budget**.
 
 **Response** — always HTTP 200; report problems via `health`:
 ```ts
-{ health: 'ok'|'warning'|'critical'|'unknown', metrics: Record<string, unknown>, metricDescriptors?: MetricDescriptor[] }
+{ health: 'ok'|'warning'|'critical'|'unknown', metrics: Record<string, unknown>, metricDescriptors?: MetricDescriptor[],
+  healthReasons?: HealthReason[], checks?: HealthCheckResult[] /* per-check catalog, §4c — optional/additive */ }
 ```
 
 - `metrics` keys must match your descriptor `key`s. Values are rendered by the

@@ -643,7 +643,7 @@ export interface MonitoringRequestBody {
   collectInventory?: boolean;
 }
 
-/** Response of POST /monitoring — the API reads exactly these four fields. */
+/** Response of POST /monitoring — the API reads exactly these five fields. */
 export interface MonitoringResponseBody {
   health?: Health;
   /**
