@@ -28,6 +28,7 @@ import {
   catalogFirmwareRow,
   CertificateRow,
   type QuickAction,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { LANCOM_SX_DEVICE_SUPPORT } from './deviceSupport';
 import { SnmpCredentials, buildSnmpCredentials } from '@unm/snmp-client';
@@ -59,6 +60,16 @@ import { getAction, listCatalog, listModules } from './actions/registry';
 import { ActionContext, StepCredentials, validateInput } from './actions/types';
 import { buildPlan, PlanningError, PlanRequest } from './plan';
 import { buildSxState } from './state';
+import {
+  LANCOM_SX_ADDRESS_CONFIGURED,
+  LANCOM_SX_COLLECTION,
+  LANCOM_SX_DEVICE_IDENTIFICATION,
+  LANCOM_SX_HEALTH_CHECK_CATALOG,
+  LANCOM_SX_INVENTORY,
+  LANCOM_SX_PORT_DATA,
+  LANCOM_SX_SNMP_CREDENTIALS,
+  LANCOM_SX_SYSTEM_SCALARS,
+} from './healthChecks';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-000000000007';
 export const PLUGIN_NAME = 'LANCOM SX-Series Plugin';
@@ -219,6 +230,10 @@ const server = createPluginServer({
     deviceModels: DEVICE_MODELS,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: LANCOM_SX_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: LANCOM_SX_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -299,7 +314,11 @@ app.post('/monitoring', async (req, res) => {
   // the response stays small until the next inventory-due poll.
   const emitInventory = body.collectInventory !== false;
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -311,13 +330,20 @@ app.post('/monitoring', async (req, res) => {
         errorDescriptor(),
       ],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!host) return fail('critical', 'No target address — set the device management address.');
+  if (!host) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [{ id: LANCOM_SX_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   const { creds, error } = resolveCredentials((body.credentials ?? {}) as Record<string, unknown>);
-  if (error || !creds) return fail('critical', error ?? 'Missing SNMP credentials.');
+  if (error || !creds) {
+    const message = error ?? 'Missing SNMP credentials.';
+    return fail('critical', message, [{ id: LANCOM_SX_SNMP_CREDENTIALS.id, status: 'critical', message: message.trim().slice(0, 300) }]);
+  }
 
   try {
     // Certificate pinning — verify the switch's TLS cert against UNM's
@@ -339,7 +365,10 @@ app.post('/monitoring', async (req, res) => {
       // is misconfigured). 'unknown' rather than 'critical': the plugin may simply
       // be assigned to the wrong device type.
       logger.warn(`No usable LCOS-SX data from ${host}: ${inventory.error ?? 'no LCOS-SX MIB tree'}`, { deviceId, context: { host } });
-      return fail('unknown', inventory.error ?? 'No LCOS-SX MIB data on this device.');
+      const message = inventory.error ?? 'No LCOS-SX MIB data on this device.';
+      // Check status stays 'unknown' to match the verdict — never coerced (the
+      // device may just be wrong-assigned; escalating would be a false alarm).
+      return fail('unknown', message, [{ id: LANCOM_SX_DEVICE_IDENTIFICATION.id, status: 'unknown', message: message.trim().slice(0, 300) }]);
     }
 
     if (inventory.error) {
@@ -529,9 +558,22 @@ app.post('/monitoring', async (req, res) => {
     // --- Health -------------------------------------------------------------
     let health: Health = 'ok';
     const warnings: string[] = [];
-    if (!sys.name && !sys.firmwareVersion) warnings.push('system scalars unavailable');
-    if (snapshot.ports.length === 0) warnings.push('no ports reported');
-    if (inventory.error) warnings.push(inventory.error);
+    // Additive checks[] (device-health-catalog): one warning-status check per
+    // fired warning, mapped to its catalog descriptor. Advisory only — the
+    // verdict logic below is untouched, and a clean poll emits NO checks key.
+    const firedChecks: HealthCheckResult[] = [];
+    if (!sys.name && !sys.firmwareVersion) {
+      warnings.push('system scalars unavailable');
+      firedChecks.push({ id: LANCOM_SX_SYSTEM_SCALARS.id, status: 'warning', message: 'system scalars unavailable' });
+    }
+    if (snapshot.ports.length === 0) {
+      warnings.push('no ports reported');
+      firedChecks.push({ id: LANCOM_SX_PORT_DATA.id, status: 'warning', message: 'no ports reported' });
+    }
+    if (inventory.error) {
+      warnings.push(inventory.error);
+      firedChecks.push({ id: LANCOM_SX_INVENTORY.id, status: 'warning', message: inventory.error.trim().slice(0, 300) });
+    }
     // SNMPv1 has no GetBulk — every table row costs one PDU, so port-table
     // walks on a legacy switch take ~20s and blow the poll budget. Point the
     // user at v2c/v3 instead of letting them stare at an empty Ports group.
@@ -565,6 +607,9 @@ app.post('/monitoring', async (req, res) => {
       health,
       metrics,
       metricDescriptors: descriptors,
+      // Additive checks[] — only the warnings that fired (advisory; the API
+      // ignores it for aggregate derivation). Clean success: key omitted.
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: {
         timeoutMs: opts.timeoutMs,
@@ -577,7 +622,8 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Monitoring poll for ${host} failed: ${(err as Error).message}`, { deviceId, context: { host } });
-    return fail('critical', (err as Error).message);
+    const message = (err as Error).message;
+    return fail('critical', message, [{ id: LANCOM_SX_COLLECTION.id, status: 'critical', message: message.trim().slice(0, 300) }]);
   }
 });
 
