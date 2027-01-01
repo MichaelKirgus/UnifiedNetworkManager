@@ -3334,9 +3334,12 @@ async function ingestInventory(
 /**
  * Drops inventory rows not refreshed within INVENTORY_STALE_AFTER_MS so
  * offline devices don't accumulate stale networks/hosts in the cross-device
- * views. ISO-8601 strings compare correctly lexicographically.
+ * ISO-8601 strings compare correctly lexicographically.
+ *
+ * Exported for the sweep test (house pattern: the retention sweep's exported
+ * seam, cf. diagnosticRetention.ts).
  */
-async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
+export async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
   // Adaptive cutoff: with a long inventory window (e.g. 12 h) the plain 24 h
   // floor would self-sweep rows of perfectly healthy devices — require at least
   // three full windows of silence before a row counts as stale.
@@ -3374,6 +3377,12 @@ async function sweepStaleInventory(inventoryWindowMs: number): Promise<void> {
   await db.delete(schema.deviceServices).where(lt(schema.deviceServices.collectedAt, cutoff));
   await db.delete(schema.firewallRules).where(lt(schema.firewallRules.collectedAt, cutoff));
   await db.delete(schema.gatewayGroups).where(lt(schema.gatewayGroups.collectedAt, cutoff));
+  // Reverse-proxy host inventory ages out the same way as firewall rules /
+  // gateway groups: delete-on-absent in ingest handles device-side deletions;
+  // this sweep is the backstop for devices that stop polling entirely.
+  // collectedAt on this table is a Date-typed timestamp column, so the
+  // ISO-string cutoff is wrapped in a Date (drizzle's type contract).
+  await db.delete(schema.reverseProxyHosts).where(lt(schema.reverseProxyHosts.collectedAt, new Date(cutoff)));
   await db.delete(schema.gateways).where(lt(schema.gateways.collectedAt, cutoff));
   await db.delete(schema.certificates).where(lt(schema.certificates.collectedAt, cutoff));
   await db.delete(schema.wifiSsids).where(lt(schema.wifiSsids.collectedAt, cutoff));

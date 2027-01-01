@@ -94,14 +94,14 @@ import * as schema from '../db/schema';
 import { pluginAxios } from '../utils/pluginHttp';
 import { getSecret } from '../secretsProvider';
 import { settingsHeaders } from '../pluginSettings';
-import { pollAssignment } from './telemetry';
+import { pollAssignment, sweepStaleInventory } from './telemetry';
 import type { AssignmentTarget } from './telemetry';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 
 const mockDb = db as unknown as {
   query: {
-    devices: { findFirst: jest.Mock };
+    devices: { findFirst: jest.Mock; findMany: jest.Mock };
   };
   insert: jest.Mock;
   select: jest.Mock;
@@ -355,5 +355,21 @@ describe('reverseProxyHosts inventory ingest', () => {
     expect(specs).toHaveLength(1);
     const rendered = new PgDialect().sqlToQuery(specs[0].set!.collectedAt as SQL);
     expect(rendered.sql).toMatch(/now\(\)/);
+  });
+});
+
+describe('reverseProxyHosts stale-inventory sweep', () => {
+  it('ages out rows of devices that stopped polling — collectedAt cutoff in the plain sweep', async () => {
+    mockDb.query.devices.findMany.mockResolvedValue([]); // no disabled devices → plain-sweep branch
+    await sweepStaleInventory(10 * 60 * 1000); // 10-min inventory window → the 24 h floor governs
+
+    const del = deleteRecords.find((d) => d.table === schema.reverseProxyHosts);
+    expect(del).toBeDefined();
+    const rendered = new PgDialect().sqlToQuery(del!.where as SQL);
+    expect(rendered.sql).toContain('"collectedAt"');
+    const cutoff = rendered.params.find(
+      (p) => p instanceof Date || (typeof p === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(p as string)),
+    );
+    expect(cutoff).toBeDefined();
   });
 });
