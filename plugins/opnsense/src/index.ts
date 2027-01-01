@@ -33,6 +33,8 @@ import {
   type DeviceTimeInfo,
   type UpdateRow,
   type QuickAction,
+  type HealthCheckDescriptor,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { OPNSENSE_DEVICE_SUPPORT } from './deviceSupport';
 import {
@@ -1405,6 +1407,36 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
 ];
 
+/**
+ * Health-check catalog (device-health-catalog §7, opnsense pilot) — declared in
+ * /discover and persisted by the API on the plugin row; per-device override
+ * rules bind to these ids. The ids are a contract: never rename without a
+ * migration note.
+ *
+ * `frr-session` is deliberately ONE check for the whole FRR/OSPF/BGP condition
+ * set: deriveFrrConditions yields per-neighbor/per-peer lines with no stable
+ * literal to bind per-condition checks to, so the condition set itself is the
+ * stable unit and the check reports the worst active condition. Muting a single
+ * noisy neighbor, if ever needed, goes through the pattern dimension, not a
+ * catalog id.
+ */
+const HEALTH_CHECK_CATALOG: HealthCheckDescriptor[] = [
+  {
+    id: 'api-reachability',
+    label: 'OPNsense API reachability',
+    description:
+      'The monitoring poll collected nothing from the appliance — it is unreachable at the transport level, or the request was rejected.',
+    defaultSeverity: 'critical',
+  },
+  {
+    id: 'frr-session',
+    label: 'FRR routing session',
+    description:
+      'FRR/OSPF/BGP state: dead daemon, neighbor not Full, zero routes learned, or BGP peers down — reported worst-of over the active conditions.',
+    defaultSeverity: 'warning',
+  },
+];
+
 // Pre-wired app: cors + json + /healthz + /discover (+ static icons, mDNS on
 // listen) come from @unm/plugin-sdk — this file only registers its own routes.
 const server = createPluginServer({
@@ -1456,6 +1488,10 @@ const server = createPluginServer({
     // (firmware-split write paths for the network intents, ssh-slot-gated ZFS
     // inventory + security checks). See ./deviceSupport.ts.
     deviceSupport: OPNSENSE_DEVICE_SUPPORT,
+    // Per-device health-check catalog — the API persists it on the plugin row
+    // at discovery; per-device override rules bind to the ids. Strictly
+    // additive: /monitoring keeps emitting the aggregate health/healthReasons.
+    healthChecks: HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -2467,6 +2503,11 @@ app.post('/monitoring', async (req, res) => {
   // metrics-only polls (absent = full collection, old-API compatible).
   const collectInventory = body.collectInventory !== false;
 
+  // Per-check results for the HEALTH_CHECK_CATALOG ids — ADDITIVE to the
+  // aggregate health/healthReasons below (an old API ignores `checks` entirely).
+  // One entry per fired check; declared in /discover via healthChecks.
+  const checks: HealthCheckResult[] = [];
+
   try {
     // Certificate pinning — verify the appliance's TLS cert against UNM's
     // inventory BEFORE any credentials are transmitted (throws on mismatch).
@@ -2713,6 +2754,12 @@ app.post('/monitoring', async (req, res) => {
       const hasCritical = frrConditions.some((c) => c.severity === 'critical');
       if (hasCritical) health = 'critical';
       else if (health === 'ok') health = 'warning';
+      // frr-session catalog check — ONE entry for the whole condition set: the
+      // API upserts per (device, plugin, check_id), so per-neighbor lines would
+      // collapse anyway. Report the worst active condition (critical beats
+      // warning), mirroring the ix-truenas appliance-alerts worst-of pattern.
+      const worst = frrConditions.find((c) => c.severity === 'critical') ?? frrConditions[0];
+      checks.push({ id: 'frr-session', status: worst.severity, message: worst.message.slice(0, 160) });
     }
 
     res.status(200).json({
@@ -2721,7 +2768,14 @@ app.post('/monitoring', async (req, res) => {
       health,
       metrics,
       // Status-badge tooltip reasons — only when non-ok and we have specifics.
-      ...(health !== 'ok' && frrConditions.length > 0 ? { healthReasons: frrConditions.map((c) => ({ severity: c.severity, message: c.message })) } : {}),
+      // Every FRR reason line is categorized: it carries the frr-session
+      // checkId so check-bound override rules match in the worker.
+      ...(health !== 'ok' && frrConditions.length > 0 ? { healthReasons: frrConditions.map((c) => ({ severity: c.severity, message: c.message, checkId: 'frr-session' })) } : {}),
+      // Per-check results (device-health-catalog): present whenever any check
+      // fired OR the aggregate is non-ok, so the API can reconcile per-check
+      // state (upsert the fired ids, delete the rest) from this one payload.
+      // Additive — an old API ignores the key entirely.
+      ...(checks.length > 0 || health !== 'ok' ? { checks } : {}),
       // Descriptors are generated DYNAMICALLY from the metrics actually
       // collected, so the UI always matches the data (works across OPNsense
       // versions and any plugin). The API persists these from /discover too.
@@ -2741,12 +2795,20 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Monitoring poll failed for ${managementAddress}: ${(err as Error).message}`, { deviceId, context: { host: managementAddress } });
+    const msg = (err as Error).message;
+    // api-reachability: the poll threw before any metric was collected — the
+    // appliance is unreachable at the transport level or the request was
+    // rejected. (The empty-metrics fallback above is unreachable in practice:
+    // DETECTED_FEATURES_METRIC_KEY is always set, so a poll that gets here
+    // failed hard rather than collecting nothing.)
+    checks.push({ id: 'api-reachability', status: 'critical', message: `OPNsense API poll failed — ${msg}`.slice(0, 160) });
     res.status(200).json({
       deviceId: deviceId ?? null,
       collectedAt: new Date().toISOString(),
       health: 'critical',
       metrics: {},
-      error: (err as Error).message,
+      error: msg,
+      checks,
     });
   }
 });

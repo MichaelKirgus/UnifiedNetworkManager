@@ -26,8 +26,24 @@ function json(res: http.ServerResponse, status: number, body: unknown): void {
  * both read paths against the same appliance). */
 let mockDhcpBackend: 'dnsmasq' | 'kea' = 'dnsmasq';
 
+/** FRR service-state fixture for the health-check section. `null` = the quagga
+ * REST surface is absent (404 → the plugin's FRR path stays silent, as before);
+ * `'stopped'` = FRR installed but down (→ critical frr-session condition);
+ * `'degraded'` = FRR running with a non-Full OSPF neighbor AND zero routes
+ * learned (→ two warning conditions, used to prove worst-of collapse + per-reason
+ * checkId stamping). */
+let mockFrrState: 'stopped' | 'degraded' | null = null;
+
 /** Captured write payloads — assertions verify the plugin sends model-correct bodies. */
 const capturedWrites: Record<string, unknown> = {};
+
+// Staged mutations echoed by the search endpoints. The write actions gained
+// read-back verification (commit 1f11e1bb): confirmByMatch re-reads the search
+// route and requires the written row to appear. The mock must therefore reflect
+// writes, or every verified write "fails" verification. Append-only; a Kea
+// set_reservation overrides the staged row it targets by uuid.
+const stagedKeaReservations: { uuid: string | null; row: Record<string, unknown> }[] = [];
+const stagedDnsmasqMappings: Record<string, unknown>[] = [];
 
 function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
@@ -44,11 +60,23 @@ const mock = http.createServer((req, res) => {
 
   // --- DHCP write surface (staged mutations) -----------------------------------
   if (url === '/api/kea/dhcpv4/add_reservation') {
-    return void readBody(req).then((body) => { capturedWrites['keaAdd'] = body; json(res, 200, {}); });
+    return void readBody(req).then((body) => {
+      capturedWrites['keaAdd'] = body;
+      stagedKeaReservations.push({ uuid: null, row: (body.reservation ?? {}) as Record<string, unknown> });
+      json(res, 200, {});
+    });
   }
   const keaSetMatch = url.match(/^\/api\/kea\/dhcpv4\/set_reservation\/([^/]+)$/);
   if (keaSetMatch) {
-    return void readBody(req).then((body) => { capturedWrites['keaSet'] = { uuid: decodeURIComponent(keaSetMatch[1]), body }; json(res, 200, {}); });
+    const setUuid = decodeURIComponent(keaSetMatch[1]);
+    return void readBody(req).then((body) => {
+      capturedWrites['keaSet'] = { uuid: setUuid, body };
+      const row = (body.reservation ?? {}) as Record<string, unknown>;
+      const existing = stagedKeaReservations.find((s) => s.uuid === setUuid);
+      if (existing) Object.assign(existing.row, row);
+      else stagedKeaReservations.push({ uuid: setUuid, row });
+      json(res, 200, {});
+    });
   }
   if (url === '/api/kea/dhcpv4/get_reservation/res-uuid-1') {
     // REAL firmware shape: the subnet relation comes back as a map
@@ -63,7 +91,11 @@ const mock = http.createServer((req, res) => {
     } });
   }
   if (url === '/api/services/dhcp/staticmap/add') {
-    return void readBody(req).then((body) => { capturedWrites['dnsmasqAdd'] = body; json(res, 200, {}); });
+    return void readBody(req).then((body) => {
+      capturedWrites['dnsmasqAdd'] = body;
+      stagedDnsmasqMappings.push(body);
+      json(res, 200, {});
+    });
   }
   const smDelMatch = url.match(/^\/api\/services\/dhcp\/staticmap\/del\/([^/]+)$/);
   if (smDelMatch) {
@@ -77,6 +109,26 @@ const mock = http.createServer((req, res) => {
   // DHCP backend probe — driven by mockDhcpBackend so the smoke test can flip it.
   if (url === '/api/kea/service/status') return json(res, 200, { running: mockDhcpBackend === 'kea' });
 
+  // --- FRR service state (health-check fixtures) — driven by mockFrrState -------
+  if (url === '/api/quagga/service/status') {
+    if (mockFrrState === 'stopped') return json(res, 200, { status: 'stopped' });
+    if (mockFrrState === 'degraded') return json(res, 200, { status: 'running' });
+    return json(res, 404, { error: 'not found' });
+  }
+  if (mockFrrState === 'degraded' && url === '/api/quagga/diagnostics/ospfoverview') {
+    // overviewHasData → ospfConfigured true (routerId present).
+    return json(res, 200, { response: { routerId: '1.2.3.4', areas: [] } });
+  }
+  if (mockFrrState === 'degraded' && url === '/api/quagga/diagnostics/searchOspfneighbor') {
+    // One non-Full neighbor (→ "not Full" warning) + one Full neighbor (so
+    // fullCount > 0). searchOspfroutes stays 404 → zero routes learned → the
+    // "adjacencies up but zero routes" warning fires too: TWO warning conditions.
+    return json(res, 200, { rows: [
+      { nbrState: 'Init', neighborid: '2.2.2.2', ifaceName: 'lan', upTimeInMsec: 5000 },
+      { nbrState: 'Full', neighborid: '3.3.3.3', ifaceName: 'lan', upTimeInMsec: 60000 },
+    ] });
+  }
+
   // --- Configured DHCP surface (DHCP page) — dnsmasq backend -------------------
   if (mockDhcpBackend === 'dnsmasq') {
     // Ranges: the real search_range recordset shape ({ interface, start_addr, end_addr, uuid }).
@@ -84,8 +136,10 @@ const mock = http.createServer((req, res) => {
       { uuid: 'range-uuid-lan', interface: 'lan', start_addr: '192.168.1.50', end_addr: '192.168.1.200' },
     ] });
     // Static maps (services/dhcp controller) — per-interface, uuid-keyed.
+    // Staged writes are echoed so the write actions' read-back verification confirms.
     if (url === '/api/services/dhcp/staticmap/search') return json(res, 200, { rows: [
       { uuid: 'sm-uuid-1', interface: 'lan', mac: 'AA:BB:CC:DD:EE:99', ipaddr: '192.168.1.10', hostname: 'printer' },
+      ...stagedDnsmasqMappings,
     ] });
   }
 
@@ -98,8 +152,10 @@ const mock = http.createServer((req, res) => {
       { uuid: 'subnet-uuid-lan', subnet_id: '1', subnet: '192.168.1.0/24', pools: '192.168.1.50-192.168.1.200', description: 'LAN' },
     ] });
     // Kea reservations (search_reservation recordset) — hw_address/ip_address fields.
+    // Staged writes are echoed so the write actions' read-back verification confirms.
     if (url === '/api/kea/dhcpv4/search_reservation') return json(res, 200, { rows: [
       { uuid: 'res-uuid-1', subnet: 'subnet-uuid-lan', ip_address: '192.168.1.10', hw_address: 'AA:BB:CC:DD:EE:99', hostname: 'printer' },
+      ...stagedKeaReservations.map((s) => ({ uuid: s.uuid ?? 'res-staged', ...s.row })),
     ] });
   }
 
@@ -162,6 +218,11 @@ const mock = http.createServer((req, res) => {
     // WireGuard.
     case '/api/wireguard/server/list_servers':
       return json(res, 200, { rows: [] });
+    // servers.read actually lives on the CLIENT controller — /server/list_servers
+    // 404s on real firmware (see client/wireguard.ts). Serve the route the client
+    // really calls so the read action resolves.
+    case '/api/wireguard/client/listServers':
+      return json(res, 200, { rows: [] });
     case '/api/wireguard/client/get':
       return json(res, 200, { rows: [] });
     case '/api/wireguard/server/add_server':
@@ -221,7 +282,7 @@ async function main(): Promise<void> {
 
   // --- /plan (wireguard tunnel, CE devices) ---------------------------------------------
   const planBody = {
-    intent: { actionId: 'wireguard.tunnel.create', inputs: { name: 't1', subnet: '10.255.0.0/24' } },
+    intent: { actionId: 'wireguard.tunnel.create', inputs: { name: 't1', tunnelAddressA: '10.255.0.1/30', tunnelAddressB: '10.255.0.2/30' } },
     devices: [
       { deviceId: 'devA', managementAddress: `http://localhost:${MOCK_PORT}`, credentials: { apiKey: 'kA', apiSecret: 'sA' } },
       { deviceId: 'devB', managementAddress: `http://localhost:${MOCK_PORT}`, credentials: { apiKey: 'kB', apiSecret: 'sB' } },
@@ -232,9 +293,10 @@ async function main(): Promise<void> {
   console.log('\n== /plan wireguard.tunnel.create ==');
   check('HTTP 200', planRes.status === 200);
   const plan = planJson.plan!;
-  check('two provisionRequests (keyA/keyB)', plan.provisionRequests.length === 2 && plan.provisionRequests.every((p) => p.type === 'wireguardKeyPair'), plan.provisionRequests);
-  // Expect: [snapA(bestEffort), snapB(bestEffort), A.server, B.server, A.peer(dep serverA), B.peer(dep serverB), A.reconf, B.reconf]
-  check('8 steps total', plan.steps.length === 8, `got ${plan.steps.length}`);
+  check('three provisionRequests (keyA/keyB keypairs + shared psk)', plan.provisionRequests.length === 3 && plan.provisionRequests.filter((p) => p.type === 'wireguardKeyPair').length === 2 && plan.provisionRequests.some((p) => p.type === 'wireguardPsk'), plan.provisionRequests);
+  // Expect: [snapA(bestEffort), snapB(bestEffort)] + 10 raw tunnel steps
+  // (A.server, B.server, A.peer, B.peer, A.reconf, B.reconf, A.wait, A.verify, B.wait, B.verify).
+  check('12 steps total (2 snapshots + 10 tunnel steps)', plan.steps.length === 12, `got ${plan.steps.length}`);
   const byId = (id: string) => plan.steps.filter((s) => s.actionId === id);
   check('2 best-effort snapshot.create prepended', byId('snapshot.create').length === 2 && byId('snapshot.create').every((s) => s.bestEffort));
   const serverA = plan.steps.find((s) => s.deviceId === 'devA' && s.actionId === 'wireguard.server.set')!;
@@ -267,9 +329,11 @@ async function main(): Promise<void> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ deviceId: 'devA', managementAddress: `http://localhost:${MOCK_PORT}`, apiKey: 'kA', apiSecret: 'sA' }),
   });
-  const monJson = (await monRes.json()) as { health?: string; metrics?: Record<string, unknown>; metricDescriptors?: unknown[] };
+  const monJson = (await monRes.json()) as { health?: string; metrics?: Record<string, unknown>; metricDescriptors?: unknown[]; checks?: { id: string; status: string; message?: string }[] };
   console.log('\n== /monitoring ==');
   check('health ok', monJson.health === 'ok', monJson.health);
+  // Additive contract: a healthy poll with nothing fired must NOT carry a checks key.
+  check('healthy poll omits checks (additive contract)', monJson.checks === undefined, monJson.checks);
   check('cpu.percent collected', typeof monJson.metrics?.['cpu.percent'] === 'number', monJson.metrics?.['cpu.percent']);
   check('memory.percent computed', typeof monJson.metrics?.['memory.percent'] === 'number');
 
@@ -422,6 +486,78 @@ async function main(): Promise<void> {
   check('lan interface item present with MAC + IPs', !!lanItem && lanItem.fields?.MAC === 'aa:bb:cc:dd:ee:ff' && Array.isArray(lanItem.fields?.IPs), lanItem);
   const sysSection = (stateJson.sections ?? []).find((s) => s.id === 'system');
   check('system item advertises reboot/halt/service actions', !!sysSection?.items?.[0]?.actions && ['system.reboot', 'system.halt', 'system.service.restart'].every((id) => sysSection.items![0].actions!.some((a) => a.actionId === id)), sysSection?.items?.[0]?.actions);
+
+  // --- health checks: catalog declared in /discover -------------------------------
+  console.log('\n== healthChecks catalog (/discover) ==');
+  const catalog = (disc.healthChecks ?? []) as { id: string; label?: string; defaultSeverity: string }[];
+  const catalogIds = catalog.map((c) => c.id);
+  check('healthChecks catalog declares the two pinned ids', ['api-reachability', 'frr-session'].every((id) => catalogIds.includes(id)), catalogIds);
+  check('catalog has exactly the pinned ids (no extras)', catalog.length === 2, catalogIds);
+  const sevOf = (id: string) => catalog.find((c) => c.id === id)?.defaultSeverity;
+  check('api-reachability defaultSeverity is critical', sevOf('api-reachability') === 'critical', sevOf('api-reachability'));
+  check('frr-session defaultSeverity is warning', sevOf('frr-session') === 'warning', sevOf('frr-session'));
+  check('catalog entries carry non-empty labels', catalog.every((c) => typeof c.label === 'string' && c.label.length > 0), catalog.map((c) => c.label));
+
+  // --- health checks: frr-session CRITICAL (appliance FRR service stopped) ---------
+  // Distinct managementAddress (127.0.0.1) → distinct FRR cache key, so collection
+  // re-runs instead of hitting the cadence skip.
+  mockFrrState = 'stopped';
+  const monFrrRes = await fetch(`${BASE}/monitoring`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: 'devFrrDown', managementAddress: `http://127.0.0.1:${MOCK_PORT}`, apiKey: 'kA', apiSecret: 'sA' }),
+  });
+  const monFrrJson = (await monFrrRes.json()) as { health?: string; checks?: { id: string; status: string; message?: string }[]; healthReasons?: { severity: string; message: string; checkId?: string }[] };
+  console.log('\n== health checks: frr-session critical (FRR stopped) ==');
+  check('HTTP 200', monFrrRes.status === 200);
+  check('FRR down escalates health to critical', monFrrJson.health === 'critical', monFrrJson.health);
+  check('frr-session check fired with status critical', monFrrJson.checks?.some((c) => c.id === 'frr-session' && c.status === 'critical'), monFrrJson.checks);
+  check('exactly one checks entry (worst-of aggregation)', monFrrJson.checks?.length === 1, monFrrJson.checks);
+  check('every emitted check id is a declared catalog id', (monFrrJson.checks ?? []).every((c) => catalogIds.includes(c.id)), monFrrJson.checks);
+  check('healthReason carries checkId frr-session', (monFrrJson.healthReasons ?? []).length > 0 && (monFrrJson.healthReasons ?? []).every((r) => r.checkId === 'frr-session'), monFrrJson.healthReasons);
+  check('frr-session message is non-empty and ≤160 chars', (() => { const m = monFrrJson.checks?.find((c) => c.id === 'frr-session')?.message ?? ''; return m.length > 0 && m.length <= 160; })(), monFrrJson.checks?.find((c) => c.id === 'frr-session')?.message);
+
+  // --- health checks: frr-session WARNING (two conditions → worst-of collapse) -----
+  // localhost again: its FRR cache is still empty (the earlier polls hit the absent
+  // quagga surface → null → cadence never advanced), so collection re-runs here.
+  mockFrrState = 'degraded';
+  const monDegRes = await fetch(`${BASE}/monitoring`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: 'devFrrWarn', managementAddress: `http://localhost:${MOCK_PORT}`, apiKey: 'kA', apiSecret: 'sA' }),
+  });
+  const monDegJson = (await monDegRes.json()) as { health?: string; checks?: { id: string; status: string; message?: string }[]; healthReasons?: { severity: string; message: string; checkId?: string }[] };
+  console.log('\n== health checks: frr-session warning (neighbor not Full + zero routes) ==');
+  check('HTTP 200', monDegRes.status === 200);
+  check('degraded neighbor escalates health to warning', monDegJson.health === 'warning', monDegJson.health);
+  check('two FRR conditions collapse to ONE frr-session check (worst-of)', monDegJson.checks?.length === 1 && monDegJson.checks[0].id === 'frr-session' && monDegJson.checks[0].status === 'warning', monDegJson.checks);
+  check('both healthReasons carry checkId frr-session', (monDegJson.healthReasons ?? []).length === 2 && (monDegJson.healthReasons ?? []).every((r) => r.checkId === 'frr-session'), monDegJson.healthReasons);
+  check('warning message names the not-Full neighbor', /2\.2\.2\.2/.test(monDegJson.checks?.[0]?.message ?? ''), monDegJson.checks?.[0]?.message);
+  mockFrrState = null;
+
+  // --- health checks: api-reachability (poll fails entirely) -----------------------
+  // A port nothing listens on: bind :0, read the assigned port, close it. (No fixed
+  // port — task 11 showed fixed smoke-mock ports collide across concurrent runs.)
+  const deadPort = await new Promise<number>((resolve) => {
+    const s = http.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const a = s.address();
+      const p = typeof a === 'object' && a ? a.port : 0;
+      s.close(() => resolve(p));
+    });
+  });
+  const monDeadRes = await fetch(`${BASE}/monitoring`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId: 'devDead', managementAddress: `http://127.0.0.1:${deadPort}`, apiKey: 'kA', apiSecret: 'sA' }),
+  });
+  const monDeadJson = (await monDeadRes.json()) as { health?: string; metrics?: Record<string, unknown>; error?: string; checks?: { id: string; status: string; message?: string }[] };
+  console.log('\n== health checks: api-reachability (poll failed) ==');
+  check('poll failure still answers HTTP 200', monDeadRes.status === 200);
+  check('unreachable → health critical with empty metrics', monDeadJson.health === 'critical' && Object.keys(monDeadJson.metrics ?? {}).length === 0, monDeadJson.health);
+  check('api-reachability check fired with status critical', monDeadJson.checks?.some((c) => c.id === 'api-reachability' && c.status === 'critical'), monDeadJson.checks);
+  check('error text preserved on the response', typeof monDeadJson.error === 'string' && monDeadJson.error.length > 0, monDeadJson.error);
+  check('api-reachability message ≤160 chars', (monDeadJson.checks?.[0]?.message ?? '').length <= 160, monDeadJson.checks?.[0]?.message);
 
   console.log(failures === 0 ? '\nALL SMOKE TESTS PASSED' : `\n${failures} SMOKE TEST(S) FAILED`);
   process.exit(failures === 0 ? 0 : 1);
