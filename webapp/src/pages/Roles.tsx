@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import { Globe, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { Layout } from '../components/Layout';
 import { DataTable, DataTableColumn } from '../components/DataTable';
 import { DeviceScopeEditor } from '../components/DeviceScopeEditor';
 import { api, Role, DeviceScope } from '../api/client';
-import { can, findOrphanPermissions, groupPermissionCatalog } from '../auth/permissions';
+import { can, effectivePermissionIds } from '../auth/permissions';
+import { PermissionPicker, type PermissionCopySource } from '../components/PermissionPicker';
 import { bannerDangerCls, btnIconCls, btnPrimaryCls } from '../components/styles';
 
 const emptyRole = { name: '', description: '' };
@@ -24,6 +25,10 @@ export default function Roles() {
 
   const rolesQuery = useQuery({ queryKey: ['roles'], queryFn: api.roles });
   const catalogQuery = useQuery({ queryKey: ['permissionCatalog'], queryFn: api.permissionCatalog });
+  // Copy-from user sources. Same key as the Users page (react-query dedupes);
+  // a caller without users:read gets a rejected query → the menu simply
+  // degrades to roles-only, no error surface.
+  const usersQuery = useQuery({ queryKey: ['users'], queryFn: api.users });
 
   const createRole = useMutation({
     mutationFn: (body: { name: string; description?: string; permissions: string[]; deviceScope?: DeviceScope }) => api.createRole(body),
@@ -77,6 +82,23 @@ export default function Roles() {
   }
 
   const catalog = catalogQuery.data;
+
+  // Copy-from menu: roles (excluding the one being edited) + users with
+  // their EFFECTIVE set (explicit ∪ role-derived — what login actually
+  // uses; copying it makes those grants explicit on the target role).
+  const copySources: PermissionCopySource[] = useMemo(
+    () => [
+      ...(rolesQuery.data ?? [])
+        .filter((r) => r.name !== editingName)
+        .map((r) => ({ key: `role:${r.name}`, label: r.name, permissions: r.permissions })),
+      ...(usersQuery.data ?? []).map((u) => ({
+        key: `user:${u.id}`,
+        label: u.username,
+        permissions: effectivePermissionIds(u, catalog?.roles),
+      })),
+    ],
+    [rolesQuery.data, usersQuery.data, catalog, editingName],
+  );
 
   const columns: DataTableColumn<Role>[] = [
     { header: 'Name', key: 'name' },
@@ -216,45 +238,12 @@ export default function Roles() {
                 <p className="mb-2 text-xs text-faint">
                   Users with this role get these permissions in addition to their explicit grants (applied at next login).
                 </p>
-                <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-                  {groupPermissionCatalog(catalog.permissions).map((section) => (
-                    <div key={section.name}>
-                      <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">{section.name}</p>
-                      <div className="space-y-1">
-                        {section.permissions.map((p) => (
-                          <label key={p.id} title={p.description} className="flex items-start gap-2 py-1 text-sm text-secondary">
-                            <input
-                              type="checkbox"
-                              className="mt-0.5"
-                              checked={draftPermissions.includes(p.id)}
-                              onChange={() =>
-                                setDraftPermissions((prev) => (prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]))
-                              }
-                            />
-                            <span>
-                              {p.id}
-                              <span className="block text-xs font-normal text-faint">{p.description}</span>
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                  {/* Orphan surfacing (Review Focus #1/#8): stored ids no installed
-                      plugin declares anymore render as disabled chips, never silent. */}
-                  {findOrphanPermissions(draftPermissions, catalog.permissions).map((id) => (
-                    <div key={id} className="py-1 text-sm text-faint">
-                      <span
-                        aria-disabled="true"
-                        title="Not declared by any installed plugin"
-                        className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-faint opacity-60"
-                      >
-                        {id}
-                      </span>
-                      <span className="ml-2 text-xs text-faint">Not declared by any installed plugin</span>
-                    </div>
-                  ))}
-                </div>
+                <PermissionPicker
+                  value={draftPermissions}
+                  onChange={setDraftPermissions}
+                  catalog={catalog.permissions}
+                  copySources={copySources}
+                />
               </fieldset>
 
               <div className="sm:col-span-2">
