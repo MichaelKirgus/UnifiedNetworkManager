@@ -1,5 +1,4 @@
 import {
-  Health,
   MetricDescriptor,
   PluginOptionDescriptor,
   clampInt,
@@ -8,12 +7,12 @@ import {
   hostFromAddress,
   readSettings,
   resolvePluginIdentity,
-  type HealthReason,
 } from '@unm/plugin-sdk';
 import { ICMP_DEVICE_SUPPORT } from './deviceSupport';
 import path from 'node:path';
-import { pingHost, PingResult } from './ping';
+import { pingHost } from './ping';
 import { collectInventory, TargetInventory } from './inventory';
+import { ICMP_HEALTH_CHECK_CATALOG, deriveChecks } from './healthChecks';
 
 export const PLUGIN_UUID = 'c9d5e7f8-2a3b-4c5d-8e6f-0a1b2c3d4e5f';
 export const PLUGIN_NAME = 'ICMP Plugin';
@@ -185,6 +184,10 @@ const server = createPluginServer({
     options: PLUGIN_OPTIONS,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: ICMP_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog): stable ids the
+    // API persists on the plugin row at discovery; per-device override rules
+    // bind to them. Additive — old APIs ignore the key.
+    healthChecks: ICMP_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -194,18 +197,10 @@ const app = server.app;
 // flows through the settings loop, so it works globally and per-device.
 const logger = createPluginLogger(identity);
 
-/** Maps a ping result to the plugin health vocabulary + tooltip reasons. */
-function healthFromPing(ping: PingResult, warnThresholdPct: number): { health: Health; reasons: HealthReason[] } {
-  if (ping.error) return { health: 'critical', reasons: [{ severity: 'critical', message: `Ping failed — ${String(ping.error).slice(0, 160)}` }] };
-  if (!ping.reachable) return { health: 'critical', reasons: [{ severity: 'critical', message: 'No ICMP replies (100% packet loss)' }] };
-  // Partial loss below the threshold is background noise — a single lost echo
-  // out of four must not flip the device to degraded (it churned status +
-  // notifications every few minutes on flaky links).
-  if (ping.lossPercent >= warnThresholdPct) {
-    return { health: 'warning', reasons: [{ severity: 'warning', message: `High packet loss — ${ping.lossPercent}% of echo requests lost` }] };
-  }
-  return { health: 'ok', reasons: [] };
-}
+// The ping→health mapping lives in ./healthChecks.ts as deriveChecks(): pure
+// and jest-importable (this module starts the server at load). The health
+// verdicts and tooltip reasons are byte-identical to the old healthFromPing();
+// the new function additionally stamps catalog check ids and fires checks.
 
 app.post('/monitoring', async (req, res) => {
   const body = req.body ?? {};
@@ -226,6 +221,11 @@ app.post('/monitoring', async (req, res) => {
       deviceId,
       collectedAt: new Date().toISOString(),
       health: 'critical',
+      // No ping ran (config error, not a device verdict) — neither catalog id
+      // fits honestly, so emit the empty array: the API leaves per-check
+      // state untouched on empty checks[] (pinned), and the key stays present
+      // whenever the aggregate is non-ok.
+      checks: [],
       metrics: {},
       metricDescriptors: METRIC_DESCRIPTORS,
       error: 'No ping target: set the pingHost option or a device management address.',
@@ -247,7 +247,7 @@ app.post('/monitoring', async (req, res) => {
     ]);
 
     const warnThresholdPct = clampInt(settings.lossWarnPercent, 1, 99, 50);
-    const { health, reasons } = healthFromPing(ping, warnThresholdPct);
+    const { health, checks, reasons } = deriveChecks(ping, warnThresholdPct);
     const metrics: Record<string, unknown> = {
       'ping.latency': ping.avgMs, // null when no replies — UI renders "—"
       'ping.lossPercent': ping.lossPercent,
@@ -264,6 +264,11 @@ app.post('/monitoring', async (req, res) => {
       health,
       // Human-readable reasons for a non-ok health (status-badge tooltip).
       ...(health !== 'ok' && reasons.length > 0 ? { healthReasons: reasons } : {}),
+      // Per-check results (device-health-catalog) — ADDITIVE to the aggregate
+      // above (an old API ignores `checks` entirely). A check fires exactly
+      // when the verdict moves off ok, so the key is present whenever the
+      // aggregate is non-ok and omitted when ok.
+      ...(checks.length > 0 || health !== 'ok' ? { checks } : {}),
       metrics,
       metricDescriptors: METRIC_DESCRIPTORS,
       // Echo back the effective settings — proof of the API→plugin loop.
@@ -276,11 +281,17 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Ping run for ${target} failed: ${(err as Error).message}`, { deviceId, context: { target, count, timeoutMs } });
+    const message = `Ping run failed — ${(err as Error).message.slice(0, 160)}`;
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
       health: 'critical',
-      healthReasons: [{ severity: 'critical' as const, message: `Ping run failed — ${(err as Error).message.slice(0, 160)}` }],
+      healthReasons: [{ severity: 'critical' as const, message, checkId: 'icmp-unreachable' }],
+      // The run died before any measurement existed — no ping result to map,
+      // so fire the same critical check a total-loss ping would and let the
+      // message carry the real error (opnsense-pilot precedent: failure paths
+      // map to a catalog id, they never ship reasonless).
+      checks: [{ id: 'icmp-unreachable', status: 'critical', message }],
       metrics: {},
       metricDescriptors: METRIC_DESCRIPTORS,
       error: (err as Error).message,
