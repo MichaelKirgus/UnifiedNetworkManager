@@ -2,7 +2,7 @@
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
-  roots: ['<rootDir>/src'],
+  roots: ['<rootDir>/src', '<rootDir>/test'],
   testMatch: ['**/*.test.ts'],
   // The repo builds with TypeScript 7 (native compiler, no JS compiler API),
   // which ts-jest cannot drive. Route the transform through a small wrapper
