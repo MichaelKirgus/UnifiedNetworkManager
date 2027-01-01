@@ -17,7 +17,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Roles from './Roles';
-import type { PermissionCatalog, Role } from '../api/client';
+import type { PermissionCatalog, Role, User } from '../api/client';
 
 // Built via join() so no literal redaction filter can mangle the key.
 const PERMISSIONS_KEY = ['unm', 'permissions'].join(':');
@@ -37,6 +37,7 @@ vi.mock('../api/client', async () => {
   const apiMock: Record<string, ReturnType<typeof vi.fn>> = {
     roles: fn(),
     permissionCatalog: fn(),
+    users: fn(),
     createRole: fn(),
     updateRole: fn(),
     deleteRole: fn(),
@@ -56,7 +57,7 @@ vi.mock('../api/client', async () => {
 import { api } from '../api/client';
 
 const apiMock = api as unknown as {
-  [K in 'roles' | 'permissionCatalog' | 'createRole' | 'updateRole' | 'deleteRole' | 'sites' | 'devices' | 'groups' | 'me']: ReturnType<typeof vi.fn>;
+  [K in 'roles' | 'permissionCatalog' | 'users' | 'createRole' | 'updateRole' | 'deleteRole' | 'sites' | 'devices' | 'groups' | 'me']: ReturnType<typeof vi.fn>;
 };
 
 const operatorRole: Role = {
@@ -65,6 +66,15 @@ const operatorRole: Role = {
   // 'ghost:perm' is NOT in the served catalog below → orphan chip in edit mode.
   permissions: ['ghost:perm', 'devices:read'],
   deviceScope: {},
+};
+
+/** Copy-from user source fixture — alice with an explicit grant. */
+const alice: User = {
+  id: 'u1',
+  username: 'alice',
+  roles: [],
+  permissions: ['devices:read'],
+  twoFactorEnabled: false,
 };
 
 const catalog: PermissionCatalog = {
@@ -89,13 +99,14 @@ const catalog: PermissionCatalog = {
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
-  return render(
+  render(
     <MemoryRouter>
       <QueryClientProvider client={qc}>
         <Roles />
       </QueryClientProvider>
     </MemoryRouter>,
   );
+  return qc;
 }
 
 describe('Roles page — grouped permission picker + orphan chips', () => {
@@ -114,6 +125,7 @@ describe('Roles page — grouped permission picker + orphan chips', () => {
     localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(['users:write', 'users:read', 'devices:read']));
     apiMock.roles.mockResolvedValue([operatorRole]);
     apiMock.permissionCatalog.mockResolvedValue(catalog);
+    apiMock.users.mockResolvedValue([alice]);
     apiMock.sites.mockResolvedValue([]);
     apiMock.devices.mockResolvedValue([]);
     apiMock.groups.mockResolvedValue([]);
@@ -181,5 +193,38 @@ describe('Roles page — grouped permission picker + orphan chips', () => {
     const row = screen.getByText('operator').closest('tr');
     expect(row?.textContent).toContain('—');
     expect(row?.textContent).not.toContain('device-restricted');
+  });
+
+  it('copy menu lists roles and users', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /New role/ }));
+    await screen.findByRole('combobox', { name: 'Copy permissions from' });
+    expect(await screen.findByRole('option', { name: 'operator' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'alice' })).toBeInTheDocument();
+  });
+
+  it('degrades to roles-only when the users fetch fails (no users:read)', async () => {
+    // Deferred rejection so the test controls WHEN the query settles — a
+    // plain mockRejectedValue leaves waitFor racing the microtask queue.
+    let rejectUsers!: (e: Error) => void;
+    apiMock.users.mockReturnValue(new Promise<never>((_, rej) => { rejectUsers = rej; }));
+    const qc = renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /New role/ }));
+    await screen.findByRole('combobox', { name: 'Copy permissions from' });
+    rejectUsers(new Error('403 Forbidden'));
+    // Deterministic: wait for the users query to actually settle as an error,
+    // then pin — no user option, no error surface.
+    await waitFor(() => {
+      expect(qc.getQueryState(['users'])?.status).toBe('error');
+    });
+    expect(screen.queryByRole('option', { name: 'alice' })).toBeNull();
+    expect(screen.queryByText(/Failed to load users/i)).toBeNull();
+  });
+
+  it('excludes the role being edited from its own copy menu', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit operator' }));
+    await screen.findByRole('option', { name: 'alice' });
+    expect(screen.queryByRole('option', { name: 'operator' })).toBeNull();
   });
 });
