@@ -51,12 +51,29 @@ export interface NtpQueryResult {
   timeIsoUtc?: string | null;
 }
 
+/** One resolved endpoint: an address plus the socket family it requires. */
+interface ResolvedEndpoint {
+  address: string;
+  family: 4 | 6;
+}
+
 /**
  * Queries one NTP/SNTP endpoint and resolves with the parsed server reply.
  *
+ * A DNS name may resolve to SEVERAL addresses: public NTP references like
+ * pool.ntp.org / time.google.com are anycast and rotate their A-record set per
+ * query, and individual members are frequently unreachable from a given
+ * network. Querying only the FIRST address made one dead member fail the whole
+ * poll — the alternating "all NTP references unreachable" storms seen in prod.
+ * This therefore resolves EVERY address and tries them in order until one
+ * answers; the first well-formed reply wins. Each attempt gets the full
+ * timeoutMs, so worst-case elapsed time is addresses.length × timeoutMs — but a
+ * live address answers as fast as before, and a dead leading member now costs
+ * the same single timeout it always did before succeeding on the next address.
+ *
  * @param host    IPv4/IPv6 literal or DNS name of the time service.
  * @param port    UDP port (default 123).
- * @param timeoutMs how long to wait for a reply before giving up (default 5000).
+ * @param timeoutMs how long to wait for a reply from EACH address (default 5000).
  */
 export async function queryNtp(
   host: string,
@@ -66,25 +83,65 @@ export async function queryNtp(
   const target = String(host ?? '').trim();
   if (!target) return { ok: false, error: 'no host to query' };
 
-  // Resolve the address up front — works for literals AND DNS names, and picks
-  // the socket family (v4/v6) so we never send v4 packets at a v6 literal.
-  let addr: string;
-  let family: 4 | 6;
+  // Resolve ALL addresses — works for literals AND DNS names, and picks the
+  // socket family (v4/v6) per address so we never send v4 packets at a v6
+  // literal. `verbatim:true` keeps the resolver's ordering; `all:true` returns
+  // every A/AAAA record instead of just the first.
+  let endpoints: ResolvedEndpoint[];
   try {
     const ipVersion = net.isIP(target);
     if (ipVersion !== 0) {
-      addr = target;
-      family = ipVersion === 6 ? 6 : 4;
+      endpoints = [{ address: target, family: ipVersion === 6 ? 6 : 4 }];
     } else {
-      const r = await dns.promises.lookup(target, { verbatim: true });
-      addr = r.address;
       // dns.lookup reports the family as a NUMBER (4 or 6), not "IPv4"/"IPv6".
-      family = r.family === 6 ? 6 : 4;
+      const results = await dns.promises.lookup(target, { verbatim: true, all: true });
+      endpoints = results.map((r) => ({ address: r.address, family: r.family === 6 ? 6 : 4 }));
     }
   } catch (err) {
     return { ok: false, error: `DNS lookup failed for ${target}: ${(err as Error).message}` };
   }
+  if (endpoints.length === 0) {
+    return { ok: false, error: `DNS lookup for ${target} returned no addresses` };
+  }
 
+  // Single address (IP literal or lone record): return its result directly —
+  // preserves the classic single-attempt error shape, no redundant wrapping.
+  if (endpoints.length === 1) {
+    const only = endpoints[0];
+    return queryOneAddress(only.address, only.family, port, timeoutMs);
+  }
+
+  // Several addresses: try each in order until one replies. A timeout / send
+  // error / malformed reply on one address falls through to the next.
+  let lastError = '';
+  for (const ep of endpoints) {
+    const r = await queryOneAddress(ep.address, ep.family, port, timeoutMs);
+    if (r.ok) return r;
+    lastError = r.error ?? 'unknown error';
+  }
+  const tried = endpoints.map((e) => e.address).join(', ');
+  return {
+    ok: false,
+    error: `no NTP response from ${target}:${port} within ${timeoutMs} ms (tried ${endpoints.length} address(es): ${tried}; last error: ${lastError})`,
+  };
+}
+
+/**
+ * Sends one NTP client request to a single resolved address and resolves with
+ * the parsed reply. Never throws — every failure mode resolves to `{ ok:false }`
+ * so callers can map it onto health/metrics without try/catch.
+ *
+ * @param addr      the IP address to query (v4 or v6, matching `family`).
+ * @param family    socket family for `addr` (4 or 6).
+ * @param port      UDP port.
+ * @param timeoutMs how long to wait for a reply before giving up.
+ */
+function queryOneAddress(
+  addr: string,
+  family: 4 | 6,
+  port: number,
+  timeoutMs: number
+): Promise<NtpQueryResult> {
   // One client request: LI=0, VN=4, Mode=3 → header byte 0x1B; the rest zero.
   const packet = Buffer.alloc(48);
   packet[0] = 0x1b;
@@ -114,7 +171,7 @@ export async function queryNtp(
 
     const startedAt = Date.now();
     const timer = setTimeout(() => {
-      finish({ ok: false, error: `no NTP response from ${target}:${port} within ${timeoutMs} ms` });
+      finish({ ok: false, error: `no NTP response from ${addr}:${port} within ${timeoutMs} ms` });
     }, timeoutMs);
 
     socket.once('error', (err) => {
