@@ -77,6 +77,7 @@ permission.
 | `containers:read` | View the Containers page (Apps/container workloads across devices) |
 | `vms:read` | View the VMs page (virtual machines and their NICs across devices) |
 | `dhcp:read` | View the DHCP page (server networks + static reservations across devices) |
+| `reverseproxy:read` | View the Reverse Proxy page (reverse-proxy host entries across devices) |
 
 ### Applications & app observability
 
@@ -262,6 +263,7 @@ read permission: `/networks(+suggestions)` → `networks:read`; `/hosts`,
   real consumer); GET /app-profiles → `apps:read` (profile writes → `apps:write`, declared —
   no direct write routes yet).
 - DHCP: → `dhcp:read` (routes/networks.ts).
+- Reverse proxy: → `reverseproxy:read` (routes/reverseProxy.ts).
 - Device groups: GET /device-groups* → `groups:read`; writes → `groups:write`.
 - Firewall rule writes + LLM gateway actions: inline plan-workflow checks
   (`perms.includes('firewall:write')` / `'llm:write'` in routes/plans.ts) on top of the

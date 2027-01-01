@@ -38,6 +38,7 @@ import {
 } from '@unm/plugin-sdk';
 import { NPM_REGISTRY, type NpmActionContext } from './actions';
 import { mapNpmCertificates } from './certificates';
+import { mapNpmProxyHosts } from './proxyHosts';
 import { buildPlan, PlanningError } from './plan';
 import {
   buildNpmClient,
@@ -237,6 +238,11 @@ async function handleMonitoring(
       buildNpmClient(baseUrl, creds, timeoutMs).listProxyHosts(),
     );
     const metrics: Record<string, unknown> = { 'npm.proxyHostCount': hosts.length };
+    // Cert id → nice_name lookup for reverseProxyHosts.certificateName, built
+    // inside the inventory gate below (the cert list is the only source).
+    // Stays undefined on non-inventory polls and cert-fetch failures — the
+    // mapper then emits certificateName '' for every row.
+    let certsById: Map<number, string> | undefined;
     // Certificates: inventory-gated (PEMs are KB/cert — never on 30 s metric
     // polls; the API sends the collectInventory hint on inventory-due polls
     // only). Best-effort: a certificate-list failure must NOT fail the poll
@@ -247,6 +253,11 @@ async function handleMonitoring(
         const certs = await withTransportFallback(candidates, (baseUrl) =>
           buildNpmClient(baseUrl, creds, timeoutMs).listCertificates(),
         );
+        certsById = new Map(
+          certs
+            .filter((c) => typeof c?.id === 'number' && Number.isFinite(c.id) && typeof c.nice_name === 'string')
+            .map((c) => [c.id, c.nice_name as string] as [number, string]),
+        );
         metrics['certificates'] = mapNpmCertificates(certs, { host: address });
       } catch (certErr) {
         // Error only — never log meta wholesale or PEM bodies.
@@ -256,6 +267,10 @@ async function handleMonitoring(
         });
       }
     }
+    // reverseProxyHosts inventory: emitted EVERY poll (the host list above is
+    // fetched unconditionally and the rows are light — no inventory gate).
+    // certificateName degrades to '' whenever certsById is unavailable.
+    metrics['reverseProxyHosts'] = mapNpmProxyHosts(hosts, { host: address, certsById });
     res.status(200).json({
       deviceId: deviceId ?? null,
       collectedAt: new Date().toISOString(),

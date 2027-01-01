@@ -1489,6 +1489,64 @@ export interface FirewallSessionsPagedResponse {
   pageSize: number;
 }
 
+// ---------------------------------------------------------------------------
+// Reverse proxy host inventory (Nginx Proxy Manager) — the cross-device list
+// view (GET /reverse-proxy-hosts): one row per proxied host, carrying the
+// upstream resolution + DNS check the API mirrors onto each row.
+// ---------------------------------------------------------------------------
+
+/** Upstream a proxied host's forward target resolves to (mirrors the API's
+ * reverseProxyEnrich.ts — field names/types/optionality are the contract). */
+export interface ResolvedUpstream {
+  kind: 'application' | 'device' | 'documented-host' | 'ambiguous' | 'unknown';
+  applicationId?: string;
+  appName?: string;
+  appStatus?: string;
+  deviceName?: string;
+  candidates?: { deviceName: string; appName?: string }[];
+  basis?: 'published-port' | 'container-ip' | 'device-ip' | 'documented-host';
+}
+
+/** Per-domain DNS verdict for a proxied host (mirrors the API's
+ * reverseProxyEnrich.ts). `targetDeviceId`/`targetPluginId` name the
+ * zone-SERVING DNS device — never the proxy device. */
+export interface DnsCheckEntry {
+  /** The domain exactly as proxied. */
+  domain: string;
+  status: 'ok' | 'no-record' | 'points-elsewhere' | 'not-in-zones' | 'wildcard';
+  /** Record hostname relative to the zone apex ('@' for the apex itself). */
+  hostname?: string;
+  zoneDomain?: string;
+  vendorRecordId?: string;
+  destination?: string;
+  suggestedType?: 'A' | 'AAAA';
+  targetDeviceId?: string;
+  targetPluginId?: string;
+}
+
+/** One reverse-proxy host (reverse_proxy_hosts + RowDecoration + enrichment).
+ * `vendorHostId` is TEXT end-to-end — never coerce it to a number. */
+export interface ReverseProxyHostRow {
+  deviceId: string;
+  pluginId: string;
+  vendorHostId: string;
+  domains: string[];
+  forwardScheme: string;
+  forwardHost: string;
+  forwardPort: number;
+  enabled: boolean;
+  certificateName: string;
+  collectedAt: string;
+  deviceName?: string | null;
+  managementAddress?: string | null;
+  siteName?: string | null;
+  pluginName?: string | null;
+  /** Upstream resolution — absent when the row carries no enrichment. */
+  resolvedUpstream?: ResolvedUpstream;
+  /** Per-domain DNS checks — absent/empty when no zone covers the domains. */
+  dnsCheck?: DnsCheckEntry[];
+}
+
 /** A physical port as reported by a device's latest telemetry snapshot. */
 export interface TopologyPort {
   name: string;
@@ -6233,6 +6291,15 @@ export const api = {
       all: params?.all ? 'true' : undefined,
       sort: params?.sort,
       dir: params?.dir,
+    })}`);
+  },
+  /** Cross-device reverse-proxy host inventory (Nginx Proxy Manager) with the
+   * upstream/DNS enrichment mirrored from the API — same firewallRules-style
+   * apiFetch + buildQuery shape. */
+  reverseProxyHosts: (params?: { deviceId?: string; siteId?: string }) => {
+    return apiFetch<ReverseProxyHostRow[]>(`/reverse-proxy-hosts${buildQuery({
+      deviceId: params?.deviceId,
+      siteId: params?.siteId,
     })}`);
   },
   /** Per-device live connection-state overview (sessions + adaptive timeouts). */

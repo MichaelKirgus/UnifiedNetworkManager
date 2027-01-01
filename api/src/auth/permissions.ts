@@ -53,6 +53,10 @@ export const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   // reservations reported by dhcp-capable plugins (RouterOS, OPNsense, OpenWrt).
   // Managed via the plan/config workflow; this read permission only gates viewing.
   'dhcp:read': 'View the DHCP page (server networks + static reservations across devices)',
+  // Cross-device reverse-proxy host inventory — normalized host entries
+  // reported by reverse-proxy-capable plugins (nginx ProxyManager is the
+  // first producer); this read permission only gates viewing the page.
+  'reverseproxy:read': 'View the Reverse Proxy page (reverse-proxy host entries across devices)',
   'firewall:read': 'View the Firewall page (filter + NAT rules across devices)',
   // Editing/enabling/disabling/deleting firewall rules (and the apply step that
   // commits staged changes) is a plan-workflow write — gated separately from reading.

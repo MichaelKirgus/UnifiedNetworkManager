@@ -9319,6 +9319,42 @@ paths:
         '401':
           description: Authentication required
 
+  /reverse-proxy-hosts:
+    get:
+      tags: [Inventory]
+      summary: List all reverse-proxy hosts across devices
+      description: >-
+        Cross-device view of the normalized `reverse_proxy_hosts` inventory
+        table, populated by the telemetry worker from each plugin's
+        /monitoring metrics (`reverseProxyHosts[]`). Vendors normalize to one
+        unified shape at collection time — nginx ProxyManager is the first
+        producer — so all vendors share the same columns; vendor-specific
+        fields live in `meta`. One row per host on one device, no merging.
+        Rows are removed when absent from a plugin's latest report
+        (delete-on-absent lifecycle).
+      parameters:
+        - in: query
+          name: deviceId
+          required: false
+          schema: { type: string }
+          description: Filter to one device
+        - in: query
+          name: siteId
+          required: false
+          schema: { type: string }
+          description: Filter to devices belonging to a site
+      responses:
+        '200':
+          description: Reverse-proxy host rows (device + plugin identity included)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReverseProxyHostRow'
+        '401':
+          description: Authentication required
+
   /security-events:
     get:
       tags: [Security]
@@ -17307,6 +17343,67 @@ components:
           type: array
           items: { type: string }
           description: "Tokens that are neither IP literals nor CIDRs — alias names not expandable from the inventory"
+
+    ReverseProxyHostRow:
+      type: object
+      required: [deviceId, pluginId, vendorHostId, domains, forwardScheme, forwardHost, forwardPort, enabled, certificateName, collectedAt, resolvedUpstream, dnsCheck]
+      properties:
+        deviceId: { type: string }
+        deviceName: { type: [string, 'null'], description: "Display name of the device this reverse proxy runs on" }
+        managementAddress: { type: [string, 'null'] }
+        siteName: { type: [string, 'null'] }
+        pluginId: { type: string, description: "Plugin instance id that reported this host" }
+        pluginName: { type: [string, 'null'], description: "Display name of the reporting plugin instance" }
+        vendorHostId: { type: string, description: "Stable vendor-side identity (the vendor's numeric host id stringified at collection); part of the row key — TEXT end-to-end, never coerced" }
+        domains:
+          type: array
+          items: { type: string }
+          description: "SNI/server names this host answers for (vendor-normalized string array)"
+        forwardScheme: { type: string, description: "Upstream scheme ('http' or 'https')" }
+        forwardHost: { type: string, description: "Upstream address ('' = unset)" }
+        forwardPort: { type: integer, description: "Upstream port (0 = unset)" }
+        enabled: { type: boolean, description: "Whether the host is active on the device" }
+        certificateName: { type: string, description: "Resolved certificate name ('' = no certificate, or the certificate is not in the device's inventory — certs are inventory-gated upstream)" }
+        meta:
+          type: [object, 'null']
+          additionalProperties: true
+          description: "Vendor-specific extras (e.g. nginx_online)"
+        collectedAt: { type: string, format: date-time, description: "When the reporting plugin last observed this host" }
+        resolvedUpstream:
+          type: object
+          description: "Upstream resolution — route-computed per request, never stored: which application / device / documented host the forwardHost points at, via the published-port -> container-ip -> device -> documented-host ladder"
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [application, device, documented-host, ambiguous, unknown] }
+            applicationId: { type: [string, 'null'] }
+            appName: { type: [string, 'null'] }
+            appStatus: { type: [string, 'null'] }
+            deviceName: { type: [string, 'null'] }
+            candidates:
+              type: array
+              description: "Multi-device / device-rung candidates — listed, never auto-picked"
+              items:
+                type: object
+                properties:
+                  deviceName: { type: string }
+                  appName: { type: [string, 'null'] }
+            basis: { type: [string, 'null'], description: "'published-port' | 'container-ip' | 'device-ip' | 'documented-host'" }
+        dnsCheck:
+          type: array
+          description: "DNS check per proxied domain — route-computed per request, never stored: does a DNS record point at this proxy's ingress addresses? One entry per non-empty domain"
+          items:
+            type: object
+            required: [domain, status]
+            properties:
+              domain: { type: string, description: "The domain exactly as proxied (original casing/whitespace)" }
+              status: { type: string, enum: [ok, no-record, points-elsewhere, not-in-zones, wildcard] }
+              hostname: { type: [string, 'null'], description: "Record hostname relative to the zone apex; '@' for the apex itself" }
+              zoneDomain: { type: [string, 'null'] }
+              vendorRecordId: { type: [string, 'null'] }
+              destination: { type: [string, 'null'] }
+              suggestedType: { type: [string, 'null'], description: "'A' or 'AAAA' — the record type a DNS fix would create" }
+              targetDeviceId: { type: [string, 'null'], description: "Zone-serving DNS device (NEVER the proxy device) — the update-fix target" }
+              targetPluginId: { type: [string, 'null'] }
 
     StorageFilesystemRow:
       type: object

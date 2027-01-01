@@ -145,7 +145,7 @@ function npmOkHandler(hosts: { id: number; domain_names: string[]; enabled?: boo
 }
 
 describe('GET /discover (Plan 4c Task 5)', () => {
-  test('serves the six proxy-host actions + the Proxy Hosts module', async () => {
+  test('serves the six vendor proxy-host actions, the four canonical reverseproxy.host actions + the Proxy Hosts module', async () => {
     const { status, json } = await getJson('/discover');
     expect(status).toBe(200);
     const discovery = json['discovery'] as Record<string, unknown> | undefined;
@@ -158,6 +158,10 @@ describe('GET /discover (Plan 4c Task 5)', () => {
       'npm.proxyhost.enable',
       'npm.proxyhost.list',
       'npm.proxyhost.update',
+      'reverseproxy.host.add',
+      'reverseproxy.host.delete',
+      'reverseproxy.host.toggle',
+      'reverseproxy.host.update',
     ]);
     expect(root['modules']).toEqual(['Proxy Hosts']);
   });
@@ -487,7 +491,11 @@ describe('POST /plan (Plan 4c Task 5)', () => {
     expect(status).toBe(200);
     const plan = json['plan'] as Record<string, unknown>;
     expect(plan['intentActionId']).toBe('npm.proxyhost.enable');
-    expect((plan['steps'] as unknown[]).length).toBe(2);
+    // Task 5 tail: writes carry a best-effort unm.wait + unm.inventory.refresh
+    // per device; filter system steps out so this pin keeps asserting the
+    // fan-out contract only.
+    const steps = plan['steps'] as Array<Record<string, unknown>>;
+    expect(steps.filter((s) => !String(s['actionId']).startsWith('unm.'))).toHaveLength(2);
   });
 
   test('unknown action → 400 with the PlanningError message', async () => {
