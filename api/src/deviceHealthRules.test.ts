@@ -334,4 +334,15 @@ describe('applyOverrides', () => {
     expect(res.reasons).toEqual(outcome.healthReasons);
     expect(res.muted).toEqual([]);
   });
+
+  it('preserves a bare critical verdict when the outcome carries zero reasons (fleet bare-verdict pass-through)', () => {
+    // Legacy plugins without a catalog report a bare non-ok verdict with
+    // ZERO healthReasons — the norm for the existing fleet. With ANY
+    // enabled override rule on the device (even scoped to a different
+    // assignment), the bare verdict must survive untouched: there is
+    // nothing to match, mute, or recompute from.
+    const outcome: HealthOutcome = { reachable: true, health: 'critical', healthReasons: [] };
+    const res = applyOverrides(outcome, 'plugin-1', [rule({ id: 'ov-fleet', action: 'ignore' })]);
+    expect(res).toEqual({ health: 'critical', reasons: [], muted: [] });
+  });
 });

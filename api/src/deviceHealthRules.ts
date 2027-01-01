@@ -322,6 +322,16 @@ export function applyOverrides(
     return { health: outcome.health, reasons: [...reasons], muted: [] };
   }
 
+  // Fleet bare-verdict pass-through: a legacy plugin (no catalog) that
+  // reports a bare non-ok verdict with ZERO healthReasons has nothing to
+  // match, mute, or recompute from — pass its raw verdict through untouched
+  // instead of letting the recompute below normalize it to 'ok'. A fully-
+  // muted outcome still has non-empty INPUT reasons (they move to `muted`),
+  // so mute-to-'ok' is unaffected by this guard.
+  if (reasons.length === 0) {
+    return { health: outcome.health, reasons: [...reasons], muted: [] };
+  }
+
   const surviving: ReasonLike[] = [];
   const muted: (ReasonLike & { overrideId: string })[] = [];
   for (const reason of reasons) {
