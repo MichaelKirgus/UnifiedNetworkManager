@@ -24,6 +24,7 @@
 import { Request, Response } from 'express';
 import {
   Health,
+  type HealthCheckResult,
   MetricDescriptor,
   PluginOptionDescriptor,
   clampInt,
@@ -37,6 +38,15 @@ import {
   validateInput,
 } from '@unm/plugin-sdk';
 import { ZABBIX_DEVICE_SUPPORT } from './deviceSupport';
+import {
+  ZABBIX_ADDRESS_CONFIGURED,
+  ZABBIX_AUTHENTICATION,
+  ZABBIX_CREDENTIALS,
+  ZABBIX_HEALTH_CHECK_CATALOG,
+  ZABBIX_HOSTS,
+  ZABBIX_PROBLEMS,
+  ZABBIX_REACHABLE,
+} from './healthChecks';
 import { mirrorZabbixProblems, type ZabbixProblem } from './notifications';
 import path from 'node:path';
 import { ZabbixActionContext } from './actions';
@@ -232,6 +242,10 @@ const server = createPluginServer({
     ],
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: ZABBIX_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: ZABBIX_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -323,19 +337,23 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   const timeoutMs = clampInt(settings['timeoutMs'], 2000, 60000, 15000);
 
   if (!host) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': 'Missing managementAddress' }, metricDescriptors: [errorDescriptor()] });
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': 'Missing managementAddress' }, metricDescriptors: [errorDescriptor()], checks: [{ id: ZABBIX_ADDRESS_CONFIGURED.id, status: 'critical', message: 'Missing managementAddress' }] });
     return;
   }
 
   const { creds, error: credError } = resolveCredentials(body.credentials as Record<string, unknown> | undefined);
   if (!creds) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': credError ?? 'Missing credentials' }, metricDescriptors: [errorDescriptor()] });
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': credError ?? 'Missing credentials' }, metricDescriptors: [errorDescriptor()], checks: [{ id: ZABBIX_CREDENTIALS.id, status: 'critical', message: (credError ?? 'Missing credentials').trim().slice(0, 300) }] });
     return;
   }
 
   const client = buildClient(host, settings, creds, timeoutMs);
-  const fail = (health: Health, error: string): void => {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health, metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], error });
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]): void => {
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health, metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], error, ...(checks && checks.length > 0 ? { checks } : {}) });
   };
 
   // Liveness + auth probe. A token-mode client needs no session; a login failure
@@ -344,9 +362,13 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   try {
     version = await client.version();
   } catch (err) {
-    if (isAuthError(err)) return fail('critical', 'Invalid Zabbix credentials (API token rejected or user.login failed).');
+    if (isAuthError(err)) {
+      const message = 'Invalid Zabbix credentials (API token rejected or user.login failed).';
+      return fail('critical', message, [{ id: ZABBIX_AUTHENTICATION.id, status: 'critical', message: message.trim().slice(0, 300) }]);
+    }
     logger.error(`Zabbix API unreachable at ${client.url}: ${errMsg(err)}`, { deviceId, context: { host } });
-    return fail('critical', `Zabbix API unreachable: ${errMsg(err)}`);
+    const message = `Zabbix API unreachable: ${errMsg(err)}`;
+    return fail('critical', message, [{ id: ZABBIX_REACHABLE.id, status: 'critical', message: message.trim().slice(0, 300) }]);
   }
 
   const metrics: Record<string, unknown> = {};
@@ -355,6 +377,10 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
 
   let health: Health = 'ok';
   let firstError = '';
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are emitted — a clean poll omits the checks key entirely.
+  const firedChecks: HealthCheckResult[] = [];
 
   // Fan out the inventory reads in parallel — one slow RPC must not block the others.
   const [hostsRes, problemsRes] = await Promise.allSettled([client.getHosts(), client.getProblems(50)]);
@@ -364,6 +390,11 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   } else {
     firstError = firstError || `host list failed: ${errMsg(hostsRes.reason)}`;
     if (!isAuthError(hostsRes.reason)) health = 'warning';
+    // Additive checks[] (device-health-catalog): mirrors the EXACT guard the
+    // health assignment above uses — auth errors on this read are already
+    // covered by the version() probe's authentication check, so they must not
+    // fire the hosts check a second time.
+    if (!isAuthError(hostsRes.reason)) firedChecks.push({ id: ZABBIX_HOSTS.id, status: 'warning', message: `host list failed: ${errMsg(hostsRes.reason)}`.trim().slice(0, 300) });
   }
 
   // Fresh problem snapshot for notification mirroring — null when the read did
@@ -384,6 +415,11 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   } else {
     firstError = firstError || `problem list failed: ${errMsg(problemsRes.reason)}`;
     if (!isAuthError(problemsRes.reason)) health = 'warning';
+    // Additive checks[] (device-health-catalog): mirrors the EXACT guard the
+    // health assignment above uses — auth errors on this read are already
+    // covered by the version() probe's authentication check, so they must not
+    // fire the problems check a second time.
+    if (!isAuthError(problemsRes.reason)) firedChecks.push({ id: ZABBIX_PROBLEMS.id, status: 'warning', message: `problem list failed: ${errMsg(problemsRes.reason)}`.trim().slice(0, 300) });
   }
 
   // Notification-center mirroring (gated by `notifyAlerts`): active problems at
@@ -402,6 +438,10 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
     health,
     metrics,
     metricDescriptors: METRIC_DESCRIPTORS,
+    // Additive checks[] — only the fired (non-ok) checks ride along
+    // (advisory; the API ignores them for aggregate derivation). Clean
+    // success: key omitted.
+    ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
     // Echo back the effective settings we received — proof that the
     // API→plugin settings injection loop works end to end.
     activeSettings: {
