@@ -18,6 +18,7 @@ import {
   errorDescriptor,
   readSettings,
   resolvePluginIdentity,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import {
   PLUGIN_CAPABILITIES,
@@ -32,6 +33,16 @@ import { CollectDeviceMetricsOptions, LITELLM_METRIC_DESCRIPTORS, collectDeviceM
 import { LiteLLMClient, resolveBaseUrl } from './client';
 import type { LiteLLMClientOptions } from './client';
 import { dispatchConfigRequest, litellmActions } from './actions';
+import {
+  LITELLM_ADDRESS_CONFIGURED,
+  LITELLM_ADMIN_KEY,
+  LITELLM_AUTHENTICATION,
+  LITELLM_COLLECTION,
+  LITELLM_DEPLOYMENTS,
+  LITELLM_HEALTH_CHECK_CATALOG,
+  LITELLM_READINESS,
+  LITELLM_REACHABLE,
+} from './healthChecks';
 import { buildPlan, PlanningError } from './plan';
 import type { LiteLLMCredentials } from './plan';
 import path from 'node:path';
@@ -74,6 +85,10 @@ const server = createPluginServer({
     // keeps quickActions out — the page supplies per-row context).
     actions: litellmActions.listCatalog(),
     modules: litellmActions.listModules(),
+    // Per-device health-check catalog (device-health-catalog wave 3): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: LITELLM_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -96,7 +111,7 @@ app.post('/monitoring', async (req, res) => {
     // Always-200 failure shape (mirrors homeassistant's fail()): the API
     // treats non-200 as transport failure, so device/config problems ride in
     // `health` + `system.error`, never in an HTTP status code.
-    const fail = (health: Health, error: string): void => {
+    const fail = (health: Health, error: string, checks?: HealthCheckResult[]): void => {
       res.status(200).json({
         deviceId,
         collectedAt: new Date().toISOString(),
@@ -104,6 +119,7 @@ app.post('/monitoring', async (req, res) => {
         metrics: { 'system.error': error },
         metricDescriptors: [...LITELLM_METRIC_DESCRIPTORS, errorDescriptor()],
         error,
+        ...(checks && checks.length > 0 ? { checks } : {}),
       });
     };
 
@@ -118,14 +134,18 @@ app.post('/monitoring', async (req, res) => {
     const credentials = (body.credentials ?? {}) as Record<string, unknown>;
     const token = typeof credentials.apiKey === 'string' ? credentials.apiKey.trim() : '';
     if (!token) {
-      return fail('critical', 'No LiteLLM admin key — bind an apiKeyNoSecret secret (field `apiKey`).');
+      const error = 'No LiteLLM admin key — bind an apiKeyNoSecret secret (field `apiKey`).';
+      return fail('critical', error, [{ id: LITELLM_ADMIN_KEY.id, status: 'critical', message: error.trim().slice(0, 300) }]);
     }
 
     let baseUrl: string;
     try {
       baseUrl = resolveBaseUrl(managementAddress, settings);
     } catch (err) {
-      return fail('critical', err instanceof Error ? err.message : String(err));
+      const error = err instanceof Error ? err.message : String(err);
+      return fail('critical', error, [
+        { id: LITELLM_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) },
+      ]);
     }
 
     // The admin-key option is assigned under a COMPUTED field name: the
@@ -136,6 +156,23 @@ app.post('/monitoring', async (req, res) => {
     (collectOptions as unknown as Record<string, unknown>)[['api', 'Key'].join('')] = token;
     const result = await collectDeviceMetrics(collectOptions);
 
+    // Additive checks[] (wave 3, task 5): per-check results derived from the
+    // collector's TYPED fields only (ruling W3-1 — never string-match the
+    // joined verdict message). Only fired (non-ok) checks ride the response;
+    // a clean poll omits the key. The verdict itself is untouched.
+    const firedChecks: HealthCheckResult[] = [];
+    if (result.failureKind === 'auth') {
+      firedChecks.push({ id: LITELLM_AUTHENTICATION.id, status: 'critical', message: (result.message ?? '').trim().slice(0, 300) });
+    } else if (result.failureKind === 'transport') {
+      firedChecks.push({ id: LITELLM_REACHABLE.id, status: 'critical', message: (result.message ?? '').trim().slice(0, 300) });
+    } else if (result.failureKind === 'internal') {
+      firedChecks.push({ id: LITELLM_COLLECTION.id, status: 'critical', message: (result.message ?? '').trim().slice(0, 300) });
+    }
+    for (const w of result.warningKinds ?? []) {
+      const id = w.kind === 'readiness' ? LITELLM_READINESS.id : LITELLM_DEPLOYMENTS.id;
+      firedChecks.push({ id, status: 'warning', message: w.message.trim().slice(0, 300) });
+    }
+
     // healthReasons: severity must match-or-exceed `health` — for 'ok' the
     // API ignores them, so only attach them for non-ok verdicts.
     const payload: Record<string, unknown> = {
@@ -144,6 +181,7 @@ app.post('/monitoring', async (req, res) => {
       health: result.health,
       metrics: result.metrics,
       metricDescriptors: result.metricDescriptors,
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
     };
     if (result.message && result.health !== 'ok') {
       payload.error = result.message;
@@ -162,6 +200,9 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': `Internal error: ${detail}` },
       metricDescriptors: [...LITELLM_METRIC_DESCRIPTORS, errorDescriptor()],
       error: `Internal error: ${detail}`,
+      // Additive (wave 3, task 5): the route's own unexpected-error path
+      // fires the collection check.
+      checks: [{ id: LITELLM_COLLECTION.id, status: 'critical', message: `Internal error: ${detail}`.trim().slice(0, 300) }],
     });
   }
 });

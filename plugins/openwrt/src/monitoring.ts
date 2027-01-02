@@ -13,8 +13,9 @@
  */
 
 import { INVENTORY_INTERVAL_MS, buildDeviceTimeInfo } from '@unm/plugin-sdk';
-import type { CertificateRow, MetricDescriptor } from '@unm/plugin-sdk';
+import type { CertificateRow, HealthCheckResult, MetricDescriptor } from '@unm/plugin-sdk';
 import type { Backend } from './client/backend';
+import { OPENWRT_METRICS } from './healthChecks';
 import type { InventorySnapshot, NetworkRow, PortRowLike, TunnelRow } from './types';
 
 /** Window-based scheduling flag (absent = collect everything). */
@@ -121,6 +122,12 @@ export interface MonitoringResult {
   health: 'ok' | 'warning' | 'critical' | 'unknown';
   metrics: Record<string, unknown>;
   metricDescriptors: MetricDescriptor[];
+  /** Fired (non-ok) catalog checks for this poll (device-health-catalog §7) —
+   *  ADVISORY and additive: only the checks whose condition actually fired are
+   *  attached (the single non-ok verdict branch fires at most one check), and
+   *  a clean ok poll attaches none. index.ts spreads this into the /monitoring
+   *  response only when non-empty. */
+  checks?: HealthCheckResult[];
 }
 
 /** Assembles the complete monitoring response for one poll. */
@@ -215,14 +222,19 @@ export async function collectMonitoring(
   // auto mode falling back to SSH is the intended behavior (many OpenWRT boxes,
   // including custom firmware builds, don't expose programmatic LuCI auth). The
   // `system.transport` metric still surfaces WHICH path was used for visibility.
+  // Additive checks[] (device-health-catalog): the empty-metrics branch fires
+  // openwrt-metrics off the SAME computation the verdict uses; the `health =`
+  // assignments below are untouched, and a clean ok poll attaches no checks.
   let health: MonitoringResult['health'];
+  let checks: HealthCheckResult[] | undefined;
   if (Object.keys(metrics).length === 0) {
     health = 'critical';
+    checks = [{ id: OPENWRT_METRICS.id, status: 'critical', message: 'No metrics collected — the poll produced no readable data from the device.' }];
   } else {
     health = 'ok';
   }
 
-  return { health, metrics, metricDescriptors: descriptorsFromMetrics(metrics) };
+  return { health, metrics, metricDescriptors: descriptorsFromMetrics(metrics), ...(checks && checks.length > 0 ? { checks } : {}) };
 }
 
 // --- Tunnel rate attachment -------------------------------------------------------

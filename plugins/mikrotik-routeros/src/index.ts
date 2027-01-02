@@ -27,6 +27,7 @@ import {
   DETECTED_FEATURES_METRIC_KEY,
   type QuickAction,
   type AutomationTemplate,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import {
   createSftpPool,
@@ -35,6 +36,15 @@ import {
   makeConsoleUpgrade,
 } from '@unm/plugin-sdk/ssh';
 import { ROUTEROS_DEVICE_SUPPORT } from './deviceSupport';
+import {
+  MIKROTIK_ROUTEROS_ADDRESS_CONFIGURED,
+  MIKROTIK_ROUTEROS_AUTHENTICATION,
+  MIKROTIK_ROUTEROS_COLLECTION,
+  MIKROTIK_ROUTEROS_CREDENTIALS,
+  MIKROTIK_ROUTEROS_DATA,
+  MIKROTIK_ROUTEROS_DEVICE_IDENTIFICATION,
+  MIKROTIK_ROUTEROS_HEALTH_CHECK_CATALOG,
+} from './healthChecks';
 import { RouterOsAuthError, RouterOsClient } from './routerosClient';
 import { getAction, listCatalog, listModules } from './actions/registry';
 import { ActionContext, StepCredentials, validateInput } from './actions/types';
@@ -387,6 +397,10 @@ const server = createPluginServer({
     // credential reuse). See ./deviceSupport.ts.
     deviceSupport: ROUTEROS_DEVICE_SUPPORT,
     automationTemplates: AUTOMATION_TEMPLATES,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: MIKROTIK_ROUTEROS_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -635,7 +649,11 @@ app.post('/monitoring', async (req, res) => {
   logger.setEnabled(settings.logToApi === true);
   const opts = resolveOptions(settings);
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -643,13 +661,20 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!managementAddress.trim()) return fail('critical', 'No target address — set the device management address.');
+  if (!managementAddress.trim()) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [{ id: MIKROTIK_ROUTEROS_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   const { creds, error } = resolveCredentials(body);
-  if (error || !creds) return fail('critical', error ?? 'Missing credentials.');
+  if (error || !creds) {
+    const message = error ?? 'Missing credentials.';
+    return fail('critical', message, [{ id: MIKROTIK_ROUTEROS_CREDENTIALS.id, status: 'critical', message: message.trim().slice(0, 300) }]);
+  }
 
   try {
     // Certificate pinning — verify the router's TLS cert against UNM's
@@ -664,10 +689,15 @@ app.post('/monitoring', async (req, res) => {
     // reports no interfaces at all is suspicious — warn rather than fail.
     let health: Health = 'ok';
     const warnings: string[] = [];
+    // Additive checks[] (device-health-catalog): the degraded poll fires
+    // mikrotik-routeros-data; the verdict logic below is untouched and a
+    // clean poll emits no checks key.
+    const firedChecks: HealthCheckResult[] = [];
     if (result.stale) warnings.push(result.error ?? 'stale snapshot');
     if (s.interfaces.length === 0 && !s.identity) warnings.push('no interfaces or identity reported');
     if (warnings.length > 0) {
       health = 'warning';
+      firedChecks.push({ id: MIKROTIK_ROUTEROS_DATA.id, status: 'warning', message: warnings.join('; ').slice(0, 300) });
       logger.warn(`RouterOS monitoring degraded for ${managementAddress}: ${warnings.join('; ')}`, { deviceId, context: { host: managementAddress } });
     }
 
@@ -737,6 +767,10 @@ app.post('/monitoring', async (req, res) => {
       health,
       metrics,
       metricDescriptors: descriptors,
+      // Additive checks[] — only the fired (non-ok) checks ride along
+      // (advisory; the API ignores them for aggregate derivation). Clean
+      // success: key omitted.
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: {
         cacheTtlSeconds: Math.round(opts.cacheTtlMs / 1_000),
@@ -751,16 +785,17 @@ app.post('/monitoring', async (req, res) => {
     const message = err instanceof Error ? err.message : String(err);
     if (err instanceof RouterOsAuthError) {
       logger.error(`RouterOS authentication failed for ${managementAddress}: ${message}`, { deviceId, context: { host: managementAddress } });
-      return fail('critical', message);
+      return fail('critical', message, [{ id: MIKROTIK_ROUTEROS_AUTHENTICATION.id, status: 'critical', message: message.trim().slice(0, 300) }]);
     }
     // "Not a recognized RouterOS device" means the plugin is assigned to the wrong
     // device type — 'unknown' rather than 'critical' (mirrors LANCOM semantics).
     if (/not a recognized routeros/i.test(message)) {
       logger.warn(`RouterOS probe for ${managementAddress} found no RouterOS device: ${message}`, { deviceId, context: { host: managementAddress } });
-      return fail('unknown', message);
+      return fail('unknown', message, [{ id: MIKROTIK_ROUTEROS_DEVICE_IDENTIFICATION.id, status: 'unknown', message: message.trim().slice(0, 300) }]);
     }
     logger.error(`RouterOS monitoring failed for ${managementAddress}: ${message}`, { deviceId, context: { host: managementAddress } });
-    return fail('critical', `RouterOS monitoring failed: ${message}`);
+    const error = `RouterOS monitoring failed: ${message}`;
+    return fail('critical', error, [{ id: MIKROTIK_ROUTEROS_COLLECTION.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
 });
 

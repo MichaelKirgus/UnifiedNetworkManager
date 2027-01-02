@@ -32,6 +32,7 @@ import { Request, Response } from 'express';
 import path from 'node:path';
 import {
   Health,
+  type HealthCheckResult,
   MetricDescriptor,
   PluginOptionDescriptor,
   clampInt,
@@ -52,6 +53,15 @@ import { GENERIC_IPMI_DEVICE_SUPPORT } from './deviceSupport';
 import { IpmiActionContext, registry as actionRegistry } from './actions';
 import { buildPlan, PlanningError } from './plan';
 import { collectIpmiMonitoring } from './monitoring';
+import {
+  GENERIC_IPMI_ADDRESS_CONFIGURED,
+  GENERIC_IPMI_CREDENTIALS,
+  GENERIC_IPMI_COLLECTION,
+  GENERIC_IPMI_PARTIAL_DATA,
+  GENERIC_IPMI_POWER_STATE,
+  GENERIC_IPMI_SENSORS,
+  GENERIC_IPMI_HEALTH_CHECK_CATALOG,
+} from './healthChecks';
 import { SolTerminalSession } from './solSession';
 import { IpmiClient, IpmiError } from './client/ipmiClient';
 import { getChassisStatus } from './client/ipmiCommands';
@@ -201,6 +211,10 @@ const server = createPluginServer({
     modules: actionRegistry.listModules(),
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: GENERIC_IPMI_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog wave 3): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: GENERIC_IPMI_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -272,6 +286,9 @@ app.post('/monitoring', async (req, res) => {
       health: 'critical',
       metrics: { 'system.error': errMsg(err) },
       metricDescriptors: [errorDescriptor()],
+      // Additive (wave 3): the crash safety net fires the collection check —
+      // same id as the connect/chassis sites, distinguished by message.
+      checks: [{ id: GENERIC_IPMI_COLLECTION.id, status: 'critical', message: `Monitoring poll crashed: ${errMsg(err)}`.slice(0, 300) }],
     });
   }
 });
@@ -282,18 +299,20 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   const ep = endpointsOf(settings, hostOf(body.managementAddress));
 
   if (!ep.host) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': 'Missing managementAddress (set the BMC IP on the device)' }, metricDescriptors: [errorDescriptor()] });
+    const error = 'Missing managementAddress (set the BMC IP on the device)';
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], checks: [{ id: GENERIC_IPMI_ADDRESS_CONFIGURED.id, status: 'critical', message: error }] });
     return;
   }
 
   const { username, password, error: credError } = resolveCredentials(body.credentials as Record<string, unknown> | undefined);
   if (!username || !password) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': credError ?? 'Missing credentials' }, metricDescriptors: [errorDescriptor()] });
+    const error = credError ?? 'Missing credentials';
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], checks: [{ id: GENERIC_IPMI_CREDENTIALS.id, status: 'critical', message: error }] });
     return;
   }
 
-  const fail = (health: Health, error: string): void => {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health, metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], error });
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]): void => {
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health, metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], error, ...(checks && checks.length > 0 ? { checks } : {}) });
   };
 
   let client: IpmiClient;
@@ -304,7 +323,9 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
     // (auth), no RMCP+ answer at all (transport timeout / UDP black hole) or a
     // protocol mismatch. All of those are critical: the device cannot be managed.
     logger.error(`BMC connect failed for ${ep.host}: ${errMsg(err)}`, { deviceId });
-    fail('critical', errMsg(err));
+    // Additive (wave 3): the collection check — same id as the chassis/crash
+    // sites, distinguished by message. The verdict stays exactly as it was.
+    fail('critical', errMsg(err), [{ id: GENERIC_IPMI_COLLECTION.id, status: 'critical', message: `BMC connect failed: ${errMsg(err)}`.slice(0, 300) }]);
     return;
   }
 
@@ -317,12 +338,48 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
       aspeedFan: settings.aspeedFan === true,
     });
 
+    // Additive (device-health-catalog wave 3): advisory per-check results,
+    // derived ROUTE-SIDE from what collectIpmiMonitoring already returns —
+    // structured fields only, never display-string parsing (Ruling W3-1).
+    // Only FIRED (non-ok) checks ride; a clean poll omits the checks key.
+    const firedChecks: HealthCheckResult[] = [];
+    const chassisRow = result.metrics['ipmi.chassis'] as { poweredOn?: boolean } | undefined;
+    const sensorRows = Array.isArray(result.metrics['ipmi.sensors'])
+      ? (result.metrics['ipmi.sensors'] as Array<{ state?: string }>)
+      : [];
+    // Same threshold counts the verdict uses: the ipmi.sensors rows carry the
+    // identical `state` values the verdict's sensorStates is built from.
+    const criticalSensors = sensorRows.filter((s) => s.state === 'critical').length;
+    const warningSensors = sensorRows.filter((s) => s.state === 'warning').length;
+    // Chassis-read failure — the verdict's own structural gate, verbatim.
+    const chassisReadFailed = result.errors.length > 0 && !('ipmi.chassis' in result.metrics);
+    const poweredOff = chassisRow !== undefined && chassisRow.poweredOn === false;
+    if (chassisReadFailed) {
+      firedChecks.push({ id: GENERIC_IPMI_COLLECTION.id, status: 'critical', message: `BMC unreachable or command failure: ${result.errors[0]}`.slice(0, 300) });
+    }
+    if (poweredOff) {
+      firedChecks.push({ id: GENERIC_IPMI_POWER_STATE.id, status: 'warning', message: 'Server is powered off' });
+    }
+    // DYNAMIC: one id, two statuses, mutually exclusive per poll (if/else-if).
+    if (criticalSensors > 0) {
+      firedChecks.push({ id: GENERIC_IPMI_SENSORS.id, status: 'critical', message: `${criticalSensors} sensor(s) in critical state` });
+    } else if (warningSensors > 0) {
+      firedChecks.push({ id: GENERIC_IPMI_SENSORS.id, status: 'warning', message: `${warningSensors} sensor(s) above/below non-critical threshold` });
+    }
+    // Partial sub-read failures: errors present while every other signal is
+    // healthy — exactly the verdict's "degrade to warning when otherwise
+    // healthy" gate, so sub-read failures degrade to warning, never critical.
+    if (result.errors.length > 0 && !chassisReadFailed && !poweredOff && criticalSensors === 0 && warningSensors === 0) {
+      firedChecks.push({ id: GENERIC_IPMI_PARTIAL_DATA.id, status: 'warning', message: `Partial data: ${result.errors.join('; ')}`.slice(0, 300) });
+    }
+
     res.status(200).json({
       deviceId: deviceId ?? null,
       collectedAt: new Date().toISOString(),
       health: result.health,
       metrics: result.metrics,
       metricDescriptors: METRIC_DESCRIPTORS,
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       // Echo back the effective settings we received — proof that the
       // API→plugin settings injection loop works end to end.
       activeSettings: {

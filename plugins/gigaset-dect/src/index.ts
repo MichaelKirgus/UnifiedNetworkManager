@@ -9,6 +9,7 @@ import {
   hostFromAddress,
   readSettings,
   resolvePluginIdentity,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { buildSnmpCredentials } from '@unm/snmp-client';
 import type { SnmpCredentials } from '@unm/snmp-client';
@@ -19,6 +20,15 @@ import type { GigasetWalkOptions, SystemFacts } from './gigasetClient';
 import { isGigasetObjectId } from './gigasetMib';
 import { computeBsDeltas } from './counters';
 import { evaluateDect, snmpFailureVerdict } from './health';
+import {
+  GIGASET_DECT_ADDRESS_CONFIGURED,
+  GIGASET_DECT_BASE_STATIONS,
+  GIGASET_DECT_COLLECTION,
+  GIGASET_DECT_COUNTERS,
+  GIGASET_DECT_DEVICE_IDENTIFICATION,
+  GIGASET_DECT_HEALTH_CHECK_CATALOG,
+  GIGASET_DECT_SNMP_CREDENTIALS,
+} from './healthChecks';
 import { buildDescriptors, DISCOVER_METRICS } from './metrics';
 
 export const PLUGIN_UUID = '4990888b-06ce-4f8a-a0ab-5d92fd6b71ca';
@@ -105,6 +115,10 @@ const server = createPluginServer({
     options: PLUGIN_OPTIONS,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: GIGASET_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: GIGASET_DECT_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -142,7 +156,11 @@ app.post('/monitoring', async (req, res) => {
   const opts = resolveOptions(settings);
   const host = hostFromAddress(managementAddress);
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -150,13 +168,24 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [...buildDescriptors([]), errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!host) return fail('critical', 'No target address — set the device management address.');
+  if (!host) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [
+      { id: GIGASET_DECT_ADDRESS_CONFIGURED.id, status: 'critical', message: error.slice(0, 300) },
+    ]);
+  }
 
   const { creds, error } = resolveCredentials(body);
-  if (error || !creds) return fail('critical', error ?? 'Missing SNMP credentials.');
+  if (error || !creds) {
+    const message = error ?? 'Missing SNMP credentials.';
+    return fail('critical', message, [
+      { id: GIGASET_DECT_SNMP_CREDENTIALS.id, status: 'critical', message: message.slice(0, 300) },
+    ]);
+  }
 
   try {
     // System group is best-effort: a device that skips MIB-II still gets its
@@ -184,14 +213,38 @@ app.post('/monitoring', async (req, res) => {
     // sysObjectID. The agent description rides along for diagnostics.
     if (rows.length === 0 && sys.objectId !== null && !isGigasetObjectId(sys.objectId)) {
       const agent = sys.description ? ` — agent: ${sys.description}` : '';
-      return fail(
-        'critical',
-        `not a Gigaset DECT device (sysObjectID ${sys.objectId}${agent})`,
-      );
+      const error = `not a Gigaset DECT device (sysObjectID ${sys.objectId}${agent})`;
+      // Status stays 'critical' to match the verdict — this plugin's
+      // wrong-family gate escalates (unlike the unknown-family plugins).
+      return fail('critical', error, [
+        { id: GIGASET_DECT_DEVICE_IDENTIFICATION.id, status: 'critical', message: error.slice(0, 300) },
+      ]);
     }
 
     const deltas = computeBsDeltas(host, rows);
     const verdict = evaluateDect(rows, deltas);
+
+    // Additive checks[] (device-health-catalog): fired (non-ok) checks derived
+    // from the SAME inputs evaluateDect saw — never by parsing its reason
+    // strings (display text, not a machine interface):
+    //   - rows empty → base-stations (critical),
+    //   - verdict 'warning' → counters (warning): evaluateDect emits no other
+    //     warning, so this IS the "WARNING_COUNTERS deltas on a non-reset BS"
+    //     condition, consumed from the verdict — no recomputation.
+    const firedChecks: HealthCheckResult[] = [];
+    if (rows.length === 0) {
+      firedChecks.push({
+        id: GIGASET_DECT_BASE_STATIONS.id,
+        status: 'critical',
+        message: verdict.healthReasons.join('; ').slice(0, 300),
+      });
+    } else if (verdict.health === 'warning') {
+      firedChecks.push({
+        id: GIGASET_DECT_COUNTERS.id,
+        status: 'warning',
+        message: verdict.healthReasons.join('; ').slice(0, 300),
+      });
+    }
 
     const metrics: Record<string, unknown> = {};
     metrics['system.description'] = sys.description;
@@ -239,6 +292,10 @@ app.post('/monitoring', async (req, res) => {
       health: verdict.health,
       metrics,
       metricDescriptors: descriptors,
+      // Additive checks[] — only the fired (non-ok) checks ride along
+      // (advisory; the API ignores them for aggregate derivation). Clean
+      // success: key omitted.
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: {
         timeoutMs: opts.timeoutMs,
@@ -254,7 +311,15 @@ app.post('/monitoring', async (req, res) => {
       deviceId,
       context: { host },
     });
-    return fail(verdict.health, verdict.healthReasons.join('; '));
+    // snmpFailureVerdict()'s branches are ALL critical → collection check is
+    // critical on every catch branch.
+    return fail(verdict.health, verdict.healthReasons.join('; '), [
+      {
+        id: GIGASET_DECT_COLLECTION.id,
+        status: 'critical',
+        message: verdict.healthReasons.join('; ').slice(0, 300),
+      },
+    ]);
   }
 });
 

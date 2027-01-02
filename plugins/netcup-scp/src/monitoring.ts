@@ -35,6 +35,15 @@ export interface ScpMonitoringResult {
   health: Health;
   metrics: Record<string, unknown>;
   errors: string[];
+  /**
+   * Additive (device-health-catalog wave 3): which critical gate the poll
+   * stopped at — set ONLY on the three critical early returns (ping fail,
+   * auth fail, server-list fail) so the /monitoring route can fire the
+   * matching health check route-side WITHOUT string-matching the error
+   * messages (Ruling W3-1). Absent on every other path. Advisory only —
+   * `health`/`metrics`/`errors` are untouched.
+   */
+  failedCheck?: 'reachable' | 'authentication' | 'server-list';
 }
 
 // --- Inventory row shapes (consumed by the API's ingestInventory) -----------------
@@ -304,7 +313,9 @@ export async function collectScpMonitoring(client: ScpClient, opts: ScpMonitorin
   try {
     await client.ping();
   } catch (err) {
-    return { health: 'critical', metrics: { 'system.error': `SCP API unreachable: ${errMsg(err)}` }, errors };
+    // Additive (wave 3): failedCheck marks the gate for route-side health
+    // checks; the verdict object below is unchanged.
+    return { health: 'critical', metrics: { 'system.error': `SCP API unreachable: ${errMsg(err)}` }, errors, failedCheck: 'reachable' };
   }
 
   // 2. Auth probe + inventory list.
@@ -318,9 +329,11 @@ export async function collectScpMonitoring(client: ScpClient, opts: ScpMonitorin
       // servercontrolpanel.de is rejected by the non-www realm and vice versa.
       const hint = /token issuer/i.test(msg)
         ? ' The token was issued by another host — set the management address to the SAME host you logged in with (the netcup CLI uses www.servercontrolpanel.de).' : '';
-      return { health: 'critical', metrics: { 'system.error': `Invalid or expired SCP credential (${msg}). For a static access token: re-create it in your netcup account and update the bound secret. For a refresh token: log in again (e.g. via the netcup CLI) and replace the "OAuth2 Refresh Token" secret.${hint}` }, errors };
+      return { health: 'critical', metrics: { 'system.error': `Invalid or expired SCP credential (${msg}). For a static access token: re-create it in your netcup account and update the bound secret. For a refresh token: log in again (e.g. via the netcup CLI) and replace the "OAuth2 Refresh Token" secret.${hint}` }, errors, failedCheck: 'authentication' };
     }
-    return { health: 'critical', metrics: { 'system.error': `SCP server list failed: ${errMsg(err)}` }, errors };
+    // Additive (wave 3): failedCheck marks the gate for route-side health
+    // checks; the verdict object below is unchanged.
+    return { health: 'critical', metrics: { 'system.error': `SCP server list failed: ${errMsg(err)}` }, errors, failedCheck: 'server-list' };
   }
 
   // 3. Per-server detail (live info + IPs), capped & parallel.

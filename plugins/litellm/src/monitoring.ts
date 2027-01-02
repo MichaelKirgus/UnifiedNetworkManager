@@ -47,6 +47,24 @@ export interface MonitoringResult {
   message?: string;
   metrics: Record<string, unknown>;
   metricDescriptors: MetricDescriptor[];
+  /**
+   * Additive (health-catalog wave 3, task 5): which critical condition fired,
+   * so the route can emit per-check results WITHOUT string-matching `message`
+   * (ruling W3-1). Set ONLY by the critical verdict gates; absent on ok and
+   * warning verdicts. Never affects the verdict itself.
+   */
+  failureKind?: 'auth' | 'transport' | 'internal';
+  /**
+   * Additive (health-catalog wave 3, task 5): which warning-level check
+   * conditions fired this poll, tracked alongside (never instead of) the
+   * legacy `warnings[]` join so the checks derive from the SAME computation
+   * the verdict gates use (ruling W3-1). Each entry carries the site's own
+   * message so the route can emit precise per-check detail WITHOUT splitting
+   * the joined verdict string. Blocked deployments are excluded upstream
+   * (ruling A). Absent/empty on a clean poll — the route emits no `checks`
+   * array in that case.
+   */
+  warningKinds?: Array<{ kind: 'readiness' | 'deployments'; message: string }>;
 }
 
 export interface CollectDeviceMetricsOptions {
@@ -458,6 +476,10 @@ export async function collectDeviceMetrics(
           message: `LiteLLM rejected the API key (HTTP ${result.reason.status}) — check the bound secret.`,
           metrics: {}, // omitted on critical: never wipe stored rows
           metricDescriptors: LITELLM_METRIC_DESCRIPTORS,
+          // Additive (wave 3, task 5 — ruling W3-1): typed signal so the route
+          // can map the critical verdict to litellm-authentication WITHOUT
+          // string-matching `message`. Verdict fields above are unchanged.
+          failureKind: 'auth',
         };
       }
     }
@@ -469,11 +491,19 @@ export async function collectDeviceMetrics(
           message: `LiteLLM proxy unreachable: ${result.reason.message}`,
           metrics: {},
           metricDescriptors: LITELLM_METRIC_DESCRIPTORS,
+          // Additive (wave 3, task 5 — ruling W3-1): typed signal for the
+          // route's litellm-reachable check. Verdict fields unchanged.
+          failureKind: 'transport',
         };
       }
     }
 
     const warnings: string[] = [];
+    // Additive (wave 3, task 5): warning-level check conditions, tracked
+    // alongside `warnings` (same sites, same messages) so the route can emit
+    // per-check results WITHOUT splitting the joined verdict string (ruling
+    // W3-1). The verdict gates below stay untouched.
+    const warningKinds: Array<{ kind: 'readiness' | 'deployments'; message: string }> = [];
     const metrics: Record<string, unknown> = {};
 
     // --- health/latest -> health entries keyed by deployment id -------------
@@ -604,24 +634,34 @@ export async function collectDeviceMetrics(
           if (id !== '') unhealthy.push(id);
         }
         if (unhealthy.length > 0) {
-          warnings.push(`unhealthy deployments: ${unhealthy.join(', ')}`);
+          const msg = `unhealthy deployments: ${unhealthy.join(', ')}`;
+          warnings.push(msg);
+          warningKinds.push({ kind: 'deployments', message: msg });
         }
       }
     }
 
     // --- readiness -> llm.proxyHealth + readiness verdict --------------------
     if (readinessRes.status === 'rejected') {
-      warnings.push(`read 'readiness' failed: ${rejectionText(readinessRes)}`);
+      const msg = `read 'readiness' failed: ${rejectionText(readinessRes)}`;
+      warnings.push(msg);
+      warningKinds.push({ kind: 'readiness', message: msg });
     } else {
       const payload = asObject(readinessRes.value);
       if (!payload) {
-        warnings.push("read 'readiness' failed: unexpected payload shape");
+        const msg = "read 'readiness' failed: unexpected payload shape";
+        warnings.push(msg);
+        warningKinds.push({ kind: 'readiness', message: msg });
       } else {
         const status = asString(payload.status) || 'unknown';
         const db = asString(payload.db);
         metrics['llm.proxyHealth'] =
           db !== '' ? `${status} — db ${db} (readiness)` : `${status} (readiness)`;
-        if (status !== 'healthy') warnings.push(`readiness status '${status}'`);
+        if (status !== 'healthy') {
+          const msg = `readiness status '${status}'`;
+          warnings.push(msg);
+          warningKinds.push({ kind: 'readiness', message: msg });
+        }
       }
     }
 
@@ -767,6 +807,9 @@ export async function collectDeviceMetrics(
         message: warnings.join('; '),
         metrics,
         metricDescriptors: LITELLM_METRIC_DESCRIPTORS,
+        // Additive (wave 3, task 5): fired warning-level checks ride alongside
+        // the verdict; absent when no check condition fired.
+        ...(warningKinds.length > 0 ? { warningKinds } : {}),
       };
     }
     return { health: 'ok', metrics, metricDescriptors: LITELLM_METRIC_DESCRIPTORS };
@@ -780,6 +823,9 @@ export async function collectDeviceMetrics(
       message: `Internal error: ${detail}`,
       metrics: {},
       metricDescriptors: LITELLM_METRIC_DESCRIPTORS,
+      // Additive (wave 3, task 5 — ruling W3-1): typed signal for the route's
+      // litellm-collection check. Verdict fields unchanged.
+      failureKind: 'internal',
     };
   }
 }

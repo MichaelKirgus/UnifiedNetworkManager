@@ -29,12 +29,14 @@ import {
   CertificateRow,
   resolveUserPass,
   type QuickAction,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { FBOX_DEVICE_SUPPORT } from './deviceSupport';
 import { FBoxAuthError, FBoxCredentials, FBoxUnsupportedTargetError, FBoxTransport } from './fboxClient';
 import { DEFAULT_OPTIONS, FBoxApiMode, FBoxOptions, buildDescriptors, buildMetrics, getMonitoring } from './monitoring';
 import { FBoxTr064AuthError, getTr064Snapshot } from './tr064';
 import { DEVICE_MODELS } from './deviceModels';
+import { FBOX_ADDRESS_CONFIGURED, FBOX_AUTHENTICATION, FBOX_CREDENTIALS, FBOX_DEVICE_IDENTIFICATION, FBOX_COLLECTION, FBOX_DATA, FBOX_HEALTH_CHECK_CATALOG } from './healthChecks';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-000000000008';
 export const PLUGIN_NAME = 'FBox Plugin';
@@ -159,6 +161,10 @@ const server = createPluginServer({
     deviceModels: DEVICE_MODELS,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: FBOX_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: FBOX_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -231,7 +237,11 @@ app.post('/monitoring', async (req, res) => {
   logger.setEnabled(settings.logToApi === true);
   const opts = resolveOptions(settings);
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -239,13 +249,20 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!managementAddress.trim()) return fail('critical', 'No target address — set the device management address.');
+  if (!managementAddress.trim()) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [{ id: FBOX_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   const { creds, error } = resolveCredentials(body);
-  if (error || !creds) return fail('critical', error ?? 'Missing credentials.');
+  if (error || !creds) {
+    const message = error ?? 'Missing credentials.';
+    return fail('critical', message, [{ id: FBOX_CREDENTIALS.id, status: 'critical', message: message.trim().slice(0, 300) }]);
+  }
 
   try {
     // Certificate pinning — verify the box's TLS cert against UNM's inventory
@@ -261,14 +278,23 @@ app.post('/monitoring', async (req, res) => {
         : await getMonitoring(managementAddress.trim(), creds, opts);
     const s = result.snapshot;
 
+    // Additive checks[] (device-health-catalog): fired (non-ok) checks that
+    // ride the success response below; a clean poll emits no checks key.
+    const firedChecks: HealthCheckResult[] = [];
+
     // Health mapping: unreachable/bad creds → critical (raised above), partial
     // endpoint failures or a box that reports no identity at all → warning.
     let health: Health = 'ok';
     if (!s.system && !s.overview) {
-      return fail('unknown', 'Device is reachable but reported no system data — check the query-method and transport options.');
+      const error = 'Device is reachable but reported no system data — check the query-method and transport options.';
+      return fail('unknown', error, [{ id: FBOX_DEVICE_IDENTIFICATION.id, status: 'unknown', message: error.trim().slice(0, 300) }]);
     }
     if (result.warnings.length > 0 || !s.system) {
       health = 'warning';
+      // Additive checks[] (device-health-catalog): the degraded poll fires
+      // fbox-data (per-page timeouts / missing pages); the verdict logic is
+      // untouched and the check rides the success response below.
+      firedChecks.push({ id: FBOX_DATA.id, status: 'warning', message: [...result.warnings, !s.system ? 'no systeminfo64.json' : ''].filter(Boolean).join('; ').slice(0, 300) });
       logger.warn(`FBox monitoring degraded for ${managementAddress}: ${[...result.warnings, !s.system ? 'no systeminfo64.json' : ''].filter(Boolean).join('; ')}`, {
         deviceId,
         context: { host: managementAddress },
@@ -314,21 +340,26 @@ app.post('/monitoring', async (req, res) => {
       health,
       metrics,
       metricDescriptors: descriptors,
+      // Additive checks[] — only the fired (non-ok) checks ride along
+      // (advisory; the API ignores them for aggregate derivation). Clean
+      // success: key omitted.
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       activeSettings: { apiMode: opts.apiMode, transport: opts.transport, requestTimeoutMs: opts.requestTimeoutMs, model: selectedModel, firmwareVersion: selectedFirmware },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (err instanceof FBoxAuthError || err instanceof FBoxTr064AuthError) {
       logger.error(`FBox authentication failed for ${managementAddress}: ${message}`, { deviceId, context: { host: managementAddress } });
-      return fail('critical', message);
+      return fail('critical', message, [{ id: FBOX_AUTHENTICATION.id, status: 'critical', message: message.trim().slice(0, 300) }]);
     }
     // "Unsupported target" means the plugin is assigned to the wrong device
     // type — 'unknown' rather than 'critical' (mirrors LANCOM/SwOS semantics).
     if (err instanceof FBoxUnsupportedTargetError || /does not look like a supported router/i.test(message)) {
-      return fail('unknown', message);
+      return fail('unknown', message, [{ id: FBOX_DEVICE_IDENTIFICATION.id, status: 'unknown', message: message.trim().slice(0, 300) }]);
     }
     logger.error(`FBox monitoring poll for ${managementAddress} failed: ${message}`, { deviceId, context: { host: managementAddress } });
-    return fail('critical', `Monitoring failed: ${message}`);
+    const error = `Monitoring failed: ${message}`;
+    return fail('critical', error, [{ id: FBOX_COLLECTION.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
 });
 
