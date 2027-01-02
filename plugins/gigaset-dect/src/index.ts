@@ -36,8 +36,10 @@ const identity = resolvePluginIdentity({
   description:
     'DECT base-station monitoring for Gigaset Nx70 systems (N610/N530/N670/N770/N870) via SNMP — per-base-station statistics, call/sync/LAN-drop counters and health.',
   // 0.1.0 — phase 1: ein2MIB bsStatistics polling (DECT stats + health verdicts).
-  // SIP account registration is phase 2 (web-UI HTTP / SSH CLI / syslog — not SNMP).
-  version: '0.1.0',
+  // 0.1.1 — accept live Nx70 wire shape (unbranded Net-SNMP sysObjectID +
+  //         index-less column OIDs, MAC in the bsMAC value); gate made
+  //         statistics-authoritative. SIP account registration is phase 2.
+  version: '0.1.1',
   vendors: ['gigaset'],
   capabilities: ['monitoring'],
 });
@@ -170,13 +172,24 @@ app.post('/monitoring', async (req, res) => {
       sys = { description: null, name: null, objectId: null, uptimeSeconds: null };
     }
 
-    // Non-Gigaset gate: the agent answered, but sits outside the enterprise
-    // tree — wrong device family for this plugin.
-    if (sys.objectId !== null && !isGigasetObjectId(sys.objectId)) {
-      return fail('critical', `not a Gigaset DECT device (sysObjectID ${sys.objectId})`);
+    // Statistics walk first — the ein2MIB table is the authoritative identity
+    // signal: live Nx70 firmware reports the generic Net-SNMP sysObjectID
+    // (1.3.6.1.4.1.8072.3.2.10) while serving the full enterprise tree, so a
+    // sysObjectID-only gate rejects genuine base stations.
+    const rows = await walkDectStatistics(host, creds, opts);
+
+    // Non-Gigaset gate: no statistics rows AND the agent brands itself outside
+    // the enterprise tree — the SNMP answered, but the device is the wrong
+    // family for this plugin. Rows present → accepted regardless of the
+    // sysObjectID. The agent description rides along for diagnostics.
+    if (rows.length === 0 && sys.objectId !== null && !isGigasetObjectId(sys.objectId)) {
+      const agent = sys.description ? ` — agent: ${sys.description}` : '';
+      return fail(
+        'critical',
+        `not a Gigaset DECT device (sysObjectID ${sys.objectId}${agent})`,
+      );
     }
 
-    const rows = await walkDectStatistics(host, creds, opts);
     const deltas = computeBsDeltas(host, rows);
     const verdict = evaluateDect(rows, deltas);
 

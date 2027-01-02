@@ -61,7 +61,7 @@ SNMPv2-MIB system group. `dect.baseCount` — headline base-station count
 | dpcOff / syncLoss / callDrop deltas > 0 since last poll | warning (one reason per affected counter) |
 | no base-station rows (statistics subtree empty) | critical — "no base-station statistics reported" |
 | device not answering / auth failure | critical |
-| device answers but sysObjectID is outside the Gigaset enterprise tree | critical — "not a Gigaset DECT device" |
+| statistics table empty AND sysObjectID outside the Gigaset enterprise tree | critical — "not a Gigaset DECT device" (agent description appended) |
 
 ## Plugin options (per device)
 
@@ -86,8 +86,11 @@ node ../../packages/plugin-test-kit/bin/run.mjs gigaset-dect   # contract kit (r
 
 - Implements ein2MIB rev 2017-06-28. The parser maps by column number, so
   firmware serving additional columns slots in without redesign.
-- The bsMAC table index encoding is decoded leniently (raw octet arcs,
-  length-prefixed, or ASCII hex); a live `snmpwalk` against the device
-  settles which one it actually serves.
+- Row identity: the bsMAC table index when the wire format carries one (raw
+  octet arcs, length-prefixed, or ASCII hex), else the bsMAC column value
+  (12-char ASCII hex, raw octets). Live Nx70 firmware (verified against a
+  production system) serves the generic Net-SNMP sysObjectID and column OIDs
+  **without** index arcs — the statistics table is the authoritative identity
+  signal; an unbranded agent serving the ein2MIB tree is accepted.
 - SNMP traps (trBsOnlineState / trBsSyncState) are not collected — polling
   catches offline/sync-loss within one poll cycle.
