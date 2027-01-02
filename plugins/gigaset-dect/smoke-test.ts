@@ -8,7 +8,8 @@
  *   - warning  second poll with incremented counters (delta verdicts fire)
  *   - critical no BS rows (statistics subtree empty)
  *   - critical dead UDP port (transport failure → verdict, never 5xx)
- *   - critical non-Gigaset sysObjectID (enterprise-tree gate)
+ *   - critical wrong device family (foreign sysObjectID + empty statistics)
+ *   - ok live Nx70 wire shape (Net-SNMP sysObjectID, no index arcs)
  *
  * Run: cd plugins/gigaset-dect && npx ts-node smoke-test.ts
  * Exit code 1 if any check fails.
@@ -89,7 +90,14 @@ async function main(): Promise<void> {
     mib: gigasetMib({ counters: { conn: 150, callDrop: 9, syncLoss: 4, dpcOff: 3 } }),
   });
   const mockEmpty = await startSnmpMock({ mib: gigasetMib({ statistics: false }) });
-  const mockForeign = await startSnmpMock({ mib: gigasetMib({ sysObjectId: '.1.3.6.1.4.1.9999' }) });
+  const mockForeign = await startSnmpMock({
+    mib: gigasetMib({ sysObjectId: '.1.3.6.1.4.1.9999', statistics: false }),
+  });
+  const mockLive = await startSnmpMock({
+    // Live Nx70 shape: generic Net-SNMP sysObjectID + no index arcs on the
+    // column OIDs (MAC rides in the bsMAC column value).
+    mib: gigasetMib({ sysObjectId: '.1.3.6.1.4.1.8072.3.2.10', macIndex: false }),
+  });
 
   try {
     console.log('\n[1] ok — single N610-shaped base station');
@@ -142,15 +150,28 @@ async function main(): Promise<void> {
       check('failure carries a reason', errorText(json).length > 0, json);
     }
 
-    console.log('\n[5] critical — non-Gigaset sysObjectID');
+    console.log('\n[5] critical — wrong device family (foreign sysObjectID, no statistics rows)');
     {
       const { status, json } = await poll('127.0.0.1', mockForeign.port);
       check('200', status === 200, json);
       check('health critical', json.health === 'critical', json.health);
       check('gate reason', errorText(json).includes('not a Gigaset DECT device'), errorText(json));
     }
+
+    // 'localhost' (not 127.0.0.1): counter state is keyed host:mac — a fresh
+    // key keeps this first-poll verdict deterministic (ok, no deltas).
+    console.log('\n[6] ok — live Nx70 wire shape (Net-SNMP sysObjectID, no index arcs)');
+    {
+      const { status, json } = await poll('localhost', mockLive.port);
+      check('200', status === 200, json);
+      check('health ok', json.health === 'ok', json.health);
+      check('one base station', json.metrics?.['dect.baseCount'] === 1, json.metrics?.['dect.baseCount']);
+      const bs = json.metrics?.['dect.baseStations']?.[BS_MAC];
+      check('BS keyed by value-decoded MAC', !!bs, Object.keys(json.metrics?.['dect.baseStations'] ?? {}));
+      check('name parsed', bs?.name === 'N610-BS1', bs?.name);
+    }
   } finally {
-    await Promise.allSettled([mockA.stop(), mockB.stop(), mockEmpty.stop(), mockForeign.stop()]);
+    await Promise.allSettled([mockA.stop(), mockB.stop(), mockEmpty.stop(), mockForeign.stop(), mockLive.stop()]);
   }
 
   console.log(`\n${checks - failures}/${checks} checks passed`);

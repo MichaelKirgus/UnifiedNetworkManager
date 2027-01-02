@@ -16,6 +16,31 @@ const HEX_IDX = '48.48.49.49.50.50.51.51.52.52.53.53';
 
 type Entry = { oid: string; value: SnmpValue };
 
+/**
+ * Nx70 firmware wire shape observed on a live system (identifiers sanitized):
+ * column OIDs carry NO index suffix — `root.<slot>.1.<column>` — and the
+ * bsMAC rides in the column-1 VALUE as 12-char ASCII hex. Unused slots answer
+ * with empty strings / zeros.
+ */
+function liveShapeSlot(slot: number, macHex: string | null, conn = 0): Entry[] {
+  const c = (k: number, value: SnmpValue): Entry => ({
+    oid: `${ROOT}.${slot}.1.${k}`,
+    value,
+  });
+  const on = macHex !== null;
+  return [
+    c(1, on ? macHex : ''),                 // bsMAC — ASCII hex in the VALUE
+    c(2, on ? '2026-12-19 00:00:00' : ''),  // bsFrom
+    c(3, on ? '2026-12-26 00:00:00' : ''),  // bsTo
+    c(4, on ? '0' : ''),                    // bsRPN
+    c(5, on ? 'Gigaset N610' : ''),         // bsName
+    c(6, on ? 1 : 0),                       // bsCl
+    c(7, 0),                                // bsLv
+    c(8, on ? conn : 0),                    // bsConn
+    c(9, 0), c(10, 0), c(11, 0), c(12, 0), c(13, 0), c(14, 0),
+  ];
+}
+
 /** One N610-shaped statistics row: 14 MIB columns at `slot`, indexed by `idx`. */
 function rowEntries(slot: number, idx: string, mac = '00:11:22:33:44:55'): Entry[] {
   const c = (k: number, value: SnmpValue): Entry => ({
@@ -81,6 +106,57 @@ describe('parseStatisticsWalk', () => {
 
   test('returns empty for an empty walk', () => {
     expect(parseStatisticsWalk([])).toEqual([]);
+  });
+
+  test('parses the live Nx70 wire shape (no index suffix, MAC in the bsMAC value)', () => {
+    // Observed walk shape: slot 1 populated, other slots answered empty.
+    const entries = [
+      ...liveShapeSlot(1, '001122334455', 42),
+      ...liveShapeSlot(2, null),
+      ...liveShapeSlot(61, null),
+    ];
+    const rows = parseStatisticsWalk(entries);
+    expect(rows).toHaveLength(1); // empty slots carry no decodable MAC → skipped
+    expect(rows[0]).toEqual({
+      slot: 1,
+      mac: '00:11:22:33:44:55',
+      name: 'Gigaset N610',
+      rpn: '0',
+      cluster: 1,
+      syncLevel: 0,
+      since: '2026-12-19 00:00:00',
+      until: '2026-12-26 00:00:00',
+      conn: 42,
+      hoIn: 0,
+      hoOut: 0,
+      callDrop: 0,
+      syncLoss: 0,
+      busy: 0,
+      dpcOff: 0,
+    });
+  });
+
+  test('decodes raw 6-byte and length-prefixed bsMAC values (no index suffix)', () => {
+    const raw = [Buffer.from([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])];
+    const prefixed = [Buffer.from([0x06, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55])];
+    for (const macValue of [...raw, ...prefixed]) {
+      const entries: Entry[] = [
+        { oid: `${ROOT}.1.1.1`, value: macValue }, // bsMAC, no index suffix
+        { oid: `${ROOT}.1.1.8`, value: 7 },        // bsConn
+      ];
+      const rows = parseStatisticsWalk(entries);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].mac).toBe('00:11:22:33:44:55');
+      expect(rows[0].conn).toBe(7);
+    }
+  });
+
+  test('prefers the OID index over the bsMAC value when both are present', () => {
+    // Index-suffixed shape with a conflicting column-1 value: the index wins.
+    const entries = rowEntries(1, RAW_IDX, 'AA:BB:CC:DD:EE:FF');
+    const rows = parseStatisticsWalk(entries);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].mac).toBe('00:11:22:33:44:55');
   });
 
   test('decodes every MAC index encoding', () => {
