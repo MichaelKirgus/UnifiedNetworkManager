@@ -56,6 +56,7 @@ import type { CertificateRow, ProbeRequestBody, StateRequestBody, QuickAction } 
 import { Backend } from './client/backend';
 import { closeSshPools } from './client/sshBackend';
 import { collectMonitoring, getInventory } from './monitoring';
+import { OPENWRT_COLLECTION, OPENWRT_HEALTH_CHECK_CATALOG } from './healthChecks';
 import { stateStore } from './stateStore';
 import { collectSecurityChecks, DEFAULT_WATCHED_FILES } from './security';
 import { getAction, listModules } from './actions/registry';
@@ -317,6 +318,10 @@ const server = createPluginServer({
     iconUrl: '/icons/openwrt.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: OPENWRT_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: OPENWRT_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -477,6 +482,10 @@ app.post('/monitoring', async (req, res) => {
       // collected, so the UI always matches the data (works across OpenWRT
       // versions and hardware).
       metricDescriptors: result.metricDescriptors,
+      // Additive checks[] (device-health-catalog): collectMonitoring attaches
+      // the fired checks on its non-ok verdict branches; a clean ok poll
+      // carries none and the key is omitted entirely (fired-only contract).
+      ...(result.checks && result.checks.length > 0 ? { checks: result.checks } : {}),
       // Echo back the effective settings we received — proof that the
       // API→plugin settings injection loop works end to end.
       activeSettings: {
@@ -491,12 +500,18 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Monitoring poll failed for ${managementAddress}: ${(err as Error).message}`, { deviceId, context: { host: managementAddress } });
+    // Additive checks[] (device-health-catalog): this single catch renders
+    // EVERY monitoring failure (transport, poll, cert pinning, auth, missing
+    // management address) as critical — one catch-all check fires with the
+    // error message; the critical verdict is unchanged.
+    const errorMessage = (err as Error).message;
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
       health: 'critical',
       metrics: {},
-      error: (err as Error).message,
+      error: errorMessage,
+      checks: [{ id: OPENWRT_COLLECTION.id, status: 'critical', message: errorMessage.trim().slice(0, 300) }],
     });
   }
 });
