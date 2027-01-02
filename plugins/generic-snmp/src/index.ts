@@ -1,5 +1,6 @@
 import {
   Health,
+  HealthCheckResult,
   MetricDescriptor,
   PluginOptionDescriptor,
   TtlCache,
@@ -16,6 +17,7 @@ import {
   CertificateRow,
 } from '@unm/plugin-sdk';
 import { GENERIC_SNMP_DEVICE_SUPPORT } from './deviceSupport';
+import { GENERIC_SNMP_HEALTH_CHECK_CATALOG } from './healthChecks';
 import path from 'node:path';
 import {
   SnmpCredentials,
@@ -138,6 +140,9 @@ const server = createPluginServer({
     options: PLUGIN_OPTIONS,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: GENERIC_SNMP_DEVICE_SUPPORT,
+    // Declared health-check catalog (see ./healthChecks.ts) — the API persists
+    // it on the plugin row; per-device override rules bind to these ids.
+    healthChecks: GENERIC_SNMP_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -195,7 +200,9 @@ app.post('/monitoring', async (req, res) => {
   const opts = resolveOptions(settings);
   const host = hostFromAddress(managementAddress);
 
-  const fail = (health: Health, error: string) => {
+  // Additive-optional checks argument (Ruling W3-1): fired checks ride
+  // alongside the verdict; a 2-arg call emits no `checks` key at all.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -206,13 +213,22 @@ app.post('/monitoring', async (req, res) => {
         errorDescriptor(),
       ],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!host) return fail('critical', 'No target address — set the device management address.');
+  if (!host) {
+    return fail('critical', 'No target address — set the device management address.', [
+      { id: 'generic-snmp-address-configured', status: 'critical', message: 'No device management address configured.' },
+    ]);
+  }
 
   const { creds, error } = resolveCredentials(body);
-  if (error || !creds) return fail('critical', error ?? 'Missing SNMP credentials.');
+  if (error || !creds) {
+    return fail('critical', error ?? 'Missing SNMP credentials.', [
+      { id: 'generic-snmp-credentials', status: 'critical', message: (error ?? 'Missing SNMP credentials.').slice(0, 300) },
+    ]);
+  }
 
   try {
     // Slow path: system group + interface table, TTL-cached per host.
@@ -221,7 +237,10 @@ app.post('/monitoring', async (req, res) => {
 
     if (!snapshot) {
       logger.error(`SNMP collection from ${host} failed: ${inventory.error ?? 'no data available'}`, { deviceId, context: { host } });
-      return fail('critical', inventory.error ?? 'SNMP collection failed — no data available.');
+      const walkError = inventory.error ?? 'SNMP collection failed — no data available.';
+      return fail('critical', walkError, [
+        { id: 'generic-snmp-walk', status: 'critical', message: walkError.slice(0, 300) },
+      ]);
     }
 
     if (inventory.error) {
@@ -317,9 +336,13 @@ app.post('/monitoring', async (req, res) => {
     if (!sys) warnings.push('system group unavailable');
     if (snapshot.interfaces.length === 0) warnings.push('no interfaces reported');
     if (inventory.error) warnings.push(inventory.error);
+    // Fired-only checks: accumulated empty on the clean path, spread below
+    // only when non-empty (a clean ok verdict carries no `checks` key).
+    const checks: HealthCheckResult[] = [];
     if (warnings.length > 0) {
       health = 'warning';
       metrics['system.error'] = warnings.join('; ');
+      checks.push({ id: 'generic-snmp-data-quality', status: 'warning', message: warnings.join('; ').slice(0, 300) });
     }
 
     const hasWifi = !!wifi && (wifi.accessPoints.length > 0 || wifi.clients.length > 0);
@@ -334,6 +357,7 @@ app.post('/monitoring', async (req, res) => {
       health,
       metrics,
       metricDescriptors: descriptors,
+      ...(checks.length > 0 ? { checks } : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: {
         timeoutMs: opts.timeoutMs,
@@ -344,7 +368,9 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Monitoring poll for ${host} failed: ${(err as Error).message}`, { deviceId, context: { host } });
-    return fail('critical', (err as Error).message);
+    return fail('critical', (err as Error).message, [
+      { id: 'generic-snmp-collection', status: 'critical', message: (err as Error).message.slice(0, 300) },
+    ]);
   }
 });
 
