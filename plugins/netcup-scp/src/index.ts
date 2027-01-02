@@ -39,13 +39,22 @@ import {
   resolvePluginIdentity,
   validateInput,
 } from '@unm/plugin-sdk';
-import type { ProbeRequestBody, AutomationTemplate } from '@unm/plugin-sdk';
+import type { ProbeRequestBody, AutomationTemplate, HealthCheckResult } from '@unm/plugin-sdk';
 import { NETCUP_SCP_DEVICE_SUPPORT } from './deviceSupport';
 import { ScpActionContext, registry as actionRegistry } from './actions';
 import { buildPlan, PlanningError } from './plan';
 import { collectScpMonitoring } from './monitoring';
 import { collectScpVmStats } from './probe';
 import { createScpClient, DEFAULT_REFRESH_WINDOW_SEC, isAuthError, normalizeBaseUrl, ScpApiError } from './client/scpClient';
+import {
+  NETCUP_SCP_ADDRESS_CONFIGURED,
+  NETCUP_SCP_AUTHENTICATION,
+  NETCUP_SCP_CREDENTIALS,
+  NETCUP_SCP_DATA,
+  NETCUP_SCP_HEALTH_CHECK_CATALOG,
+  NETCUP_SCP_REACHABLE,
+  NETCUP_SCP_SERVER_LIST,
+} from './healthChecks';
 
 // --- Identity -----------------------------------------------------------------
 const identity = resolvePluginIdentity({
@@ -186,6 +195,10 @@ const server = createPluginServer({
     // AUTOMATION_TEMPLATES above) — offered in the Actions & Schedules
     // template catalog next to the built-in templates.
     automationTemplates: AUTOMATION_TEMPLATES,
+    // Per-device health-check catalog (device-health-catalog wave 3): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: NETCUP_SCP_HEALTH_CHECK_CATALOG,
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: NETCUP_SCP_DEVICE_SUPPORT,
   },
@@ -269,22 +282,49 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   const ep = endpointsOf(settings, hostOf(body.managementAddress));
 
   if (!ep.baseUrl) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': 'Missing managementAddress (set the SCP API base URL on the device)' }, metricDescriptors: [errorDescriptor()] });
+    const error = 'Missing managementAddress (set the SCP API base URL on the device)';
+    // Additive (wave 3): the address check rides the unchanged critical verdict.
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], checks: [{ id: NETCUP_SCP_ADDRESS_CONFIGURED.id, status: 'critical', message: error }] });
     return;
   }
 
   const { token, refreshToken, error: credError } = resolveCredentials(body.credentials as Record<string, unknown> | undefined);
   if (!token && !refreshToken) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': credError ?? 'Missing credentials' }, metricDescriptors: [errorDescriptor()] });
+    const error = credError ?? 'Missing credentials';
+    // Additive (wave 3): the credentials check rides the unchanged critical verdict.
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], checks: [{ id: NETCUP_SCP_CREDENTIALS.id, status: 'critical', message: error }] });
     return;
   }
 
   const client = buildClient(ep.baseUrl, { token, refreshToken }, ep.timeoutMs, ep.refreshWindowSec);
-  const fail = (health: Health, error: string): void => {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health, metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], error });
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]): void => {
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health, metrics: { 'system.error': error }, metricDescriptors: [errorDescriptor()], error, ...(checks && checks.length > 0 ? { checks } : {}) });
   };
 
   const result = await collectScpMonitoring(client, { collectFirewall: settings.collectFirewall !== false });
+
+  // Additive (device-health-catalog wave 3): advisory per-check results,
+  // derived ROUTE-SIDE from what collectScpMonitoring already returns —
+  // structured fields only (failedCheck / errors), never display-string
+  // parsing (Ruling W3-1). Only FIRED (non-ok) checks ride; a clean poll
+  // omits the checks key.
+  const firedChecks: HealthCheckResult[] = [];
+  // Critical gates (the monitoring.ts early returns) — failedCheck is the
+  // structured marker; the message rides the existing system.error text.
+  if (result.failedCheck) {
+    const descriptor =
+      result.failedCheck === 'reachable' ? NETCUP_SCP_REACHABLE
+      : result.failedCheck === 'authentication' ? NETCUP_SCP_AUTHENTICATION
+      : NETCUP_SCP_SERVER_LIST;
+    firedChecks.push({ id: descriptor.id, status: 'critical', message: String(result.metrics['system.error'] ?? '').slice(0, 300) });
+  }
+  // Degraded poll — mirrors the verdict's own `errors.length > 0` gate:
+  // sub-read failures (per-server detail / tasks / firewall policies) degrade
+  // to warning, never critical. The three critical gates above return with
+  // empty errors, so a poll never fires both a critical gate and this check.
+  if (result.errors.length > 0) {
+    firedChecks.push({ id: NETCUP_SCP_DATA.id, status: 'warning', message: result.errors.join('; ').slice(0, 300) });
+  }
 
   res.status(200).json({
     deviceId: deviceId ?? null,
@@ -292,6 +332,10 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
     health: result.health,
     metrics: result.metrics,
     metricDescriptors: METRIC_DESCRIPTORS,
+    // Additive checks[] — only the fired (non-ok) checks ride along
+    // (advisory; the API ignores them for aggregate derivation). Clean
+    // success: key omitted.
+    ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
     // Echo back the effective settings we received — proof that the
     // API→plugin settings injection loop works end to end.
     activeSettings: {
