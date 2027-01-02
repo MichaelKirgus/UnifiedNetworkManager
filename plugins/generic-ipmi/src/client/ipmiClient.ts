@@ -374,7 +374,11 @@ export class IpmiClient {
     // --- RAKP1 ------------------------------------------------------------------------
     const usernameBuf = Buffer.from(username, 'utf8');
     if (usernameBuf.length > 16) throw new IpmiError('IPMI user name too long (max 16)', 'protocol');
-    const consoleRand = crypto.randomBytes(16); // stored form — used in HMACs
+    // Rm — hashed and sent AS-IS (wire form). ipmitool's array_letoh() is a no-op
+    // on little-endian hosts and lanplus_rakp2_hmac_matches() hashes the wire
+    // bytes; a BMC hashes the Rm it actually received, so any reversal here
+    // breaks every downstream HMAC (RAKP2 verify, RAKP3 authcode, SIK, RAKP4 ICV).
+    const consoleRand = crypto.randomBytes(16);
 
     // ROLEm: the exact byte sent as RAKP1[24] — privilege | lookup bit. The BMC
     // echoes this into its own HMAC inputs, so it must match what we hash with.
@@ -384,8 +388,7 @@ export class IpmiClient {
     const rakp1 = Buffer.alloc(rakp1Len, 0);
     rakp1[0] = 0; // message tag
     writeLe32(rakp1, 4, this.bmcId);
-    consoleRand.copy(rakp1, 8);
-    reverseInPlace(rakp1.subarray(8, 24)); // wire form is byte-reversed (openipmi array_letoh)
+    consoleRand.copy(rakp1, 8); // wire form = stored form (no reversal)
     rakp1[24] = roleByte;
     rakp1[27] = usernameBuf.length;
     usernameBuf.copy(rakp1, 28);
@@ -398,16 +401,14 @@ export class IpmiClient {
     }
     const rakp2ReturnCode = rakp2[1];
 
-    let bmcRand: Buffer; // stored form — used in HMACs
-    let bmcGuid: Buffer; // stored form — used in HMACs
+    let bmcRand: Buffer; // Rc — wire form, used in HMACs as-is
+    let bmcGuid: Buffer; // GUIDc — wire form
     if (rakp2ReturnCode === RAKP_OK) {
       if (rakp2.length < 60) {
         throw new IpmiError(`RAKP2 success response too short (${rakp2.length}B, expected 60) — non-conformant BMC; payload: ${hex(rakp2)}`, 'protocol');
       }
       bmcRand = Buffer.from(rakp2.subarray(8, 24));
-      reverseInPlace(bmcRand);
       bmcGuid = Buffer.from(rakp2.subarray(24, 40));
-      reverseInPlace(bmcGuid);
 
       // --- Verify RAKP2 HMAC (the BMC authenticated itself to us) ---------------------
       const rakp2Input = Buffer.concat([
@@ -814,15 +815,6 @@ function ipmiCsum(buf: Buffer): number {
   let sum = 0;
   for (const b of buf) sum += b;
   return (256 - (sum & 0xff)) & 0xff;
-}
-
-/** Reverses a byte range in place (openipmi's array_letoh between stored and wire form). */
-function reverseInPlace(buf: Buffer): void {
-  for (let i = 0, j = buf.length - 1; i < j; ++i, --j) {
-    const t = buf[i];
-    buf[i] = buf[j];
-    buf[j] = t;
-  }
 }
 
 function hex(buf: Buffer): string {
