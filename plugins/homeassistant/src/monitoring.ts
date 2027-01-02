@@ -23,10 +23,11 @@
  *  - Else -> 'ok' with ha.state (formatted), ha.friendlyName, ha.lastChanged.
  */
 
-import { Health, MetricDescriptor } from '@unm/plugin-sdk';
+import { Health, HealthCheckResult, MetricDescriptor } from '@unm/plugin-sdk';
 import { AuthError, HaStateObject } from './client';
 import { getBinding } from './bindings';
 import { updateRowsForBinding } from './updates';
+import { HOMEASSISTANT_AUTHENTICATION, HOMEASSISTANT_COLLECTION, HOMEASSISTANT_ENTITY_BOUND, HOMEASSISTANT_ENTITY_STATE } from './healthChecks';
 
 /**
  * The collector only needs one method from HaClient — declared structurally so
@@ -43,6 +44,13 @@ export interface MonitoringResult {
   message?: string;
   metrics: Record<string, unknown>;
   metricDescriptors: MetricDescriptor[];
+  /** Fired (non-ok) catalog checks for this poll (device-health-catalog) —
+   *  ADVISORY and additive: only the checks whose condition actually fired
+   *  are attached, and a clean ok poll attaches none. index.ts spreads this
+   *  into the /monitoring response only when non-empty. The no-entity branch
+   *  emits status 'unknown' — the verdict's own state, never laundered
+   *  (wave-4 rule 4; the series' only unknown-status check). */
+  checks?: HealthCheckResult[];
 }
 
 /**
@@ -111,6 +119,9 @@ export async function collectDeviceMetrics(
         // No ha.* metrics; 'updates' key OMITTED (never wipe stored rows).
         metrics: {},
         metricDescriptors: HA_METRIC_DESCRIPTORS,
+        // Additive fired check (device-health-catalog): rides alongside the
+        // byte-identical verdict above — status mirrors `health`.
+        checks: [{ id: HOMEASSISTANT_AUTHENTICATION.id, status: 'critical', message: `Home Assistant rejected the API token (HTTP ${err.status}).` }],
       };
     }
     const detail = err instanceof Error ? err.message : String(err);
@@ -119,6 +130,10 @@ export async function collectDeviceMetrics(
       message: `Home Assistant unreachable${target}: ${detail}`,
       metrics: {},
       metricDescriptors: HA_METRIC_DESCRIPTORS,
+      // Additive fired check (device-health-catalog): the fetch-exception
+      // site rides the collection check (ssh merge precedent) — status
+      // mirrors `health`.
+      checks: [{ id: HOMEASSISTANT_COLLECTION.id, status: 'critical', message: `Home Assistant unreachable${target}: ${detail}`.slice(0, 300) }],
     };
   }
 
@@ -171,6 +186,11 @@ export async function collectDeviceMetrics(
         'ha.lastChanged': '—',
       },
       metricDescriptors: HA_METRIC_DESCRIPTORS,
+      // Additive fired check (device-health-catalog) — the series' ONLY
+      // unknown-status check: status 'unknown' mirrors the verdict above
+      // (wave-4 rule 4: never launder to warning/critical — an unbound device
+      // is a configuration gap, not an outage).
+      checks: [{ id: HOMEASSISTANT_ENTITY_BOUND.id, status: 'unknown', message: 'No entity bound for this device — bind a control entity to monitor it.' }],
     };
   }
 
@@ -181,6 +201,9 @@ export async function collectDeviceMetrics(
       message: `Bound entity ${binding.controlEntityId} is not registered in HA.`,
       metrics,
       metricDescriptors: HA_METRIC_DESCRIPTORS,
+      // Additive fired check (device-health-catalog): rides alongside the
+      // byte-identical verdict above — status mirrors `health`.
+      checks: [{ id: HOMEASSISTANT_ENTITY_STATE.id, status: 'warning', message: `Bound entity ${binding.controlEntityId} is not registered in HA.` }],
     };
   }
 
@@ -197,6 +220,9 @@ export async function collectDeviceMetrics(
         'ha.lastChanged': control.last_changed,
       },
       metricDescriptors: HA_METRIC_DESCRIPTORS,
+      // Additive fired check (device-health-catalog): rides alongside the
+      // byte-identical verdict above — status mirrors `health`.
+      checks: [{ id: HOMEASSISTANT_ENTITY_STATE.id, status: 'warning', message: `Bound entity ${binding.controlEntityId} state is ${control.state}.` }],
     };
   }
 
