@@ -144,6 +144,20 @@ describe('ensureSecurityEventsPartitioning (mock pool)', () => {
     expect(sql(p, 'CREATE UNIQUE INDEX IF NOT EXISTS uq_security_events_vendor')).toBeGreaterThan(-1);
   });
 
+  it('casts attname to ::text in the shape probe (name[] does not parse into a JS array)', async () => {
+    // Real-driver regression (v0.42.0): pg_attribute.attname is type "name";
+    // array_agg(name) -> name[], which node-postgres returns as the raw
+    // literal '{pluginId,vendorEventId,tsMs}' (no parser for name[]). The
+    // mock pool cannot catch that — it hands back a JS array regardless —
+    // so the cast itself is pinned here. Without it the shape gate never
+    // fires and uq_security_events_vendor is dropped + rebuilt on every boot.
+    const p = mockPool([{ relkind: 'p' }], ['pluginId', 'vendorEventId', 'tsMs']);
+    await ensureSecurityEventsPartitioning(p as never);
+    const probe = p.queries.find((q) => q.includes('array_agg(a.attname'));
+    expect(probe).toBeDefined();
+    expect(probe).toContain('attname::text');
+  });
+
   it('drops defensively when the shape probe fails (index absent or catalog error)', async () => {
     const p = mockPool([{ relkind: 'p' }], 'throw');
     await expect(ensureSecurityEventsPartitioning(p as never)).resolves.toBeUndefined();
