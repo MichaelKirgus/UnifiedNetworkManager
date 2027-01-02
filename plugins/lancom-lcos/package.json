@@ -28,7 +28,7 @@
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
     "jest": "^30.5.2",
-    "ts-jest": "^29.4.14",
+    "ts-jest": "^29.4.16",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
