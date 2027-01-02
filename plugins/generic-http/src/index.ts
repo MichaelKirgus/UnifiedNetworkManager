@@ -20,6 +20,7 @@ import https from 'https';
 import path from 'path';
 import {
   Health,
+  HealthCheckResult,
   MetricDescriptor,
   PluginOptionDescriptor,
   clampInt,
@@ -32,6 +33,7 @@ import {
   resolvePluginIdentity,
 } from '@unm/plugin-sdk';
 import { GENERIC_HTTP_DEVICE_SUPPORT } from './deviceSupport';
+import { GENERIC_HTTP_HEALTH_CHECK_CATALOG } from './healthChecks';
 import type { CertificateRow } from '@unm/plugin-sdk';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-00000000000d';
@@ -185,6 +187,9 @@ const server = createPluginServer({
     iconUrl: '/icons/generic-http.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: GENERIC_HTTP_DEVICE_SUPPORT,
+    // Declared health-check catalog (see ./healthChecks.ts) — the API persists
+    // it on the plugin row; per-device override rules bind to these ids.
+    healthChecks: GENERIC_HTTP_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -328,7 +333,9 @@ app.post('/monitoring', async (req, res) => {
   // polls (absent = full collection, old-API compatible).
   const collectInventoryFlag = body.collectInventory !== false;
 
-  const fail = (health: Health, error: string) => {
+  // Additive-optional checks argument (Ruling W3-1): fired checks ride
+  // alongside the verdict; a 2-arg call emits no `checks` key at all.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -336,13 +343,20 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [...METRIC_DESCRIPTORS, errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!managementAddress.trim()) return fail('critical', 'No target address — set the device management address.');
+  if (!managementAddress.trim())
+    return fail('critical', 'No target address — set the device management address.', [
+      { id: 'generic-http-address-configured', status: 'critical', message: 'No device management address configured.' },
+    ]);
 
   const endpoints = resolveEndpoints(managementAddress, { httpPort, httpsPort });
-  if (endpoints.length === 0) return fail('critical', `Cannot parse a probe target from "${managementAddress}".`);
+  if (endpoints.length === 0)
+    return fail('critical', `Cannot parse a probe target from "${managementAddress}".`, [
+      { id: 'generic-http-address-configured', status: 'critical', message: `Cannot parse a probe target from "${managementAddress}".`.slice(0, 300) },
+    ]);
 
   try {
     // All probes run in parallel — each is bounded by timeoutMs, so the whole
@@ -368,7 +382,9 @@ app.post('/monitoring', async (req, res) => {
     if (!answered || !answered.result) {
       const targets = endpoints.map((e) => `${e.scheme}://${e.host}:${e.port}${requestPath}`).join(', ');
       logger.error(`Web service not responding on ${targets}`, { deviceId, context: { address: managementAddress } });
-      return fail('critical', `Web service not responding — no HTTP response from ${targets}.`);
+      return fail('critical', `Web service not responding — no HTTP response from ${targets}.`, [
+        { id: 'generic-http-reachability', status: 'critical', message: `Web service not responding — no HTTP response from ${targets}.`.slice(0, 300) },
+      ]);
     }
 
     const status = answered.result.status;
@@ -400,18 +416,29 @@ app.post('/monitoring', async (req, res) => {
       }
     }
 
+    // Fired-only emission (Ruling W3-1): the error-status check rides the
+    // response only when the endpoint answered 4xx/5xx. On the clean ok path
+    // `checks` stays undefined — never an empty local — and the spread below
+    // adds no `checks` key.
+    const checks: HealthCheckResult[] | undefined = healthyStatus
+      ? undefined
+      : [{ id: 'generic-http-error-status', status: 'warning', message: `Web service answered HTTP ${status} — up but erroring.` }];
+
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
       health: healthyStatus ? 'ok' : 'warning', // up but erroring (4xx/5xx) → warning
       metrics,
       metricDescriptors: METRIC_DESCRIPTORS,
+      ...(checks && checks.length > 0 ? { checks } : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: { httpPort, httpsPort, path: requestPath, timeoutMs },
     });
   } catch (err) {
     logger.error(`Monitoring poll for ${managementAddress} failed: ${(err as Error).message}`, { deviceId, context: { host: managementAddress } });
-    return fail('critical', `Monitoring failed: ${(err as Error).message}`);
+    return fail('critical', `Monitoring failed: ${(err as Error).message}`, [
+      { id: 'generic-http-collection', status: 'critical', message: `Monitoring failed: ${(err as Error).message}`.slice(0, 300) },
+    ]);
   }
 });
 
