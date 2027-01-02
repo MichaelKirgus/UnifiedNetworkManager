@@ -10,7 +10,7 @@
  */
 import { type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Users from './Users';
@@ -115,30 +115,31 @@ function renderPage() {
   );
 }
 
+// File-level scaffolding — applies to every describe in this file.
+beforeAll(() => {
+  if (!('ResizeObserver' in window)) {
+    (window as any).ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+});
+
+beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(['users:read', 'users:write']));
+  apiMock.users.mockResolvedValue([groupScopedUser, bypassUser]);
+  apiMock.permissionCatalog.mockResolvedValue(catalog);
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+  vi.clearAllMocks();
+});
+
 describe('Users page — device-scope summary', () => {
-  beforeAll(() => {
-    if (!('ResizeObserver' in window)) {
-      (window as any).ResizeObserver = class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      };
-    }
-  });
-
-  beforeEach(() => {
-    localStorage.clear();
-    localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(['users:read', 'users:write']));
-    apiMock.users.mockResolvedValue([groupScopedUser, bypassUser]);
-    apiMock.permissionCatalog.mockResolvedValue(catalog);
-  });
-
-  afterEach(() => {
-    cleanup();
-    localStorage.clear();
-    vi.clearAllMocks();
-  });
-
   it('renders a group-only scope as device-restricted (fail-open parity pin)', async () => {
     renderPage();
     expect(await screen.findByText('alice')).toBeTruthy();
@@ -153,5 +154,43 @@ describe('Users page — device-scope summary', () => {
     expect(screen.getAllByText('device-restricted')).toHaveLength(1);
     const bobRow = screen.getByText('bob').closest('tr');
     expect(bobRow?.textContent).not.toContain('device-restricted');
+  });
+});
+
+describe('Users page — permission picker integration', () => {
+  it('edit form: picker renders and the copy menu excludes the edited user', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit alice' }));
+    await screen.findByRole('combobox', { name: 'Copy permissions from' });
+    // Role options + every OTHER user; never the edited user.
+    expect(screen.getByRole('option', { name: 'viewer' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'admin' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'bob' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'alice' })).toBeNull();
+    // The picker itself renders (catalog ids as checkboxes).
+    expect(screen.getByRole('checkbox', { name: /devices:read/ })).toBeInTheDocument();
+  });
+
+  it('create form lists every user as a copy source (nothing is being edited)', async () => {
+    // needs users:create for the New-user button
+    localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(['users:read', 'users:write', 'users:create']));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /New user/ }));
+    await screen.findByRole('combobox', { name: 'Copy permissions from' });
+    expect(screen.getByRole('option', { name: 'alice' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'bob' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'viewer' })).toBeInTheDocument();
+  });
+
+  it('copying a user copies their EFFECTIVE set (explicit ∪ role-derived)', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit alice' }));
+    const pick = await screen.findByRole('combobox', { name: 'Copy permissions from' });
+    // bob (id 'ub'): explicit [] ∪ admin role grants = the four catalog ids.
+    fireEvent.change(pick, { target: { value: 'user:ub' } });
+    expect(screen.getByRole('checkbox', { name: /devices:read/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /devices:all/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /users:read/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /users:write/ })).toBeChecked();
   });
 });

@@ -8,7 +8,8 @@ import { PasskeyManager } from '../components/PasskeyManager';
 import { PolicyEditor } from '../components/PolicyEditor';
 import { DeviceScopeEditor } from '../components/DeviceScopeEditor';
 import { api, User, TotpEnrollment, CredentialPolicy, DeviceScope } from '../api/client';
-import { can, getUsername, findOrphanPermissions, groupPermissionCatalog } from '../auth/permissions';
+import { can, getUsername, effectivePermissionIds } from '../auth/permissions';
+import { PermissionPicker, type PermissionCopySource } from '../components/PermissionPicker';
 import { bannerDangerCls, bannerWarningCls, btnIconCls, btnPrimaryCls, btnSecondaryCls } from '../components/styles';
 
 /** Username of the initial seeded admin — protected from deletion/demotion. */
@@ -198,15 +199,11 @@ export default function Users() {
   const editingUser = usersQuery.data?.find((u) => u.id === editingId) ?? null;
 
   // Effective permission set (explicit grants + role-derived, same union the
-  // API computes at login). Used to flag service-only accounts — users without
-  // `auth:interactive-login` cannot sign into the web UI.
-  const effectivePermissions = (row: User): Set<string> => {
-    const perms = new Set(row.permissions);
-    for (const role of row.roles) {
-      for (const p of catalog?.roles.find((r) => r.name === role)?.permissions ?? []) perms.add(p);
-    }
-    return perms;
-  };
+  // API computes at login — single owner: auth/permissions.effectivePermissionIds).
+  // Used to flag service-only accounts — users without `auth:interactive-login`
+  // cannot sign into the web UI.
+  const effectivePermissions = (row: User): Set<string> =>
+    new Set(effectivePermissionIds(row, catalog?.roles));
   const isServiceOnly = (row: User): boolean =>
     Boolean(catalog) && !effectivePermissions(row).has('auth:interactive-login');
   // A user is device-restricted when their effective scope carries any rule AND
@@ -226,6 +223,17 @@ export default function Users() {
   function toggleInList(list: string[], value: string, set: (v: string[]) => void) {
     set(list.includes(value) ? list.filter((x) => x !== value) : [...list, value]);
   }
+
+  // Copy-from menu sources: catalog roles + users carrying their EFFECTIVE
+  // set (explicit ∪ role-derived — what login actually uses; copying it makes
+  // those grants explicit on the target). `excludeId` drops the user whose
+  // form is open — copying from yourself is a confusing no-op.
+  const copySourcesFor = (excludeId?: string | null): PermissionCopySource[] => [
+    ...(catalog?.roles ?? []).map((r) => ({ key: `role:${r.name}`, label: r.name, permissions: r.permissions })),
+    ...(usersQuery.data ?? [])
+      .filter((u) => u.id !== excludeId)
+      .map((u) => ({ key: `user:${u.id}`, label: u.username, permissions: effectivePermissionIds(u, catalog?.roles) })),
+  ];
 
   const columns: DataTableColumn<User>[] = [
     { header: 'Username', key: 'username' },
@@ -424,37 +432,12 @@ export default function Users() {
 
             <fieldset>
               <legend className="mb-2 text-sm font-medium text-secondary">Permissions</legend>
-              <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-                {groupPermissionCatalog(catalog.permissions).map((section) => (
-                  <div key={section.name}>
-                    <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">{section.name}</p>
-                    <div className="space-y-1">
-                      {section.permissions.map((p) => (
-                        <label key={p.id} title={p.description} className="flex items-start gap-2 py-1 text-sm text-secondary">
-                          <input type="checkbox" className="mt-0.5" checked={createPermissions.includes(p.id)} onChange={() => toggleInList(createPermissions, p.id, setCreatePermissions)} />
-                          <span>
-                            {p.id}
-                            <span className="block text-xs font-normal text-faint">{p.description}</span>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-                {/* Orphan surfacing: stored ids no installed plugin declares anymore. */}
-                {findOrphanPermissions(createPermissions, catalog.permissions).map((id) => (
-                  <div key={id} className="py-1 text-sm text-faint">
-                    <span
-                      aria-disabled="true"
-                      title="Not declared by any installed plugin"
-                      className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-faint opacity-60"
-                    >
-                      {id}
-                    </span>
-                    <span className="ml-2 text-xs text-faint">Not declared by any installed plugin</span>
-                  </div>
-                ))}
-              </div>
+              <PermissionPicker
+                value={createPermissions}
+                onChange={setCreatePermissions}
+                catalog={catalog.permissions}
+                copySources={copySourcesFor()}
+              />
             </fieldset>
 
             {/* Device-level access control */}
@@ -670,37 +653,12 @@ export default function Users() {
               {/* Permissions */}
               <fieldset>
                 <legend className="mb-2 text-sm font-medium text-secondary">Permissions</legend>
-                <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
-                  {groupPermissionCatalog(catalog.permissions).map((section) => (
-                    <div key={section.name}>
-                      <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-faint">{section.name}</p>
-                      <div className="space-y-1">
-                        {section.permissions.map((p) => (
-                          <label key={p.id} title={p.description} className="flex items-start gap-2 py-1 text-sm text-secondary">
-                            <input type="checkbox" className="mt-0.5" checked={draftPermissions.includes(p.id)} onChange={() => toggleInList(draftPermissions, p.id, setDraftPermissions)} />
-                            <span>
-                              {p.id}
-                              <span className="block text-xs font-normal text-faint">{p.description}</span>
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                  {/* Orphan surfacing: stored ids no installed plugin declares anymore. */}
-                  {findOrphanPermissions(draftPermissions, catalog.permissions).map((id) => (
-                    <div key={id} className="py-1 text-sm text-faint">
-                      <span
-                        aria-disabled="true"
-                        title="Not declared by any installed plugin"
-                        className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-faint opacity-60"
-                      >
-                        {id}
-                      </span>
-                      <span className="ml-2 text-xs text-faint">Not declared by any installed plugin</span>
-                    </div>
-                  ))}
-                </div>
+                <PermissionPicker
+                  value={draftPermissions}
+                  onChange={setDraftPermissions}
+                  catalog={catalog.permissions}
+                  copySources={copySourcesFor(editingId)}
+                />
                 {/* Effective-set hint: explicit grants alone can hide role-derived
                     permissions, so show the union that login actually uses. */}
                 {(() => {

@@ -334,7 +334,7 @@ export default function Dns() {
       // created with the first step's action and the rest appended explicitly.
       const steps = [
         ...removed.map((ip) => ({ deviceId: member.deviceId, actionId: INTENT_DELETE as string, input: { name: row.name, ip } as Record<string, unknown> })),
-        ...added.map((ip) => ({ deviceId: member.deviceId, actionId: INTENT_SET as string, input: { name: row.name, ip } as Record<string, unknown> })),
+        ...added.map((ip) => ({ deviceId: member.deviceId, actionId: INTENT_SET as string, input: { name: row.name, ip, ...(row.domains?.[0] ? { domain: row.domains[0] } : {}) } as Record<string, unknown> })),
       ];
       const create = async () => {
         const plan = await api.createPlan({

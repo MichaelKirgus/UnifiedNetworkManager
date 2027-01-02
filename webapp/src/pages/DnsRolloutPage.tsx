@@ -57,6 +57,10 @@ export default function DnsRolloutPage() {
   // Optional note for the entry — persisted only by vendors with a native field
   // (RouterOS `comment`); other plugins ignore it.
   const [description, setDescription] = useState('');
+  // Optional domain suffix (unbound only — there the record's hostname and
+  // domain are stored separately). Empty + a dotted Hostname = the plugin
+  // auto-splits the FQDN at the first dot; other backends ignore it.
+  const [domain, setDomain] = useState('');
   // Per-device IP override in the review step: adding an EXISTING entry to other
   // devices may need a different address per target than the shared one.
   const [overrides, setOverrides] = useState<Record<string, string>>({});
@@ -83,8 +87,9 @@ export default function DnsRolloutPage() {
     if (name.trim()) out.name = name.trim().toLowerCase();
     if (ip.trim()) out.ip = ip.trim();
     if (description.trim()) out.description = description.trim();
+    if (domain.trim()) out.domain = domain.trim().toLowerCase();
     return out;
-  }, [name, ip, description]);
+  }, [name, ip, description, domain]);
 
   // Deep link: /dns/rollout?name=foo&ip=1.2.3.4 pre-fills the entry fields.
   const nameParam = searchParams.get('name');
@@ -262,7 +267,7 @@ export default function DnsRolloutPage() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">Hostname *</span>
-                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="printer.local" className="w-full rounded-md border border-strong px-3 py-2 font-mono text-sm" />
+                <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="printer or printer.local (FQDN auto-splits on unbound)" className="w-full rounded-md border border-strong px-3 py-2 font-mono text-sm" />
               </label>
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-secondary">IP address *</span>
@@ -270,11 +275,15 @@ export default function DnsRolloutPage() {
               </label>
             </div>
             <label className="mt-3 block text-sm">
+              <span className="mb-1 block font-medium text-secondary">Domain (optional)</span>
+              <input type="text" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="e.g. kirgus-it.de — unbound only; leave empty to auto-split an FQDN hostname" className="w-full rounded-md border border-strong px-3 py-2 font-mono text-sm" />
+            </label>
+            <label className="mt-3 block text-sm">
               <span className="mb-1 block font-medium text-secondary">Description (optional)</span>
               <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={255} placeholder="Free-text note — stored where the vendor has a native field (RouterOS comment), ignored elsewhere" className="w-full rounded-md border border-strong px-3 py-2 text-sm" />
             </label>
             <p className="mt-2 text-xs text-faint">
-              One address per rollout (IPv4 or IPv6). If the name already exists on a device with a different address, the plugin replaces it in place; an identical entry is skipped as a no-op. Dual-stack entries are two rollouts. In the review step you can override the IP per target device.
+              One address per rollout (IPv4 or IPv6). If the name already exists on a device with a different address, the plugin replaces it in place; an identical entry is skipped as a no-op. Dual-stack entries are two rollouts. In the review step you can override the IP per target device. On OPNsense/unbound a dotted Hostname with an empty Domain is auto-split into hostname + domain at the first dot.
             </p>
           </section>
 

@@ -647,15 +647,21 @@ export async function startIpmiMock() {
             cryptAlg: 1,
             password: 'secret', // the test credential — known to the mock
           };
-          const rsp = Buffer.alloc(40, 0);
+          // Real-hardware shape (ASRock Rack AST2600, captured from a prod poll): a
+          // 36-byte success payload = 12-byte header + three 8-byte agreed-algorithm
+          // payload echoes — [selector][reserved×2][length=8][alg][reserved×3] — with
+          // the agreed alg bytes landing at 16/24/32. NOT the 40 bytes a padded
+          // capture suggests: ipmitool reads through offset 32 and enforces no length
+          // guard, so the client must accept this.
+          const rsp = Buffer.alloc(36, 0);
           rsp[0] = 0; // tag
           rsp[1] = 0; // return code: no errors
-          rsp[2] = 3; // max privilege level: admin
-          rsp.writeUInt32LE(session.consoleId, 4); // console id LE
-          rsp.writeUInt32LE(BMC_ID, 8); // bmc id LE
-          rsp[16] = 1; // auth alg: RAKP-HMAC-SHA1
-          rsp[24] = 1; // integrity alg: HMAC-SHA1-96
-          rsp[32] = 1; // crypt alg: AES-CBC-128
+          rsp[2] = 4; // max privilege level: admin (IPMI priv 4 — what the real BMC answers)
+          rsp.writeUInt32LE(session.consoleId, 4); // console id echo LE
+          rsp.writeUInt32LE(BMC_ID, 8); // bmc session id LE
+          rsp[12] = 0; rsp[15] = 8; rsp[16] = 1; // auth payload echo: RAKP-HMAC-SHA1
+          rsp[20] = 1; rsp[23] = 8; rsp[24] = 1; // integrity payload echo: HMAC-SHA1-96
+          rsp[28] = 2; rsp[31] = 8; rsp[32] = 1; // confidentiality echo: AES-CBC-128
           socket.send(buildPreSessionResponse(0x11 /* OPEN_RESPONSE */, rsp), rinfo.port, rinfo.address);
           return;
         }

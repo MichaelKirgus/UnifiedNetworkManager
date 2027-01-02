@@ -32,6 +32,7 @@
 import {
   Health,
   MetricDescriptor,
+  PlanRequest,
   PluginOptionDescriptor,
   clampInt,
   createPluginLogger,
@@ -44,6 +45,7 @@ import {
   type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { registry as dnsActionRegistry, errMsg as dnsErrMsg, type NetcupDnsActionContext } from './actions';
+import { buildPlan, PlanningError } from './plan';
 import path from 'node:path';
 import { createNetcupDnsClient, NetcupDnsApiError } from './client/netcupDnsClient';
 import { NETCUP_DNS_DEVICE_SUPPORT } from './deviceSupport';
@@ -466,12 +468,63 @@ app.post('/config', async (req, res) => {
     });
     const ctx: NetcupDnsActionContext = { client, settings, domains: parseDomains(settings['domains']) };
     const result = await action.execute(ctx, input);
+    // A successful write changes the zone inventory — drop this device's cached
+    // snapshot so the next poll re-fetches instead of serving stale rows for up
+    // to collectIntervalSec. The plan's unm.inventory.refresh tail (see plan.ts)
+    // triggers that re-poll immediately after the write step.
+    if (result.success && result.applied === true) {
+      snapshotCache.delete(`${deviceId}|${baseUrl}`);
+    }
     logger.info(`configuration action ${actionId} for ${deviceId}: ${result.success ? 'ok' : 'failed'} (applied=${String(result.applied ?? false)}, verified=${String(result.verified ?? false)})`);
     res.status(200).json({ success: result.success, result });
   } catch (err) {
     logger.error(`configuration action ${actionId} for ${deviceId} threw: ${dnsErrMsg(err)}`);
     const retryable = !(err instanceof NetcupDnsApiError) && isTransientTransportError(err);
     res.status(200).json({ success: false, result: { error: dnsErrMsg(err), ...(retryable ? { retryable: true } : {}) } });
+  }
+});
+
+// --- POST /plan ------------------------------------------------------------------------
+// Plan-gated record writes: the API's POST /plans asks THIS endpoint to build
+// the execution plan (createPlanCore → POST /plan). Without this route every
+// dnszone.record.* staging attempt 404s here and the API surfaces a 502
+// "Plugin planning failed" — the plan is never created and nothing lands in the
+// plugin logs. Mirrors the /plan contract of every other config-capable
+// plugin (docker/zabbix/npm): PlanningError → 400 with the message (the dialog
+// shows it, no plan created); anything else → 500.
+app.post('/plan', async (req, res) => {
+  const body = req.body ?? {};
+  const settings = readSettings(req, PLUGIN_OPTIONS);
+  logger.setEnabled(settings.logToApi !== false);
+
+  const planReq: PlanRequest = {
+    intent: {
+      actionId: typeof body.intent?.actionId === 'string' ? body.intent.actionId : '',
+      inputs: (body.intent?.inputs && typeof body.intent.inputs === 'object' ? body.intent.inputs : {}) as Record<string, unknown>,
+    },
+    devices: Array.isArray(body.devices)
+      ? (body.devices as PlanRequest['devices']).map((d) => ({
+          deviceId: String(d.deviceId),
+          managementAddress: String(d.managementAddress ?? ''),
+          credentials: {
+            apiKey: typeof d.credentials?.apiKey === 'string' ? d.credentials.apiKey : '',
+            apiSecret: typeof d.credentials?.apiSecret === 'string' ? d.credentials.apiSecret : '',
+          },
+        }))
+      : [],
+  };
+
+  try {
+    const plan = await buildPlan(planReq);
+    res.status(200).json({ plan });
+  } catch (err) {
+    if (err instanceof PlanningError) {
+      logger.error(`Planning ${planReq.intent.actionId} failed: ${err.message}`, { context: { actionId: planReq.intent.actionId, deviceCount: planReq.devices.length } });
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    logger.error(`Planning ${planReq.intent.actionId} failed unexpectedly: ${(err as Error).message}`, { context: { actionId: planReq.intent.actionId, deviceCount: planReq.devices.length } });
+    res.status(500).json({ error: (err as Error).message });
   }
 });
 

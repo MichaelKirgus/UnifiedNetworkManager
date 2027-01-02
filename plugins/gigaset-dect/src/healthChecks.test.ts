@@ -115,13 +115,13 @@ describe('emission-site source guards (src/index.ts)', () => {
   });
 
   it('wrong-family gate fires device-identification as critical (kept critical)', () => {
-    const body = section(INDEX_SRC, 'if (sys.objectId !== null && !isGigasetObjectId(sys.objectId)) {', 'const rows = await walkDectStatistics(');
+    const body = section(INDEX_SRC, 'if (rows.length === 0 && sys.objectId !== null && !isGigasetObjectId(sys.objectId)) {', 'const deltas = computeBsDeltas(host, rows);');
     expect(body).toContain("fail('critical'");
     expect(body).toContain('GIGASET_DECT_DEVICE_IDENTIFICATION.id');
     expect(body).toContain("status: 'critical'");
     // Never laundered to 'unknown' — this site keeps its critical verdict.
     expect(body).not.toContain("status: 'unknown'");
-    expect(body).toContain('not a Gigaset DECT device (sysObjectID ${sys.objectId})');
+    expect(body).toContain('not a Gigaset DECT device (sysObjectID ${sys.objectId}${agent})');
   });
 
   it('success path derives checks from the evaluateDect inputs, never reason strings', () => {

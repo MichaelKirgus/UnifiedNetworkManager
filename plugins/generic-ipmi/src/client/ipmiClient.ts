@@ -337,9 +337,14 @@ export class IpmiClient {
         'auth',
       );
     }
-    if (openRsp.length < 40) {
+    // The last byte this parser reads on a success payload is offset 32 (the agreed
+    // crypt alg) — same as ipmitool's read_open_session_response(), which enforces NO
+    // length guard. Real BMCs differ in padding: ASRock Rack AST2600 units answer with
+    // a 36-byte success payload (12-byte header + three 8-byte agreed-algorithm payload
+    // echoes, alg bytes at 16/24/32), others pad to 40. Require only what we read.
+    if (openRsp.length < 33) {
       throw new IpmiError(
-        `Open Session success response too short (${openRsp.length}B, expected 40) — non-conformant BMC; payload: ${hex(openRsp)}`,
+        `Open Session success response truncated (${openRsp.length}B, need >=33 to read the negotiated algorithms at offsets 16/24/32); payload: ${hex(openRsp)}`,
         'protocol',
       );
     }

@@ -63,6 +63,20 @@ function normDomain(v: unknown): string | undefined {
 
 // --- dns.set --------------------------------------------------------------------
 
+/**
+ * OPNsense's unbound controller answers a rejected host override with a bare
+ * {"result":"failed"} — no reason. For unbound that almost always means the
+ * hostname/domain split is wrong (a dotted hostname with an empty domain is
+ * refused). Append an actionable hint so the plan step error is not a dead end.
+ * dnsmasq has no such rejection mode, so it gets no hint.
+ */
+function bareFailureHint(res: { ok: boolean; data: unknown }, backend: dns.DnsBackend): string {
+  if (backend !== 'unbound') return '';
+  const d = res.data as Record<string, unknown> | null;
+  if (!d || typeof d !== 'object' || d['result'] !== 'failed') return '';
+  return ' — OPNsense rejected the host override: unbound requires a BARE hostname + separate domain (e.g. hostname "unm01" + domain "kirgus-it.de"); a dotted hostname in the hostname field is refused';
+}
+
 export const dnsSetAction: ActionDescriptor = {
   id: INTENT_DNS_SET,
   label: 'Add/update static DNS entry (hostname → IP)',
@@ -82,12 +96,28 @@ export const dnsSetAction: ActionDescriptor = {
     description: { type: 'string' as const, required: false, maxLength: 255, description: 'Optional note — persisted on unbound backends (native field), ignored on dnsmasq' },
   },
   execute: async (ctx, input) => {
-    const name = String(input.name ?? '').trim().toLowerCase();
+    const rawName = String(input.name ?? '').trim().toLowerCase();
     const ip = String(input.ip ?? '').trim();
-    if (!name || !ip) return { success: false, error: 'both `name` and `ip` are required' };
+    if (!rawName || !ip) return { success: false, error: 'both `name` and `ip` are required' };
     // Domain only exists on the unbound backend — dnsmasq records have none.
     const rawDomain = typeof input.domain === 'string' ? input.domain.trim().toLowerCase().replace(/\.$/, '') : '';
-    const domain = ctx.dnsBackend === 'unbound' && rawDomain !== '' ? rawDomain : undefined;
+    let domain = ctx.dnsBackend === 'unbound' && rawDomain !== '' ? rawDomain : undefined;
+    // FQDN auto-split (unbound only): the unbound host-override controller
+    // REJECTS a dotted hostname with a bare {"result":"failed"} — a record
+    // must be a bare hostname + separate domain. When `name` carries dots and
+    // no explicit domain was given, split at the FIRST dot. An explicit
+    // `domain` always wins (name passes through verbatim); dnsmasq has no
+    // domain field, so its names are never split.
+    let name = rawName.replace(/\.$/, '');
+    if (domain === undefined && ctx.dnsBackend === 'unbound' && name.includes('.')) {
+      const dot = name.indexOf('.');
+      const host = name.slice(0, dot);
+      const dom = name.slice(dot + 1).replace(/\.$/, '');
+      if (host !== '' && dom !== '') {
+        name = host;
+        domain = dom;
+      }
+    }
 
     // Raw rows — we need the uuids for in-place updates (parseHostRecordRows drops them).
     let rawRows: Array<Record<string, unknown>> = [];
@@ -130,7 +160,7 @@ export const dnsSetAction: ActionDescriptor = {
 
     // Unbound persists the native domain + description; dnsmasq ignores both.
     const addRes = await dns.addHostRecord(ctx.client, ctx.dnsBackend, { name, ip, ...(domain !== undefined ? { domain } : {}), ...(typeof input.description === 'string' && input.description.trim() !== '' ? { description: input.description.trim() } : {}) });
-    if (!writeOk(addRes)) return { success: false, error: `DNS host add failed: ${JSON.stringify(addRes.data).slice(0, 300)}` };
+    if (!writeOk(addRes)) return { success: false, error: `DNS host add failed: ${JSON.stringify(addRes.data).slice(0, 300)}${bareFailureHint(addRes, ctx.dnsBackend)}` };
 
     const v = await applyAndVerify(ctx, [{ name, ip, ...(domain !== undefined ? { domain } : {}) }]);
     if (!v.ok) return { success: false, error: v.detail };
@@ -279,7 +309,7 @@ export const dnsRenameAction: ActionDescriptor = {
       const domain = normDomain(t['domain']);
       const description = typeof t['description'] === 'string' && t['description'].trim() !== '' ? t['description'].trim() : undefined;
       const addRes = await dns.addHostRecord(ctx.client, ctx.dnsBackend, { name: newName, ip: rowIp(t), ...(domain !== undefined ? { domain } : {}), ...(description !== undefined ? { description } : {}) });
-      if (!writeOk(addRes)) return { success: false, error: `DNS host re-add as ${newName} failed: ${JSON.stringify(addRes.data).slice(0, 300)}` };
+      if (!writeOk(addRes)) return { success: false, error: `DNS host re-add as ${newName} failed: ${JSON.stringify(addRes.data).slice(0, 300)}${bareFailureHint(addRes, ctx.dnsBackend)}` };
     }
 
     // Verify by re-read — the old name is gone and every address now sits under
