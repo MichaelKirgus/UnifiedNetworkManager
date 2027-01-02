@@ -33,10 +33,10 @@ import {
   type DeviceTimeInfo,
   type UpdateRow,
   type QuickAction,
-  type HealthCheckDescriptor,
   type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { OPNSENSE_DEVICE_SUPPORT } from './deviceSupport';
+import { OPNSENSE_HEALTH_CHECK_CATALOG } from './healthChecks';
 import {
   getSystemStatus,
   getSystemResources,
@@ -1407,36 +1407,6 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
 ];
 
-/**
- * Health-check catalog (device-health-catalog §7, opnsense pilot) — declared in
- * /discover and persisted by the API on the plugin row; per-device override
- * rules bind to these ids. The ids are a contract: never rename without a
- * migration note.
- *
- * `frr-session` is deliberately ONE check for the whole FRR/OSPF/BGP condition
- * set: deriveFrrConditions yields per-neighbor/per-peer lines with no stable
- * literal to bind per-condition checks to, so the condition set itself is the
- * stable unit and the check reports the worst active condition. Muting a single
- * noisy neighbor, if ever needed, goes through the pattern dimension, not a
- * catalog id.
- */
-const HEALTH_CHECK_CATALOG: HealthCheckDescriptor[] = [
-  {
-    id: 'api-reachability',
-    label: 'OPNsense API reachability',
-    description:
-      'The monitoring poll collected nothing from the appliance — it is unreachable at the transport level, or the request was rejected.',
-    defaultSeverity: 'critical',
-  },
-  {
-    id: 'frr-session',
-    label: 'FRR routing session',
-    description:
-      'FRR/OSPF/BGP state: dead daemon, neighbor not Full, zero routes learned, or BGP peers down — reported worst-of over the active conditions.',
-    defaultSeverity: 'warning',
-  },
-];
-
 // Pre-wired app: cors + json + /healthz + /discover (+ static icons, mDNS on
 // listen) come from @unm/plugin-sdk — this file only registers its own routes.
 const server = createPluginServer({
@@ -1491,7 +1461,7 @@ const server = createPluginServer({
     // Per-device health-check catalog — the API persists it on the plugin row
     // at discovery; per-device override rules bind to the ids. Strictly
     // additive: /monitoring keeps emitting the aggregate health/healthReasons.
-    healthChecks: HEALTH_CHECK_CATALOG,
+    healthChecks: OPNSENSE_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -2503,7 +2473,7 @@ app.post('/monitoring', async (req, res) => {
   // metrics-only polls (absent = full collection, old-API compatible).
   const collectInventory = body.collectInventory !== false;
 
-  // Per-check results for the HEALTH_CHECK_CATALOG ids — ADDITIVE to the
+  // Per-check results for the OPNSENSE_HEALTH_CHECK_CATALOG ids — ADDITIVE to the
   // aggregate health/healthReasons below (an old API ignores `checks` entirely).
   // One entry per fired check; declared in /discover via healthChecks.
   const checks: HealthCheckResult[] = [];
@@ -2742,6 +2712,12 @@ app.post('/monitoring', async (req, res) => {
     const sysStatus = metrics['metadata.system.status'];
     if (typeof sysStatus === 'number') {
       health = sysStatus === 2 ? 'ok' : sysStatus === 1 ? 'warning' : 'critical';
+      // appliance-status catalog check — the appliance's OWN self-status code
+      // (0=critical, 1=warning, 2=ok). Only non-ok values fire a check; the
+      // verdict mapping above is untouched.
+      if (sysStatus === 0 || sysStatus === 1) {
+        checks.push({ id: 'appliance-status', status: sysStatus === 1 ? 'warning' : 'critical', message: `Appliance self-status reported ${sysStatus} (0=critical, 1=warning, 2=ok)`.slice(0, 300) });
+      }
     } else if (Object.keys(metrics).length > 0) {
       health = 'ok';
     } else {
