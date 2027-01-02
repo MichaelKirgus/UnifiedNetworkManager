@@ -23,6 +23,7 @@
 import path from 'path';
 import {
   Health,
+  type HealthCheckResult,
   MetricDescriptor,
   PluginOptionDescriptor,
   ProbeRequestBody,
@@ -36,6 +37,13 @@ import {
   resolvePluginIdentity,
 } from '@unm/plugin-sdk';
 import { GENERIC_NTP_DEVICE_SUPPORT } from './deviceSupport';
+import {
+  GENERIC_NTP_ADDRESS_CONFIGURED,
+  GENERIC_NTP_COLLECTION,
+  GENERIC_NTP_REACHABLE,
+  GENERIC_NTP_SYNCHRONIZATION,
+  GENERIC_NTP_HEALTH_CHECK_CATALOG,
+} from './healthChecks';
 import type { NtpQueryResult } from '@unm/plugin-sdk';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-00000000000e';
@@ -194,6 +202,10 @@ const server = createPluginServer({
     iconUrl: '/icons/generic-ntp.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: GENERIC_NTP_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: GENERIC_NTP_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -310,7 +322,11 @@ app.post('/monitoring', async (req, res) => {
   const ntpPort = clampInt(settings.ntpPort, 1, 65_535, 123);
   const timeoutMs = clampInt(settings.timeoutMs, 200, 9_000, 5_000);
 
-  const fail = (health: Health, error: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -318,13 +334,22 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [...METRIC_DESCRIPTORS, errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
-  if (!managementAddress.trim()) return fail('critical', 'No target address — set the device management address.');
+  // Address-configured is ONE check at TWO sites — both mean "target address
+  // unusable"; the messages distinguish them.
+  if (!managementAddress.trim()) {
+    const error = 'No target address — set the device management address.';
+    return fail('critical', error, [{ id: GENERIC_NTP_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   const target = resolveNtpTarget(managementAddress, ntpPort);
-  if (!target) return fail('critical', `Cannot parse an NTP target from "${managementAddress}".`);
+  if (!target) {
+    const error = `Cannot parse an NTP target from "${managementAddress}".`;
+    return fail('critical', error, [{ id: GENERIC_NTP_ADDRESS_CONFIGURED.id, status: 'critical', message: error.trim().slice(0, 300) }]);
+  }
 
   try {
     const { result, reading } = await probeNtp(target, timeoutMs);
@@ -332,7 +357,8 @@ app.post('/monitoring', async (req, res) => {
     // No well-formed reply → no NTP/SNTP service answering on this port.
     if (!reading) {
       logger.error(`No NTP response from ${target.host}:${target.port}`, { deviceId, context: { address: managementAddress } });
-      return fail('critical', `No NTP/SNTP service responding — no reply from udp/${target.host}:${target.port} (${result.error ?? 'unreachable'}).`);
+      const error = `No NTP/SNTP service responding — no reply from udp/${target.host}:${target.port} (${result.error ?? 'unreachable'}).`;
+      return fail('critical', error, [{ id: GENERIC_NTP_REACHABLE.id, status: 'critical', message: error.trim().slice(0, 300) }]);
     }
 
     const served = reading.served;
@@ -372,12 +398,28 @@ app.post('/monitoring', async (req, res) => {
       health: unsynchronized ? 'warning' : 'ok',
       metrics,
       metricDescriptors: METRIC_DESCRIPTORS,
+      // Additive checks[] (device-health-catalog): advisory per-check result
+      // for the unsynchronized state — derived from the SAME structured
+      // stratum/leap-indicator evaluation the verdict above uses (never from
+      // display strings). Clean synchronized polls emit NO checks key.
+      ...(unsynchronized
+        ? {
+            checks: [
+              {
+                id: GENERIC_NTP_SYNCHRONIZATION.id,
+                status: 'warning',
+                message: `NTP server not synchronized — stratum ${served.stratum ?? 'null'}, leap indicator ${served.leapIndicator ?? 'null'}`.slice(0, 300),
+              },
+            ],
+          }
+        : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: { ntpPort: target.port, timeoutMs },
     });
   } catch (err) {
     logger.error(`NTP poll for ${managementAddress} failed: ${(err as Error).message}`, { deviceId, context: { host: managementAddress } });
-    return fail('critical', `Monitoring failed: ${(err as Error).message}`);
+    const error = `Monitoring failed: ${(err as Error).message}`;
+    return fail('critical', error, [{ id: GENERIC_NTP_COLLECTION.id, status: 'critical', message: error.trim().slice(0, 300) }]);
   }
 });
 
