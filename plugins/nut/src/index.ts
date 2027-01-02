@@ -24,10 +24,20 @@ import {
   errorDescriptor,
   readSettings,
   resolvePluginIdentity,
+  type HealthCheckResult,
 } from '@unm/plugin-sdk';
 import { NUT_DEVICE_SUPPORT } from './deviceSupport';
 import { listUpsVars, UpsdError } from './upsdClient';
 import { evaluateUps, clientErrorEvaluation } from './health';
+import {
+  NUT_ADDRESS_CONFIGURED,
+  NUT_AUTHENTICATION,
+  NUT_COLLECTION,
+  NUT_HEALTH_CHECK_CATALOG,
+  NUT_UPS_NAME_CONFIGURED,
+  NUT_UPS_STATUS,
+  NUT_UPSD_UNREACHABLE,
+} from './healthChecks';
 
 export const PLUGIN_UUID = '21201c34-c3a3-49e5-8143-e15a45f09efd';
 export const PLUGIN_NAME = 'NUT UPS Plugin';
@@ -136,6 +146,10 @@ const server = createPluginServer({
     iconUrl: '/icons/nut.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: NUT_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: NUT_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -197,7 +211,12 @@ app.post('/monitoring', async (req, res) => {
   const upsdPort = clampInt(settings.upsdPort, 1, 65_535, 3_493);
   const timeoutMs = clampInt(settings.timeoutMs, 1_000, 9_000, 8_000);
 
-  const fail = (health: 'critical' | 'warning', message: string) => {
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are passed — an empty/absent array leaves the API's stored check state
+  // untouched, so the clean success path never sends one. The narrow
+  // 'critical' | 'warning' health type is deliberate and stays.
+  const fail = (health: 'critical' | 'warning', message: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -206,21 +225,26 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': message },
       metricDescriptors: [...METRIC_DESCRIPTORS, errorDescriptor()],
       error: message,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
   try {
     const upsName = typeof settings.upsName === 'string' ? settings.upsName.trim() : '';
     if (!upsName) {
-      return fail(
-        'critical',
-        'UPS name (upsName) not configured — set the device option to the ups.conf name of this UPS.',
-      );
+      const message =
+        'UPS name (upsName) not configured — set the device option to the ups.conf name of this UPS.';
+      return fail('critical', message, [
+        { id: NUT_UPS_NAME_CONFIGURED.id, status: 'critical', message: message.trim().slice(0, 300) },
+      ]);
     }
 
     const target = resolveUpsdTarget(managementAddress, upsdPort);
     if (!target) {
-      return fail('critical', `Cannot parse an upsd target from "${managementAddress}".`);
+      const message = `Cannot parse an upsd target from "${managementAddress}".`;
+      return fail('critical', message, [
+        { id: NUT_ADDRESS_CONFIGURED.id, status: 'critical', message: message.trim().slice(0, 300) },
+      ]);
     }
 
     // Optional upsd.users login from the bound 'upsd' credential slot.
@@ -246,6 +270,20 @@ app.post('/monitoring', async (req, res) => {
           deviceId,
           context: { host: managementAddress, upsName, code: err.code },
         });
+        // Additive checks[] (device-health-catalog): route by the typed
+        // UpsdError code discriminator — auth rejection, unreachable
+        // (connect/timeout), or collection failure (notfound/protocol).
+        // The check id AND message come from the same discriminator variable,
+        // never from message text; the verdict/reasons above stay unchanged.
+        const upsCheckId =
+          err.code === 'auth'
+            ? NUT_AUTHENTICATION.id
+            : err.code === 'connect' || err.code === 'timeout'
+              ? NUT_UPSD_UNREACHABLE.id
+              : NUT_COLLECTION.id;
+        const checks: HealthCheckResult[] = [
+          { id: upsCheckId, status: 'critical', message: (ev.reasons[0]?.message ?? err.message).trim().slice(0, 300) },
+        ];
         return res.status(200).json({
           deviceId,
           collectedAt: new Date().toISOString(),
@@ -254,12 +292,41 @@ app.post('/monitoring', async (req, res) => {
           metrics: ev.metrics,
           metricDescriptors: METRIC_DESCRIPTORS,
           error: ev.reasons[0]?.message,
+          ...(checks && checks.length > 0 ? { checks } : {}),
         });
       }
       throw err;
     }
 
     const { health, reasons, metrics } = evaluateUps(vars);
+    // Additive checks[] (device-health-catalog): nut-ups-status is DYNAMIC —
+    // derived from the SAME flag evaluation evaluateUps just ran (its reasons
+    // are the flag verdicts): any critical reason (CRITICAL_FLAGS present) →
+    // critical; warning reasons (WARNING_FLAGS or missing ups.status) →
+    // warning. Never re-parsed from output strings; mutually exclusive per
+    // poll. A clean poll (no reasons) fires nothing — the checks key is
+    // omitted below.
+    const firedChecks: HealthCheckResult[] = [];
+    if (reasons.some((r) => r.severity === 'critical')) {
+      firedChecks.push({
+        id: NUT_UPS_STATUS.id,
+        status: 'critical',
+        message: reasons
+          .filter((r) => r.severity === 'critical')
+          .map((r) => r.message)
+          .join('; ')
+          .slice(0, 300),
+      });
+    } else if (reasons.length > 0) {
+      firedChecks.push({
+        id: NUT_UPS_STATUS.id,
+        status: 'warning',
+        message: reasons
+          .map((r) => r.message)
+          .join('; ')
+          .slice(0, 300),
+      });
+    }
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -267,6 +334,7 @@ app.post('/monitoring', async (req, res) => {
       healthReasons: reasons,
       metrics,
       metricDescriptors: METRIC_DESCRIPTORS,
+      ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
       // Echo back the effective settings — proof of the API→plugin loop.
       activeSettings: { upsName, host: target.host, port: target.port, timeoutMs },
     });
@@ -275,7 +343,9 @@ app.post('/monitoring', async (req, res) => {
     // transport failure and loses the verdict entirely.
     const message = `Monitoring failed: ${(err as Error).message}`;
     logger.error(message, { deviceId, context: { host: managementAddress } });
-    return fail('critical', message);
+    return fail('critical', message, [
+      { id: NUT_COLLECTION.id, status: 'critical', message: message.trim().slice(0, 300) },
+    ]);
   }
 });
 
