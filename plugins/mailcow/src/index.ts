@@ -20,6 +20,7 @@ import axios from 'axios';
 import type { AxiosInstance } from 'axios';
 import {
   Health,
+  type HealthCheckResult,
   MetricDescriptor,
   PluginOptionDescriptor,
   clampInt,
@@ -32,6 +33,16 @@ import {
   validateInput,
 } from '@unm/plugin-sdk';
 import { MAILCOW_DEVICE_SUPPORT } from './deviceSupport';
+import {
+  MAILCOW_ADDRESS_CONFIGURED,
+  MAILCOW_ALIASES,
+  MAILCOW_AUTHENTICATION,
+  MAILCOW_COLLECTION,
+  MAILCOW_CREDENTIALS,
+  MAILCOW_DOMAINS,
+  MAILCOW_HEALTH_CHECK_CATALOG,
+  MAILCOW_MAILBOXES,
+} from './healthChecks';
 import { MailcowActionContext } from './actions';
 import { registry as actionRegistry } from './actions';
 import { MAILCOW_AUTOMATION_TEMPLATES } from './stackUpdateAction';
@@ -220,6 +231,10 @@ const server = createPluginServer({
     iconUrl: '/icons/mailcow.svg',
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: MAILCOW_DEVICE_SUPPORT,
+    // Per-device health-check catalog (device-health-catalog §1): the API
+    // persists this on the plugin row; per-check results ride /monitoring
+    // `checks` (only fired, non-ok checks — clean polls omit the array).
+    healthChecks: MAILCOW_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -397,13 +412,13 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   const collectInventory = body.collectInventory !== false;
 
   if (!host) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': 'Missing managementAddress' }, metricDescriptors: [errorDescriptor()] });
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': 'Missing managementAddress' }, metricDescriptors: [errorDescriptor()], checks: [{ id: MAILCOW_ADDRESS_CONFIGURED.id, status: 'critical', message: 'Missing managementAddress' }] });
     return;
   }
 
   const { key, error: credError } = resolveKey(body.credentials as Record<string, unknown> | undefined);
   if (!key) {
-    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': credError ?? 'Missing credentials' }, metricDescriptors: [errorDescriptor()] });
+    res.status(200).json({ deviceId: deviceId ?? null, collectedAt: new Date().toISOString(), health: 'critical', metrics: { 'system.error': credError ?? 'Missing credentials' }, metricDescriptors: [errorDescriptor()], checks: [{ id: MAILCOW_CREDENTIALS.id, status: 'critical', message: (credError ?? 'Missing credentials').trim().slice(0, 300) }] });
     return;
   }
 
@@ -414,6 +429,10 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   const metrics: Record<string, unknown> = {};
   let health: Health = 'ok';
   let firstError = '';
+  // Additive checks[] (device-health-catalog): advisory per-check results that
+  // ride alongside the unchanged aggregate verdict. Only FIRED (non-ok) checks
+  // are emitted — a clean poll omits the checks key entirely.
+  const firedChecks: HealthCheckResult[] = [];
 
   try {
     // Version doubles as the liveness + auth probe (cheap GET). A 401 here means
@@ -423,12 +442,14 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
     // failure (verified live against MAIL04).
     const version = await getStatusVersion(client);
     if (!version) {
+      const message = 'Invalid mailcow API key or this host is not on the instance API whitelist (API answered without data).';
       res.status(200).json({
         deviceId: deviceId ?? null,
         collectedAt: new Date().toISOString(),
         health: 'critical',
-        metrics: { 'system.error': 'Invalid mailcow API key or this host is not on the instance API whitelist (API answered without data).' },
+        metrics: { 'system.error': message },
         metricDescriptors: [errorDescriptor()],
+        checks: [{ id: MAILCOW_AUTHENTICATION.id, status: 'critical', message: message.trim().slice(0, 300) }],
       });
       return;
     }
@@ -458,6 +479,11 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
         // contract a collection FAILURE must not emit an authoritative-empty. We
         // omit the key (no wipe) and flag health below.
         if (!isAuthError(domainsRes.reason)) health = 'warning';
+        // Additive checks[] (device-health-catalog): mirrors the EXACT guard the
+        // health assignment above uses — auth errors on this read are already
+        // covered by the version() probe's authentication check, so they must not
+        // fire the domains check a second time.
+        if (!isAuthError(domainsRes.reason)) firedChecks.push({ id: MAILCOW_DOMAINS.id, status: 'warning', message: `domain list failed: ${errMsg(domainsRes.reason)}`.trim().slice(0, 300) });
       }
 
       if (mailboxesRes.status === 'fulfilled') {
@@ -465,6 +491,9 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
       } else {
         firstError = firstError || `mailbox list failed: ${errMsg(mailboxesRes.reason)}`;
         if (!isAuthError(mailboxesRes.reason)) health = 'warning';
+        // Additive checks[] (device-health-catalog): mirrors the EXACT !isAuthError
+        // guard above — auth errors are covered by the authentication check.
+        if (!isAuthError(mailboxesRes.reason)) firedChecks.push({ id: MAILCOW_MAILBOXES.id, status: 'warning', message: `mailbox list failed: ${errMsg(mailboxesRes.reason)}`.trim().slice(0, 300) });
       }
 
       if (aliasesRes.status === 'fulfilled') {
@@ -472,6 +501,9 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
       } else {
         firstError = firstError || `alias list failed: ${errMsg(aliasesRes.reason)}`;
         if (!isAuthError(aliasesRes.reason)) health = 'warning';
+        // Additive checks[] (device-health-catalog): mirrors the EXACT !isAuthError
+        // guard above — auth errors are covered by the authentication check.
+        if (!isAuthError(aliasesRes.reason)) firedChecks.push({ id: MAILCOW_ALIASES.id, status: 'warning', message: `alias list failed: ${errMsg(aliasesRes.reason)}`.trim().slice(0, 300) });
       }
 
       // Security checks (fail2ban + DKIM + rspamd + SASL login activity).
@@ -499,21 +531,25 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
   } catch (err) {
     // A version/auth failure is the dominant signal.
     if (isAuthError(err)) {
+      const message = 'Invalid mailcow API key or this host is not on the instance API whitelist (HTTP 401).';
       res.status(200).json({
         deviceId: deviceId ?? null,
         collectedAt: new Date().toISOString(),
         health: 'critical',
-        metrics: { 'system.error': 'Invalid mailcow API key or this host is not on the instance API whitelist (HTTP 401).' },
+        metrics: { 'system.error': message },
         metricDescriptors: [errorDescriptor()],
+        checks: [{ id: MAILCOW_AUTHENTICATION.id, status: 'critical', message: message.trim().slice(0, 300) }],
       });
       return;
     }
+    const message = `Monitoring failed: ${errMsg(err)}`;
     res.status(200).json({
       deviceId: deviceId ?? null,
       collectedAt: new Date().toISOString(),
       health: 'critical',
-      metrics: { 'system.error': `Monitoring failed: ${errMsg(err)}` },
+      metrics: { 'system.error': message },
       metricDescriptors: [errorDescriptor()],
+      checks: [{ id: MAILCOW_COLLECTION.id, status: 'critical', message: message.trim().slice(0, 300) }],
     });
     return;
   }
@@ -526,6 +562,10 @@ async function handleMonitoring(req: Request, res: Response, body: Record<string
     health,
     metrics,
     metricDescriptors: METRIC_DESCRIPTORS,
+    // Additive checks[] — only the fired (non-ok) checks ride along
+    // (advisory; the API ignores them for aggregate derivation). Clean
+    // success: key omitted.
+    ...(firedChecks.length > 0 ? { checks: firedChecks } : {}),
   });
 }
 
