@@ -98,8 +98,14 @@ export async function ensureSecurityEventsPartitioning(p: Pool): Promise<void> {
   // shape probe falls back to the old unconditional drop (safe direction).
   let uqCols: string[] | undefined;
   try {
+    // The ::text cast is REQUIRED: pg_attribute.attname is type "name", and
+    // node-postgres has no parser for name[] — without the cast the driver
+    // returns the raw array literal ('{pluginId,vendorEventId,tsMs}') as a
+    // string, Array.isArray() fails, and the gate never fires (drop + rebuild
+    // on every boot). text[] parses into a JS array. The radpostauth heal in
+    // db.ts uses the same cast for the same reason.
     const uqShape = await p.query(
-      `SELECT array_agg(a.attname ORDER BY k.ord) AS cols
+      `SELECT array_agg(a.attname::text ORDER BY k.ord) AS cols
          FROM pg_index i
          JOIN pg_class c ON c.oid = i.indexrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
