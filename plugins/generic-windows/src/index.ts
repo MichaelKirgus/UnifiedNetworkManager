@@ -22,7 +22,7 @@ import {
   stateHandler,
   validateInput,
 } from '@unm/plugin-sdk';
-import type { DeviceStateResponse, PluginOptionDescriptor, StateRequestBody } from '@unm/plugin-sdk';
+import type { DeviceStateResponse, HealthCheckResult, PluginOptionDescriptor, StateRequestBody } from '@unm/plugin-sdk';
 import { GENERIC_WINDOWS_DEVICE_SUPPORT } from './deviceSupport';
 import { getClient } from './client';
 import {
@@ -47,6 +47,14 @@ import {
   setSoftwareCache,
   softwareCacheAgeMs,
 } from './monitoring';
+import {
+  GENERIC_WINDOWS_ADDRESS_CONFIGURED,
+  GENERIC_WINDOWS_COLLECTION,
+  GENERIC_WINDOWS_CORE_METRICS,
+  GENERIC_WINDOWS_CREDENTIALS,
+  GENERIC_WINDOWS_HEALTH_CHECK_CATALOG,
+  GENERIC_WINDOWS_METRICS,
+} from './healthChecks';
 import { finishSearch, getUpdateRows, markSearching, shouldSearch, wuaRowsToUpdates } from './updates';
 import { getAction, listCatalog, type WindowsActionContext } from './actions';
 import { buildPlan, PlanningError } from './plan';
@@ -144,6 +152,9 @@ const server = createPluginServer({
     options: PLUGIN_OPTIONS,
     iconUrl: '/icons/generic-windows.svg',
     deviceSupport: GENERIC_WINDOWS_DEVICE_SUPPORT,
+    // Declared health-check catalog (see ./healthChecks.ts) — the API persists
+    // it on the plugin row; per-device override rules bind to these ids.
+    healthChecks: GENERIC_WINDOWS_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -209,21 +220,33 @@ app.post('/monitoring', async (req, res) => {
   // Window-based scheduling: the API sends collectInventory=false on metrics-only polls.
   const collectInventoryFlag = body.collectInventory !== false;
 
+  // Sentinel for the shared catch below (device-health-catalog): flipped once
+  // the management address parses, so the catch can fire address-configured
+  // for missing/unparseable addresses and collection for monitor-script/WinRM
+  // failures — the brief's two error sites that both funnel into this catch.
+  let addressResolved = false;
   try {
     if (!managementAddress) throw new Error('Missing managementAddress');
     const host = hostFromAddress(managementAddress);
     if (!host) throw new Error(`Unparseable management address "${managementAddress}"`);
+    addressResolved = true;
     const port = winrmPortOf(settings);
     const hostKey = `${host}:${port}`;
 
     const resolved = clientFor(managementAddress, credentials, settings);
     if (!resolved) {
+      // No WinRM credential bound — nothing to collect. The device stays
+      // visible with a critical health so the user notices the missing
+      // assignment. Additive checks[] (device-health-catalog): the credential
+      // condition fired — advisory only, the critical verdict is unchanged.
+      const error = 'No WinRM credential bound — assign a usernamePassword secret to this device.';
       res.status(200).json({
         deviceId,
         collectedAt: new Date().toISOString(),
         health: 'critical',
         metrics: {},
-        error: 'No WinRM credential bound — assign a usernamePassword secret to this device.',
+        error,
+        checks: [{ id: GENERIC_WINDOWS_CREDENTIALS.id, status: 'critical', message: error.trim().slice(0, 300) }],
       });
       return;
     }
@@ -307,12 +330,25 @@ app.post('/monitoring', async (req, res) => {
     if (selectedModel) metrics['system.model'] = selectedModel;
     if (selectedFirmware) metrics['system.firmwareVersion'] = selectedFirmware;
 
+    // Additive checks[] (device-health-catalog): buildWindowsMetrics is pure and
+    // untouched — its verdict health value discriminates the two data-quality
+    // branches. 'critical' (zero metrics) fires generic-windows-metrics; 'warning'
+    // (cpu+memory both missing) fires generic-windows-core-metrics. A clean 'ok'
+    // poll carries none and the key is omitted entirely (fired-only contract).
+    const checks: HealthCheckResult[] | undefined =
+      health === 'critical'
+        ? [{ id: GENERIC_WINDOWS_METRICS.id, status: 'critical', message: 'No metrics collected — the WinRM session produced no readable data.' }]
+        : health === 'warning'
+          ? [{ id: GENERIC_WINDOWS_CORE_METRICS.id, status: 'warning', message: 'Core system metrics unavailable — neither cpu.percent nor memory.total was reported.' }]
+          : undefined;
+
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
       health,
       metrics,
       metricDescriptors: buildWindowsDescriptors(metrics),
+      ...(checks && checks.length > 0 ? { checks } : {}),
       activeSettings: {
         winrmPort: port,
         logToApi: settings.logToApi === true,
@@ -325,12 +361,19 @@ app.post('/monitoring', async (req, res) => {
       deviceId,
       context: { host: managementAddress },
     });
+    // Additive checks[] (device-health-catalog): the poll threw — the critical
+    // verdict is unchanged. The address throws (missing/unparseable) fire
+    // address-configured; monitor-script/WinRM failures fire collection. The
+    // addressResolved sentinel (flipped after the address parses) picks which.
+    const errorMessage = (err as Error).message;
+    const firedCheckId = addressResolved ? GENERIC_WINDOWS_COLLECTION.id : GENERIC_WINDOWS_ADDRESS_CONFIGURED.id;
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
       health: 'critical',
       metrics: {},
-      error: (err as Error).message,
+      error: errorMessage,
+      checks: [{ id: firedCheckId, status: 'critical', message: errorMessage.trim().slice(0, 300) }],
     });
   }
 });
