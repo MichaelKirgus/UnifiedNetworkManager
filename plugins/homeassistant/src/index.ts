@@ -18,6 +18,7 @@
 
 import {
   Health,
+  HealthCheckResult,
   clampInt,
   createPluginServer,
   errorDescriptor,
@@ -41,6 +42,7 @@ import { HA_METRIC_DESCRIPTORS, collectDeviceMetrics } from './monitoring';
 import { dispatchConfigRequest, haActions } from './actions';
 import { buildPlan, PlanningError } from './plan';
 import { HA_DEVICE_SUPPORT } from './deviceSupport';
+import { HOMEASSISTANT_ADDRESS_CONFIGURED, HOMEASSISTANT_COLLECTION, HOMEASSISTANT_CREDENTIALS, HOMEASSISTANT_HEALTH_CHECK_CATALOG } from './healthChecks';
 import path from 'node:path';
 
 // --- Identity -----------------------------------------------------------------
@@ -83,6 +85,9 @@ const server = createPluginServer({
     iconUrl: '/icons/homeassistant.svg',
     // License/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: HA_DEVICE_SUPPORT,
+    // Declared health-check catalog (see ./healthChecks.ts) — the API persists
+    // it on the plugin row; per-device override rules bind to these ids.
+    healthChecks: HOMEASSISTANT_HEALTH_CHECK_CATALOG,
     // No deviceModels catalog: HA entities are user-created, not a hardware
     // model list.
   },
@@ -105,7 +110,9 @@ app.post('/monitoring', async (req, res) => {
     // Always-200 failure shape (mirrors shelly's fail()): the API treats
     // non-200 as transport failure, so device/config problems ride in `health`
     // + `system.error`, never in an HTTP status code.
-    const fail = (health: Health, error: string): void => {
+    // Additive-optional checks argument (Ruling W3-1): fired checks ride
+    // alongside the verdict; a 2-arg call emits no `checks` key at all.
+    const fail = (health: Health, error: string, checks?: HealthCheckResult[]): void => {
       res.status(200).json({
         deviceId,
         collectedAt: new Date().toISOString(),
@@ -113,11 +120,14 @@ app.post('/monitoring', async (req, res) => {
         metrics: { 'system.error': error },
         metricDescriptors: [...HA_METRIC_DESCRIPTORS, errorDescriptor()],
         error,
+        ...(checks && checks.length > 0 ? { checks } : {}),
       });
     };
 
     if (!deviceId) {
-      return fail('critical', 'Monitoring request without deviceId.');
+      return fail('critical', 'Monitoring request without deviceId.', [
+        { id: HOMEASSISTANT_ADDRESS_CONFIGURED.id, status: 'critical', message: 'Monitoring request without deviceId.' },
+      ]);
     }
 
     // Credentials: the API injects the device's decrypted secret into the
@@ -127,14 +137,19 @@ app.post('/monitoring', async (req, res) => {
     const credentials = (body.credentials ?? {}) as Record<string, unknown>;
     const token = typeof credentials.apiKey === 'string' ? credentials.apiKey.trim() : '';
     if (!token) {
-      return fail('critical', 'No Home Assistant API token — bind an apiKeyNoSecret secret (field `apiKey`).');
+      return fail('critical', 'No Home Assistant API token — bind an apiKeyNoSecret secret (field `apiKey`).', [
+        { id: HOMEASSISTANT_CREDENTIALS.id, status: 'critical', message: 'No Home Assistant API token bound.' },
+      ]);
     }
 
     let baseUrl: string;
     try {
       baseUrl = resolveBaseUrl(settings, managementAddress);
     } catch (err) {
-      return fail('critical', err instanceof Error ? err.message : String(err));
+      const detail = err instanceof Error ? err.message : String(err);
+      return fail('critical', detail, [
+        { id: HOMEASSISTANT_ADDRESS_CONFIGURED.id, status: 'critical', message: detail.slice(0, 300) },
+      ]);
     }
 
     // Shared-client pool (task 4.2 / 3.1 review fix): HaClient's TtlCache +
@@ -160,6 +175,10 @@ app.post('/monitoring', async (req, res) => {
       health: result.health,
       metrics: result.metrics,
       metricDescriptors: result.metricDescriptors,
+      // Additive checks[] (device-health-catalog): the collector attaches the
+      // fired checks on its non-ok verdict branches; a clean ok poll carries
+      // none and the spread adds no `checks` key (fired-only contract).
+      ...(result.checks && result.checks.length > 0 ? { checks: result.checks } : {}),
     };
     if (result.message && result.health !== 'ok') {
       payload.error = result.message;
@@ -178,6 +197,9 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': `Internal error: ${detail}` },
       metricDescriptors: [...HA_METRIC_DESCRIPTORS, errorDescriptor()],
       error: `Internal error: ${detail}`,
+      // Additive fired check (device-health-catalog): the internal-error site
+      // rides the collection check; the verdict above is byte-identical.
+      checks: [{ id: HOMEASSISTANT_COLLECTION.id, status: 'critical', message: `Internal error: ${detail}`.slice(0, 300) }],
     });
   }
 });

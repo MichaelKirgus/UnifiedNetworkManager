@@ -30,6 +30,7 @@ import {
   errorDescriptor,
   type ApplicationRef,
   type Health,
+  type HealthCheckResult,
   type MetricDescriptor,
   type PluginOptionDescriptor,
   readSettings,
@@ -56,6 +57,14 @@ import {
   NGINXPROXYMANAGER_PLUGIN_UUID,
   NGINXPROXYMANAGER_PLUGIN_VERSION,
 } from './pluginMeta';
+import {
+  NGINX_PROXY_MANAGER_ADDRESS_CONFIGURED,
+  NGINX_PROXY_MANAGER_AUTHENTICATION,
+  NGINX_PROXY_MANAGER_COLLECTION,
+  NGINX_PROXY_MANAGER_CREDENTIALS,
+  NGINX_PROXY_MANAGER_HEALTH_CHECK_CATALOG,
+  NGINX_PROXY_MANAGER_TWO_FACTOR,
+} from './healthChecks';
 
 // --- Identity -----------------------------------------------------------------
 const identity = resolvePluginIdentity({
@@ -146,6 +155,9 @@ const server = createPluginServer({
     modules: NPM_REGISTRY.listModules(),
     iconUrl: '/icons/nginxproxymanager.svg',
     deviceSupport: NGINXPROXYMANAGER_DEVICE_SUPPORT,
+    // Declared health-check catalog (see ./healthChecks.ts) — the API persists
+    // it on the plugin row; per-device override rules bind to these ids.
+    healthChecks: NGINX_PROXY_MANAGER_HEALTH_CHECK_CATALOG,
   },
 });
 
@@ -176,14 +188,23 @@ function timeoutOf(settings: Record<string, unknown>): number {
   return clampInt(settings['timeoutMs'], 2000, 60000, 15000);
 }
 
-/** The canonical critical-poll response (always HTTP 200 — health in the body). */
-function criticalPoll(deviceId: string | undefined, message: string): Record<string, unknown> {
+/**
+ * The canonical critical-poll response (always HTTP 200 — health in the body).
+ * Additive-optional checks argument (Ruling W3-1): fired checks ride alongside
+ * the verdict; a 2-arg call emits no `checks` key at all.
+ */
+function criticalPoll(
+  deviceId: string | undefined,
+  message: string,
+  checks?: HealthCheckResult[],
+): Record<string, unknown> {
   return {
     deviceId: deviceId ?? null,
     collectedAt: new Date().toISOString(),
     health: 'critical',
     metrics: { 'system.error': message },
     metricDescriptors: [errorDescriptor()],
+    ...(checks && checks.length > 0 ? { checks } : {}),
   };
 }
 
@@ -201,8 +222,13 @@ app.post('/monitoring', async (req, res) => {
     await handleMonitoring(req, res, body, deviceId);
   } catch (err) {
     // Safety net: Express does NOT catch rejections from async handlers.
-    logger.error(`Monitoring poll crashed: ${errMsg(err)}`, { deviceId, context: {} });
-    res.status(200).json(criticalPoll(deviceId, errMsg(err)));
+    const detail = errMsg(err);
+    logger.error(`Monitoring poll crashed: ${detail}`, { deviceId, context: {} });
+    // Additive checks[] (device-health-catalog): the poll crashed before any
+    // verdict — the collection condition fired; the verdict is unchanged.
+    res.status(200).json(criticalPoll(deviceId, detail, [
+      { id: NGINX_PROXY_MANAGER_COLLECTION.id, status: 'critical', message: detail.slice(0, 300) },
+    ]));
   }
 });
 
@@ -217,7 +243,11 @@ async function handleMonitoring(
 
   const address = typeof body['managementAddress'] === 'string' ? body['managementAddress'].trim() : '';
   if (!address) {
-    res.status(200).json(criticalPoll(deviceId, 'Missing managementAddress'));
+    // Additive checks[] (device-health-catalog): no management address — the
+    // address-configured condition fired; the verdict is unchanged.
+    res.status(200).json(criticalPoll(deviceId, 'Missing managementAddress', [
+      { id: NGINX_PROXY_MANAGER_ADDRESS_CONFIGURED.id, status: 'critical', message: 'Missing managementAddress' },
+    ]));
     return;
   }
 
@@ -225,7 +255,12 @@ async function handleMonitoring(
     body['credentials'] as Record<string, unknown> | undefined,
   );
   if (!creds) {
-    res.status(200).json(criticalPoll(deviceId, credError ?? 'Missing credentials'));
+    // Additive checks[] (device-health-catalog): no NPM login bound — the
+    // credentials condition fired; the verdict is unchanged.
+    const credMessage = credError ?? 'Missing credentials';
+    res.status(200).json(criticalPoll(deviceId, credMessage, [
+      { id: NGINX_PROXY_MANAGER_CREDENTIALS.id, status: 'critical', message: credMessage.slice(0, 300) },
+    ]));
     return;
   }
 
@@ -280,15 +315,21 @@ async function handleMonitoring(
     });
   } catch (err) {
     let message: string;
+    // Additive checks[] (device-health-catalog): exactly one check per verdict
+    // branch; the message construction below stays byte-identical.
+    let check: HealthCheckResult;
     if (err instanceof NpmTwoFactorError) {
       message = errMsg(err); // already carries the ruling-C4 guidance
+      check = { id: NGINX_PROXY_MANAGER_TWO_FACTOR.id, status: 'critical', message: message.slice(0, 300) };
     } else if (err instanceof NpmAuthError) {
       message = `Invalid NPM credentials — ${errMsg(err)}`;
+      check = { id: NGINX_PROXY_MANAGER_AUTHENTICATION.id, status: 'critical', message: message.slice(0, 300) };
     } else {
       message = `NPM monitoring failed: ${errMsg(err)}`;
+      check = { id: NGINX_PROXY_MANAGER_COLLECTION.id, status: 'critical', message: message.slice(0, 300) };
     }
     logger.error(`Monitoring poll unhealthy for ${address}: ${message}`, { deviceId, context: { host: address } });
-    res.status(200).json(criticalPoll(deviceId, message));
+    res.status(200).json(criticalPoll(deviceId, message, [check]));
   }
 }
 

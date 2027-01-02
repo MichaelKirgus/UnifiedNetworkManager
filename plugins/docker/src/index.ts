@@ -16,6 +16,7 @@
 
 import {
   Health,
+  HealthCheckResult,
   MetricDescriptor,
   PluginOptionDescriptor,
   PlanRequest,
@@ -42,6 +43,7 @@ import {
   validateInput,
 } from '@unm/plugin-sdk';
 import { DOCKER_DEVICE_SUPPORT } from './deviceSupport';
+import { DOCKER_HEALTH_CHECK_CATALOG } from './healthChecks';
 import path from 'node:path';
 
 import { DockerClientOptions, DockerTlsMaterial, containerExecCreate, containerExecInspect, containerExecStartRaw, containerLogsRaw, demuxDockerStreamSplit, dockerGet, engineVersion, listContainers, listImages } from './client';
@@ -250,6 +252,9 @@ const server = createPluginServer({
     deviceModels: [{ vendor: 'generic', model: 'Docker Host' }],
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: DOCKER_DEVICE_SUPPORT,
+    // Declared health-check catalog (see ./healthChecks.ts) — the API persists
+    // it on the plugin row; per-device override rules bind to these ids.
+    healthChecks: DOCKER_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -329,10 +334,15 @@ async function collect(opts: DockerClientOptions, full = true): Promise<{
    * did NOT take an authoritative container snapshot (a failed /containers/json
    * read) — the mirror must leave its known-set alone. */
   conditions: ContainerCondition[] | null;
+  /** Fired health checks (Ruling W3-1) — only ever set on the degraded paths;
+   * rides alongside the verdict through /monitoring's fail() helper. Omitted
+   * on every ok path (fired-only emission). */
+  checks?: HealthCheckResult[];
 }> {
   const version = await engineVersion(opts);
   if (!version.ok) {
-    return { health: 'critical', error: `Docker Engine unreachable via ${version.transportUsed ?? opts.transport}: ${version.error || `HTTP ${version.status}`}`, rows: [], rawContainers: [], images: null, running: 0, stopped: 0, compose: { total: 0, running: 0, entries: [] }, engineVersionText: null, conditions: null };
+    const engineError = `Docker Engine unreachable via ${version.transportUsed ?? opts.transport}: ${version.error || `HTTP ${version.status}`}`;
+    return { health: 'critical', error: engineError, rows: [], rawContainers: [], images: null, running: 0, stopped: 0, compose: { total: 0, running: 0, entries: [] }, engineVersionText: null, conditions: null, checks: [{ id: 'docker-engine-reachable', status: 'critical', message: engineError.slice(0, 300) }] };
   }
 
   // Version + container list in parallel (both cheap). On a full poll the image
@@ -353,7 +363,8 @@ async function collect(opts: DockerClientOptions, full = true): Promise<{
     if (!full) {
       return { health: 'ok', rows: [], rawContainers: [], images: null, running: 0, stopped: 0, compose: { total: 0, running: 0, entries: [] }, engineVersionText, conditions: null };
     }
-    return { health: 'critical', error: `/containers/json failed (HTTP ${list.status}): ${JSON.stringify(list.data ?? '').slice(0, 200)}`, rows: [], rawContainers: [], images: null, running: 0, stopped: 0, compose: { total: 0, running: 0, entries: [] }, engineVersionText, conditions: null };
+    const listError = `/containers/json failed (HTTP ${list.status}): ${JSON.stringify(list.data ?? '').slice(0, 200)}`;
+    return { health: 'critical', error: listError, rows: [], rawContainers: [], images: null, running: 0, stopped: 0, compose: { total: 0, running: 0, entries: [] }, engineVersionText, conditions: null, checks: [{ id: 'docker-container-list', status: 'critical', message: listError.slice(0, 300) }] };
   }
 
   const raw = Array.isArray(list.data) ? (list.data as DockerContainerRaw[]) : [];
@@ -425,7 +436,9 @@ app.post('/monitoring', async (req, res) => {
   const port = clampInt(Number(settings.port ?? 2375), 1, 65535, 2375);
   const localSocketPath = String(settings.localSocketPath || '/var/run/docker.sock');
 
-  const fail = (health: Health, error: string) => {
+  // Additive-optional checks argument (Ruling W3-1): fired checks ride
+  // alongside the verdict; a 2-arg call emits no `checks` key at all.
+  const fail = (health: Health, error: string, checks?: HealthCheckResult[]) => {
     res.status(200).json({
       deviceId,
       collectedAt: new Date().toISOString(),
@@ -433,11 +446,14 @@ app.post('/monitoring', async (req, res) => {
       metrics: { 'system.error': error },
       metricDescriptors: [errorDescriptor()],
       error,
+      ...(checks && checks.length > 0 ? { checks } : {}),
     });
   };
 
   if (!managementAddress.trim() && transport !== 'socket') {
-    return fail('critical', 'No target address — set the device management address (or use transport=socket for a local daemon).');
+    return fail('critical', 'No target address — set the device management address (or use transport=socket for a local daemon).', [
+      { id: 'docker-address-configured', status: 'critical', message: 'No device management address configured.' },
+    ]);
   }
 
   // Window-based scheduling: the API sends collectInventory=false on
@@ -458,7 +474,9 @@ app.post('/monitoring', async (req, res) => {
 
     if (result.error) {
       logger.warn(`Docker poll for ${managementAddress} failed: ${result.error}`, { deviceId, context: { host: managementAddress } });
-      return fail(result.health, result.error);
+      // Ruling W3-1: the checks fired inside collect() ride alongside the
+      // verdict; undefined on any path that fired none (2-arg-equivalent).
+      return fail(result.health, result.error, result.checks);
     }
 
     const metrics: Record<string, unknown> = {};
@@ -571,7 +589,9 @@ app.post('/monitoring', async (req, res) => {
     });
   } catch (err) {
     logger.error(`Monitoring poll for ${managementAddress} failed: ${(err as Error).message}`, { deviceId, context: { host: managementAddress } });
-    return fail('critical', `Monitoring failed: ${(err as Error).message}`);
+    return fail('critical', `Monitoring failed: ${(err as Error).message}`, [
+      { id: 'docker-collection', status: 'critical', message: (err as Error).message.slice(0, 300) },
+    ]);
   }
 });
 

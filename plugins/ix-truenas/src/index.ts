@@ -2,7 +2,6 @@ import path from 'path';
 import { Request, Response } from 'express';
 import {
   Health,
-  type HealthCheckDescriptor,
   type HealthCheckResult,
   type HealthReason,
   MetricDescriptor,
@@ -96,6 +95,7 @@ import { collectServices } from './services';
 import { buildTruenasState } from './state';
 import { buildPlan, PlanningError } from './plan';
 import { collectShares, collectShareSessions, isMethodMissing, withSessionCounts } from './shares';
+import { IX_TRUENAS_HEALTH_CHECK_CATALOG } from './healthChecks';
 import { buildDatasetQueryParams, collectDatasetInventory } from './datasetQuery';
 
 export const PLUGIN_UUID = '00000000-0000-4000-8000-000000000009';
@@ -919,58 +919,6 @@ const AUTOMATION_TEMPLATES: AutomationTemplate[] = [
   },
 ];
 
-/**
- * Health-check catalog (device-health-catalog §7) — declared in /discover and
- * persisted by the API on the plugin row; override rules bind to these ids.
- * The ids are a contract: never rename without a migration note.
- *
- * `appliance-alerts` is deliberately ONE check for the whole alert loop: the
- * alert `klass` is appliance-supplied (no stable literal to bind per-alert
- * checks to), so the loop itself is the stable unit and the check reports the
- * worst active alert. Replication-specific muting, if ever needed, goes
- * through the pattern dimension, not a catalog id.
- */
-const HEALTH_CHECK_CATALOG: HealthCheckDescriptor[] = [
-  {
-    id: 'api-reachability',
-    label: 'TrueNAS API reachability',
-    description:
-      'All three core API calls (system.info, pool.query, alert.list) failed — the appliance is unreachable or rejecting credentials.',
-    defaultSeverity: 'critical',
-  },
-  {
-    id: 'pool-offline',
-    label: 'Pool offline',
-    description: 'A storage pool reports OFFLINE — its data is inaccessible.',
-    defaultSeverity: 'critical',
-  },
-  {
-    id: 'pool-state',
-    label: 'Pool state',
-    description:
-      'A storage pool is DEGRADED or FAULTED (kept separate from pool-offline so muting degradation can never hide an offline pool).',
-    defaultSeverity: 'warning',
-  },
-  {
-    id: 'appliance-alerts',
-    label: 'Appliance alerts',
-    description: 'Active TrueNAS alerts (SMART, replication, …), reported worst-of over the alert loop.',
-    defaultSeverity: 'critical',
-  },
-  {
-    id: 'monitoring-partial',
-    label: 'Monitoring partial',
-    description: 'At least one core API call failed while others succeeded — metrics may be incomplete.',
-    defaultSeverity: 'warning',
-  },
-  {
-    id: 'dataset-inventory',
-    label: 'Dataset inventory',
-    description: 'pool.dataset.query failed — dataset rows may be stale until a later poll succeeds.',
-    defaultSeverity: 'warning',
-  },
-];
-
 // Pre-wired app: cors + json + /healthz + /discover (+ static icons, mDNS on
 // listen) come from @unm/plugin-sdk — this file only registers its own routes.
 const server = createPluginServer({
@@ -1022,7 +970,7 @@ const server = createPluginServer({
     // License/help/docs metadata for UNM's Plugins page (see ./deviceSupport.ts).
     deviceSupport: IX_TRUENAS_DEVICE_SUPPORT,
     automationTemplates: AUTOMATION_TEMPLATES,
-    healthChecks: HEALTH_CHECK_CATALOG,
+    healthChecks: IX_TRUENAS_HEALTH_CHECK_CATALOG,
   },
 });
 const app = server.app;
@@ -2275,6 +2223,9 @@ app.post('/monitoring', async (req, res) => {
       deviceId: typeof body.deviceId === 'string' ? body.deviceId : null,
       collectedAt: new Date().toISOString(),
       health: 'critical',
+      // Always fires (the poll crashed — there is no clean-success path here),
+      // so the check is a fixed entry, not an accumulated spread.
+      checks: [{ id: 'api-reachability', status: 'critical', message: errMsg(err).slice(0, 300) }],
       metrics: { 'system.error': errMsg(err) },
       metricDescriptors: [textMetric('system.error', 'Error', { group: 'System' })],
     });
@@ -2331,6 +2282,9 @@ async function handleMonitoring(req: Request, res: Response): Promise<void> {
       deviceId: deviceId ?? null,
       collectedAt: new Date().toISOString(),
       health: 'critical',
+      // Fixed-firing site (poll can never proceed without credentials/address)
+      // — same shape as the crash-net guard above.
+      checks: [{ id: 'api-reachability', status: 'critical', message: (credError ?? 'Missing managementAddress').slice(0, 300) }],
       metrics: { 'system.error': credError ?? 'Missing managementAddress' },
       metricDescriptors: [textMetric('system.error', 'Error', { group: 'System' })],
     });
