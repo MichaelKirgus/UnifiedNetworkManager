@@ -58,11 +58,6 @@ function le32(v) {
 const readLe32 = (buf, o) => buf.readUInt32LE(o);
 const readLe16 = (buf, o) => buf.readUInt16LE(o);
 
-/** Copies src into dst at offset with the byte order reversed (RMCP+ wire form). */
-function reverseCopy(src, dst, offset) {
-  for (let i = 0; i < src.length; ++i) dst[offset + i] = src[src.length - 1 - i];
-}
-
 // --- FRU image --------------------------------------------------------------------
 
 function buildFruImage() {
@@ -450,23 +445,31 @@ export async function startIpmiMock() {
     }
   }
 
-  /** Handles one RAKP1 payload → sends the RAKP2 response. */
+  /** Handles one RAKP1 payload → sends the RAKP2 response.
+   *
+   *  Crypto convention: ipmitool's lanplus_crypt.c, verbatim. HMAC inputs use
+   *  the random/GUID bytes AS THEY APPEAR ON THE WIRE — no reversal. (ipmitool's
+   *  array_letoh() is a no-op on little-endian hosts, and
+   *  lanplus_rakp2_hmac_matches() hashes console_rand/bmc_rand/bmc_guid in wire
+   *  form; a real BMC hashes the Rm bytes it actually received, so reversing
+   *  anything here can never match real hardware.)
+   */
   function handleRakp1(payload, rinfo) {
     const bmcId = readLe32(payload, 4);
     if (bmcId !== BMC_ID) throw new Error('mock: unexpected bmc_id in RAKP1');
-    const consoleRandWire = payload.subarray(8, 24);
-    const consoleRandStored = Buffer.from([...consoleRandWire].reverse()); // wire form is byte-reversed
+    const consoleRand = Buffer.from(payload.subarray(8, 24)); // Rm — wire form, hashed as-is
     const roleByte = payload[24];
     const ulen = payload[27];
     const username = payload.subarray(28, 28 + ulen).toString('utf8');
 
-    const bmcRandStored = crypto.randomBytes(16);
-    session.bmcRandStored = bmcRandStored; // needed later for the SIK derivation in RAKP3
+    const bmcRand = crypto.randomBytes(16); // Rc — wire form
+    session.bmcRand = bmcRand; // needed later for the SIK derivation in RAKP3
     const kuid = Buffer.alloc(20, 0);
     Buffer.from(session.password, 'utf8').copy(kuid, 0, 0, Math.min(20, session.password.length));
 
-    // RAKP2 HMAC: SIDm + SIDc + Rm(stored) + Rc(stored) + GUIDc(stored) + ROLEm + ULENGTHm + username.
-    const macInput = Buffer.concat([le32(session.consoleId), le32(BMC_ID), consoleRandStored, bmcRandStored, BMC_GUID, Buffer.from([roleByte]), Buffer.from([ulen]), Buffer.from(username, 'utf8')]);
+    // RAKP2 HMAC (ipmitool lanplus_rakp2_hmac_matches):
+    // SIDm + SIDc + Rm + Rc + GUIDc + ROLEm + ULENGTHm + username — all wire form.
+    const macInput = Buffer.concat([le32(session.consoleId), le32(BMC_ID), consoleRand, bmcRand, BMC_GUID, Buffer.from([roleByte]), Buffer.from([ulen]), Buffer.from(username, 'utf8')]);
     const authcode = hmacSha1(kuid, macInput); // full 20-byte SHA-1
 
     events.push(`rakp1 user=${username} role=0x${roleByte.toString(16)}`);
@@ -475,8 +478,8 @@ export async function startIpmiMock() {
     rsp[0] = 0; // tag
     rsp[1] = 0; // return code: no errors
     rsp.writeUInt32LE(session.consoleId, 4); // console id LE
-    reverseCopy(bmcRandStored, rsp, 8); // bmc rand wire-reversed
-    reverseCopy(BMC_GUID, rsp, 24); // guid wire-reversed
+    bmcRand.copy(rsp, 8); // bmc rand — wire form
+    BMC_GUID.copy(rsp, 24); // guid — wire form
     authcode.copy(rsp, 40);
 
     socket.send(buildPreSessionResponse(0x13 /* RAKP_2 */, rsp), rinfo.port, rinfo.address);
@@ -499,8 +502,9 @@ export async function startIpmiMock() {
     if (bmcId !== BMC_ID) throw new Error('mock: unexpected bmc_id in RAKP3');
     const consoleAuthcode = payload.subarray(8, 28); // full 20-byte SHA-1
 
-    // Expected: HMAC-SHA1(Kuid, Rc(stored) + SIDm + ROLEm + ULENGTHm + username).
-    const expected = hmacSha1(session.kuid, Buffer.concat([session.bmcRandStored, le32(session.consoleId), Buffer.from([session.roleByte]), Buffer.from([session.ulength]), session.usernameBuf]));
+    // Expected: HMAC-SHA1(Kuid, Rc + SIDm + ROLEm + ULENGTHm + username) — wire form
+    // (ipmitool lanplus_generate_rakp3_authcode).
+    const expected = hmacSha1(session.kuid, Buffer.concat([session.bmcRand, le32(session.consoleId), Buffer.from([session.roleByte]), Buffer.from([session.ulength]), session.usernameBuf]));
     if (!expected.equals(consoleAuthcode)) {
       events.push('rakp3 AUTHCODE-MISMATCH');
       const rsp = Buffer.alloc(8, 0);
@@ -512,14 +516,14 @@ export async function startIpmiMock() {
 
     events.push('rakp3 authcode-ok');
 
-    // SIK → K1 → K2 (same derivation the console must use).
-    const sik = hmacSha1(session.kuid, Buffer.concat([session.consoleRandStored, session.bmcRandStored, Buffer.from([session.roleByte]), Buffer.from([session.ulength]), session.usernameBuf]));
+    // SIK → K1 → K2 (ipmitool lanplus_generate_sik/k1/k2 — wire form).
+    const sik = hmacSha1(session.kuid, Buffer.concat([session.consoleRand, session.bmcRand, Buffer.from([session.roleByte]), Buffer.from([session.ulength]), session.usernameBuf]));
     session.sik = sik;
     session.k1 = hmacSha1(sik, Buffer.alloc(20, 0x01));
     session.k2 = hmacSha1(sik, Buffer.alloc(20, 0x02));
 
-    // RAKP4 ICV: HMAC-SHA1(SIK, Rm(stored) + SIDc + GUIDc), first 12 bytes.
-    const icv = hmacSha1(sik, Buffer.concat([session.consoleRandStored, le32(BMC_ID), BMC_GUID])).subarray(0, 12);
+    // RAKP4 ICV: HMAC-SHA1(SIK, Rm + SIDc + GUIDc), first 12 bytes (ipmitool lanplus_rakp4_hmac_matches).
+    const icv = hmacSha1(sik, Buffer.concat([session.consoleRand, le32(BMC_ID), BMC_GUID])).subarray(0, 12);
     const rsp = Buffer.alloc(8 + 12, 0);
     rsp[0] = 0; // tag
     rsp[1] = 0; // return code: no errors
@@ -633,8 +637,8 @@ export async function startIpmiMock() {
           events.push('open-session');
           session = {
             consoleId: readLe32(payload, 4),
-            bmcRandStored: null,
-            consoleRandStored: null,
+            bmcRand: null,
+            consoleRand: null,
             roleByte: 0,
             ulength: 0,
             usernameBuf: Buffer.alloc(0),
@@ -669,7 +673,7 @@ export async function startIpmiMock() {
         case 0x12: // RAKP_1
           if (!session) return;
           handleRakp1(payload, rinfo);
-          session.consoleRandStored = Buffer.from([...payload.subarray(8, 24)].reverse());
+          session.consoleRand = Buffer.from(payload.subarray(8, 24)); // Rm — wire form
           session.roleByte = payload[24];
           session.ulength = payload[27];
           session.usernameBuf = Buffer.from(payload.subarray(28, 28 + payload[27]), 'utf8');
